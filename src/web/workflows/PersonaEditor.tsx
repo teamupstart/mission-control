@@ -1,14 +1,14 @@
-import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { PersonaRepositoryAccess } from "@shared/workflow.ts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isLlmRunnerId } from "@shared/llm.ts";
+import { isLlmRunnerId, pickableLlmProviders } from "@shared/llm.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { ResolvedModel } from "@shared/model-choice.ts";
 import type { LlmProviderView, ThinkingLevel } from "@shared/types.ts";
 import {
   WORKFLOW_LIMITS,
-  WORKFLOW_PERSONA_MODEL_SPEC,
+  workflowPersonaModelSpec,
   normalizePersonaName,
   personaEffortLevels,
 } from "@shared/workflow.ts";
@@ -285,6 +285,7 @@ export function PersonaProviderControl({
   disabled: boolean;
   onChange: (runner: string | null) => void;
 }): React.JSX.Element {
+  const pickable = pickableLlmProviders(providers, useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID), value);
   return (
     <label className="persona-chip-field">
       <span>Provider override</span>
@@ -298,7 +299,7 @@ export function PersonaProviderControl({
           {value !== null && knownRunner(value) === null && (
             <option value={value} disabled>Unavailable: {value}</option>
           )}
-          {providers.map((provider) => (
+          {pickable.map((provider) => (
             <option key={provider.id} value={provider.id}>{provider.label}</option>
           ))}
         </select>
@@ -334,7 +335,7 @@ export function PersonaModelControl({
       <ModelField
         id={id}
         anchor={null}
-        spec={WORKFLOW_PERSONA_MODEL_SPEC}
+        spec={workflowPersonaModelSpec(runner)}
         value={value}
         resolved={resolved}
         runner={runner}
@@ -913,7 +914,7 @@ export function PersonaEditor({
             <Tooltip label="Show eligible files, limits and publication behavior"><summary>What the reviewer can read</summary></Tooltip>
             <p>The reviewer can read eligible committed, staged, unstaged and nonignored untracked files from the submitted checkout.
               Known secret-bearing paths and their blob contents are excluded. Allowed text is scrubbed.</p>
-            <p>History includes up to 2,048 commits and 512 MiB of additional historical blobs.
+            <p>New snapshots expose only HEAD to history queries. Diffs can also use the pinned comparison base.
               Queries beyond the retained history report a boundary. Shell commands, writes, host files,
               Git internals, network access and unrestricted provider tools are unavailable.</p>
             <p>Publish a workflow version to freeze this setting.{builtin && " This local override applies to workflows you publish. Shipped workflow versions keep their original settings."}</p>

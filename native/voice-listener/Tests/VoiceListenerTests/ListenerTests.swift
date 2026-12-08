@@ -217,6 +217,52 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(text, "Bagel, run it")
     }
 
+    func testRosterCorrectionNeverRewritesTheFocusVerb() {
+        func timed(_ text: String) -> [TimedWord] {
+            text.split(separator: " ").enumerated().map {
+                TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
+            }
+        }
+        let roster = ["Steve", "Luna", "Release Captain"]
+        // A one-word suggestion over the verb itself, in any case and punctuation, quoted or bracketed too:
+        // the daemon's grammar reads each of these as the command.
+        for (original, name) in [("focus Steve", "Steve"), ("Focus, Luna.", "Luna"), ("FOCUS Steve", "Steve"),
+                                 ("“focus Steve”", "Steve"), ("\"Focus, Luna.\"", "Luna"), ("(focus Steve)", "Steve")] {
+            var text = original
+            var words = timed(original)
+            let decoded = words.map(\.text)
+            Recognizer.applyAddressCorrection(name, in: 0..<1, roster: roster, text: &text, words: &words)
+            XCTAssertEqual(text, original, original)
+            XCTAssertEqual(words.map(\.text), decoded, original)
+        }
+        // A longer suggestion whose range covers a lead word and the verb, which a comma would
+        // otherwise let through as a two-word address.
+        var text = "um focus, Steve"
+        var words = timed(text)
+        Recognizer.applyAddressCorrection("Release Captain", in: 0..<2, roster: roster, text: &text, words: &words)
+        XCTAssertEqual(text, "um focus, Steve")
+        XCTAssertEqual(words.map(\.text), ["um", "focus,", "Steve"])
+        XCTAssertEqual(words.map(\.endMs), [250, 550, 850])
+    }
+
+    func testRosterCorrectionStillFixesAMisheardNameBeforeTheWordFocus() {
+        // An ordinary message to an agent that contains "focus" keeps its opening correction.
+        var text = "Luka, focus on the failing test"
+        var words = text.split(separator: " ").enumerated().map {
+            TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
+        }
+        Recognizer.applyAddressCorrection("Luna", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
+        XCTAssertEqual(text, "Luna, focus on the failing test")
+        XCTAssertEqual(words.map(\.text), ["Luna,", "focus", "on", "the", "failing", "test"])
+        // And a misheard first name in a message without the word is corrected as before.
+        text = "Stee, check the build"
+        words = [TimedWord(text: "Stee,", startMs: 0, endMs: 250), TimedWord(text: "check", startMs: 300, endMs: 400),
+                 TimedWord(text: "the", startMs: 450, endMs: 500), TimedWord(text: "build", startMs: 550, endMs: 700)]
+        Recognizer.applyAddressCorrection("Steve", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
+        XCTAssertEqual(text, "Steve, check the build")
+        XCTAssertEqual(words.map(\.text), ["Steve,", "check", "the", "build"])
+    }
+
     @MainActor func testSeparatorEditWhileListeningReachesTheNextDecodeAndKeepsTheMicrophoneOpen() async throws {
         // Records the separator each decode is given, standing in for the speech model.
         final class RecordingTranscriber: SegmentTranscriber, @unchecked Sendable {
@@ -513,6 +559,61 @@ final class ListenerTests: XCTestCase {
         XCTAssertNil(gate.feed(voiced, active: true, endNs: 60_000_000_000))
         let result = try XCTUnwrap(gate.feed(quiet, active: false, endNs: 65_000_000_000))
         XCTAssertEqual(result.samples, voiced + quiet)
+    }
+
+    func testUnsupportedDirectiveDurationThrowsFormatAndOmittedDurationUsesNegotiatedFallback() throws {
+        let unsupported = #"{"revision":"test","capture":true,"inputDevice":"system-default","roster":[],"captureSeconds":301}"#
+        let directive = try JSONDecoder().decode(Directive.self, from: Data(unsupported.utf8))
+        let fallback = CaptureLimit(daemonProtocol: "4.2")
+        XCTAssertThrowsError(try directive.limit(fallback: fallback)) { error in
+            XCTAssertEqual(error as? CaptureError, .format)
+        }
+
+        let omitted = #"{"revision":"test","capture":true,"inputDevice":"system-default","roster":[]}"#
+        let olderDirective = try JSONDecoder().decode(Directive.self, from: Data(omitted.utf8))
+        XCTAssertEqual(try olderDirective.limit(fallback: fallback), fallback)
+        XCTAssertEqual(try olderDirective.limit(fallback: .legacy), .legacy)
+    }
+
+    func testConfiguredCaptureBoundaries() throws {
+        for seconds in [60, 120, 300] {
+            let limit = try XCTUnwrap(CaptureLimit(configuredSeconds: seconds))
+            let voice = Array(repeating: Float(0.2), count: seconds * 16_000)
+            let end = Int64(voice.count) * Segment.sampleNs
+            let quiet = Array(repeating: Float.zero, count: 80_000)
+            for held in [false, true] {
+                var drops: [SpeechDrop] = []
+                var gate = SpeechGate(held: held, endOfSpeechMs: 5000, limit: limit) { _, reason in drops.append(reason) }
+                XCTAssertNil(gate.feed(voice, active: true, endNs: end))
+                let captured = held ? gate.finish(at: end / 1_000_000)
+                    : gate.feed(quiet, active: false, endNs: end + 5_000_000_000)
+                XCTAssertEqual(captured?.samples.count, voice.count + (held ? 0 : quiet.count))
+                XCTAssertEqual(captured?.samples.prefix(voice.count), voice[...])
+                XCTAssertTrue(drops.isEmpty)
+
+                var overflow = SpeechGate(held: held, endOfSpeechMs: 5000, limit: limit) { _, reason in drops.append(reason) }
+                XCTAssertNil(overflow.feed(voice, active: true, endNs: end))
+                XCTAssertEqual(overflow.preview?.samples.count, voice.count)
+                XCTAssertTrue(drops.isEmpty)
+                XCTAssertNil(overflow.feed([0.3], active: true, endNs: end + Segment.sampleNs))
+                XCTAssertNil(overflow.preview)
+                // Held capture settles the discard once key-up confirms that the excess sample belongs to the hold.
+                XCTAssertEqual(drops, held ? [] : [.captureLimit])
+                XCTAssertNil(overflow.finish(at: end / 1_000_000 + 1))
+                XCTAssertEqual(drops, [.captureLimit])
+            }
+        }
+    }
+
+    func testHeldPauseDoesNotRenewTheMessageLimit() {
+        var dropped: [SpeechDrop] = []
+        var gate = SpeechGate(held: true, endOfSpeechMs: 800, limit: .fiveMinutes) { _, reason in dropped.append(reason) }
+        let speech = Array(repeating: Float(0.2), count: 320)
+        XCTAssertNil(gate.feed(speech, active: true, endNs: 20_000_000))
+        XCTAssertNotNil(gate.feed(Array(repeating: 0, count: 12_800), active: false, endNs: 820_000_000))
+        XCTAssertNil(gate.feed(speech, active: true, endNs: 300_020_000_000))
+        XCTAssertNil(gate.finish(at: 300_020))
+        XCTAssertEqual(dropped, [.captureLimit])
     }
 
     func testLegacyCaptureCountsLeadAndClosingSilenceTowardsThirtySeconds() {

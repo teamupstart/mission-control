@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { asyncInputReceipt, filedPlanReceipt } from "../src/shared/async-input.ts";
-import { act, applyFeatureFlagIntent, cards, home, pending, post, reviews, registry, say, token } from "./helpers/voice-http.ts";
+import { act, cards, home, pending, post, reviews, registry, say, token } from "./helpers/voice-http.ts";
 import { loadReview, MESSAGE_ANSWER_TURN_PREFIX, openDb } from "../src/server/db.ts";
 
 const sessionId = "sdk:Will";
@@ -24,11 +24,10 @@ for (const kind of ["input", "plan-decisions"] as const) {
   });
 }
 
-test("a duplicate create recovers an open voice filing by capability even with async-input off", async () => {
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false });
+test("a duplicate create recovers an open voice filing of a polled ask by capability", async () => {
   const request = { env: {}, sessionId, cwd: home, kind: "input", title: "Which release?", body: "Choose", snoozable: true };
   const create = (caps: { asyncCapable?: boolean; convertible?: boolean }) => post("/mcp/reviews", { ...request, ...caps }, token);
-  const original = await (await create({ asyncCapable: true, convertible: true })).json();
+  const original = await (await create({ convertible: true })).json();
   assert.equal(original.wait, "call");
   const wait = reviews.wait(original.id, 5000, undefined, true);
   assert.ok(reviews.convertToFiled(original.id));
@@ -128,7 +127,9 @@ test("answering a voice-converted question queues one filed answer while the cal
 for (const asyncCapable of [false, true]) {
   test(`a legacy duplicate call response holds speech before its first poll (asyncCapable=${asyncCapable})`, async () => {
     const title = asyncCapable ? "Which release branch?" : "Which release tag?";
-    const row = reviews.create(sessionId, "input", title, title, null, { snoozable: true });
+    const row = reviews.create(sessionId, "input", title, title, null, {
+      snoozable: true, workflowDecisionEligible: true,
+    });
     const capable = reviews.wait(row.id, 5000, undefined, true);
     const duplicate = await post("/mcp/reviews", {
       env: {}, sessionId, cwd: home, kind: "input", title, body: title, snoozable: true,

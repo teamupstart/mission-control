@@ -8,7 +8,7 @@ import { z } from "zod";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { DISPLAY_ITEMS, RESIDENT_CARD_NAME_COPY } from "@shared/board-card-settings.ts";
-import { capabilitiesFor, resolveSessionRuntime } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, harnessAvailable, resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import { ACTIONS, bindingValidationError, resolveKeybindings } from "@shared/keyboard-settings.ts";
 import { isCanonicalChord } from "@shared/keyboard-chords.ts";
 import { FOREMAN_MODEL_ROLES } from "@shared/foreman-models.ts";
@@ -25,11 +25,12 @@ import {
 import { DatabaseBackupsConfigPatchSchema } from "@shared/database-backups.ts";
 import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
 import { EMULATOR_IDS, MULTIPLEXER_IDS } from "@shared/terminal.ts";
-import { TOPBAR_ITEMS } from "@shared/topbar-items-settings.ts";
+import { TOPBAR_ITEMS, topbarItemAvailable, type TopbarItemContext } from "@shared/topbar-items-settings.ts";
+import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { BACKGROUND_REASONING_EFFORT_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { getCostConfig } from "./cost.ts";
@@ -51,9 +52,13 @@ import { InvalidSettingValue, type SettingDescriptor } from "./settings-dispatch
 import { bindTypedSettings, choices, field } from "./typed-settings.ts";
 
 const inspectorIsPrivate = () => getInspectorConfig().mode !== "live";
-const effortEnabled = () => featureEnabled(BACKGROUND_REASONING_EFFORT_FLAG_ID);
 const residentCardNamesEnabled = () => featureEnabled(RESIDENT_CARD_NAMES_FLAG_ID);
 const voiceEnabled = () => featureEnabled(VOICE_FLAG);
+const achievementsFlagOn = () => featureEnabled(ACHIEVEMENTS_FLAG_ID);
+const serverTopbarContext = (): TopbarItemContext => ({
+  flagOn: featureEnabled,
+  achievementsEnabled: getUiConfig(false).achievementsEnabled,
+});
 
 type Apply<Schema extends z.ZodType, Read extends () => unknown> = (patch: z.output<Schema>) => ReturnType<Read>;
 
@@ -127,7 +132,9 @@ const uiFields = [
   ...RESIDENT_CARD_NAME_STYLES.map(id => membership("residentCardNameStyles", id, "board-card",
     `Resident name: ${RESIDENT_CARD_NAME_COPY[id].label}`, residentCardNamesEnabled)),
   ...TOPBAR_ITEMS.map(item => item.kind === "optional"
-    ? membership("hiddenTopbarItems", item.id, "topbar", `Hide ${item.label} in the top bar`)
+    // A gated item (the ✦ glyph) is offered exactly when the panel lists its checkbox.
+    ? membership("hiddenTopbarItems", item.id, "topbar", `Hide ${item.label} in the top bar`,
+      item.available ? () => topbarItemAvailable(item, serverTopbarContext()) : undefined)
     : membership("compactTopbarItems", item.id, "topbar", `Compact ${item.label} in the top bar`)),
   ...PAUSE_CARD_CONTROLS.map(id => membership("pauseCardControls", id, "pause-controls", `Show card pause ${id}`)),
   ...PAUSE_CONSOLE_CONTROLS.map(id => membership("pauseConsoleControls", id, "pause-controls", `Show console pause ${id}`)),
@@ -149,6 +156,10 @@ const uiFields = [
     },
   })),
   uiField("keybindingHints", "keyboard-chrome", { label: "Show shortcut hints" }),
+  // Settings > Achievements, offered while the `achievements` preview is on (decision R2 lets
+  // `mission_settings` list them). Off keeps tracking; the chime is the unlock sound.
+  uiField("achievementsEnabled", "achievements-show", { label: "Show achievements", available: achievementsFlagOn }),
+  uiField("achievementsChime", "achievements-chime", { label: "Achievements chime", available: achievementsFlagOn }),
   uiField("residentDrawerPinned", "dashboard-chrome", { label: "Pin the residents drawer" }),
   uiField("conversationRailCollapsed", "dashboard-chrome", { label: "Collapse the conversation rail" }),
   uiField("blockedFrameCollapsed", "dashboard-chrome", { label: "Collapse the blocked frame" }),
@@ -158,13 +169,17 @@ const uiFields = [
     uiField(`alerts.${id}`, "alert-preferences", {
       label: `Alerts: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, [id]: value } }),
-      available: id === "reportsInInbox" ? () => featureEnabled("inbox") : undefined,
+    })),
+  // The Inbox categories, one published key each. Offered while the `inbox-title-bar` preview is
+  // on, the only time Settings > Inbox is drawn (its controls' category follows the flag).
+  ...INBOX_CATEGORIES.map(id =>
+    uiField(`inbox.categories.${id}`, `inbox-${id}`, {
+      patch: (config, value) => ({ inbox: { ...config.inbox, categories: { ...config.inbox.categories, [id]: value } } }),
     })),
   ...(["blockingQuestions", "filedQuestions", "reports", "stuck"] as const).map(id =>
     uiField(`alerts.notify.${id}`, "alert-preferences", {
       label: `Notifications: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, notify: { ...config.alerts.notify, [id]: value } } }),
-      available: () => featureEnabled("inbox"),
     })),
 ];
 
@@ -178,21 +193,23 @@ export function typedSettings(
       const label = AGENT_IDENTITY[agent].label;
       const control = `harness-${agent}`;
       const caps = capabilitiesFor(agent);
+      const agentAvailable = () => harnessAvailable(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
       return [
-        field("harnesses", `defaultModel.${agent}`, control, { label: `${label} default model` }),
+        field("harnesses", `defaultModel.${agent}`, control, { label: `${label} default model`, available: agentAvailable }),
         field("harnesses", `defaultEffort.${agent}`, control, {
-          label: `${label} default effort`, choices: choices([null, ...(caps.effort?.levels ?? [])]),
+          label: `${label} default effort`, choices: choices([null, ...(caps.effort?.levels ?? [])]), available: agentAvailable,
         }),
         field<ReturnType<typeof getHarnessesConfig>>("harnesses", `sessionRuntime.${agent}`, control, {
           label: `${label} session runtime`, choices: choices(caps.runtimes),
           read: config => resolveSessionRuntime(agent, config.sessionRuntime[agent]).runtime,
+          available: agentAvailable,
         }),
         field("harnesses", `terminalBackend.${agent}`, control, {
           label: `${label} terminal backend`,
-          available: () => resolveSessionRuntime(agent, getHarnessesConfig().sessionRuntime[agent]).runtime === "terminal",
+          available: () => agentAvailable() && resolveSessionRuntime(agent, getHarnessesConfig().sessionRuntime[agent]).runtime === "terminal",
         }),
         ...(caps.advisor ? [field("harnesses", `advisor.${agent}.default`, control, {
-          label: `${label} default advisor`, choices: choices([null, ...caps.advisor.values]),
+          label: `${label} default advisor`, choices: choices([null, ...caps.advisor.values]), available: agentAvailable,
         })] : []),
       ];
     }),
@@ -203,13 +220,17 @@ export function typedSettings(
   ]);
   const llm = bindTypedSettings({ schema: LlmConfigPatchSchema, read: getLlmConfig, apply: owners.llm, changed }, [
     ...["runner", "claudeTransport", "codexTransport"].map(id => field("llm", id, "llm-jobs", { label: `Background jobs: ${id}` })),
+    field("llm", "geminiTransport", "llm-jobs", {
+      label: "Background jobs: geminiTransport",
+      available: () => featureEnabled(GEMINI_INTEGRATION_FLAG_ID),
+    }),
     ...LLM_JOB_IDS.flatMap(job => {
       const spec = LLM_JOB_SPECS[job];
       return ["models", "runners", "efforts"].filter(id =>
         !(id === "models" && spec.fixedModels) && !(id === "efforts" && spec.fixedThinking),
       ).map(id => field("llm", `${id}.${job}`, "llm-jobs", {
         label: `${job} ${id}`,
-        available: () => (!spec.previewFlag || featureEnabled(spec.previewFlag)) && (id !== "efforts" || effortEnabled()),
+        available: () => !spec.previewFlag || featureEnabled(spec.previewFlag),
       }));
     }),
   ]);
@@ -226,10 +247,11 @@ export function typedSettings(
     ...FOREMAN_MODEL_ROLES.flatMap(role => [
       field("foreman", `${role}Model`, "foreman-models", { label: `Foreman ${role} model` }),
       field("foreman", `${role}Runner`, "foreman-models", { label: `Foreman ${role} runner` }),
-      field("foreman", `efforts.${role}`, "foreman-models", { label: `Foreman ${role} effort`, available: effortEnabled }),
+      field("foreman", `efforts.${role}`, "foreman-models", { label: `Foreman ${role} effort` }),
     ]),
     ...AGENT_TYPES.map(agent => field("foreman", `backlogDefaultModel.${agent}`, "foreman-models", {
       label: `Foreman backlog dispatch model for ${AGENT_IDENTITY[agent].label}`,
+      available: () => harnessAvailable(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID)),
     })),
   ]);
   const skills = bindTypedSettings({
@@ -261,13 +283,11 @@ export function typedSettings(
       access: "protected" as const, destination: "Settings > Foreman",
     })),
     ...bindTypedSettings({ schema: InspectorConfigPatchSchema, read: getInspectorConfig, apply: owners.inspector, changed }, [
-      ...["runner", "model", "effort"].map(id => field("inspector", id, "review-model", {
-        label: `Inspector ${id}`, available: id === "effort" ? effortEnabled : undefined,
-      })),
+      ...["runner", "model", "effort"].map(id => field("inspector", id, "review-model", { label: `Inspector ${id}` })),
       field("inspector", "maxCommentsPerRound", "inspector-tuning", { label: "Inspector maximum comments per round" }),
     ]),
     ...bindTypedSettings({ schema: ShippingConfigPatchSchema, read: getShippingConfig, apply: owners.shipping, changed }, [
-      field("shipping", "closeSessionAfterMerge", "shipping-lifecycle", { label: "Close the session after merge" }),
+      field("shipping", "closeSessionAfterMerge", "shipping-lifecycle"),
       field("shipping", "soakMinutes", "soak"),
       field("shipping", "method", "merge-method", { choices: choices(ShippingConfigSchema.shape.method.unwrap().options) }),
       field("shipping", "stacking", "stacked-pull-requests"),
@@ -287,15 +307,25 @@ export function typedSettings(
     {
       key: "reports.guidance", control: "reports-guidance", label: "Report guidance",
       keywords: ["reports", "post_report"], access: "protected" as const,
-      destination: "Settings > Reports", available: () => featureEnabled("inbox"),
+      destination: "Settings > Reports",
     },
-    ...bindTypedSettings({ schema: WorkflowPolicyPatchSchema, read: getWorkflowPolicy, apply: owners.workflows, changed }, [
+    ...bindTypedSettings({
+      schema: WorkflowPolicyPatchSchema, read: getWorkflowPolicy, changed,
+      apply: patch => {
+        // Session callers may extend the saved floor, including while legacy cleanup is inactive.
+        const floor = patch.retention?.maxCompletedRuns;
+        if (floor !== undefined && floor < getWorkflowPolicy().retention.maxCompletedRuns) {
+          throw new InvalidSettingValue("Only the operator can reduce the saved newest-runs limit.");
+        }
+        return owners.workflows(patch);
+      },
+    }, [
       field("workflows", "skipPassedJudges", "workflow-judge-passes"),
       ...(["rawEvidenceDays", "completedRunDays", "maxCompletedRuns"] as const).map(id =>
         field("workflows", `retention.${id}`, "workflow-retention", { label: `Workflow retention ${id}` })),
 
     ]),
-    ...worktrees ? bindTypedSettings(worktrees, ["enabled", "taskRetentionDays", "maxSlots"].map(id =>
+    ...worktrees ? bindTypedSettings(worktrees, ["enabled", "taskRetentionDays", "recoveryDiffRetentionDays", "maxSlots"].map(id =>
       field("worktrees", id, "worktree-policy", { label: `Worktrees ${id}` }))) : [],
     ...owners.storageLimits ? bindTypedSettings({
       schema: StorageLimitsConfigPatchSchema, read: getStorageLimitsConfig, apply: owners.storageLimits,

@@ -1,7 +1,7 @@
-import { resolveLlmEffort, resolveLlmRunner, type LlmRunnerId, type ResolvedLlmRunner } from "@shared/llm.ts";
+import { resolveLlmEffort, resolveLlmRunner, type LlmRunnerAvailability, type LlmRunnerId, type ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
-import { providerModelDefault } from "@shared/model.ts";
-import { WORKFLOW_PERSONA_MODEL_SPEC } from "@shared/workflow.ts";
+import { guardProviderModel, providerModelDefault } from "@shared/model.ts";
+import { workflowPersonaModelSpec } from "@shared/workflow.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import type { EnsembleEvaluatorGuidance } from "@shared/ensemble.ts";
 import type { ReviewExecution, ReviewExecutionPins } from "./types.ts";
@@ -9,13 +9,11 @@ import type { ReviewExecution, ReviewExecutionPins } from "./types.ts";
 /**
  * Which runner and model judge one evaluator call, resolved at attempt time.
  *
- * This is `resolvePersonaExecution`'s ladder, deliberately re-expressed here from the same shared
- * helpers rather than imported from the Workflow module - the ensemble review path must not pull
- * the Workflow store into its graph, and the plan's rule is that the two SEMANTICS match, not that
- * the two modules couple. The precedence:
+ * Ensemble reviews share the Workflow Persona override order and use ensemble job defaults.
  *
  *  1. An explicit runner/model override wins - either the caller's own pin, or, absent that, the
- *     snapshotted Persona's overrides - resolved with the balanced Persona fallback.
+ *     snapshotted Persona's overrides. A runner-only pin deliberately keeps the provider's
+ *     balanced fallback so workflow Persona model upgrades do not switch ensemble reviews.
  *  2. Otherwise the `ensemble-comparison` job provider and model, whose ladder is the
  *     daemon's config -> env -> shipped-default one.
  *
@@ -35,8 +33,9 @@ export interface ComparativeExecutionDeps {
   /** The `ensemble-comparison` job model, resolved for whichever runner ends up chosen. */
   jobModel(runnerId: LlmRunnerId): string;
   jobRunner: ResolvedLlmRunner;
-  effortEnabled: boolean;
   jobEffort?: ThinkingLevel | null;
+  /** The daemon's live runner gate. A pinned runner behind a flag that is off falls back. */
+  available: LlmRunnerAvailability;
 }
 
 export function resolveEvaluatorExecution(
@@ -48,19 +47,23 @@ export function resolveEvaluatorExecution(
   const explicitModel = pins.model ?? (guidance.kind === "persona" ? guidance.model : null);
   const pinned = explicitRunner !== null || explicitModel !== null;
   const runner = explicitRunner !== null
-    ? resolveLlmRunner(explicitRunner, undefined)
+    ? resolveLlmRunner(explicitRunner, undefined, deps.available)
     : pinned ? deps.appRunner : deps.jobRunner;
+  // A pinned model is checked against the provider that actually runs: a judge pinned to
+  // Gemini whose provider fell back must not hand `gemini-2.5-pro` to Claude.
   const modelId = pinned
-    ? resolveModelChoice(
-        { ...WORKFLOW_PERSONA_MODEL_SPEC, fallback: providerModelDefault(runner.id, "balanced") },
-        explicitModel,
-        deps.personaEnvModel,
+    ? guardProviderModel(
+        runner.id,
+        resolveModelChoice(
+          { ...workflowPersonaModelSpec(runner.id), fallback: providerModelDefault(runner.id, "balanced") },
+          explicitModel,
+          deps.personaEnvModel,
+        ).id,
+        "balanced",
       ).id
     : deps.jobModel(runner.id);
   const personaEffort = guidance.kind === "persona" ? guidance.effort : undefined;
-  const effort = deps.effortEnabled
-    ? resolveLlmEffort(runner.id, modelId, personaEffort ?? deps.jobEffort).level
-    : null;
+  const effort = resolveLlmEffort(runner.id, modelId, personaEffort ?? deps.jobEffort).level;
   return {
     runnerId: runner.id,
     modelId,

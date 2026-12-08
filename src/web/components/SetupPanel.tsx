@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { ENTERPRISE_PACKAGES_FLAG, type RecommendedPackageView } from "@shared/enterprise-packages.ts";
 import { ENVIRONMENT_CHECK_IDS } from "@shared/environment-checks.ts";
 import {
   ENVIRONMENT_ROW_METADATA,
@@ -7,6 +8,8 @@ import {
   SETUP_REPOSITORY_ANCHORS,
   SETUP_SERVICE_INFO,
   homeRelative,
+  isActiveSetupDependencyId,
+  setupDependencyFlagOn,
   setupFamilyFlagOn,
   setupRowAnchor,
   type SetupCommandPurpose,
@@ -21,14 +24,13 @@ import type {
 } from "@shared/pipeline.ts";
 import { visibleSetupFamilyIds } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { formatBytes } from "@shared/format-bytes.ts";
 import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
 import type { VoiceState } from "@shared/voice.ts";
 import { formatChord } from "@shared/keyboard-chords.ts";
 import { confirmedVoiceHotkey } from "./VoiceIndicators.tsx";
 import { voiceModelSetupStatus } from "@shared/voice-models.ts";
-import { FeatureFlagsContext } from "../useFeatureFlag.ts";
+import { FeatureFlagsContext, useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   MULTIPLEXER_IDS,
   resolveEmulatorBackend,
@@ -37,7 +39,6 @@ import {
   type TerminalBackendId,
   type TerminalTargetView,
 } from "@shared/terminal.ts";
-import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import {
   api,
   fetchPipelineInstallers,
@@ -58,24 +59,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-
-function CopyCommand({ argv, note }: { argv: readonly string[]; note: string }): React.JSX.Element {
-  const text = argv.join(" ");
-  const copy = useCopyFeedback({ resetOn: text });
-  return (
-    <>
-      <div className="setup-command">
-        <code>{text}</code>
-        <Tooltip label={copy.copied ? COPY_FEEDBACK_LABEL : note}>
-          <button type="button" className="btn btn-ghost" onClick={() => void copy.copy(text)}>
-            {copy.copied ? COPY_FEEDBACK_LABEL : "Copy"}
-          </button>
-        </Tooltip>
-      </div>
-      {copy.error && <span className="settings-error">{copy.error}</span>}
-    </>
-  );
-}
+import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
@@ -164,23 +148,6 @@ function TerminalPicker({
         </ul>
       )}
     </>
-  );
-}
-
-function RemedyNotice({
-  tone,
-  detail,
-  hint,
-}: {
-  tone: "attention" | "error";
-  detail: string;
-  hint?: string;
-}): React.JSX.Element {
-  return (
-    <div className={`setup-launch-notice is-${tone}`} role="status">
-      <strong>{detail}</strong>
-      {hint && <span>{hint}</span>}
-    </div>
   );
 }
 
@@ -571,55 +538,6 @@ function ProviderInstallerRemedy({
 }
 
 /**
- * Turn on the preview flags a row names, one `PUT /api/feature-flags` each, the way the Feature
- * flags panel switches them. Stops at the first refusal and says which flag it was.
- */
-function FeatureFlagsRemedy({
-  flags,
-  label,
-  note,
-  onRepaired,
-}: {
-  flags: readonly FeatureFlagId[];
-  label: string;
-  note: string;
-  onRepaired(): void;
-}): React.JSX.Element {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function turnOn(): Promise<void> {
-    setBusy(true);
-    setError(null);
-    try {
-      for (const id of flags) {
-        const result = await api.setFeatureFlags({ kind: "flag", id, enabled: true });
-        if (!result.ok) {
-          // Named by its label, the name Settings > Feature flags shows, so the hint below leads there.
-          const label = FEATURE_FLAGS.find((flag) => flag.id === id)?.label ?? id;
-          setError(`${label} could not be turned on${result.error ? `: ${result.error}` : "."}`);
-          return;
-        }
-      }
-    } finally {
-      setBusy(false);
-      onRepaired();
-    }
-  }
-  return (
-    <div className="setup-remedy-actions">
-      <div className="setup-run-controls">
-        <Tooltip label={note}>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void turnOn()}>
-            {busy ? "Turning on..." : label}
-          </button>
-        </Tooltip>
-      </div>
-      {error && <RemedyNotice tone="error" detail={error} hint="Switch it in Settings > Feature flags, then press Re-check." />}
-    </div>
-  );
-}
-
-/**
  * The voice state from the event stream, so the speech model's row follows a download as it runs
  * instead of waiting for a Re-check. Null outside Settings or before the first snapshot.
  */
@@ -726,9 +644,6 @@ function liveStatusLabel(row: SetupRowView, voice: VoiceState | null): string | 
 
 function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }): React.JSX.Element | null {
   const remedy = row.remedy;
-  if (remedy.kind === "feature-flags") {
-    return <FeatureFlagsRemedy flags={remedy.flags} label={remedy.label} note={remedy.note} onRepaired={onRepaired} />;
-  }
   if (remedy.kind === "voice-model-download") {
     return <VoiceModelRemedy label={remedy.label} note={remedy.note} />;
   }
@@ -951,6 +866,31 @@ export function ExternalSessionsSetting({ terminals }: { terminals: TerminalsCon
   );
 }
 
+function PackageRecommendations({ packages, home }: { packages: RecommendedPackageView[]; home: string }): React.JSX.Element {
+  return (
+    <section aria-label="Recommended packages">
+      <h4>Recommended packages</h4>
+      {packages.map(({ label, source, description, guide, status }) => (
+        <article className="setup-row" aria-label={label} key={source}>
+          <div className="setup-row-main">
+            <div className="setup-row-title">
+              <strong>{label}</strong>
+              {status && <span className={`setup-status setup-status-${status.state}`}>{STATUS_LABEL[status.state]}</span>}
+            </div>
+            <code>{source}</code>
+            <p className="setup-impact">{description}</p>
+            {status && "why" in status && <p className="setup-why">{status.why}</p>}
+            {status && "evidence" in status && status.evidence && <Evidence evidence={status.evidence} home={home} />}
+            <Tooltip label={`Open the installation guide for ${label} in a new tab`}>
+              <a className="setup-link" href={guide} target="_blank" rel="noreferrer">Installation guide for {label}</a>
+            </Tooltip>
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
+
 function SetupRow({
   row,
   home,
@@ -963,6 +903,7 @@ function SetupRow({
   aside?: React.JSX.Element | null;
   onRepaired(): void;
 }): React.JSX.Element {
+  const packagesEnabled = useFeatureFlag(ENTERPRISE_PACKAGES_FLAG);
   const status = row.status;
   const satisfied = status.state === "satisfied";
   const voice = useContext(SetupVoiceContext);
@@ -986,7 +927,7 @@ function SetupRow({
             worth repeating on a row that is already fine - "recommended" on ten healthy
             rows describes a decision made long ago and says nothing about now. */}
         {!satisfied && (
-          <span className={`setup-status setup-status-${status.state}`}>{liveLabel ?? STATUS_LABEL[status.state]}</span>
+          <SetupStatusPill state={status.state}>{liveLabel ?? STATUS_LABEL[status.state]}</SetupStatusPill>
         )}
         {(!satisfied || row.requirement === "required") && (
           <span className={`setup-requirement setup-requirement-${row.requirement}`}>{row.requirement}</span>
@@ -1008,6 +949,7 @@ function SetupRow({
           <Remedy row={row} onRepaired={onRepaired} />
         </>
       )}
+      {packagesEnabled && row.recommendations && <PackageRecommendations packages={row.recommendations} home={home} />}
       {hotkey && <p className="setup-source">{voice?.pushToTalkSession ? "Hold" : "Tap"} <kbd>{formatChord(hotkey)}</kbd> {voice?.pushToTalkSession ? "to talk" : "to mute voice"} from any app.</p>}
       {row.guide && (
         <div className="setup-guide">
@@ -1287,7 +1229,11 @@ export function SetupPanel({
   // window, rather than at the next Re-check. The daemon's probe gives the same reading.
   const liveModel = voice && voice.mode !== "off" && voice.model.backend !== null ? voice.model : null;
   const rows = useMemo(() => {
-    const shown = readRows.filter((row) => setupFamilyFlagOn(row.family, flagOn));
+    const shown = readRows.filter((row) =>
+      row.rowId.source === "dependency" && isActiveSetupDependencyId(row.rowId.id)
+        ? setupDependencyFlagOn(row.rowId.id, flagOn)
+        : setupFamilyFlagOn(row.family, flagOn),
+    );
     const flagged = shown.length === readRows.length ? readRows : shown;
     if (!liveModel) return flagged;
     return flagged.map((row) => (row.remedy.kind === "voice-model-download" ? { ...row, status: voiceModelSetupStatus(liveModel) } : row));
@@ -1416,6 +1362,9 @@ export function SetupPanel({
             <h3 id={`setup-family-${active}-title`}>{info.label}</h3>
             <p>{info.description}</p>
           </header>
+          {active === "agents" && flagOn(ENTERPRISE_PACKAGES_FLAG) && state.view?.packageCatalogError && (
+            <p className="settings-error" role="alert">{state.view.packageCatalogError}</p>
+          )}
           {active === "runtime" && (
             <div className="setup-row" aria-label="Serving runtime">
               <div className="setup-row-main">

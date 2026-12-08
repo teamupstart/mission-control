@@ -8,12 +8,12 @@ import { envVar } from "@shared/harness-runtime.mjs";
 import { INSPECTOR_MODEL_ENV, inspectorEffortChoice, resolveInspectorModel } from "@shared/inspector.ts";
 import type { InspectorCall, ResolvedInspectorModel } from "@shared/inspector.ts";
 import { providerOwningModel } from "@shared/model.ts";
-import { isLlmRunnerId, resolveLlmEffort } from "@shared/llm.ts";
+import { honourStoredLlmRunner, resolveLlmEffort } from "@shared/llm.ts";
 import type { ResolvedLlmRunner } from "@shared/llm.ts";
 import { InspectorConfigSchema } from "@shared/protocol.ts";
 import type { InspectorConfig, InspectorConfigPatch } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { backgroundReasoningEffortEnabled, llmRunnerChoice } from "../llm/config.ts";
+import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
 
 // The Inspector's config: a schema-validated blob over the `app_config` KV, so a new
 // key needs no migration - Zod's defaults are applied on every read, and a blob written
@@ -94,10 +94,9 @@ export function inspectorModel(
 /**
  * What one Inspector call spawns with.
  *
- * `call` matters only for effort. The operator's saved effort is read while the preview that
- * shows its control is on; with the preview off nobody can have chosen, so the call takes its
- * shipped default (`inspectorEffortChoice`). Either way the level is passed only when the
- * provider offers it for the resolved model.
+ * `call` matters only for effort. The operator's saved effort wins; with none saved the call
+ * takes its shipped default (`inspectorEffortChoice`). Either way the level is passed only when
+ * the provider offers it for the resolved model.
  */
 export function inspectorExecution(
   cfg: InspectorConfig = getInspectorConfig(),
@@ -105,9 +104,8 @@ export function inspectorExecution(
 ) {
   const runner = inspectorRunner(cfg);
   const model = inspectorModel(cfg, runner.id);
-  const saved = backgroundReasoningEffortEnabled() ? cfg.effort : undefined;
   const effort =
-    resolveLlmEffort(runner.id, model.id, inspectorEffortChoice(saved, call)).level ?? undefined;
+    resolveLlmEffort(runner.id, model.id, inspectorEffortChoice(cfg.effort, call)).level ?? undefined;
   return { runner, model, effort };
 }
 
@@ -130,8 +128,7 @@ export function inspectorExecution(
 export function inspectorRunner(cfg: InspectorConfig = getInspectorConfig()): ResolvedLlmRunner {
   const asked = cfg.runner?.trim() ?? "";
   if (!asked) return llmRunnerChoice();
-  if (isLlmRunnerId(asked)) return { id: asked, source: "config", unknown: null };
-  return { ...llmRunnerChoice(), unknown: asked };
+  return honourStoredLlmRunner(asked, "config", liveLlmRunnerAvailable, () => llmRunnerChoice());
 }
 export function inspectorCheckout(pr: Pick<InspectorPr, "cwd" | "repoRoot">): string | null {
   if (pr.cwd && existsSync(pr.cwd)) return pr.cwd;

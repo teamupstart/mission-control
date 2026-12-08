@@ -61,7 +61,7 @@ const PERSONA: PersonaView = {
   builtin: false,
   execution: {
     runner: { id: "claude", source: "default", unknown: null },
-    model: { id: "claude-sonnet-5", source: "default" },
+    model: { id: "claude-sonnet-5-5", source: "default" },
   },
 };
 
@@ -77,6 +77,7 @@ const DEFAULTS = {
   models: {
     claude: { id: "persona-env-model", source: "env" },
     codex: { id: "persona-env-model", source: "env" },
+    gemini: { id: "persona-env-model", source: "env" },
   },
 } as const;
 const callbacks = {
@@ -173,6 +174,7 @@ test("an unsaved Persona uses the resolved app runner and its model defaults", (
     models: {
       claude: { id: "claude-from-env", source: "env" as const },
       codex: { id: "codex-from-env", source: "env" as const },
+      gemini: { id: "gemini-from-env", source: "env" as const },
     },
   };
   const html = renderToStaticMarkup(createElement(PersonaEditor, {
@@ -237,6 +239,7 @@ test("editing an unknown-runner Persona retains its server-resolved provider", (
     models: {
       claude: { id: "claude-resolved", source: "env" },
       codex: { id: "codex-resolved", source: "env" },
+      gemini: { id: "gemini-resolved", source: "env" },
     },
   });
   assert.deepEqual(projection, {
@@ -250,7 +253,7 @@ test("a selected Persona opens in the shared editor and offers preview as a sepa
   assert.match(html, /Revision 3/);
   assert.match(html, /Review correctness/);
   assert.match(html, /Claude Code/);
-  assert.match(html, /claude-sonnet-5/);
+  assert.match(html, /claude-sonnet-5-5/);
   assert.match(html, /Editor for code-quality\.md/);
   assert.match(html, /aria-label="Persona guidance view"/);
   assert.match(html, /aria-pressed="false"[^>]*>Preview/);
@@ -520,8 +523,8 @@ test("a rail row's sub-label is the runner and model, from the one helper that f
   // sentence. What tells two reviewers apart is what they run as - and the palette row
   // says the same thing about the same Persona, so both read it from the same place.
   const html = rail([PERSONA]);
-  assert.equal(personaRoutingLabel(PERSONA), "claude · claude-sonnet-5");
-  assert.match(html, /<small class="lib-rail-row-detail mono">claude · claude-sonnet-5<\/small>/);
+  assert.equal(personaRoutingLabel(PERSONA), "claude · claude-sonnet-5-5");
+  assert.match(html, /<small class="lib-rail-row-detail mono">claude · claude-sonnet-5-5<\/small>/);
   assert.doesNotMatch(html, /<small[^>]*>Review correctness</, "the description is not the sub-label");
 });
 

@@ -1,12 +1,10 @@
 import { PinnedPlanChange, type PinnedPlanSelection } from "./PinnedPlanChange.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { PINNED_PLAN_CHANGE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { managedPlanPreview, type TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
-  AGENT_TYPES,
   TASK_KINDS,
   type Task,
   type Session,
@@ -23,7 +21,13 @@ import {
   taskKindEffort,
   taskKindModel,
 } from "@shared/kind-defaults.ts";
-import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import {
+  capabilitiesFor,
+  harnessAvailable,
+  pickableAgentTypes,
+  visibleAgentTypes,
+} from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
@@ -1581,9 +1585,9 @@ function DispatchModal({
         ? undefined
         : (runId, submittedEnsemble) => onEnsembleLaunched(runId, draft, submittedEnsemble),
   });
-  const pinChangesEnabled = useFeatureFlag(PINNED_PLAN_CHANGE_FLAG_ID);
   // Voice addressing: the Advanced fold's call sign, checked against who else answers to a name.
   const voiceNames = useFeatureFlag(VOICE_FLAG);
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const voiceRoster = useContext(VoiceRosterContext);
   const callSignRoster = useMemo(
     () => rosterWithout(voiceRoster, editing ? taskSpokenNameKey(editing.id) : null),
@@ -1729,9 +1733,12 @@ function DispatchModal({
   const usesHarness = kindBehavior.launch === "harness";
   const managedPipeline = draft.kind === "pipeline" && pipelineLaunchRuntime === "agent-sdk";
   const advisorSpec = capabilitiesFor(draft.agent).advisor;
+  const baseSelectableAgents = editing
+    ? pickableAgentTypes(geminiEnabled, draft.agent)
+    : visibleAgentTypes(geminiEnabled);
   const selectableAgents = managedPipeline
-    ? AGENT_TYPES.filter(supportsManagedPipelineHost)
-    : AGENT_TYPES;
+    ? baseSelectableAgents.filter(supportsManagedPipelineHost)
+    : baseSelectableAgents;
   const kindAvailable = (kind: TaskKind): boolean => {
     const behavior = TASK_KIND_BEHAVIOR[kind];
     if (behavior.repoAvailability === "workspace") return true;
@@ -1946,10 +1953,27 @@ function DispatchModal({
   const switchDraftAgent = useEffectEvent((agent: AgentType) => {
     update({ agent, ...overridesForAgent(agent) });
   });
+  const resetUnavailableAgent = useEffectEvent((agent: AgentType) => {
+    update({ agent, agentPinned: false, ...overridesForAgent(agent) });
+  });
   const agentSelectable = useEffectEvent((agent: AgentType) => selectableAgents.includes(agent));
   // The Agent label wraps its select through a Tooltip, which hides the nesting from a
   // static check; the explicit id says the same association outright.
   const agentSelectId = useId();
+
+  // If a preview harness is turned off while a new-dispatch draft holds it, clear it back
+  // to an available harness rather than leaving a disabled choice in the new-dispatch picker.
+  // Saved backlog tasks (`editing`) keep their stored agent intact.
+  useEffect(() => {
+    if (editing || tourDemo || !usesHarness) return;
+    if (harnessAvailable(draft.agent, geminiEnabled)) return;
+    const kindDefault = defaults ? taskKindAgent(defaults, draft.kind) : null;
+    const fallback =
+      kindDefault && harnessAvailable(kindDefault, geminiEnabled)
+        ? kindDefault
+        : visibleAgentTypes(geminiEnabled)[0] ?? "claude";
+    resetUnavailableAgent(fallback);
+  }, [defaults, draft.agent, draft.kind, editing, geminiEnabled, tourDemo, usesHarness]);
 
   // Pipeline host constraints can change while this modal stays open. Kind selection applies
   // the same rule immediately, while this effect preserves it when a live config refresh moves
@@ -1993,7 +2017,7 @@ function DispatchModal({
     const wanted = taskKindAgent(defaults, draft.kind);
     if (wanted === draft.agent || !agentSelectable(wanted)) return;
     switchDraftAgent(wanted);
-  }, [defaults, draft.agent, draft.agentPinned, draft.kind, editing, tourDemo, usesHarness]);
+  }, [defaults, draft.agent, draft.agentPinned, draft.kind, editing, geminiEnabled, tourDemo, usesHarness]);
 
   // ---- the guided pass ----------------------------------------------------------------
   //
@@ -3730,8 +3754,8 @@ function DispatchModal({
                           {planRequirementsResult?.requirements.find(requirement => requirement.input.planId === input.planId && requirement.input.revision === input.revision)?.title ?? input.planId} revision {input.revision}
                         </a>
                       </Tooltip>{" · "}{input.files.join(", ")}
-                      {(pinChangesEnabled || editingPin === inputIndex) && editing && <PinnedPlanChange key={pinReset} task={editing} input={input}
-                        disabled={!pinChangesEnabled || busy || (editingPin !== null && editingPin !== inputIndex) || JSON.stringify(draft.dependencies) !== JSON.stringify(editing.dependencies.map(dependencyInputOf))}
+                      {editing && <PinnedPlanChange key={pinReset} task={editing} input={input}
+                        disabled={busy || (editingPin !== null && editingPin !== inputIndex) || JSON.stringify(draft.dependencies) !== JSON.stringify(editing.dependencies.map(dependencyInputOf))}
                         onPending={setPinPreviewPending}
                         onEditing={open => setEditingPin(open ? inputIndex : null)}
                         onChange={selection => { setPinSelection(selection); if (selection) update({}); }} />}

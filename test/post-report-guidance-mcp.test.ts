@@ -80,9 +80,9 @@ test("a daemon that never answers leaves the default guidance, and the child sti
   assert.ok(Date.now() - started < 15_000, "the read is bounded");
 });
 
-test("with the inbox flag off the daemon refuses the read, and the default guidance is used", async () => {
+test("a daemon that refuses the read leaves the default guidance", async () => {
   const { description } = await childAgainst((_req, res) => {
-    res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "This feature is disabled.", feature: "inbox" }));
+    res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "not found" }));
   });
   assert.ok(description.includes(REPORT_GUIDANCE), description);
 });

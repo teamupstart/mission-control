@@ -882,8 +882,7 @@ attributed to that work" - and the backlog autopilot does not offer it that task
 dispatched to a new agent. An agent started for the task's own work unit takes it, which is how
 a plan's phase tasks can follow one another on one agent. An agent started with none takes any
 task, and that task emits no work unit until the agent's next start. The rule reads only what
-the agent was started with, never the `work-unit-id` preview, so it holds after the preview is
-switched off; with the preview never switched on no agent has one and nothing is refused.
+the agent was started with.
 
 **Each task keeps its own record.** The card shows the task the agent is executing, or the
 one it most recently finished until it takes another; the previous task keeps its own
@@ -1070,7 +1069,10 @@ dispatches a Backlog kind, or a chat a Recurring Mission filed, again as the sam
 **Open profile**; a kept failure bound to its session offers **Open** - plus **Dismiss** on every
 failure, and **Report bug** on every failure except a report session's own (see below). The
 top bar counts open failures as **N did not start**, and a toast appears the moment one
-happens; it goes away as soon as its failure is dismissed or answered. Dismissing answers the
+happens; it goes away as soon as its failure is dismissed or answered. With the
+`inbox-launch-failures` preview on, each open failure is also a row in the attention inbox that
+says what Mission Control will do next, and **N did not start** opens the inbox on it (see
+[Did not start (preview)](attention-and-alerts.md#did-not-start-preview)). Dismissing answers the
 failure without erasing it: the task keeps its reason. A failure also clears itself when the
 same work later starts - for a resident, a launch of the same profile, whatever it is named now
 and however many other profiles share its name; for anything else, the same kind, repository
@@ -1116,11 +1118,14 @@ handoff to a workflow keeps those resources until final completion. **Clean up**
 explicit way to discard a retained checkout. A task assigned to an existing agent without
 an owned worktree has no task checkout to collect.
 
-That reprieve is not indefinite. A terminal task's checkouts are removed automatically once
-**30 days pass without a Git-visible change** in any of them - see
-[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Uncommitted,
-untracked and unpushed work is deleted at that boundary, and any change to a tree resets the
-clock for the whole task. **Clean up** works exactly as before throughout the window, and when
+That reprieve is not indefinite. A terminal task's checkouts are removed automatically once the
+[retention window](configuration.md#task-worktree-retention), **7 days** by default, passes
+**without a Git-visible change** in any of them - see
+[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Local files and
+unpublished commits hold an ordinary checkout rather than being deleted. A native pool slot's
+local work and an orphaned checkout's local-only files are archived before the return, and a
+slot's unpublished commits stay on their branch. Any change to a tree resets the clock for the
+whole task. **Clean up** works exactly as before throughout the window, and when
 the automatic cleanup succeeds the row's cleanup control simply disappears from every open
 dashboard. If a due cleanup cannot finish - a provider refuses, a process still holds the
 tree, a checkout cannot be read - the resources stay recorded, the row says the cleanup is
@@ -2284,10 +2289,9 @@ never satisfies those ordinary edges. Repository plans and mixed code-and-plan s
 using their ordinary planning-task merge dependency. See [managed plans](managed-plans.md) for
 the versioned tool contract, validation compatibility, retention and recovery.
 
-### Change a pinned plan revision (preview)
+### Change a pinned plan revision
 
-Enable **Change pinned plan revision** in Settings > Feature flags. In a backlog task's
-Dependencies section, choose **Change pinned revision**, enter the exact plan ID, revision,
+In a backlog task's Dependencies section, choose **Change pinned revision**, enter the exact plan ID, revision,
 and comma-separated Markdown filenames, then choose **Preview revision change**. The preview
 shows the old and new pins and the prerequisites it will remove, add, and retain. Save applies
 the input and originating prerequisite together; Cancel revision change leaves them untouched.
@@ -2308,8 +2312,7 @@ The MCP **update_task** tool accepts the same action as
 `repoKey`, `planId`, `revision`, and `files`. Use `previewOnly: true` to inspect
 `before` and `after` without writing, then repeat with `previewOnly: false` to save.
 The optional timestamp binds the preview to the task configuration you read.
-This release also adds explicit `planInputs` and `dependencies` array edits to MCP `update_task`,
-independently of the preview flag. This extends to MCP the raw atomic edit already supported by
-the dashboard endpoint. MCP requests remain authenticated and use existing task, repository, and
-dependency validation. Do not combine those arrays with `planInputChange`. Only the `planInputChange`
-action and `previewOnly` mode require the flag; omitted fields keep their saved values.
+MCP `update_task` also accepts explicit `planInputs` and `dependencies` array edits, the raw
+atomic edit the dashboard endpoint supports. MCP requests remain authenticated and use existing
+task, repository, and dependency validation. Do not combine those arrays with `planInputChange`.
+Omitted fields keep their saved values.

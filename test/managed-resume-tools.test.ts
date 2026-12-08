@@ -1,8 +1,8 @@
 // Transport must be usable before stop; a terminal's credentials outlive daemon uncertainty.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,6 +32,29 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const session = (id: string) => mkSession({ id, runtime: "sdk", agentSessionId: id, cwd: home, terminals: [] });
 const context = { managed: true, requiredTools: [], extraDirs: [] } as const;
+
+for (const replaced of ["cwd", "extra"] as const) {
+  test(`a queued history guard refuses a replaced ${replaced} before executing the agent`, async () => {
+    const {directoryIdentity} = await import("../src/server/terminal/directory-grant.ts");
+    const cwd = tempDir("queued-cwd-"), extra = tempDir("queued-extra-");
+    const marker = join(home, "executed-" + replaced);
+    const prepared = await prepareTerminalResume({...session("queued-" + replaced), cwd}, {...context, extraDirs: [extra],
+      directoryGrants: [cwd, extra].map(path => ({path, identity: directoryIdentity(path)}))});
+    const path = join(prepared.stateHome, "launch.json");
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({...record, argv: [process.execPath, "-e", "require('fs').writeFileSync(process.argv[1], 'ran')", marker]}));
+    prepared.beginLaunch();
+    const directory = replaced === "cwd" ? cwd : extra;
+    renameSync(directory, directory + "-original");
+    mkdirSync(directory);
+    const result = spawnSync(prepared.wrappedArgv[0]!, prepared.wrappedArgv.slice(1), {cwd: prepared.lease.home,
+      encoding: "utf8", timeout: 15000, env: {...process.env, MISSION_PS_BIN: writeResumeProcessInventory(home)}});
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /directory grant is unavailable/);
+    assert.equal(existsSync(marker), false);
+    assert.equal(resumeLeaseStatus(prepared.lease).state, "completed");
+  });
+}
 
 test("concurrent session aliases admit only one preparation for a native conversation", async () => {
   const source = session("shared-native-conversation");
@@ -146,6 +169,32 @@ test("Pi prepares a native resume through a verified installed extension", async
       assert.equal(launch.env.MISSION_AGENT_SESSION_ID, nativeId);
     } finally { prepared.dispose(); }
   } finally { process.env = previous; }
+});
+
+test("an embedded Gemini session continues in a terminal without tools it never carried", async () => {
+  const previous = process.env.MISSION_GEMINI_BIN;
+  const bin = join(home, "fake-gemini-bin");
+  writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  process.env.MISSION_GEMINI_BIN = bin;
+  try {
+    const gemini = { ...session("gemini-acp-conversation"), agent: "gemini" as const, permissionMode: "acceptEdits" as const };
+    const prepared = await prepareTerminalResume(gemini, context);
+    try {
+      assert.deepEqual(prepared.argv.slice(-4), ["--resume", "gemini-acp-conversation", "--approval-mode", "auto_edit"]);
+      assert.deepEqual(prepared.requiredTools, [], "Gemini has no Mission tools integration to preserve yet");
+      assert.equal(prepared.descriptor, null);
+      assert.equal(prepared.instrumented, false);
+    } finally { prepared.dispose(); }
+    // A task that itself names a tool still refuses, as its dispatch would have.
+    await assert.rejects(
+      prepareTerminalResume({ ...gemini, id: "gemini-needs-tools", agentSessionId: "gemini-needs-tools" },
+        { ...context, requiredTools: ["request_input"] }),
+      /Gemini CLI has no integration that can carry Mission Control tools/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.MISSION_GEMINI_BIN;
+    else process.env.MISSION_GEMINI_BIN = previous;
+  }
 });
 
 test("requirements union live Persona and ensemble obligations with task kind and attached scopes", () => {

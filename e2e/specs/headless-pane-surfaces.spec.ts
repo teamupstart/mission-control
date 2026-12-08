@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { createModCore } from "../../src/mod/core.ts";
@@ -99,6 +100,7 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
     toast: () => undefined,
     band: (b: ModBand | undefined) => { band = b; },
     banner: () => undefined,
+    hint: () => undefined,
     clockEvery: (ms: number, tick: () => void | Promise<void>) => {
       const timer = setInterval(() => void Promise.resolve(tick()).catch(() => undefined), ms);
       return () => clearInterval(timer);
@@ -112,7 +114,7 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
   let ctlRef: ReturnType<typeof createPaneController> | null = null;
   const core = createModCore(host, {
     sessionId: "e2e-home-session", cwd, modVersion: "0.0.0-e2e", source: "startup", entrypoint: "cli", interactive: true,
-  }, { onTick: () => ctlRef?.tick() });
+  }, { onTick: () => ctlRef?.tick(), onGlanceCleared: () => ctlRef?.leaveChat({ paneClosing: true }) });
   let render: () => Promise<void> = async () => undefined;
   const ctl = createPaneController({
     host, sessionId: "e2e-home-session", cwd,
@@ -243,7 +245,6 @@ const shot = async (page: Page, name: string): Promise<void> => {
 test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven through the real daemon", async ({ page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon, "headless-mode");
-  await enable(daemon, "async-input");
 
   const { h, core, ctl, placement } = await stand(page, daemon, daemon.repo);
   await core.start();
@@ -274,6 +275,8 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await expect(band.locator("[data-background]")).toHaveCount(0);
   await expect(page.locator("#band[data-background], #pane [data-background]")).toHaveCount(0);
 
+  await expect(pane).toContainText(`THIS REPO ${basename(daemon.repo)} · 1`);
+  await expect(pane).not.toContainText("OTHER REPOS");
   await expect(pane.getByText("Needs you · 1")).toBeVisible();
   await expect(pane.getByRole("button", { name: /^▲ .*Add a linter|^▲ add a linter/i }).or(pane.getByRole("button", { name: /^▲ / })).first()).toBeVisible();
   await expect(pane.getByText(QUESTION, { exact: false }).first()).toBeVisible();
@@ -314,6 +317,19 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
     await expect(pane.getByText(/Mock reply to: Prefer eslint, please/)).toBeVisible({ timeout: 2_000 });
   }).toPass({ timeout: 45_000 });
   await shot(page, "chat");
+  await message.fill("saved during disconnect");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: false }, "PUT");
+  await core.tick();
+  await h.render();
+  await expect(message).toHaveCount(0);
+  await enable(daemon, "headless-mode");
+  await core.tick();
+  await core.tick();
+  await h.render();
+  await expect(pane.getByText(/^Chat with /)).toHaveCount(0);
+  await expect(pane.getByRole("button", { name: "1 biome" })).toBeVisible();
+  await page.keyboard.press("c");
+  await expect(message).toHaveValue("saved during disconnect");
   // Back always returns to the list, with the draft safe.
   await pane.getByRole("button", { name: "b Back" }).click();
   await expect(pane.getByRole("button", { name: "1 biome" })).toBeVisible();
@@ -386,4 +402,36 @@ test("with headless mode alone the pane offers all four tabs and chat, with no s
   await expect.poll(() => ctl.view().tab).toBe("workflows");
   await page.keyboard.press("r");
   await expect.poll(() => ctl.view().tab).toBe("residents");
+});
+
+test("inline Tasks labels attached work with the session repository and totals hidden rows after READY", async ({ page, daemon }) => {
+  await enable(daemon, "headless-mode");
+  // Create dashboard tasks so only the attachment can make them local to this session.
+  const ids: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const task = await api<{ id: string }>(daemon, "/api/tasks", {
+      title: `Attached task ${i + 1}`, intent: "Check the inline task list",
+      repoRoot: daemon.secondRepo, extraRepoRoots: [daemon.repo], backlog: true, enabled: false, workflowId: null,
+    });
+    ids.push(task.id);
+  }
+  // Stage sessionless pipeline work while stopped, then let the real daemon rebuild its inbox.
+  await daemon.shutdown();
+  withDaemonDb(daemon, (db) => {
+    const update = db.prepare("UPDATE tasks SET kind = 'pipeline', status = ?, completed_at = ? WHERE id = ?");
+    ids.forEach((id, i) => update.run(i < 6 ? "running" : "done", i < 6 ? null : Date.now(), id));
+  });
+  await daemon.restart();
+  const { h, core, placement } = await stand(page, daemon, daemon.repo);
+  await core.start();
+  expect(core.inbox()?.items.filter((row) => row.inThisRepo && row.repoName === basename(daemon.secondRepo))).toHaveLength(8);
+  placement("inline", 100);
+  await h.render();
+  const pane = page.getByLabel("Mission Control pane");
+  await pane.getByRole("button", { name: "t Tasks" }).click();
+  await expect.soft(pane).toContainText(`THIS REPO ${basename(daemon.repo)} · 8`);
+  await expect(pane).not.toContainText("OTHER REPOS");
+  await expect(pane).toContainText("RUNNING 6");
+  await expect(pane).toContainText("READY 2");
+  await expect(pane.getByText(/^\+\d+ more in the dashboard$/)).toHaveText(["+4 more in the dashboard"]);
 });

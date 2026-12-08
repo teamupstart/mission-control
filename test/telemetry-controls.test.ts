@@ -1134,3 +1134,51 @@ async function waitFor(condition: () => boolean, why: string): Promise<void> {
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+test("Settings counts pending, retry and leased deliveries and ages the oldest pending batch", t => {
+  const now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  telemetryIdentity();
+  const db = openDb();
+  for (const [index, state] of ["pending", "retry", "leased", "accepted", "rejected", "expired"].entries()) {
+    seedBackedOffBatch(db, { batchId: state, profile: "user", attempts: 1, nextAttemptAt: now });
+    db.prepare("UPDATE telemetry_delivery SET state=? WHERE batch_id=?").run(state, state);
+    db.prepare("UPDATE telemetry_batches SET bytes=?, created_at=? WHERE id=?")
+      .run(10 + index, now - (index + 1) * 1000, state);
+  }
+  const registry = new Registry();
+  const values = (profile: string) => {
+    const row = registry.snapshot().settingsStatus.telemetry!.profiles.find(p => p.profile === profile)!;
+    return [row.pending, row.pendingBytes, row.oldestPendingAgeMs];
+  };
+  assert.deepEqual(values("user"), [3, 33, 3000]);
+  assert.deepEqual(values("product"), [0, 0, null]);
+  const settle = db.prepare("UPDATE telemetry_delivery SET state='accepted' WHERE batch_id=?");
+  settle.run("leased");
+  assert.deepEqual(values("user"), [2, 21, 2000]);
+  settle.run("retry");
+  assert.deepEqual(values("user"), [1, 10, 1000]);
+  settle.run("pending");
+  assert.deepEqual(values("user"), [0, 0, null]);
+});
+
+test("Settings reports exact committed bytes while the admission estimate is still cached", async t => {
+  const { releaseBatchPayload, resetUsedBytesCache, usedBytesForAdmission } = await import("../src/server/telemetry/store.ts");
+  const now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  telemetryIdentity();
+  const db = openDb();
+  const registry = new Registry();
+  const settingsBytes = () => registry.snapshot().settingsStatus.telemetry!.usedBytes;
+  seedBackedOffBatch(db, { batchId: "released", profile: "user", attempts: 1, nextAttemptAt: now });
+  db.exec("UPDATE telemetry_delivery SET state='accepted' WHERE batch_id='released'");
+  resetUsedBytesCache();
+  t.after(resetUsedBytesCache);
+  const primed = usedBytesForAdmission(db, 0);
+  assert.equal(settingsBytes(), primed);
+
+  // Releasing this 32-byte payload keeps the delivery row and its bookkeeping charge.
+  telemetryTransaction(d => releaseBatchPayload(d, "released"));
+  assert.equal(usedBytesForAdmission(db, 0), primed);
+  assert.equal(settingsBytes(), primed - 32);
+});

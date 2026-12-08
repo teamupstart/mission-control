@@ -96,7 +96,11 @@ test("each built-in derives its identity from its document and declares itself b
     // No stored override: a built-in resolves through the app-wide provider ladder.
     assert.equal(persona.runner, null);
     assert.equal(persona.model, null);
-    assert.equal(persona.name, /^#\s+(.+)$/m.exec(persona.guidanceMarkdown)![1]!.trim());
+    // A document with a heading is named by it. Sidekick's guidance is exact operator text with
+    // no heading, so its name and description are stated beside the catalog instead.
+    const heading = /^#\s+(.+)$/m.exec(persona.guidanceMarkdown)?.[1]?.trim();
+    if (heading === undefined) assert.equal(persona.id, builtinPersonaId("sidekick"), `${persona.id} has no heading to name it`);
+    else assert.equal(persona.name, heading);
     assert.equal(persona.normalizedName, normalizePersonaName(persona.name));
     assert.ok(persona.description.length > 0 && !persona.description.includes("\n"));
     assert.equal(names.has(persona.normalizedName), false, "two built-ins share a name");

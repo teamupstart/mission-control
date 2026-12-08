@@ -1,13 +1,11 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { AGENT_ENVIRONMENT_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentConfigSchema } from "@shared/protocol.ts";
 import type { WorktreeClaimVariableView } from "@shared/worktrees.ts";
 import { readToken } from "../shared/harness-runtime.mjs";
 import { getAppConfig, setAppConfig } from "./db.ts";
 import { probeLoginShellPath } from "./executables/locator.ts";
-import { featureEnabled } from "./feature-flags/index.ts";
 import { resolveNamedVariable, type NamedAgentEnvironment } from "./executables/named-variable.ts";
 import { rememberTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
 
@@ -99,7 +97,7 @@ export async function agentEnvironmentPresence(saved = selection(configuredNames
 }
 
 export async function launchAgentEnvironment(resident = false): Promise<NamedAgentEnvironment | undefined> {
-  if (resident || !featureEnabled(AGENT_ENVIRONMENT_FLAG)) return undefined;
+  if (resident) return undefined;
   const { variables, extraEnv, missing, unread } = await resolveEnvironment(configuredNames());
   return variables.length ? { extraEnv, missing, ...(unread.length ? { unread } : {}) } : undefined;
 }

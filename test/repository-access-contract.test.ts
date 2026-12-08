@@ -11,6 +11,7 @@ import {
   PersonaWorkloadResultSchema,
   PersonaRepositoryAccessSchema,
   REPOSITORY_HISTORY_POLICY_V1,
+  SUBMISSION_HISTORY_POLICY,
 } from "../src/shared/repository-access.ts";
 import {
   approvedPath,
@@ -159,6 +160,16 @@ test("audit metadata accepts a valid query record and rejects an added quote", (
     RepositoryQueryAuditMetadataSchema.safeParse({ ...audit, quote: "secret" }).success,
     false,
   );
+  const cancelled = { ...audit, status: "cancelled", code: "cancelled", bytes: 0 };
+  assert.deepEqual(RepositoryQueryAuditMetadataSchema.parse(cancelled), cancelled);
+  const scoped = { ...cancelled, cancellationScope: "call" };
+  assert.deepEqual(RepositoryQueryAuditMetadataSchema.parse(scoped), scoped);
+  assert.equal(RepositoryQueryAuditMetadataSchema.safeParse({ ...audit, cancellationScope: "call" }).success, false);
+  for (const [field, value] of Object.entries({
+    status: "ok", code: "timeout", items: 1, bytes: 1, truncated: true, hasNextPage: true,
+  })) {
+    assert.equal(RepositoryQueryAuditMetadataSchema.safeParse({ ...scoped, [field]: value }).success, false, field);
+  }
 });
 test("Inspector's historical deny vocabulary is unchanged", () =>
   assert.deepEqual(INSPECTOR_DENY_PATHS, [
@@ -190,7 +201,7 @@ test("glob wildcards are bounded and cannot trigger regex backtracking", () => {
   assert.equal(matchesGlob("日本語.ts", "???.ts"), true);
 });
 
-test("retained membership cannot smuggle a disconnected commit behind a valid HEAD", async () => {
+test("retained revisions must be connected and only the historical policy accepts ancestors or additional bytes", async () => {
   const { RepositoryViewDescriptorSchema } = await import(
     "../src/shared/repository-access.ts"
   );
@@ -226,6 +237,13 @@ test("retained membership cannot smuggle a disconnected commit behind a valid HE
     }).success,
     false,
   );
+  const withParent = {
+    ...view, retainedCommitCount: 2,
+    retainedRevisions: [{ id: head, tree, parents: [other] }, { id: other, tree, parents: [] }],
+  };
+  assert.equal(RepositoryViewDescriptorSchema.safeParse(withParent).success, true);
+  assert.equal(RepositoryViewDescriptorSchema.safeParse({ ...withParent, historyPolicy: SUBMISSION_HISTORY_POLICY }).success, false);
+  assert.equal(RepositoryViewDescriptorSchema.safeParse({ ...view, historyPolicy: SUBMISSION_HISTORY_POLICY, retainedBlobBytes: 1 }).success, false);
 });
 
 test("structured fail verdicts preserve null-as-absent without weakening repository references", async () => {

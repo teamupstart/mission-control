@@ -8,7 +8,7 @@ import { RevisionTag } from "./ReviewRevision.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * A message-mode question (`async-input`) in the conversation, where its agent filed it.
+ * A message-mode question in the conversation, where its agent filed it.
  *
  * The agent's turn does not stop at the question, so without this entry the log would show the
  * agent carrying on past a question it never appears to have asked, and the answer, when it
@@ -28,8 +28,11 @@ export function AskedQuestionCard({
   review: ReviewItem;
   /** The asking session, live: while the question is open, the entry says whether its agent works. */
   session?: Pick<Session, "id" | "state" | "stateConfirmed" | "task"> | null;
-  /** Open the card that answers it. Without it the open state has no button. */
-  onAnswer?: () => void;
+  /**
+   * Open the card that answers it, given this question's review id so the opener can select this
+   * question rather than its session's first. Without it the open state has no button.
+   */
+  onAnswer?: (reviewId: string) => void;
 }): React.JSX.Element {
   const outcome = questionOutcome(review);
   const agent = useQuestionAgent(session);
@@ -64,7 +67,7 @@ export function AskedQuestionCard({
           <>
             <span className="inbox-spacer" />
             <Tooltip label={plan ? "Open this plan to make its decisions" : "Open this question to answer it"}>
-              <button type="button" className="btn" onClick={onAnswer}>
+              <button type="button" className="btn" onClick={() => onAnswer(review.id)}>
                 {plan ? "Open" : "Answer"}
               </button>
             </Tooltip>

@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { desktopVoiceEndpointPath } from "../src/shared/harness-runtime.mjs";
+import { EVENT_STREAM_HEARTBEAT_MS, REPORT_COUNTS_EVENT } from "../src/shared/daemon-protocol.ts";
 import { ensureToken } from "../src/server/auth.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { buildSync } from "esbuild";
@@ -28,6 +29,17 @@ function buildVoiceShellFixture(root: string, contents: string) {
   buildSync({ stdin: { resolveDir: resolve("."), contents }, bundle: true, platform: "node",
     format: "cjs", external: ["electron"], outfile: entry, logLevel: "error" });
   return entry;
+}
+
+function buildShortcutFixture(root: string) {
+  execFileSync(process.execPath, ["scripts/build-voice-hardware.mjs"], { stdio: "pipe" });
+  for (const name of ["voice-hotkey", "mic-activity"]) {
+    symlinkSync(resolve("dist/native", name + ".node"), join(root, name + ".node"));
+  }
+  const eventFixture = join(root, "queue.node");
+  execFileSync("xcrun", ["clang++", "-bundle", "-undefined", "dynamic_lookup", "-framework", "Carbon",
+    "-I", resolve(process.execPath, "../../include/node"), "-framework", "AppKit", "test/fixtures/voice-hotkey-event.mm", "-o", eventFixture]);
+  return eventFixture;
 }
 
 function launchVoiceShellFixture(root: string, entry: string) {
@@ -315,13 +327,7 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
     process.on("SIGTERM", () => { fs.writeFileSync(${JSON.stringify(join(root, "stopped"))}, "stopped"); process.exit(0); });
     setInterval(() => {}, 1000);
   `, {mode: 0o755});
-  execFileSync(process.execPath, ["scripts/build-voice-hardware.mjs"], { stdio: "pipe" });
-  for (const name of ["voice-hotkey", "mic-activity"]) {
-    symlinkSync(resolve("dist/native", name + ".node"), join(root, name + ".node"));
-  }
-  const eventFixture = join(root, "queue.node");
-  execFileSync("xcrun", ["clang++", "-bundle", "-undefined", "dynamic_lookup", "-framework", "Carbon",
-    "-I", resolve(process.execPath, "../../include/node"), "-framework", "AppKit", "test/fixtures/voice-hotkey-event.mm", "-o", eventFixture]);
+  const eventFixture = buildShortcutFixture(root);
   const layoutAddon = join(root, "layout-hotkey.node");
   execFileSync("xcrun", ["clang++", "-std=c++17", "-bundle", "-undefined", "dynamic_lookup", "-framework", "Carbon",
     "-framework", "CoreFoundation", "-I", resolve(process.execPath, "../../include/node"),
@@ -348,9 +354,17 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
   let heldReport: ServerResponse | undefined;
   let interceptRelease: ((report: VoiceShellReport, res: ServerResponse) => boolean) | undefined;
   const publicRequests: { path?: string; credential: boolean }[] = [];
+  const trayStream = `/events?${REPORT_COUNTS_EVENT}=1`;
   const server = createServer((req, res) => {
     publicRequests.push({ path: req.url, credential: !!req.headers["x-harness-token"] });
-    res.end(JSON.stringify({ counts: { needsYou: 2 } }));
+    if (req.url !== trayStream) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(`event: ${REPORT_COUNTS_EVENT}\ndata: {"needsYou":2,"working":0,"idle":0,"backlog":0}\n\n`);
+    const ping = setInterval(() => res.write("event: ping\ndata: \n\n"), EVENT_STREAM_HEARTBEAT_MS);
+    res.once("close", () => clearInterval(ping));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -518,7 +532,7 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
     assert.equal(connects, 0);
     assert.equal(reports.length, 0);
     assert.equal(existsSync(join(root, "started")), false);
-    assert.ok(publicRequests.length && publicRequests.every(r => r.path === "/api/report" && !r.credential));
+    assert.deepEqual(publicRequests, [{ path: trayStream, credential: false }]);
   });
   writeFileSync(endpointFile, JSON.stringify(endpoint));
   await until(async () => !!events && (await read()).title === " 2");
@@ -1222,5 +1236,345 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
       ["dark","light"].map(theme => '<main class="'+theme+'">' + images.slice(0,4).map((src,i) =>
         '<section><span><img src="'+src+'">2</span>'+["Listening","Muted","On a call","Push-to-talk"][i]+'</section>').join("")+'</main>').join("") + "</article>");
     await page.locator("article").screenshot({path: join(process.env.MC_EVIDENCE_DIR, "tray-templates.png")});
+  }
+});
+
+test("the desktop shell expires a held hotkey at the daemon's 330-second watchdog without recording a release", {
+  skip: process.platform !== "darwin", timeout: 30_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const root = tempDir("voice-shell-watchdog-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "token"), ensureToken());
+  // Supply timestamped key edges and a matching clock at the native addon boundary.
+  writeFileSync(join(root, "input.cjs"), `
+    exports.hostTimeUs = () => Date.now() * 1000;
+    exports.register = (_, send) => { globalThis.keyEdge = down => send(down, exports.hostTimeUs()); return true; };
+    exports.unregister = () => {};
+  `);
+  for (const addon of ["voice-hotkey.node", "state-lock.node"]) symlinkSync("input.cjs", join(root, addon));
+  const entry = buildVoiceShellFixture(root, `
+    import { app, systemPreferences } from "electron";
+    import { mock } from "node:test";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    app.whenReady().then(() => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const voice = startShellVoice(${JSON.stringify(join(root, "voice-listener"))}, () => {});
+      globalThis.press = () => {
+        mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+        globalThis.keyEdge(true);
+      };
+      globalThis.advance = async ms => { mock.timers.tick(ms); await voice.checkMicrophone(); };
+      app.on("before-quit", () => { mock.timers.reset(); void voice.stop(); });
+    });
+  `);
+  const state = { ...voiceStateOff(), mode: "waiting-for-key", configuredHotkey: "ctrl+k",
+    pushToTalkSession: crypto.randomUUID(), holdLimitMs: 330_000 };
+  const reports: VoiceShellReport[] = [];
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  await serveDesktopVoice(async (req, res) => {
+    if (req.url === "/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('data: {"type":"snapshot"}\n\n');
+      res.write("data: " + JSON.stringify({ type: "voice_state", state }) + "\n\n");
+      return;
+    }
+    if (req.url === "/voice/shell-report") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      reports.push(JSON.parse(body));
+    }
+    res.end("{}");
+  }, desktopVoiceEndpointPath(root), lifetime.signal);
+  const shell = await launchVoiceShellFixture(root, entry);
+  try {
+    type Fixture = { press(): void; advance(ms: number): Promise<void> };
+    await t.waitFor(() => assert.equal(reports.at(-1)?.pushToTalkSession, state.pushToTalkSession));
+    await shell.evaluate(() => (globalThis as unknown as Fixture).press());
+    await t.waitFor(() => assert.equal(reports.at(-1)?.pushToTalk, true));
+    const press = reports.at(-1)!.pushToTalkPressedAtHostUs;
+    assert.ok(press);
+    for (const [ms, held] of [[120_000, true], [209_999, true], [1, false]] as const) {
+      const count = reports.length;
+      await shell.evaluate((_, ms) => (globalThis as unknown as Fixture).advance(ms), ms);
+      assert.ok(reports.length > count, "the daemon received a fresh shell report");
+      const report = reports.at(-1)!;
+      assert.equal(report.pushToTalkSession, state.pushToTalkSession);
+      assert.equal(report.pushToTalk, held);
+      assert.equal(report.pushToTalkPressedAtHostUs, held ? press : undefined);
+    }
+    assert.ok(reports.every(report => report.pushToTalkReleasedAtHostUs === undefined));
+  } finally { await shell.close(); }
+});
+
+test("Carbon shortcut opens and closes Swift capture across a stalled daemon only with direct holds enabled", {
+  skip: process.platform !== "darwin" || process.arch !== "arm64", timeout: 60_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const root = tempDir("voice-shortcut-stall-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "token"), ensureToken());
+  const native = join(root, "dist", "native");
+  const binary = join(native, "voice-listener");
+  const entry = buildVoiceShellFixture(root, `
+    import { app, BrowserWindow, systemPreferences } from "electron";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    app.whenReady().then(() => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const nativeRequire = require("node:module").createRequire(__filename);
+      globalThis.postShortcut = nativeRequire("../native/queue.node").post;
+      const activity = nativeRequire.resolve("../native/mic-activity.node");
+      nativeRequire(activity);
+      let callActive = false;
+      let sampled;
+      globalThis.setCall = active => new Promise(resolve => { callActive = active; sampled = resolve; });
+      nativeRequire.cache[activity].exports = { running() {
+        sampled?.();
+        sampled = undefined;
+        return callActive;
+      } };
+      const voice = startShellVoice(${JSON.stringify(binary)}, () => {}, 500);
+      globalThis.voice = voice;
+      const window = new BrowserWindow({ show: false });
+      void window.loadURL("about:blank");
+    });
+  `);
+  buildShortcutFixture(native);
+  execFileSync("swiftc", ["-parse-as-library", "-module-cache-path", join(root, "modules"),
+    "native/voice-listener/Sources/VoiceListener/Listener.swift", "native/voice-listener/Sources/VoiceListener/Playback.swift",
+    "native/voice-listener/Tests/Fixtures/LifecycleDevices.swift", "-o", join(native, "fixture-listener")]);
+  writeFileSync(binary, '#!/bin/sh\nexec "${0%/*}/fixture-listener" > "${0%/*}/mic.log"\n', { mode: 0o755 });
+  const lifecycle = () => readFileSync(join(native, "mic.log"), "utf8").split("\n").filter(line => /^(opened|stopped) /.test(line));
+  const voice: ShellVoiceState = { mode: "waiting-for-key", configuredHotkey: "cmd+ctrl+shift+F9",
+    pushToTalkSession: crypto.randomUUID(), model: { status: "ready", backend: "fluidaudio", directory: root } };
+  let stream: ServerResponse | undefined;
+  let withholdSnapshot = false;
+  let poll: ServerResponse | undefined;
+  const reports: VoiceShellReport[] = [];
+  const replies = new Map<VoiceShellReport, ServerResponse>();
+  const observedReleases: string[] = [];
+  let utterances = 0;
+  let utterancePid: string | undefined;
+  let stallHello = false;
+  type PendingHello = { response: ServerResponse; pid: string };
+  let receiveHeartbeat!: (hello: PendingHello) => void;
+  const heartbeat = new Promise<PendingHello>(resolve => { receiveHeartbeat = resolve; });
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  await serveDesktopVoice(async (req, res) => {
+    const url = new URL(req.url!, "https://localhost");
+    if (url.pathname === "/events") {
+      stream = res;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.flushHeaders();
+      const ping = setInterval(() => {
+        if (!withholdSnapshot) res.write("event: ping\ndata: {}\n\n");
+      }, 200);
+      res.once("close", () => clearInterval(ping));
+      if (!withholdSnapshot) res.write("data: " + JSON.stringify({ type: "snapshot", voice }) + "\n\n");
+      return;
+    }
+    if (url.pathname === "/voice/listener/directive") { poll = res; return; }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (url.pathname === "/voice/listener/hello" && stallHello) {
+      stallHello = false;
+      const pid = req.headers["x-voice-capture-pid"];
+      assert.equal(typeof pid, "string");
+      receiveHeartbeat({ response: res, pid: String(pid) });
+      return;
+    }
+    if (url.pathname === "/voice/shell-report") {
+      const report: VoiceShellReport = JSON.parse(body);
+      reports.push(report);
+      if (report.pushToTalk || report.pushToTalkReleasedAtHostUs !== undefined) {
+        replies.set(report, res);
+        return; // Neither edge receives a daemon acknowledgement.
+      }
+    }
+    if (url.pathname === "/voice/utterances") utterances++;
+    if (url.pathname === "/voice/utterances" && typeof req.headers["x-voice-local-release-us"] === "string") {
+      utterancePid = String(req.headers["x-voice-capture-pid"]);
+      observedReleases.push(req.headers["x-voice-local-release-us"]);
+    }
+    res.end(JSON.stringify({ accepted: true, protocol: "4.2" }));
+  }, desktopVoiceEndpointPath(root), lifetime.signal);
+  const shell = await launchVoiceShellFixture(root, entry);
+  try {
+    await shell.firstWindow();
+    const post = (down: boolean) => shell.evaluate((_, down) =>
+      (globalThis as unknown as { postShortcut(down: boolean): void }).postShortcut(down), down);
+    const directive = async (revision: string, capture: boolean, headers = {}, local = false) => {
+      await t.waitFor(() => assert.ok(poll));
+      const response = poll!;
+      poll = undefined;
+      response.writeHead(200, headers).end(JSON.stringify({ revision, capture, roster: [], inputDevice: "built-in",
+        ...(local && { localHold: { session: voice.pushToTalkSession, grant: crypto.randomUUID() } }) }));
+      await t.waitFor(() => assert.ok(poll));
+    };
+    await directive("idle", false);
+    await t.waitFor(() => assert.equal(reports.at(-1)?.registeredHotkey, voice.configuredHotkey));
+    await post(true);
+    await t.waitFor(() => assert.ok(reports.at(-1)?.pushToTalk));
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.deepEqual(lifecycle(), []);
+    t.diagnostic("Explicit fallback: microphone stayed closed for the 1 s directive stall after key-down.");
+    await directive("legacy-hold", true, { "x-voice-held-revision": "legacy-hold" });
+    assert.deepEqual(lifecycle(), ["opened 1"]);
+    await post(false);
+    await t.waitFor(() => assert.ok(reports.at(-1)?.pushToTalkReleasedAtHostUs));
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.deepEqual(lifecycle(), ["opened 1"]);
+    t.diagnostic("Explicit fallback: microphone stayed open for the 1 s directive stall after key-up.");
+    await directive("released", false, { "x-voice-release-revision": "legacy-hold",
+      "x-voice-release-host-ms": String(Math.floor(reports.at(-1)!.pushToTalkReleasedAtHostUs! / 1000)) });
+    assert.deepEqual(lifecycle(), ["opened 1", "stopped 1"]);
+
+    voice.muted = true; // Saved Always-on preference.
+    voice.localHoldPolicy = { autoMuteDuringCalls: false };
+    stream!.write("data: " + JSON.stringify({ type: "voice_state", state: voice }) + "\n\n");
+    await directive("armed", false, {}, true);
+    await t.waitFor(async () => assert.ok(await shell.evaluate(() =>
+      (globalThis as unknown as { voice: { state: ShellVoiceState } }).voice.state.localHoldPolicy)));
+    stallHello = true;
+    const { response: heldHello, pid: heartbeatPid } = await heartbeat;
+    // Cross the old five-second request deadline before either physical edge.
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    assert.equal(heldHello.destroyed, false, "armed heartbeat still connected after six seconds");
+    const pending = poll!;
+    const start = reports.length;
+    await post(true);
+    await t.waitFor(() => assert.deepEqual(lifecycle(), ["opened 1", "stopped 1", "opened 2"]));
+    await post(false);
+    await t.waitFor(() => assert.deepEqual(lifecycle(), ["opened 1", "stopped 1", "opened 2", "stopped 2"]));
+    await t.waitFor(() => assert.equal(observedReleases.length, 1));
+    assert.equal(utterancePid, heartbeatPid, "the listener with the outstanding hello delivered this hold");
+    assert.equal(heldHello.writableEnded, false);
+    assert.equal(heldHello.destroyed, false);
+    heldHello.end(JSON.stringify({ accepted: true, protocol: "4.2" }));
+    t.diagnostic("The same Swift listener opened and closed capture with its hello unanswered for over six seconds.");
+    await t.waitFor(() => {
+      const down = reports.slice(start).find(r => r.pushToTalk);
+      const up = reports.slice(start).find(r => String(r.pushToTalkReleasedAtHostUs) === observedReleases[0]);
+      assert.ok(down && up && up.pushToTalkReleasedAtHostUs! > down.pushToTalkPressedAtHostUs!);
+      for (const reply of [pending, replies.get(down), replies.get(up)]) {
+        assert.ok(reply && !reply.destroyed && !reply.writableEnded);
+      }
+    });
+    assert.equal(poll, pending);
+    assert.equal(pending.writableEnded, false);
+    t.diagnostic("Default direct path: microphone opened and closed before either shell acknowledgement or the pending directive reply.");
+
+    await t.test("a missed event-stream heartbeat preserves both shortcut edges before the replacement snapshot", async () => {
+      const before = lifecycle();
+      const count = utterances;
+      const first = stream;
+      await post(true);
+      await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened 3"));
+      withholdSnapshot = true;
+      await t.waitFor(() => assert.ok(stream !== first), { timeout: 5000 });
+      assert.deepEqual(lifecycle(), [...before, "opened 3"]);
+      await post(false);
+      await t.waitFor(() => assert.equal(utterances, count + 1));
+      await post(true);
+      await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened 4"));
+      await post(false);
+      await t.waitFor(() => assert.equal(utterances, count + 2));
+      assert.deepEqual(lifecycle(), [...before, "opened 3", "stopped 3", "opened 4", "stopped 4"]);
+      assert.equal(poll, pending);
+      withholdSnapshot = false;
+      stream!.write("data: " + JSON.stringify({ type: "snapshot", voice }) + "\n\n");
+    });
+
+    const setCall = (active: boolean) => shell.evaluate((_, value) =>
+      (globalThis as unknown as { setCall(value: boolean): Promise<void> }).setCall(value), active);
+    const setAutoMuteDuringCalls = async (autoMuteDuringCalls: boolean) => {
+      voice.muted = false;
+      voice.localHoldPolicy = { autoMuteDuringCalls };
+      stream!.write("data: " + JSON.stringify({ type: "voice_state", state: voice }) + "\n\n");
+      await t.waitFor(async () => assert.equal(await shell.evaluate(() =>
+        (globalThis as unknown as { voice: { state: ShellVoiceState } }).voice.state.localHoldPolicy?.autoMuteDuringCalls),
+      autoMuteDuringCalls));
+    };
+    await t.test("an already-active call blocks both shortcut edges from capturing until the call clears",
+      { skip: !reports.at(-1)?.capabilities["call-detection"]?.available }, async () => {
+        await setAutoMuteDuringCalls(true);
+        await setCall(true);
+        const before = lifecycle();
+        const beforeUtterances = utterances;
+        const beforePress = reports.length;
+        await post(true);
+        await t.waitFor(() => assert.ok(reports.slice(beforePress).some(r => r.callActive && r.pushToTalk)));
+        assert.deepEqual(lifecycle(), before);
+        const beforeRelease = reports.length;
+        await post(false);
+        await t.waitFor(() => assert.ok(reports.slice(beforeRelease).some(r => r.callActive && !r.pushToTalk && r.pushToTalkReleasedAtHostUs)));
+        await setCall(false);
+        assert.deepEqual(lifecycle(), before);
+        assert.equal(utterances, beforeUtterances);
+
+        const opening = before.filter(line => line.startsWith("opened")).length + 1;
+        await post(true);
+        await t.waitFor(() => assert.deepEqual(lifecycle(), [...before, "opened " + opening]));
+        await post(false);
+        await t.waitFor(() => assert.equal(utterances, beforeUtterances + 1));
+        assert.deepEqual(lifecycle(), [...before, "opened " + opening, "stopped " + opening]);
+        assert.equal(poll, pending);
+        assert.equal(pending.writableEnded, false);
+      });
+    for (const autoMuteDuringCalls of [true, false]) {
+      await t.test(`call activity during direct capture with auto-mute ${autoMuteDuringCalls ? "on" : "off"}`,
+        { skip: !reports.at(-1)?.capabilities["call-detection"]?.available }, async () => {
+          await setAutoMuteDuringCalls(autoMuteDuringCalls);
+          const opening = lifecycle().filter(line => line.startsWith("opened")).length + 1;
+          const before = utterances;
+          await post(true);
+          await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened " + opening));
+          await setCall(true);
+          if (autoMuteDuringCalls) {
+            await t.waitFor(() => assert.equal(lifecycle().at(-1), "stopped " + opening));
+            await post(false);
+          } else {
+            assert.equal(lifecycle().at(-1), "opened " + opening);
+            await post(false);
+            await t.waitFor(() => assert.equal(lifecycle().at(-1), "stopped " + opening));
+            await t.waitFor(() => assert.equal(utterances, before + 1));
+          }
+          await setCall(false);
+          assert.equal(utterances, before + (autoMuteDuringCalls ? 0 : 1));
+          assert.equal(poll, pending);
+          assert.equal(pending.writableEnded, false);
+        });
+    }
+
+    const beforeCancel = utterances;
+    const opening = lifecycle().filter(line => line.startsWith("opened")).length + 1;
+    await post(true);
+    await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened " + opening));
+    delete voice.localHoldPolicy;
+    stream!.write("data: " + JSON.stringify({ type: "voice_state", state: voice }) + "\n\n");
+    await t.waitFor(() => assert.equal(lifecycle().at(-1), "stopped " + opening));
+    await post(false);
+    assert.equal(utterances, beforeCancel, "revocation discarded the active hold");
+    assert.equal(pending.writableEnded, false);
+
+    await t.test("a changed desktop endpoint revokes the held microphone on stream timeout", async () => {
+      await setAutoMuteDuringCalls(false);
+      await post(true);
+      await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened " + (opening + 1)));
+      const file = desktopVoiceEndpointPath(root);
+      const endpoint = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...endpoint, port: endpoint.port === 65535 ? 65534 : endpoint.port + 1 }));
+      withholdSnapshot = true;
+      await t.waitFor(async () => assert.equal(await shell.evaluate(() =>
+        (globalThis as unknown as { voice: { state: ShellVoiceState } }).voice.state.mode), "off"), { timeout: 5000 });
+      await t.waitFor(() => assert.ok(pending.destroyed));
+      await post(false);
+      assert.equal(utterances, beforeCancel);
+    });
+  } finally {
+    await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
+    await shell.close();
   }
 });

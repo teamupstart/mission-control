@@ -285,8 +285,8 @@ function gateOutcome(
   submissionId: string,
   nodeId = "gate",
 ): Record<string, unknown> {
-  const attempt = store.listAttempts(submissionId).find((item) => item.nodeId === nodeId);
-  assert.ok(attempt, `no ${nodeId} attempt in ${submissionId}`);
+  const attempt = store.latestAttemptForNode(submissionId, nodeId);
+  assert.ok(attempt?.output, `no ${nodeId} outcome in ${submissionId}`);
   return attempt.output as Record<string, unknown>;
 }
 

@@ -37,6 +37,7 @@ function llmStatus(over: Partial<LlmStatus> = {}): LlmStatus {
     runner: { id: "claude", source: "default", unknown: null },
     claudeTransport: "sdk",
     codexTransport: "exec",
+    geminiTransport: "headless",
     models: {} as LlmStatus["models"],
     jobRunners: {} as LlmStatus["jobRunners"],
     runners: [...RUNNERS],
@@ -262,18 +263,18 @@ test("an unreadable GROUP provider is reported on the group row, and the row rea
   const html = decoded(render({
     llm: { status: llmStatus({ runner: { id: "codex", source: "config", unknown: null } }) },
     foreman: {
-      config: { ...ForemanConfigSchema.parse({}), runner: "gemini" },
+      config: { ...ForemanConfigSchema.parse({}), runner: "ollama" },
       status: foremanStatus({
         runner: "codex",
-        groupRunner: { id: "codex", source: "config", unknown: "gemini" },
+        groupRunner: { id: "codex", source: "config", unknown: "ollama" },
       }),
     },
   }));
-  assert.match(html, /"gemini" is not a provider this build has/);
+  assert.match(html, /"ollama" is not a provider this build has/);
   const group = html.slice(html.indexOf('id="foreman-provider"'));
   assert.doesNotMatch(
     group.slice(0, group.indexOf("</select>")),
-    /value="gemini"/,
+    /value="ollama"/,
     "a select cannot select an option it does not have",
   );
 });
@@ -285,12 +286,28 @@ test("a stored Foreman provider this build cannot read is reported, not swallowe
       status: foremanStatus({
         roleRunners: {
           ...foremanStatus().roleRunners,
+          triage: { id: "claude", source: "default", unknown: "ollama" },
+        },
+      }),
+    },
+  }));
+  assert.match(html, /"ollama" is not a provider this build has/);
+});
+
+test("a stored provider whose preview flag is off says so, rather than calling it unknown", () => {
+  const html = decoded(render({
+    foreman: {
+      config: null,
+      status: foremanStatus({
+        roleRunners: {
+          ...foremanStatus().roleRunners,
           triage: { id: "claude", source: "default", unknown: "gemini" },
         },
       }),
     },
   }));
-  assert.match(html, /"gemini" is not a provider this build has/);
+  assert.match(html, /"gemini" is turned off by its preview feature flag/);
+  assert.doesNotMatch(html, /"gemini" is not a provider this build has/);
 });
 
 // ---- the page says what it does NOT cover -------------------------------------------------

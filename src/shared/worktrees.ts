@@ -153,6 +153,7 @@ export interface NativeWorktreeSlotView {
   provider: "mission";
   ordinal: number;
   state: string;
+  returnCleanupPending?: true;
   version: number;
   path: string;
   owner: WorktreeOwnerView | null;
@@ -198,6 +199,7 @@ export interface WorktreeRepositoryView {
   policy: {
     enabled: boolean;
     maxSlots: number;
+    preservePaths?: string[];
     setupArgv: string[] | null;
     claim: WorktreeClaim | null;
   };

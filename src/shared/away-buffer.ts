@@ -8,6 +8,7 @@
 // count of 2. That is the difference between a log and a digest.
 
 import { reportAlert, type Alert, type AlertKind } from "./alerts.ts";
+import type { AwayAchievementLine } from "./achievement-celebrations.ts";
 import { reportAuthorLabel, reportToRead, type ReportItem } from "./reports.ts";
 
 /**
@@ -80,6 +81,15 @@ export interface AwayDigest {
   narrative: string | null;
   /** True when nothing happened - callers should say nothing at all. */
   empty: boolean;
+  /**
+   * Achievements earned while away, as structured lines: a level reached leads, highlighted. Read
+   * from the achievements store on every digest read, never from the buffer, so the lines survive
+   * a lost response or a restart until the dashboard's receipt settles them. Absent when there
+   * are none, or while achievements are not shown.
+   */
+  achievements?: AwayAchievementLine[];
+  /** The batches whose lines `achievements` holds, for the dashboard's receipt. */
+  achievementBatchIds?: string[];
 }
 
 /**
@@ -120,20 +130,25 @@ export interface AwayBufferSummary {
 export const AWAY_BUFFER_CAP = 200;
 
 /**
- * Reports stand outside the cap entirely. A report event is never turned away - the digest
+ * Reports and achievements stand outside the cap entirely. A report event is never turned away - the digest
  * promises how many reports are waiting and from whom, which a dropped report would make false -
  * and none takes a place from anything else, so every other kind keeps exactly the allowance it
  * had before reports existed. Report events are bounded on their own by the reports waiting to be
- * read (`reconcileReports` removes each one as it is read or replaced).
+ * read (`reconcileReports` removes each one as it is read or replaced). Achievement events are
+ * bounded by the catalogue: one per unlock, and each key unlocks once.
  */
-function overCap(kind: AlertKind, cappedHeld: number): boolean {
-  return kind !== "report" && cappedHeld >= AWAY_BUFFER_CAP;
+function uncapped(kind: AlertKind): boolean {
+  return kind === "report" || kind === "achievement";
 }
 
-/** How many of these events count against the cap: every one but a report. */
+function overCap(kind: AlertKind, cappedHeld: number): boolean {
+  return !uncapped(kind) && cappedHeld >= AWAY_BUFFER_CAP;
+}
+
+/** How many of these events count against the cap: every one but a report or an achievement. */
 function cappedCount(events: Iterable<AwayEvent>): number {
   let n = 0;
-  for (const e of events) if (e.kind !== "report") n++;
+  for (const e of events) if (!uncapped(e.kind)) n++;
   return n;
 }
 
@@ -205,7 +220,7 @@ export function foldAlerts(buf: AwayBuffer, alerts: Alert[], now: number): AwayB
       dropped++;
       continue;
     }
-    if (a.kind !== "report") capped++;
+    if (!uncapped(a.kind)) capped++;
     byKey.set(a.id, {
       key: a.id,
       kind: a.kind,
@@ -250,7 +265,7 @@ export function refreshAlerts(buf: AwayBuffer, alerts: Alert[]): AwayBuffer {
 }
 
 /**
- * Make the buffer's reports the reports actually waiting to be read (`inbox` flag).
+ * Make the buffer's reports the reports actually waiting to be read.
  *
  * A report enters the buffer when its announce stamp lands, which can be up to the grace period
  * after it was posted, and it can be read or replaced at any time after. Counted as buffered
@@ -264,9 +279,8 @@ export function refreshAlerts(buf: AwayBuffer, alerts: Alert[]): AwayBuffer {
  *   buffered yet - its stamp still pending - joins it, worded as posted. Only when the window
  *   closes: added while it is open, the stamp landing later would count the same report again.
  *
- * A report posted before you left joins only through its own announcement. Pure. With the
- * `inbox` flag off there are no reports at all, so the caller passes none and every report event
- * leaves, while every other event stays exactly as it was.
+ * A report posted before you left joins only through its own announcement. Pure. A caller that
+ * passes no reports removes every report event, while every other event stays exactly as it was.
  */
 export function reconcileReports(
   buf: AwayBuffer,
@@ -321,7 +335,7 @@ export function mergeBuffers(older: AwayBuffer, newer: AwayBuffer): AwayBuffer {
       dropped++;
       continue;
     }
-    if (e.kind !== "report") capped++;
+    if (!uncapped(e.kind)) capped++;
     byKey.set(e.key, e);
   }
 
@@ -355,6 +369,9 @@ const KIND_ORDER: { kind: AlertKind; one: string; many: string }[] = [
   { kind: "task-failed", one: "failed", many: "failed" },
   { kind: "task-done", one: "task done", many: "tasks done" },
   { kind: "idle", one: "finished", many: "finished" },
+  // Only in the open window's summary (`GET /api/away/buffer`): the digest takes its achievement
+  // lines from the achievements store, and `withoutAchievements` strips these before it is built.
+  { kind: "achievement", one: "achievement", many: "achievements" },
 ];
 
 /**
@@ -394,6 +411,17 @@ function nameList(names: readonly string[]): string {
   if (names.length <= 3) return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   const others = names.length - 2;
   return `${names[0]}, ${names[1]} and ${others} others`;
+}
+
+/**
+ * The buffer without its achievement events. The return digest builds its achievement lines from
+ * the achievements store, which keeps them until the dashboard's receipt, so the buffer's copies
+ * would only say the same thing twice; they also never reach the model that writes the narrative.
+ */
+export function withoutAchievements(buf: AwayBuffer): AwayBuffer {
+  return buf.events.some((e) => e.kind === "achievement")
+    ? { ...buf, events: buf.events.filter((e) => e.kind !== "achievement") }
+    : buf;
 }
 
 /** Whether there is anything worth telling you about - a quiet return says nothing. */

@@ -23,7 +23,9 @@ import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { ReviewDeliveryNote, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useAgentName } from "../lib/agent-names.ts";
-import { AgentName } from "./AgentName.tsx";
+import { AgentName, InboxActionButton } from "./AgentName.tsx";
+import type { SnoozedStuckRow } from "@shared/inbox/index.ts";
+import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
 /** An alarm clock: the mark every "Remind me later" surface wears. */
 export function ClockGlyph(): React.JSX.Element {
@@ -38,7 +40,7 @@ export function ClockGlyph(): React.JSX.Element {
 
 /**
  * The footer button that opens the sheet, beside Dismiss on the question's card. `wait`: how the
- * agent waits right now. A message-mode question (`async-input`) never held a call, so a snooze
+ * agent waits right now. A message-mode question never held a call, so a snooze
  * releases no one: its words say whether the agent is still working or has stopped on it.
  */
 export function RemindLaterButton({
@@ -102,7 +104,7 @@ export function SnoozeSheet({
   // sent nothing, so the choice is offered again and a Hold or option now still reaches it. Read
   // from what the daemon recorded (`instructed`), never inferred from the mode.
   const earlier = review.snooze && !snoozeToldNothing(review, review.snooze) ? review.snooze : null;
-  // A message-mode question's agent already carried on when it asked (`async-input`): the default
+  // A message-mode question's agent already carried on when it asked: the default
   // lets it keep doing what it said, and sends it nothing. Still the `judgment` mode on the wire.
   const carryingOn = wait !== "call";
   const name = `snooze-${review.id}`;
@@ -296,7 +298,7 @@ function AnswerNowButton({ busy, onClick }: { busy: boolean; onClick: () => void
 /** One snoozed question in the attention inbox's Snoozed section. */
 export function SnoozedInboxRow({ review, session }: { review: ReviewItem; session: Session }): React.JSX.Element {
   const { busy, err, wake } = useWake(review.id);
-  const name = useAgentName(session, session.name || "(unnamed)");
+  const name = useAgentName(session);
   return (
     <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${review.title}`}>
       <div className="inbox-head">
@@ -316,6 +318,57 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
 }
 
 /**
+ * A Stuck row set aside with Remind me later, on the inbox's Snoozed tab, under the
+ * `inbox-title-bar` preview: who, under which rule, when it comes back, and **Show now**. Show now
+ * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
+ * does: the change event, then the refetch.
+ */
+export function SnoozedStuckInboxRow({
+  row,
+  onShowNow,
+}: {
+  row: SnoozedStuckRow;
+  /** Absent draws no Show now. Resolves to why the daemon refused, or null. */
+  onShowNow?: (itemId: string) => Promise<string | null>;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const name = useAgentName(row.session);
+  const rule = STUCK_RULE_LABELS[row.stall.kind];
+  const showNow = onShowNow && (() => {
+    setBusy(true);
+    setErr(null);
+    void onShowNow(row.id).then((error) => {
+      setBusy(false);
+      setErr(error);
+    });
+  });
+  return (
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} is stuck`}>
+      <div className="inbox-head">
+        <AgentDot agent={row.session.agent} />
+        <AgentName view={name} />
+        <span className="inbox-meta">{rule}</span>
+        <span className="inbox-spacer" />
+        <SnoozeWhen until={row.until} />
+        {showNow && (
+          <InboxActionButton
+            action="show-now"
+            name={name.name}
+            className="btn"
+            tooltip="Bring this stuck row back now, ahead of its reminder"
+            disabled={busy}
+            onClick={showNow}
+          />
+        )}
+      </div>
+      <p className="inbox-line">{row.stall.reason}</p>
+      {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
+    </section>
+  );
+}
+
+/**
  * A snoozed question in the session's conversation, where its answer will later appear: what
  * was asked, when it comes back, and Answer now.
  */
@@ -325,7 +378,7 @@ export function SnoozedReviewCard({
 }: {
   review: ReviewItem;
   /**
-   * The "Remind me later" instruction's delivery turn (`async-input`), when the line is drawn
+   * The "Remind me later" instruction's delivery turn, when the line is drawn
    * there rather than as the raw instruction text. The question may have been answered since:
    * then the line records the snooze and offers nothing to act on.
    */

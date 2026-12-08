@@ -37,6 +37,13 @@
      two weights - every hit is a tint of it, the current hit is the solid. */
   --find: #e3b341;
 
+  /* The achievements tone: the gold, aliased once so every skin inherits it with its own
+     --find. Fills, borders and emblems use --achievement; body text stays in --fg and --muted.
+     The few gold words (an eyebrow, a gate tag) use --achievement-ink, which the light skins
+     darken so they clear 4.5:1 (`test/skins.test.ts` measures it). */
+  --achievement: var(--find);
+  --achievement-ink: var(--find);
+
   /* There is deliberately NO per-agent token here. A harness's brand colour is declared
      on the harness (`AGENT_IDENTITY`, `@shared/agent.ts`) and arrives as an inline
      `--agent-accent`, so adding a harness needs no edit to this file. `--claude` and
@@ -72,7 +79,7 @@
      STATE, and `--tone-color` - the spine, the swatch, the column head - had no purple
      member before it. */
   --held: var(--purple);
-  /* Idle's Stalled section (`idle-stalled`): a yellow apart from Needs you's amber, because a
+  /* Idle's Stalled section: a yellow apart from Needs you's amber, because a
      stalled session is something to act on, not a question waiting for an answer. */
   --stalled: #e3b341;
   --stalled-action-text: #f3d77a;
@@ -1076,6 +1083,14 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 }
 
 .wt-argv-row input { min-width: 0; width: 100%; }
+.wt-argv > .settings-hint { margin: 0 0 10px; }
+.wt-argv > label {
+  color: var(--dim);
+  display: grid;
+  font-size: 11px;
+  gap: 6px;
+  margin-bottom: 8px;
+}
 .wt-argv-actions,
 .wt-maintenance-actions,
 .wt-slot-actions {
@@ -2093,6 +2108,8 @@ button.wf-run-version:focus-visible {
 
 .wf-run-posture-text {
   color: var(--fg);
+  /* A cleanup request's command sits on its own line, so it can be copied whole. */
+  white-space: pre-line;
   font-size: 12.5px;
   line-height: 1.5;
   max-width: 78ch;
@@ -4174,6 +4191,10 @@ body {
    tall enough to use - the same assumption every entry above was added after breaking. Each
    holds a Report bug button. */
 .is-desktop .lf-toasts,
+/* The achievement ribbon sits at `--topbar-h`, directly under the bar, which is the same
+   assumption every entry above was added after breaking. It holds View on your track and its
+   dismiss button. */
+.is-desktop .unlock-ribbon,
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
 }
@@ -4884,10 +4905,16 @@ body {
    The Residents button sheds here too, on Missions' terms: its ⌂ and its live count carry it,
    and its `aria-label` names it. It is the newest control on the bar, so it gives up its word
    before any control that predates it loses one - at rung 4 it took Library's word from a
-   slimmed bar that had fit before it arrived. */
+   slimmed bar that had fit before it arrived.
+
+   The live segment's ` · awake off` sheds here for the same reason (issue #1732). It is the
+   one Keep awake word that is on the bar ALL the time, so it must not push an older control
+   off its word. The trigger's `aria-label` and tooltip still name the off state; `awake` and
+   `awake failed`, the states that change what the Mac does, keep their words to rung 5. */
 .topbar[data-rung~="1"] .vi-topbar .tb-label,
 .topbar[data-rung~="1"] .missions-btn .tb-label,
-.topbar[data-rung~="1"] .residents-btn .tb-label {
+.topbar[data-rung~="1"] .residents-btn .tb-label,
+.topbar[data-rung~="1"] .pulse-link-off {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -7865,7 +7892,7 @@ a.btn {
   font-size: 14.5px;
   font-weight: 600;
 }
-/* Who asked, by the one naming rule (the inbox flag): a quiet label ahead of the title. */
+/* Who asked, by the one naming rule: a quiet label ahead of the title. */
 .review-agent {
   flex: 0 1 auto;
   min-width: 0;
@@ -7922,6 +7949,38 @@ a.btn {
   font-size: 14px;
   line-height: 1.5;
   white-space: pre-wrap;
+}
+.goal-amendment {
+  padding: 12px 16px;
+  font-size: 13px;
+}
+.goal-amendment dl {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+.goal-amendment dt {
+  margin-bottom: 3px;
+  font-weight: 600;
+}
+.goal-amendment dd {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.goal-amendment details {
+  margin-top: 10px;
+}
+.goal-amendment summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.goal-amendment details[open] summary {
+  margin-bottom: 8px;
 }
 .review-actions {
   display: flex;
@@ -7983,24 +8042,6 @@ a.btn {
 .attention-inbox .modal-head {
   flex: 0 0 auto;
 }
-.attention-inbox .modal-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: none;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.inbox-section {
-  margin: 16px 0 8px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.inbox-entry:first-child .inbox-section {
-  margin-top: 8px;
-}
 /* Settings > Reports. */
 .reports-settings-group + .reports-settings-group {
   margin-top: 20px;
@@ -8023,24 +8064,6 @@ a.btn {
 .agent-report-muted {
   margin-top: 6px;
 }
-/* A section heading that carries a section-wide control: Reports' Mark all read. */
-.inbox-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 16px 0 8px;
-}
-.inbox-entry:first-child .inbox-section-head {
-  margin-top: 8px;
-}
-.inbox-section-head .inbox-section {
-  margin: 0;
-}
-.inbox-section-head .inbox-section-action {
-  font-size: 12px;
-  padding: 2px 8px;
-}
 .inbox-item {
   border: 1px solid var(--border-soft);
   border-radius: 10px;
@@ -8054,8 +8077,13 @@ a.btn {
 .inbox-reviews {
   border-left: 3px solid var(--attention);
 }
-.inbox-parked {
+.inbox-parked,
+.inbox-launch-failure {
   border-left: 3px solid var(--danger);
+}
+/* A Did not start row's actions sit under its sentences, like the tile they come from. */
+.inbox-launch-failure .lf-actions {
+  margin-top: 8px;
 }
 /* Rows whose answer is a keystroke at a terminal somewhere else. A neutral rule rather than
    the accent, so the eye lands first on the two that can be settled from this list. */
@@ -8119,7 +8147,7 @@ a.btn {
   font-size: 13px;
 }
 
-/* Agent reports (`inbox` flag). A neutral rule, like the rows answered elsewhere: a report is
+/* Agent reports. A neutral rule, like the rows answered elsewhere: a report is
    something to read, never something owed, so it never borrows the "needs you" accent. */
 .inbox-reports {
   border-left: 3px solid var(--border);
@@ -8283,7 +8311,7 @@ a.btn {
   font-weight: 600;
 }
 
-/* ---- unified split inbox (`inbox-split` preview) ----
+/* ---- unified split inbox ----
 
    The attention inbox as a list and a detail pane. The modal takes a fixed height so the list and
    the pane scroll on their own while the head and the tabs stay put. Every band here draws its
@@ -8902,7 +8930,7 @@ a.btn {
   color: var(--fg);
   font-weight: 600;
 }
-/* A message-mode question's status line (`async-input`): whether its agent is still working past
+/* A message-mode question's status line: whether its agent is still working past
    it, in the working blue, or has stopped on it, in the attention gold. Wraps rather than clips,
    so a long meanwhile line on a narrow inbox card stays readable in full. */
 .review-wait {
@@ -8937,7 +8965,7 @@ a.btn {
   font: 500 11px/1.5 var(--mono);
   white-space: nowrap;
 }
-/* A filed question in the conversation (`async-input`): the answer card's shape, in the working
+/* A filed question in the conversation: the answer card's shape, in the working
    blue while it is open, quieter once it has ended. Scoped like `.review-snoozed`, because
    `.review-answer-who` paints the byline gold further down this file. */
 .review-asked {
@@ -9180,7 +9208,7 @@ a.btn {
   color: var(--working);
   border-bottom-color: var(--working);
 }
-/* An input review's body rendered as Markdown (`QuestionBody`, `markdown-questions`). The
+/* An input review's body rendered as Markdown (`QuestionBody`). The
    surface's own class keeps its box and type; these rules only undo what `.markdown` adds for
    plans, so a plain-text body looks as it did: no extra padding, and a blank line between
    paragraphs is one line of space, as `pre-wrap` drew it. `remark-breaks` keeps single
@@ -10143,6 +10171,15 @@ kbd {
   flex-direction: column;
   gap: 6px;
 }
+.compose-answer-aloud {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  margin-block-start: 0.35em;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.compose-answer-aloud:has(:disabled) { opacity: 0.65; }
 .transcript-compose .compose-row {
   display: flex;
   gap: 6px;
@@ -15970,6 +16007,109 @@ select:not([multiple]) option:focus-visible {
   background: var(--panel-2);
 }
 
+/* The title bar's Inbox mark (the `inbox-title-bar` preview): the bar's last control, a 30px
+   round button whose ring splits the asks into blocking (amber) and still working (blue), with
+   the action total badged at its top right and the unread reports at its bottom right. Never
+   compacted by the ladder: it has no words to shed, and the badges are what it is for. */
+.inbox-mark {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.inbox-mark:hover {
+  background: var(--panel-2);
+}
+.inbox-mark:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
+}
+.inbox-mark-ring {
+  display: block;
+}
+.inbox-mark-track {
+  stroke: var(--border);
+}
+.inbox-mark-arc.is-blocking,
+.inbox-mark-held {
+  stroke: var(--attention);
+}
+.inbox-mark-arc.is-working {
+  stroke: var(--working);
+}
+.inbox-mark-glyph {
+  stroke: currentColor;
+}
+.inbox-mark-badge,
+.inbox-mark-reports {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.inbox-mark-badge {
+  top: -6px;
+  right: -8px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  background: var(--attention);
+  color: var(--bg);
+  font-size: 10.5px;
+}
+.inbox-mark-reports {
+  bottom: -5px;
+  right: -7px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border: 1px solid var(--bg);
+  background: var(--muted);
+  color: var(--bg);
+  font-size: 9px;
+}
+
+/* The Needs you header's ask dots: one per ask its sessions hold, amber for blocking and blue
+   for still working, the same split as the Inbox mark's ring. Beside the session pill, which
+   keeps the column's auto margin's job of holding the right edge. */
+.board-ask-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.board-ask-dots + .board-col-n {
+  margin-left: 6px;
+}
+.board-ask-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention);
+}
+.board-ask-dot.is-working {
+  background: var(--working);
+}
+.board-ask-more {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---- ensembles (list, detail, Best-of-N result, dispatch) ---- */
 /* The list+detail split mirrors `.workflow-runs`: a scrolling list, a scrolling reader. Wide
    content (patches, tables) scrolls inside its own container so the page never scrolls sideways. */
@@ -18638,6 +18778,10 @@ select.ensemble-judge-persona {
   flex-direction: column;
   gap: 10px;
 }
+.resident-persona-link {
+  align-self: flex-start;
+  font-size: 12px;
+}
 .resident-cards > .resident-editor-card-identity:has(.resident-spoken-identity) {
   gap: 0;
   padding: 11px;
@@ -18748,8 +18892,8 @@ select.ensemble-judge-persona {
   .resident-loop .resident-loop-limits {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  /* Active hours is a preview section: it takes its full-width band under the loop only while
-     its flag draws it, so a profile without it keeps the original grid and no empty row. */
+  /* Active hours takes a full-width band under the loop. Keyed on the section being drawn, so a
+     grid without it keeps the original areas and no empty row. */
   .resident-cards:has(> .resident-editor-card-schedule) {
     grid-template-areas:
       "identity board"
@@ -23060,8 +23204,10 @@ button.wf-carried.is-link:focus-visible {
 .settings-panel-head .settings-scope {
   margin-left: auto;
 }
-/* The gear is a destination now, not a switch that opens something over the page. */
-.gear-btn.is-active {
+/* The gear is a destination now, not a switch that opens something over the page. The ✦
+   achievements glyph is one too, and takes the same tint while its page is open. */
+.gear-btn.is-active,
+.achievements-btn.is-active {
   border-color: color-mix(in oklab, var(--working) 45%, var(--border));
   background: color-mix(in oklab, var(--working) 14%, transparent);
   color: var(--fg);
@@ -30792,8 +30938,32 @@ span.line-run-prov {
   align-items: center;
   gap: 6px;
 }
-/* The state word and, on a held row, the pill that qualifies it - one line of the
-   `.rail-right` column, so the held mark never spends the row's second line. */
+/* Give the title and state their own row. Long PR status labels and crowded marks
+   share the width below it and wrap there when the rail is narrow. */
+.rail-row > .rail-state-line {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+.rail-details {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  column-gap: 9px;
+  min-width: 0;
+}
+.rail-details > .rail-sub {
+  flex: 1;
+}
+.rail-details > .rail-sub:empty {
+  display: none;
+}
+.rail-details > .rail-meta {
+  min-width: 0;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .rail-state-line {
   display: flex;
   align-items: center;
@@ -32883,6 +33053,404 @@ span.line-run-prov {
   .restoring-tile-spinner { animation: none; }
 }
 
+/* ---- Session history: one card per managed episode ----------------------------------
+   A sibling of the Board session tile, drawn with its parts: the state-toned spine, a
+   state flag in the head, `.tile-flag` pills and `.btn` actions at the foot. Its own
+   classes rather than `.restoring-tile`, which belongs to the Restoring column's dashed
+   provisional look. State is primary (the spine and the flag: amber for Recoverable, blue
+   while the daemon is waiting, grey once Closed), then the title, then the disposition
+   kicker with the hold reason and delivery beside it. Each checkout is a compact block, and
+   an action's error is a tinted alert inside the card it belongs to. */
+.mh-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 9px 9px 0;
+  padding: 7px 9px;
+  color: var(--danger-text);
+  font-size: 11.5px;
+  border: 1px solid color-mix(in oklab, var(--danger) 40%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--danger) 8%, var(--panel));
+}
+.mh-banner > i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  border-top-color: var(--danger);
+  border-radius: 50%;
+  animation: fleet-spinner-spin 0.8s linear infinite;
+}
+.mh-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px 10px 14px;
+  color: var(--fg);
+  background: linear-gradient(var(--panel), var(--panel-2));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.mh-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  border-radius: 10px 0 0 10px;
+  background: var(--tone-color, var(--neutral));
+}
+.mh-card.tone-attention {
+  border-color: color-mix(in oklab, var(--attention) 30%, var(--border));
+}
+.mh-card .btn {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+}
+.mh-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.mh-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 640;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.tile-flag.mh-state {
+  flex: none;
+  max-width: 52%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--tone-color);
+  border-color: color-mix(in oklab, var(--tone-color) 45%, var(--border));
+  background: color-mix(in oklab, var(--tone-color) 12%, transparent);
+}
+.tile-flag.mh-state.is-wrap {
+  white-space: normal;
+  text-align: right;
+  line-height: 1.3;
+  border-radius: 8px;
+}
+.mh-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.mh-kind {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mh-kind.k-exit {
+  color: var(--danger-text);
+}
+.mh-kind.k-done {
+  color: var(--pr-open);
+}
+.mh-hold {
+  flex: 1 1 100%;
+  color: var(--fg);
+}
+.mh-delivery {
+  color: var(--muted);
+}
+.mh-delivery::before {
+  content: "↗ ";
+  color: var(--pr-merged);
+}
+.mh-cos {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border-soft);
+}
+.mh-cos > li {
+  padding: 7px 0 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.mh-cos > li:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.mh-co {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.mh-co-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.mh-path {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font: 10.5px/1.3 var(--mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 3px;
+}
+.mh-path:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+.mh-path .dim {
+  color: var(--dim);
+}
+.mh-stat {
+  display: flex;
+  gap: 6px;
+}
+.tile-flag.mh-held {
+  color: var(--attention);
+  border-color: color-mix(in oklab, var(--attention) 40%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, transparent);
+}
+.tile-flag.mh-returned {
+  color: var(--idle);
+  border-color: color-mix(in oklab, var(--idle) 40%, var(--border));
+  background: color-mix(in oklab, var(--idle) 9%, transparent);
+}
+.mh-diff {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.mh-diff > i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--neutral);
+  transform: translateY(-1px);
+}
+.mh-diff b {
+  font-weight: 650;
+}
+.mh-diff.d-saved {
+  color: var(--fg);
+}
+.mh-diff.d-saved > i {
+  background: var(--idle);
+}
+.mh-diff.d-wait > i,
+.mh-diff.d-pending > i,
+.mh-diff.d-saving > i {
+  background: transparent;
+  border: 1.5px solid var(--working);
+}
+.mh-diff.d-saving > i {
+  border-top-color: transparent;
+}
+.mh-diff.d-none > i {
+  background: var(--dim);
+}
+.mh-diff.d-expired {
+  color: var(--danger-text);
+}
+.mh-diff.d-expired > i {
+  background: var(--danger);
+}
+.mh-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.mh-note b {
+  color: var(--attention);
+  font-weight: 650;
+}
+.mh-restores {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.mh-restores li {
+  display: flex;
+  gap: 6px;
+}
+.mh-restores li::before {
+  flex: none;
+  width: 10px;
+  text-align: center;
+  content: "✕";
+  color: var(--danger);
+}
+.mh-restores .r-completed::before {
+  content: "✓";
+  color: var(--idle);
+}
+.mh-restores .r-restoring::before,
+.mh-restores .r-promoting::before {
+  content: "↻";
+  color: var(--working);
+}
+.mh-restores code {
+  color: var(--fg);
+  font: 10px var(--mono);
+  overflow-wrap: anywhere;
+}
+.mh-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mh-card > .mh-acts {
+  padding-top: 2px;
+}
+.mh-alert {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--danger-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  border: 1px solid color-mix(in oklab, var(--danger) 45%, var(--border));
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--danger) 10%, var(--panel));
+}
+.mh-alert::before {
+  content: "! ";
+  font-weight: 800;
+}
+.mh-inset {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+.mh-inset.confirm {
+  border-color: color-mix(in oklab, var(--attention) 40%, var(--border));
+  background: color-mix(in oklab, var(--attention) 7%, var(--bg-2));
+}
+.mh-inset h3 {
+  margin: 0;
+  color: var(--dim);
+  font: 650 9.5px/1 var(--sans);
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+.mh-inset p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.mh-inset .sub {
+  color: var(--muted);
+}
+.mh-targets {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mh-target {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.mh-target:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: color-mix(in oklab, var(--working) 10%, var(--panel));
+}
+.mh-target:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+.mh-target .g {
+  color: var(--working);
+}
+.mh-target .t {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.mh-target small {
+  color: var(--dim);
+  font-size: 10.5px;
+}
+.mh-target:disabled {
+  color: var(--dim);
+  background: transparent;
+  cursor: not-allowed;
+}
+.mh-target:disabled .g {
+  color: var(--dim);
+}
+.mh-target:disabled small {
+  color: var(--muted);
+}
+.mh-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.mh-field input {
+  width: 100%;
+  padding: 5px 7px;
+  color: var(--fg);
+  font: 11px var(--mono);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.mh-field input:focus {
+  outline: 2px solid var(--select);
+  outline-offset: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mh-banner > i { animation: none; }
+}
+
 /* ---- ensemble clusters: sibling members, framed together ----
    A run's members are one piece of work spread over several agents, and on a board they
    scatter like unrelated sessions. The frame is presentational ONLY - it carries no drag
@@ -34421,6 +34989,12 @@ span.line-run-prov {
   border-color: currentcolor;
   background: color-mix(in oklab, currentcolor 12%, transparent);
 }
+/* An ask flag drawn as a button: the pill keeps the label's own type, not the UA button font. */
+.tile-flag-button {
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
 .tile:hover {
   transform: translateY(-2px);
   border-color: color-mix(in oklab, var(--tone-color, var(--neutral)) 42%, var(--border));
@@ -34530,7 +35104,7 @@ span.line-run-prov {
    (BacklogColumn.tsx) takes the tile's workflow run and refuses a session an open run holds,
    so a held tile never lights up, never hints, and never accepts a backlog drop. The drop is
    a reset, and resetting an agent mid-run is exactly what the held marking exists to stop. */
-/* ---- Idle's Stalled section (`idle-stalled`, `StalledTileFacts.tsx`) ----
+/* ---- Idle's Stalled section (`StalledTileFacts.tsx`) ----
    The card keeps its own look and gains a yellow spine, a `stalled` tag and a small fact sheet:
    what is open, what it last did, and the step that moves it, with the fix beside it. */
 .tile.is-stalled {
@@ -38416,7 +38990,7 @@ body.foreman-sidecar-open .modal-backdrop {
   font: 13px/1.5 var(--sans);
   color: var(--fg);
 }
-/* How an answer filed as a message (async-input) reached its agent: "On its way to the
+/* How an answer filed as a message reached its agent: "On its way to the
    agent" while it waits in the outbox, then "Delivered to the agent" at the turn it went in
    with. Quiet on purpose - it is the card's footnote, not a second byline. */
 .review-delivery {
@@ -43701,6 +44275,79 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+/* The section in the conversation (`ShapingTurnCard`): one quiet mono line under the turn that
+   carried it, like the advisor note, with the text as delivered under a left rule when open. */
+.task-context-turn {
+  margin: 2px 0 0;
+  font: 500 11px/1.5 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pty-entry .task-context-turn {
+  margin-top: 6px;
+}
+.task-context-turn > summary {
+  display: flex;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  list-style: none;
+}
+.task-context-turn > summary::-webkit-details-marker {
+  display: none;
+}
+.task-context-turn > summary::before {
+  content: "▸";
+  color: var(--dim);
+}
+.task-context-turn[open] > summary::before {
+  content: "▾";
+}
+.task-context-turn > summary:hover {
+  color: var(--fg);
+}
+.task-context-turn.is-degraded > summary,
+p.task-context-turn.is-degraded {
+  color: color-mix(in oklab, var(--attention) 84%, var(--fg));
+}
+.task-context-turn-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0 2px 3px;
+  padding: 4px 0 4px 11px;
+  border-left: 2px solid color-mix(in oklab, var(--working) 22%, var(--border-soft));
+  font: 12px/1.5 var(--sans);
+}
+.task-context-turn-body p {
+  margin: 0;
+}
+.task-context-turn-skills {
+  color: var(--muted);
+}
+.task-context-turn .task-context-delivered-text {
+  align-self: stretch;
+  font: 12px/1.55 var(--mono);
+  color: var(--fg);
+}
+.task-context-turn-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--working);
+  font: inherit;
+  cursor: pointer;
+}
+.task-context-turn-open:hover {
+  text-decoration: underline;
+}
+.task-context-turn-open:focus-visible,
+.task-context-turn .task-context-delivered-text:focus-visible {
+  outline: 1px solid var(--select);
+  outline-offset: 2px;
+}
 .tile-flag.tf-shaping {
   border-color: color-mix(in oklab, var(--attention) 48%, var(--border));
   background: color-mix(in oklab, var(--attention) 13%, transparent);
@@ -44052,7 +44699,7 @@ body.foreman-sidecar-open .modal-backdrop {
 .pinned-plan-change section { margin-top: 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .pinned-plan-change p { margin: 10px 0; }
 
-/* A Stuck row (`inbox` flag): the stall rules fired, and the fix is on the row. The accent the
+/* A Stuck row: the stall rules fired, and the fix is on the row. The accent the
    fleet uses for "needs you", because every control here settles it from this list. */
 .inbox-stuck {
   border-left: 3px solid var(--attention);
@@ -44216,6 +44863,8 @@ button.vi { cursor: pointer; }
 .rh-table td.rh-mono { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
 .rh-table mark { background: color-mix(in oklab, var(--working) 20%, transparent); color: var(--fg); border-radius: 3px; padding: 0 3px; }
 .rh-table mark.is-miss { background: color-mix(in oklab, var(--attention) 20%, transparent); }
+.rh-table .rh-dropped { color: var(--muted); font: 11px var(--mono); margin-top: 2px; }
+.rh-table .rh-resend { color: var(--working); font-size: 11.5px; margin-top: 2px; }
 .rh-dialog-foot { padding: 9px 14px; border-top: 1px solid var(--border-soft); background: var(--bg-2); }
 .rh-table td.rh-empty-cell { padding: 20px 14px; }
 .rh-dialog { margin-top: 24px; }
@@ -44324,3 +44973,544 @@ button.vi { cursor: pointer; }
 .persona-repository-access label { display: grid; gap: .35rem; }
 .persona-repository-access details { flex-basis: 100%; max-width: 68ch; }
 .persona-repository-access summary { cursor: pointer; }
+
+/* Headless mode: the `mctl setup` sub-menu under its flag row. Status colours are the Setup
+   checklist's (.setup-status-*): green ready, amber not set up, muted unknown or waiting. */
+.feature-flag-sub { padding: 0 12px 14px; }
+.headless-setup { border: 1px solid var(--border-soft); border-radius: 8px; background: var(--panel); }
+.headless-setup-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border-soft); }
+.headless-setup-toggle { flex: 1; display: flex; align-items: center; gap: 6px; background: none; border: 0; padding: 0; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.headless-setup-toggle code, .headless-setup-copy code, .headless-setup-foot code { font: 11px var(--mono); }
+.headless-setup-rows { list-style: none; margin: 0; padding: 0; }
+.headless-setup-row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
+.headless-setup-row:first-child { border-top: 0; }
+.headless-setup-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; background: var(--dim); }
+.headless-setup-row.is-ready .headless-setup-dot { background: var(--idle); }
+.headless-setup-row.is-missing .headless-setup-dot { background: var(--attention); }
+.headless-setup-copy { min-width: 0; overflow-wrap: anywhere; }
+.headless-setup-copy strong { font-size: 12.5px; font-weight: 620; }
+.headless-setup-copy p, .headless-setup-note { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.headless-setup-note { padding: 10px 12px; margin: 0; }
+.headless-setup-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.headless-setup-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
+.headless-setup-foot p { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 11.5px; }
+.headless-setup > div > .setup-launch-notice { margin: 0 12px 10px; }
+
+/* The `inbox-title-bar` preview's pointer from the alert popover to Settings > Inbox, in the
+   place of the "Agent reports are listed in the inbox" switch it replaces. */
+.alert-inbox-link {
+  margin: 0;
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+/* ---- Achievements: the Career track (`#/achievements`) and Settings > Achievements ----
+
+   Gold (`--achievement`, the skin's --find) for fills, borders, rails and emblems; body text
+   stays in --fg and --muted, and the few gold words use --achievement-ink, which the light
+   skins darken to clear 4.5:1. Every animation has a reduced-motion fallback below. */
+.achievements-eyebrow { color: var(--achievement-ink); }
+.achievements-loading { color: var(--muted); font-size: 12.5px; }
+.achievements-off-mark { color: var(--achievement); }
+.achievements-off a { color: var(--fg); }
+
+.achievement-emblem {
+  --c: var(--achievement);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--c) 45%, transparent);
+  background: color-mix(in oklab, var(--c) 13%, transparent);
+  color: var(--c);
+  font: 600 15px/1 var(--sans);
+}
+.achievement-emblem.is-locked {
+  --c: var(--exited);
+  background: transparent;
+  border-style: dashed;
+}
+
+.achievements-track-card {
+  margin-bottom: 16px;
+  padding: 22px 26px 18px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--achievement) 6%, var(--panel)), var(--panel));
+}
+.level-track { position: relative; }
+/* The rail runs between the first and last station centres: five equal columns put those at
+   10% and 90%, so the fill is a share of that span. */
+.level-rail {
+  position: relative;
+  height: 4px;
+  margin: 18px 10% 0;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--exited) 34%, var(--bg-2));
+}
+.level-rail-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--achievement);
+  transition: width 0.6s ease-out;
+}
+.level-stations {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: -22px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.level-station {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px;
+  text-align: center;
+}
+.level-dot {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background: var(--bg-2);
+  color: var(--dim);
+  font: 650 16px var(--sans);
+}
+.level-station.is-done .level-dot {
+  border-color: var(--achievement);
+  background: color-mix(in oklab, var(--achievement) 18%, var(--bg-2));
+  color: var(--achievement-ink);
+}
+.level-station.is-current .level-dot {
+  border-color: var(--achievement);
+  background: var(--achievement);
+  color: var(--on-find);
+  box-shadow: 0 0 0 6px color-mix(in oklab, var(--achievement) 18%, transparent);
+}
+.level-station.is-next .level-dot {
+  border-style: dashed;
+  border-color: var(--achievement);
+  color: var(--fg);
+}
+.level-name { margin-top: 4px; font: 620 13px var(--sans); color: var(--fg); }
+.level-yegge { font: 10px var(--mono); color: var(--dim); }
+.level-yegge-line { max-width: 170px; min-height: 28px; font-size: 10.5px; color: var(--dim); }
+.level-gates {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  max-width: 200px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.level-gate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--bg-2);
+  font-size: 11px;
+  text-align: left;
+  color: var(--muted);
+}
+.level-gate.is-done { color: var(--fg); border-color: color-mix(in oklab, var(--idle) 35%, transparent); }
+.level-gate.is-start { justify-content: center; }
+.level-gate-mark { color: var(--dim); }
+.level-gate.is-done .level-gate-mark { color: var(--idle); }
+.level-gate-name { min-width: 0; overflow-wrap: anywhere; }
+.level-gate-progress { margin-left: auto; font: 10px var(--mono); color: var(--dim); }
+.level-track-caption { margin: 14px 0 0; font-size: 11px; text-align: center; color: var(--dim); }
+.level-track.is-compact .level-rail { margin-top: 14px; }
+
+.next-stop {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 22px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in oklab, var(--achievement) 35%, var(--border));
+  border-radius: 12px;
+  background: var(--panel);
+}
+.next-stop-eyebrow {
+  margin: 0;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--achievement-ink);
+}
+.next-stop h3 { margin: 4px 0 0; font: 620 18px var(--sans); }
+.next-stop-yegge { margin: 2px 0 0; font-size: 11.5px; color: var(--dim); }
+.next-stop-gates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.next-stop-gate {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.next-stop-gate.is-done { border-color: color-mix(in oklab, var(--idle) 35%, transparent); }
+.next-stop-gate-body { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.next-stop-gate-name { font: 600 12.5px var(--sans); }
+.next-stop-gate-how { margin-top: 2px; font-size: 11.5px; color: var(--fg); }
+.achievement-how-label { color: var(--dim); }
+.next-stop-bar {
+  display: block;
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--panel-2);
+}
+.next-stop-bar > span { display: block; height: 100%; background: var(--achievement); }
+.next-stop-count { margin-top: 3px; font: 10px var(--mono); color: var(--dim); }
+
+.achievements-columns {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.achievement-group { margin-bottom: 16px; }
+.achievement-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.achievement-group-head h3,
+.achievement-group-count {
+  margin: 0;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.achievement-group-count { margin-left: auto; color: var(--dim); }
+.achievement-group-blurb { margin: -4px 0 8px; font-size: 11px; color: var(--dim); }
+
+.ladder-list,
+.achievement-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ladder-card {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+  scroll-margin: 96px;
+}
+.ladder-card-top { display: flex; align-items: center; gap: 10px; }
+.ladder-card-name { flex: 1; min-width: 0; font: 600 12.5px var(--sans); }
+.ladder-card-name small { display: block; font: 400 10.5px var(--sans); color: var(--dim); }
+.ladder-card-value { font: 640 16px var(--sans); font-variant-numeric: tabular-nums; }
+.ladder-card-value small { font: 400 11px var(--sans); color: var(--dim); }
+.ladder-ticks { position: relative; height: 24px; margin: 8px 6px 0; }
+.ladder-ticks-base {
+  position: absolute;
+  inset: 4px 0 auto;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--exited) 34%, var(--bg-2));
+}
+.ladder-ticks-base > span { display: block; height: 100%; border-radius: 3px; background: var(--achievement); }
+.ladder-tick {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateX(-50%);
+}
+.ladder-tick b { width: 3px; height: 13px; border-radius: 1px; background: var(--border-strong); }
+.ladder-tick.is-reached b { background: var(--achievement); }
+.ladder-tick span { margin-top: -1px; font: 9px var(--mono); color: var(--dim); }
+.ladder-tick.is-gate span { color: var(--achievement-ink); }
+
+.achievement-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.achievement-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  scroll-margin: 96px;
+}
+.achievement-item-body { display: flex; flex-direction: column; min-width: 0; }
+.achievement-item-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font: 600 12.5px var(--sans);
+  color: var(--fg);
+}
+.achievement-item-text { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.achievement-item-when {
+  margin-top: 3px;
+  font: 9.5px var(--mono);
+  text-transform: uppercase;
+  color: var(--idle);
+}
+/* Locked: a dashed outline, and the how-to in --fg so it reads as the instruction it is. */
+.achievement-item.is-locked { background: transparent; border-style: dashed; }
+.achievement-item.is-locked .achievement-item-name { color: var(--muted); font-weight: 540; }
+.achievement-item.is-locked .achievement-item-text { color: var(--fg); }
+.achievement-item.is-locked .achievement-item-when { color: var(--dim); }
+.achievement-item.is-gate { border-color: color-mix(in oklab, var(--achievement) 40%, var(--border-soft)); }
+.achievement-tag {
+  padding: 2px 7px;
+  border: 1px solid color-mix(in oklab, var(--purple) 45%, transparent);
+  border-radius: 20px;
+  background: color-mix(in oklab, var(--purple) 10%, transparent);
+  font: 640 9px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.achievement-tag.is-gate {
+  border-color: color-mix(in oklab, var(--achievement) 45%, transparent);
+  background: color-mix(in oklab, var(--achievement) 10%, transparent);
+  color: var(--achievement-ink);
+}
+/* The item a View link named: it glows once, then settles on a quiet gold outline. */
+.achievement-item.is-target,
+.ladder-card.is-target {
+  border-color: var(--achievement);
+  background: color-mix(in oklab, var(--achievement) 8%, var(--panel));
+  animation: achievement-glow 1.6s ease-out 1;
+}
+@keyframes achievement-glow {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--achievement) 0%, transparent); }
+  30% { box-shadow: 0 0 0 6px color-mix(in oklab, var(--achievement) 35%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--achievement) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* A static highlight instead of the glow, and the rail jumps rather than slides. */
+  .achievement-item.is-target,
+  .ladder-card.is-target {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--achievement) 45%, transparent);
+  }
+  .level-rail-fill { transition: none; }
+}
+@media (max-width: 1100px) {
+  .achievements-columns { grid-template-columns: minmax(0, 1fr); }
+  .next-stop { grid-template-columns: minmax(0, 1fr); }
+}
+
+.achievements-settings-note {
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.achievements-settings-note b { color: var(--fg); }
+.achievements-chime-row { display: flex; align-items: flex-start; gap: 12px; }
+.achievements-chime-label { display: flex; flex: 1; gap: 10px; align-items: flex-start; cursor: pointer; }
+
+/* ---- Achievements: celebrations ----
+
+   The unlock ribbon sits full width directly under the title bar, above content and below modals
+   (toasts share z 45; modals are 50). It never takes focus. The level-up and summary dialogs use
+   the shared `.modal` shell. Gold for fills, borders and emblems; text stays in --fg and --muted,
+   and the few gold words use --achievement-ink. Every animation has a reduced-motion fallback. */
+.unlock-ribbon {
+  position: fixed;
+  z-index: 45;
+  top: var(--topbar-h, 48px);
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--achievement) 16%, var(--panel)), var(--panel) 60%);
+  border-bottom: 1px solid color-mix(in oklab, var(--achievement) 45%, var(--border));
+  box-shadow: var(--shadow);
+  animation: unlock-ribbon-rise 0.35s ease-out;
+}
+.unlock-ribbon-body { min-width: 0; flex: 1 1 auto; }
+.unlock-ribbon-eyebrow {
+  margin: 0;
+  font: 700 9.5px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--achievement-ink);
+}
+.unlock-ribbon-text { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+.unlock-ribbon-name { font: 600 13px var(--sans); color: var(--fg); }
+.unlock-ribbon-more { flex: none; font: 600 11px var(--mono); color: var(--muted); }
+.unlock-ribbon-track { display: inline-flex; flex: none; align-items: center; }
+.unlock-ribbon-step { display: inline-flex; align-items: center; }
+.unlock-ribbon-dot {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  font: 700 8.5px var(--mono);
+  color: var(--dim);
+}
+.unlock-ribbon-dot.is-on { border-color: var(--achievement); color: var(--achievement-ink); }
+.unlock-ribbon-dot.is-current { border-color: var(--achievement); background: var(--achievement); color: var(--on-find); }
+.unlock-ribbon-join { width: 12px; height: 2px; margin: 0 2px; background: var(--border-strong); }
+.unlock-ribbon-join.is-on { background: var(--achievement); }
+.unlock-ribbon-chime { flex: none; font: 600 11px var(--mono); color: var(--achievement-ink); }
+.unlock-ribbon-view { flex: none; }
+.unlock-ribbon-drain {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 100%;
+  height: 2px;
+  background: var(--achievement);
+  animation: unlock-ribbon-drain 7s linear forwards;
+}
+.unlock-ribbon.is-paused .unlock-ribbon-drain { animation-play-state: paused; }
+@keyframes unlock-ribbon-rise {
+  from { transform: translateY(-8px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes unlock-ribbon-drain {
+  from { width: 100%; }
+  to { width: 0; }
+}
+@media (max-width: 900px) {
+  .unlock-ribbon-track,
+  .unlock-ribbon-chime { display: none; }
+}
+
+.achievement-celebration-dialog { width: min(860px, 100%); }
+.achievement-celebration-dialog.is-summary { width: min(780px, 100%); }
+.achievement-celebration-body { padding: 18px var(--modal-inset, 18px) 16px; }
+.achievement-celebration-eyebrow {
+  margin: 0 0 4px;
+  text-align: center;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--achievement-ink);
+}
+.achievement-celebration-title { margin: 0; text-align: center; font: 640 26px var(--sans); color: var(--fg); }
+.achievement-celebration-headline { margin: 0; text-align: center; font: 620 19px var(--sans); color: var(--fg); }
+.achievement-celebration-lead { margin: 8px 0 0; text-align: center; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.achievement-celebration-track {
+  margin: 14px 0 0;
+  padding: 6px 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--achievement) 6%, var(--panel)), var(--panel));
+}
+/* The marker slides from where the level stood to the new station, then the station pops. */
+.achievement-celebration-track .level-rail-fill { animation: achievement-celebration-fill 0.9s ease-out both; }
+.achievement-celebration-track .level-station.is-current .level-dot {
+  animation: achievement-celebration-pop 0.5s 0.75s ease-out both;
+}
+@keyframes achievement-celebration-fill {
+  from { width: var(--fill-from, 0%); }
+}
+@keyframes achievement-celebration-pop {
+  0% { transform: scale(0.85); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.achievement-celebration-label {
+  margin: 14px 0 8px;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.achievement-celebration-gates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.achievement-celebration-gate {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.achievement-celebration-gate > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.achievement-celebration-gate-name { font: 600 12.5px var(--sans); color: var(--fg); }
+.achievement-celebration-gate-how { font-size: 11.5px; color: var(--fg); }
+.achievement-celebration-gate-how .achievement-how-label { color: var(--muted); }
+.achievement-celebration-also {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.achievement-celebration-also b { color: var(--fg); }
+.achievement-celebration-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  margin: 14px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.achievement-celebration-list li { display: flex; gap: 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
+.achievement-celebration-list b { color: var(--fg); }
+
+.away-digest-achievement { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+.away-digest-achievement b { color: var(--fg); }
+.away-digest-achievement .achievement-emblem { width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+.away-digest-achievement.is-level {
+  margin-inline: -18px;
+  padding-inline: 18px;
+  background: color-mix(in oklab, var(--achievement) 12%, var(--panel));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unlock-ribbon { animation: none; }
+  .unlock-ribbon-drain { animation: none; display: none; }
+  .achievement-celebration-track .level-rail-fill,
+  .achievement-celebration-track .level-station.is-current .level-dot { animation: none; }
+}

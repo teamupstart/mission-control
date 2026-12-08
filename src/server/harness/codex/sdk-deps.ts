@@ -1,6 +1,7 @@
 import { constants as bufferConstants } from "node:buffer";
 import type { NamedAgentEnvironment } from "../../executables/named-variable.ts";
-import { spawn } from "node:child_process";
+import { spawnSdkChild } from "../../sdk/spawn-child.ts";
+import type { SdkChildOwner } from "../types.ts";
 import { StringDecoder } from "node:string_decoder";
 import { locateExecutable } from "../../executables/locator.ts";
 import { sdkSubprocessEnv } from "../claude/sdk-deps.ts";
@@ -49,12 +50,9 @@ export function spawnAppServer(
   args: readonly string[],
   cwd: string,
   env: Record<string, string | undefined>,
+  owner?: SdkChildOwner,
 ): AppServerTransport {
-  const child = spawn(executable, ["app-server", ...args], {
-    cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const child = spawnSdkChild(executable, ["app-server", ...args], {cwd, env}, owner);
   const failure: { error: Error | null } = { error: null };
   const fail = (err: Error): void => {
     failure.error ??= err;
@@ -62,20 +60,53 @@ export function spawnAppServer(
   };
   child.on("error", fail);
   child.stdin?.on("error", fail);
-  const frames = readFrames(child, failure);
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  let launching = !!owner;
+  let diagnostic = "";
+  async function* frames() {
+    let pipeError: unknown;
+    try {
+      for await (const frame of readFrames(child, failure)) {
+        launching = false;
+        diagnostic = "";
+        yield frame;
+      }
+    } catch (error) {
+      // The initialize write can lose its pipe before the launcher's exit status arrives.
+      if (!launching || (error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+      pipeError = error;
+    }
+    if (!launching) return;
+    // A gated spawn can start the shell successfully and fail at exec. EOF can
+    // precede its exit status. Bound this startup check if a live server lost stdout.
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, 500); })]);
+    } finally { clearTimeout(timer); }
+    if (child.exitCode !== null && child.exitCode !== 0) {
+      // Only surface the classification and configured path. Vendor stderr can
+      // contain private session details and shell error formats vary by platform.
+      const missing = child.exitCode === 127 || /no such file|not found|bad interpreter/i.test(diagnostic);
+      throw new Error(`Could not start Codex executable ${executable}: ${missing ? "executable or interpreter not found" : "execution refused"} (exit ${child.exitCode})`);
+    }
+    if (pipeError) throw pipeError;
+  }
   // Read and discard: the server logs to stderr, and a pipe nobody drains fills its buffer
   // and blocks the process that is writing to it. Kept out of the daemon's own log because
   // it is per-turn tracing, not a fault report - a fault arrives as an `error` notification.
-  child.stderr?.resume();
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (launching && diagnostic.length < 2048) diagnostic += chunk.subarray(0, 2048 - diagnostic.length).toString();
+  });
   return {
     pid: child.pid ?? null,
+    runtimeClosed: closed,
     send(frame) {
       if (!child.stdin || child.stdin.destroyed) {
         throw new Error("this session's app-server has closed its input");
       }
       child.stdin.write(`${JSON.stringify(frame)}\n`);
     },
-    frames,
+    frames: frames(),
     async close() {
       if (child.exitCode !== null || child.signalCode !== null) return;
       // Closing stdin is the graceful stop: the server finishes what it is writing and
@@ -102,6 +133,15 @@ export function spawnAppServer(
  */
 const MAX_FRAME_CHARS = bufferConstants.MAX_STRING_LENGTH;
 
+function codexOversizeFrame(mib: number): string {
+  return (
+    `the Codex app-server sent one message longer than ${mib} MiB, ` +
+    "which is more than this daemon can hold as a single string. Resuming a thread answers with " +
+    "the thread's whole history in one message, so a session whose history has grown this large " +
+    "cannot be restored through that call."
+  );
+}
+
 /**
  * The server's stdout as parsed frames: JSONL, one object per line.
  *
@@ -125,6 +165,8 @@ export async function* readFrames(
   child: { stdout: NodeJS.ReadableStream | null },
   failure: { error: Error | null },
   maxFrameChars: number = MAX_FRAME_CHARS,
+  /** The refusal for a frame past the ceiling, for a server other than Codex's. */
+  oversize: (mib: number) => string = codexOversizeFrame,
 ): AsyncGenerator<unknown> {
   if (failure.error) throw failure.error;
   const stdout = child.stdout;
@@ -135,12 +177,7 @@ export async function* readFrames(
   const hold = (piece: string): void => {
     held += piece.length;
     if (held > maxFrameChars) {
-      throw new Error(
-        `the Codex app-server sent one message longer than ${Math.round(maxFrameChars / (1024 * 1024))} MiB, ` +
-          "which is more than this daemon can hold as a single string. Resuming a thread answers with " +
-          "the thread's whole history in one message, so a session whose history has grown this large " +
-          "cannot be restored through that call.",
-      );
+      throw new Error(oversize(Math.round(maxFrameChars / (1024 * 1024))));
     }
     pieces.push(piece);
   };
@@ -180,6 +217,7 @@ export interface CodexSdkDeps {
     cwd: string,
     stateHome?: string,
     options?: {
+      childOwner?: SdkChildOwner;
       residentStateDir?: string;
       codexHome?: string;
       namedEnvironment?: NamedAgentEnvironment;
@@ -217,6 +255,6 @@ export const defaultCodexSdkDeps: CodexSdkDeps = {
     const env = codexAppServerEnv(process.env, cwd, stateHome, options?.traceContext, options?.workUnitId, options?.namedEnvironment);
     if (options?.residentStateDir) env.RESIDENT_STATE_DIR = options.residentStateDir;
     if (options?.codexHome) env.CODEX_HOME = options.codexHome;
-    return spawnAppServer(await codexExecutable(), args, cwd, env);
+    return spawnAppServer(await codexExecutable(), args, cwd, env, options?.childOwner);
   },
 };

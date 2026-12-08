@@ -12,10 +12,10 @@ import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { ReviewItem, Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `async-input` preview flag on, `request_input` stops being a call
- * the agent sits inside. The question is filed and the agent keeps working; the board does not
- * call it waiting until it actually stops; the operator answers from the inbox whenever they get
- * to it; and the answer reaches the agent as a message that starts its next turn. A resident
+ * What is at stake: `request_input` is not a call the agent sits inside. The question is filed
+ * and the agent keeps working; the board does not call it waiting until it actually stops; the
+ * operator answers from the inbox whenever they get to it; and the answer reaches the agent as a
+ * message that starts its next turn. A resident
  * keeps its cadence with a question open, and a merge closes an open question instead of
  * leaving it behind the finished task.
  *
@@ -45,12 +45,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function enableAsyncInput(daemon: DaemonHandle): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "async-input", enabled: true }, "PUT");
-  expect(config.overrides["async-input"]).toBe(true);
 }
 
 const QUESTION = "Which linter should this repo use?";
@@ -100,7 +94,6 @@ async function openInbox(page: Page): Promise<Locator> {
 
 test("a filed question lets the agent keep working, turns it amber only once it stops, and its inbox answer wakes it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await enableAsyncInput(daemon);
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Add a linter to CI", intent: `${RELEASED_TURN} add a linter to CI`,
     kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
@@ -173,7 +166,6 @@ function liveRun(daemon: DaemonHandle): Run | undefined {
 
 test("a resident keeps waking on its cadence while its filed question waits in the inbox", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await enableAsyncInput(daemon);
   const personas = await api<Array<{ id: string; name: string }>>(daemon, "/api/personas");
   const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Linter watcher" },
@@ -200,7 +192,6 @@ test("a resident keeps waking on its cadence while its filed question waits in t
 
 test("a merge completes the task with a question open and takes the question out of the inbox", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await enableAsyncInput(daemon);
   await api(daemon, "/api/shipping/config", { closeSessionAfterMerge: false }, "PUT");
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Ship the linter", intent: "add a linter to CI",

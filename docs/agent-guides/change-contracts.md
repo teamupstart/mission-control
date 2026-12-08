@@ -145,9 +145,8 @@ and the span attribute `work_unit_id`. They are spelled once, in `src/shared/wor
 and nowhere else. Only `TaskManager` mints or copies a work unit id, and no request body may
 choose one. See [Work units](../work-units.md).
 
-What a session emits for its work unit follows its launch record (`session_launch_work_units`),
-never the `work-unit-id` flag. The flag is read in one place, `launchWorkUnitId`, once per
-launch, and that one value goes to the agent's environment and the record. Later readers use
+What a session emits for its work unit follows its launch record (`session_launch_work_units`).
+The decision is made in one place, `launchWorkUnitId`, once per launch, and that one value goes to the agent's environment and the record. Later readers use
 `launchWorkUnitFor(session)` or `sessionWorkUnitId(session, task)` from
 `src/server/work-unit.ts`. A new launch path computes the decision where it begins, hands it to
 the registry before the session's first event (`registerSdkSession`'s `launchWorkUnitId`, or
@@ -715,10 +714,17 @@ than by the code under review.
 - **Only intent is frozen.** Transcript, diff, working tree, standards, coverage, and evidence
   stay live per-submission reads, because they are facts about the WORK. Intent is the thing the
   work is judged against, and it is the only field a review must not let move underneath it.
-- **Mid-run human input does not amend intent.** A review answer or a later human turn reaches
-  Personas as transcript and prior-feedback context, labelled as what it is. There is deliberately
-  no amendment event: an ask that genuinely changed is a new run. Do not add a path that merges
-  live decisions back into frozen intent.
+- **Mid-run operator answers travel with the submission.** Each submission records eligible
+  input-review answers with their review IDs and timestamps. The original goal, intent
+  fingerprint, and derived criteria stay frozen. Personas apply an explicit answer to the
+  requirement it changes. Workflow capture, judge reuse, and Foreman share one digest of the
+  ordered decision records. The daemon validates it within the completion claim transaction.
+  See [input-review eligibility and the freeze cutoff](../workflows.md#operator-decision-cutoff)
+  and [Foreman's run selection](../foreman.md#workflow-decision-history).
+- **Direct run decisions use the same evaluation path.** The operator-only write records an
+  append-only event scoped to one live run and repository. The event byte limit applies to the
+  stored payload. Both evaluators include complete decision records with restored scope and stop
+  if the aggregate cannot fit the prompt budget.
 - **Criteria are compacted once per run, and once means BEFORE the call.** Once-per-run is a
   claim about model calls, so it cannot be enforced by reconciling results afterwards.
   `freezeRunCriteria` is a compare-and-set on a finished value: it guarantees one STORED
@@ -1376,7 +1382,7 @@ through App's `detailSession` lookup (passed as `SessionViewProps.detailSession`
 added to a fleet list. The dock and the Residents drawer share one launch state,
 `src/web/residents/useResidentLaunches.ts`.
 
-Blocked placement has one owner too. `orderSessions` (`src/web/lib/fleet-order.ts`) takes idle
+Blocked placement has one owner too. `orderSessions` (`src/shared/inbox/columns.ts`) takes idle
 and unconfirmed sessions with `hasBlocker` out of their tone groups into `FleetOrder.blocked`,
 before the pinned, held, repository and run partitions, and lays the result out as
 `FleetOrder.columns` for the `blockedPlacement` UI preference. App's `boardColumns`, the

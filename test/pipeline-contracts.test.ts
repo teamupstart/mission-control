@@ -270,6 +270,7 @@ test("managed Pipeline hosts are capability-derived and preserve native Engineer
       // the third capability `supportsManagedPipelineHost` adds, and this row is what
       // fails if a future change drops it back to the two-part predicate.
       { agent: "pi", eligible: false, prompt: null },
+      { agent: "gemini", eligible: false, prompt: null },
     ],
   );
   assert.equal(supportsSdkSkillInvocation("pi", PIPELINE_ENGINEER_SKILL), true);

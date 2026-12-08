@@ -1,7 +1,5 @@
 // Menu-bar presence. The tray shows a live one-line session summary and a menu of
-// app-level actions. Counts come from polling the daemon's /api/report (the same
-// projection the Roundup panel uses) - simple and robust; sub-second latency
-// isn't needed for a status glance.
+// app-level actions. Counts arrive on the daemon's counts-only event stream.
 
 import { Tray, Menu, nativeImage, app } from "electron";
 import type { MenuItemConstructorOptions } from "electron";
@@ -11,13 +9,8 @@ import { BASE_URL } from "@shared/harness-runtime.mjs";
 import { join } from "node:path";
 import { hotkeySpeechJob } from "./voice-hotkey-tap.ts";
 import { voiceTray, type TrayVoiceState } from "./voice-tray.ts";
-
-interface ReportCounts {
-  needsYou: number;
-  working: number;
-  idle: number;
-  backlog: number;
-}
+import { startTrayCounts, type TrayCounts } from "./tray-counts.ts";
+import { applyDesktopCounts, clearDesktopCounts, countsChanged, type DesktopCountsSurfaces } from "./desktop-counts.ts";
 
 export interface TrayHandlers {
   setMuted: (muted: boolean) => Promise<boolean>;
@@ -64,8 +57,8 @@ export function setTrayVoice(state: TrayVoiceState): void {
 }
 
 let tray: Tray | null = null;
-let poll: ReturnType<typeof setInterval> | null = null;
-let last: ReportCounts = { needsYou: 0, working: 0, idle: 0, backlog: 0 };
+let stopCounts: (() => void) | undefined;
+let last: TrayCounts | null = { needsYou: 0, working: 0, idle: 0, backlog: 0 };
 
 export function voiceTrayBounds() { return tray?.getBounds(); }
 
@@ -78,10 +71,6 @@ function trayImage(iconPath: string): Electron.NativeImage {
     }
   }
   return nativeImage.createEmpty();
-}
-
-function summary(c: ReportCounts): string {
-  return `${c.needsYou} need you · ${c.working} working · ${c.idle} idle`;
 }
 
 async function requestMute(handlers: TrayHandlers, muted: boolean): Promise<void> {
@@ -102,16 +91,23 @@ async function requestMute(handlers: TrayHandlers, muted: boolean): Promise<void
   }
 }
 
+/** The tray's own count surfaces, and the dock badge on macOS (`app.dock` is absent elsewhere). */
+function countSurfaces(target: Tray): DesktopCountsSurfaces {
+  const dock = app.dock;
+  return {
+    setTitle: (title) => target.setTitle(title),
+    setToolTip: (tooltip) => target.setToolTip(tooltip),
+    ...(dock ? { setDockBadge: (badge: string) => dock.setBadge(badge) } : {}),
+  };
+}
+
 function render(handlers: TrayHandlers): void {
   if (!tray) return;
-  const c = last;
-  tray.setToolTip(`Mission Control - ${summary(c)}`);
-  // A short title next to the icon draws the eye when something needs you.
-  tray.setTitle(c.needsYou > 0 ? ` ${c.needsYou}` : "");
+  const { summary } = applyDesktopCounts(last, countSurfaces(tray));
 
   const template: MenuItemConstructorOptions[] = [
     { label: `Mission Control`, enabled: false },
-    { label: summary(c), enabled: false },
+    { label: summary, enabled: false },
     { type: "separator" },
     { label: "Open Dashboard", click: () => handlers.onOpen() },
     { label: "Check for Updates…", click: () => handlers.onCheckForUpdates() },
@@ -141,27 +137,6 @@ function render(handlers: TrayHandlers): void {
   tray.setContextMenu(presentation ? null : menu);
 }
 
-async function refresh(handlers: TrayHandlers): Promise<void> {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 1500);
-    const res = await fetch(`${BASE_URL}/api/report`, { signal: ctrl.signal });
-    clearTimeout(t);
-    if (!res.ok) return;
-    const report = (await res.json()) as { counts?: Partial<ReportCounts> };
-    const c = report.counts ?? {};
-    last = {
-      needsYou: c.needsYou ?? 0,
-      working: c.working ?? 0,
-      idle: c.idle ?? 0,
-      backlog: c.backlog ?? 0,
-    };
-    render(handlers);
-  } catch {
-    /* daemon momentarily unreachable - keep the last summary */
-  }
-}
-
 export function createTray(iconPath: string, voiceImageDir: string, handlers: TrayHandlers): Tray {
   tray = new Tray(trayImage(iconPath));
   updateImage = image => tray?.setImage(trayImage(image ? join(voiceImageDir, image) : iconPath));
@@ -174,14 +149,20 @@ export function createTray(iconPath: string, voiceImageDir: string, handlers: Tr
     if (presentation && menu) tray?.popUpContextMenu(menu);
   });
   render(handlers);
-  void refresh(handlers);
-  poll = setInterval(() => void refresh(handlers), 3000);
+  stopCounts = startTrayCounts(BASE_URL, counts => {
+    // The Inbox figure or its held state alone re-renders too (`countsChanged`).
+    const changed = countsChanged(last, counts);
+    last = counts;
+    if (changed) render(handlers);
+  });
   return tray;
 }
 
 export function destroyTray(): void {
-  if (poll) clearInterval(poll);
-  poll = null;
+  stopCounts?.();
+  stopCounts = undefined;
+  // On quit: the dock badge must not outlive the counts it showed.
+  if (tray) clearDesktopCounts(countSurfaces(tray));
   menu = null;
   clearTimeout(muteConfirmation);
   muteConfirmation = undefined;

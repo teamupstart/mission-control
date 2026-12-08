@@ -1,9 +1,10 @@
 import {
   harnessOffersRuntime,
   standingInstructionsChannel,
+  visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
-import { AGENT_TYPES, SESSION_RUNTIMES } from "@shared/types.ts";
+import { SESSION_RUNTIMES } from "@shared/types.ts";
 import type { AgentType, SessionRuntime } from "@shared/types.ts";
 
 // How a standing-instructions delivery is put into words, and which sessions it reaches.
@@ -54,7 +55,7 @@ export const MECHANISM_PROSE: Record<StandingInstructionsMechanism, MechanismPro
   },
   "pi-append-system-prompt": {
     channel: "system prompt",
-    detail: "--append-system-prompt",
+    detail: "prompt appendix",
     inTranscript: false,
   },
   "codex-developer-instructions": {
@@ -89,9 +90,11 @@ export interface ReachPair {
  * `?? "prompt-prefix"` mirrors the composer exactly: a pair with no channel of its own is
  * prefixed into turn one, and is reached, not excluded.
  */
-export function reachPairs(): ReachPair[] {
+export function reachPairs(
+  agents: readonly AgentType[] = visibleAgentTypes(false),
+): ReachPair[] {
   const rows: ReachPair[] = [];
-  for (const agent of AGENT_TYPES) {
+  for (const agent of agents) {
     for (const runtime of SESSION_RUNTIMES) {
       if (!harnessOffersRuntime(agent, runtime)) continue;
       const mechanism = standingInstructionsChannel(agent, runtime) ?? "prompt-prefix";

@@ -3,7 +3,7 @@ import { ReportsSettingsSchema, type ReportGuidanceView } from "@shared/protocol
 import { DEFAULT_REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, effectiveReportGuidance } from "@shared/reports.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
 
-// Settings > Reports' guidance (`inbox` flag): the operator's own words for when an agent posts
+// Settings > Reports' guidance: the operator's own words for when an agent posts
 // a report, stored in the `reports` settings entry. Null means the default. The MCP child reads
 // the guidance in force once, when it starts, through `GET /mcp/reports/guidance`, so an edit
 // reaches the sessions started after it and a running session keeps what it started with.

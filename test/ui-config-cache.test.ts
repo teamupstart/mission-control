@@ -75,6 +75,12 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
     notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
     reportsInInbox: true,
   });
+  // Every Inbox category on, and the Reports seed not yet taken.
+  assert.deepEqual(config.inbox.categories, {
+    sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: true,
+    stuck: true, waitingOnYou: true, reports: true,
+  });
+  assert.equal(config.inboxCategoriesSeeded, false);
   assert.equal(config.keybindingHints, true);
   assert.equal(config.guidedDispatch, true);
   assert.equal(config.guidedTour, true);
@@ -132,6 +138,15 @@ test("a written cache round-trips", () => {
       notify: { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false },
       reportsInInbox: false,
     },
+    // Two categories off, so only a copied record round-trips them.
+    inbox: {
+      categories: {
+        sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
+        stuck: true, waitingOnYou: true, reports: false,
+      },
+    },
+    // Seeded, off its default, so only a copied field round-trips it.
+    inboxCategoriesSeeded: true,
     richText: false,
     keybindingHints: false,
     guidedDispatch: false,
@@ -164,6 +179,9 @@ test("a written cache round-trips", () => {
     // Off their defaults: one is emptied, the other picks a set the build does not ship.
     pauseCardControls: [],
     pauseConsoleControls: ["composer", "badge"],
+    // Off their defaults, so only a copied field round-trips them.
+    achievementsEnabled: false,
+    achievementsChime: false,
     // Off both defaults, so only a copied field round-trips it.
     voice: { confirmation: "toast", indicators: ["topbar", "edge"] },
   });
@@ -190,6 +208,10 @@ test("a written cache round-trips", () => {
     notify: { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false },
     reportsInInbox: false,
   });
+  assert.equal(config.inbox.categories.pipelines, false);
+  assert.equal(config.inbox.categories.reports, false);
+  assert.equal(config.inbox.categories.stuck, true);
+  assert.equal(config.inboxCategoriesSeeded, true);
   assert.equal(config.richText, false);
   assert.equal(config.keybindingHints, false);
   assert.equal(config.guidedDispatch, false);
@@ -209,6 +231,8 @@ test("a written cache round-trips", () => {
   // An emptied list is the operator's answer, never the default coming back.
   assert.deepEqual(config.pauseCardControls, []);
   assert.deepEqual(config.pauseConsoleControls, ["composer", "badge"]);
+  assert.equal(config.achievementsEnabled, false);
+  assert.equal(config.achievementsChime, false);
 });
 
 test("a preference this cache forgets to copy would reset on every cold paint", () => {

@@ -289,7 +289,7 @@ test("workflow PR hints can look up provenance but have no adoption path", () =>
     new URL("../src/server/workflows/manager.ts", import.meta.url),
     "utf8",
   );
-  assert.match(manager, /session\?\.prUrl/);
+  assert.match(manager, /session\??\.prUrl/);
   assert.match(manager, /getInspectorPr/);
   assert.doesNotMatch(manager, /\badoptPr\b|\badoptInspectorPr\b/);
   assert.equal(loadOpenInspectorPrs().length, 0);

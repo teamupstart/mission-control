@@ -1,6 +1,7 @@
 import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 import { viewBuilder } from "./builder.ts";
 import { addChrome, rowBudget } from "./chrome.ts";
+import { capped, drawRepoGroups, moreLine, partitionByRepo, repoTag, thisRepoName } from "./groups.ts";
 import { nameSpans } from "./names.ts";
 import { stageRail } from "./rail.ts";
 import { span, STATE_GLYPH, type PaneSpan } from "./roles.ts";
@@ -48,26 +49,31 @@ export const renderTasksTab: TabRenderer = (_host, props) => {
     b.hint("i needs you");
     return b.build();
   }
-  let budget = rowBudget(props);
-  const section = (label: string, role: "running" | "ready", items: HomeDispatchInboxItem[]): void => {
-    if (items.length === 0) return;
-    b.row([span(label, role), span(` ${items.length}`, "meta")], []);
-    // A section that finds the budget already spent shows its header and count and folds its rows into "+N more".
-    const list = items.slice(0, Math.max(budget, 0));
-    budget -= list.length;
-    const g = STATE_GLYPH[role];
-    for (const item of list) {
-      const age = role === "running" && item.elapsedMs !== undefined ? formatAge(item.elapsedMs) : formatAge(now - item.changedAt);
-      const meta = [formatCost(item.costUsd), age].filter(Boolean).join(" · ");
-      b.row([span(g.glyph, g.role), span(" "), ...nameSpans(item, cols - meta.length - 8)], [span(meta, "meta")]);
-      b.text([span("  "), ...stageRail(item)]);
-      if (item.shaping) b.text([span(`  Shaping (${plain(item.shaping.state)}): ${clip(plain(item.shaping.summary), cols - 20)}`, "meta")]);
-      if (role === "ready") for (const line of wrap(resultOf(item), cols - 2)) b.text([span(`  ${line}`)]);
-    }
-    if (items.length > list.length) b.text(`+${items.length - list.length} more in the dashboard`, "meta");
-  };
-  section("RUNNING", "running", running);
-  section("READY", "ready", ready);
+  const perGroup = rowBudget(props);
+  const shownTasks = [...running, ...ready];
+  drawRepoGroups(b, partitionByRepo(shownTasks), thisRepoName(props.ctl, shownTasks), (rows, other) => {
+    // The cap is per group and shared by its RUNNING and READY sections, so a long other-repos list cannot push this repo's rows out.
+    let budget = perGroup;
+    const section = (label: string, role: "running" | "ready", items: HomeDispatchInboxItem[]): void => {
+      if (items.length === 0) return;
+      b.row([span(label, role), span(` ${items.length}`, "meta")], []);
+      // A section that finds the budget already spent shows its header and count and folds its rows into "+N more".
+      const list = capped(items, budget);
+      budget -= list.length;
+      const g = STATE_GLYPH[role];
+      for (const item of list) {
+        const age = role === "running" && item.elapsedMs !== undefined ? formatAge(item.elapsedMs) : formatAge(now - item.changedAt);
+        const meta = [other ? repoTag(item) : "", formatCost(item.costUsd), age].filter(Boolean).join(" · ");
+        b.row([span(g.glyph, g.role), span(" "), ...nameSpans(item, cols - meta.length - 8)], [span(meta, "meta")]);
+        b.text([span("  "), ...stageRail(item)]);
+        if (item.shaping) b.text([span(`  Shaping (${plain(item.shaping.state)}): ${clip(plain(item.shaping.summary), cols - 20)}`, "meta")]);
+        if (role === "ready") for (const line of wrap(resultOf(item), cols - 2)) b.text([span(`  ${line}`)]);
+      }
+    };
+    section("RUNNING", "running", rows.filter((i) => i.state === "running"));
+    section("READY", "ready", rows.filter((i) => i.state === "ready"));
+    moreLine(b, rows.length - perGroup);
+  });
   if (queued + shelved > 0) {
     const q = STATE_GLYPH.queued;
     b.text([span(q.glyph, q.role), span(` queued ${queued} · shelved ${shelved}`, "meta")]);

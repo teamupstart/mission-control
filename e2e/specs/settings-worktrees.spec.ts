@@ -1454,7 +1454,11 @@ test("Recover previews state quarantine checks, preserves warm files and blocks 
   });
   expect(reuse.status()).toBe(201);
   expect((await reuse.json()).path).toBe(safe.path);
-  expect(readFileSync(join(safe.path, "node_modules/warm"), "utf8")).toBe("warm install");
+  // No marker makes it a dependency root, so the lease archives it to the pool's evidence.
+  const evidence = join(safe.path, "../../.ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  expect(readFileSync(join(evidence, batch!, "node_modules/warm"), "utf8")).toBe("warm install");
+  expect(existsSync(join(safe.path, "node_modules/warm"))).toBe(false);
 });
 
 

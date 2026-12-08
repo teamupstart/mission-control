@@ -1,5 +1,8 @@
 import type { TranscriptMessage } from "@shared/types.ts";
 import type {
+  EmitReplyRecord,
+  NativeReplyRecord,
+  ReplyEvidencePage,
   TranscriptForwardPage,
   TranscriptInitialRead,
   TranscriptMessages,
@@ -11,7 +14,7 @@ import type {
 import { prepareHandoffBoundaries, transcriptBoundary, transcriptSnapshot } from "./transcript-boundary.ts";
 import { statSync } from "node:fs";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
-import { completeLines, readRange, readTailLines } from "./util/file-tail.ts";
+import { completeLines, readRange, sourceSize, type TranscriptSource } from "./util/file-tail.ts";
 
 // Reading a line-per-record (JSONL) transcript, with NO knowledge of what a record
 // looks like.
@@ -62,7 +65,7 @@ const SINCE_MAX_TURNS = 48;
 const MAX_SCAN_BYTES = 16 * 1024 * 1024;
 const BOUNDARY_SCAN_BYTES = 64 * 1024;
 
-function previousRecordStart(path: string, end: number): number | null {
+function previousRecordStart(path: TranscriptSource, end: number): number | null {
   try {
     let cursor = Math.max(0, end - 1);
     while (cursor > 0) {
@@ -90,7 +93,7 @@ function previousRecordStart(path: string, end: number): number | null {
  * Null means "no complete record here", not "unreadable". Both answers end a forward walk,
  * and a trailing line a writer has not finished is the ordinary cause of the first.
  */
-function* scanRecordEnd(path: string, from: number, size: number, requireReadable = false): Generator<void, number | null> {
+function* scanRecordEnd(path: TranscriptSource, from: number, size: number, requireReadable = false): Generator<void, number | null> {
   try {
     let cursor = Math.max(0, from);
     while (cursor < size) {
@@ -109,7 +112,27 @@ function* scanRecordEnd(path: string, from: number, size: number, requireReadabl
   }
 }
 
-function nextRecordEnd(path: string, from: number, size: number, requireReadable = false): number | null {
+/** Continue beyond the parse ceiling, yielding between boundary reads. A verified
+ * partial EOF can resume here when the writer appends to the same oversized record. */
+function oversizedPage<T>(path: TranscriptSource, start: number, from: number, size: number): TranscriptForwardPage<T> {
+  return { messages: [], start, end: start, atEnd: false, async finishOversizedRecord(signal) {
+    const scan = scanRecordEnd(path, from, size, true);
+    for (;;) {
+      await yieldToDaemon();
+      signal?.throwIfAborted();
+      const step = scan.next();
+      if (step.done) return boundaryPage(start, step.value, size, true);
+    }
+  } };
+}
+
+function boundaryPage<T>(start: number, boundary: number | null, size: number, strict: boolean): TranscriptForwardPage<T> {
+  return boundary === null
+    ? { messages: [], start, end: start, atEnd: true, ...(strict && { partialTailEnd: size }) }
+    : { messages: [], start, end: boundary, atEnd: false, ...(strict && { skippedRecord: true }) };
+}
+
+function nextRecordEnd(path: TranscriptSource, from: number, size: number, requireReadable = false): number | null {
   const scan = scanRecordEnd(path, from, size, requireReadable);
   let step = scan.next();
   while (!step.done) step = scan.next();
@@ -136,12 +159,12 @@ function nextRecordEnd(path: string, from: number, size: number, requireReadable
  * Growth stops at `limit` (the bytes actually available to this window), at
  * `MAX_SCAN_BYTES`, or as soon as `want` turns are in hand.
  */
-function grow(
+function grow<T>(
   limit: number,
   want: number,
   start: number,
-  read: (bytes: number) => TranscriptMessage[],
-): { messages: TranscriptMessage[]; bytes: number } {
+  read: (bytes: number) => T[],
+): { messages: T[]; bytes: number } {
   const ceiling = Math.min(limit, MAX_SCAN_BYTES);
   let bytes = Math.min(Math.max(start, 0), ceiling);
   let messages = read(bytes);
@@ -237,17 +260,12 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
   const { narration } = spec;
   const parseMany = (lines: string[], limit?: number): TranscriptMessage[] => {
     if (spec.parse) return parseLines(lines, spec.parse, limit);
-    const records: unknown[] = [];
-    for (const line of lines) {
-      try {
-        if (line.trim()) records.push(JSON.parse(line));
-      } catch { /* malformed JSONL records are expected while a writer is active */ }
-    }
+    const records = jsonlRecords(lines);
     const out = spec.parseBatch(records);
     return limit && out.length > limit ? out.slice(-limit) : out;
   };
   const repairLeadingBatch = (
-    path: string,
+    path: TranscriptSource,
     start: number,
     messages: TranscriptMessage[],
   ): { start: number; messages: TranscriptMessage[] } => {
@@ -294,7 +312,7 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * at, exactly as the leading repair steps over one, because it can hold no turn to lose.
    */
   const repairTrailingBatch = (
-    path: string,
+    path: TranscriptSource,
     size: number,
     end: number,
     messages: TranscriptMessage[],
@@ -337,16 +355,16 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * synthesizes one per BATCH (see `parseSeq` in the Codex parser), so two overlapping
    * reads de-dupe against nothing and the same turn arrives twice.
    */
-  const window = (path: string, headTurns = 12, tailTurns = 48): TranscriptWindow => {
+  const window = (path: TranscriptSource, headTurns = 12, tailTurns = 48, through?: number): TranscriptWindow => {
     let size: number;
     try {
-      size = statSync(path).size;
+      size = through ?? sourceSize(path);
     } catch {
       return { messages: [], truncated: false, headCount: 0 };
     }
     // Small enough to read whole: no head/tail split, no truncation.
     if (size <= WINDOW_HEAD_BYTES + WINDOW_TAIL_BYTES) {
-      const all = parseMany(readTailLines(path, size));
+      const all = parseMany(completeLines(readRange(path, 0, size), false, false));
       return { messages: all, truncated: false, headCount: 0 };
     }
     // Tail begins mid-file (drop the partial first line) but ends at EOF (keep the last
@@ -498,10 +516,10 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * against nothing - the same reason `window` reads head and tail as ranges that cannot
    * overlap.
    */
-  const before = (path: string, offset: number, wantTurns = PAGE_LIMIT): TranscriptPage => {
+  const before = (path: TranscriptSource, offset: number, wantTurns = PAGE_LIMIT): TranscriptPage => {
     let size: number;
     try {
-      size = statSync(path).size;
+      size = sourceSize(path);
     } catch {
       return { messages: [], start: 0, end: 0, atStart: true };
     }
@@ -548,6 +566,36 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
     return { messages, start: begin, end, atStart: begin === 0 };
   };
 
+  const after = forwardReader(parseMany, repairTrailingBatch);
+
+  /** Read whatever complete lines were appended since `pos`. */
+  const appended = (path: string, pos: number, size = statSync(path).size): TranscriptStreamRead => {
+    if (size <= pos) return { messages: [], pos };
+    const buf = readRange(path, pos, size);
+    const lastNl = buf.lastIndexOf(NL);
+    if (lastNl < 0) return { messages: [], pos }; // no complete line yet
+    const text = buf.subarray(0, lastNl + 1).toString("utf8");
+    return { messages: parseMany(text.split("\n")), pos: pos + lastNl + 1 };
+  };
+
+  return { window, since, size: transcriptSize, snapshot: transcriptSnapshot, boundary: transcriptBoundary,
+    prepareHandoffBoundaries, initial, before, after, appended, narration };
+}
+
+function jsonlRecords(lines: string[]): unknown[] {
+  const records: unknown[] = [];
+  for (const line of lines) {
+    try {
+      if (line.trim()) records.push(JSON.parse(line));
+    } catch { /* malformed JSONL records are expected while a writer is active */ }
+  }
+  return records;
+}
+
+/** The same bounded byte walk serves conversation pages and native evidence. Only
+ * dashboard batches may need to join a tool group across a page boundary. */
+function forwardReader<T>(parseMany: (lines: string[]) => T[],
+  repairTrailingBatch?: (path: TranscriptSource, size: number, end: number, messages: T[]) => { end: number; messages: T[] }) {
   /**
    * Read the page of turns immediately AFTER a byte offset.
    *
@@ -564,10 +612,10 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * is the same choice `before` makes and the opposite of `initial`/`appended`, which a
    * live stream needs to hear about.
    */
-  const after = (path: string, offset: number, wantTurns = PAGE_LIMIT, requireReadable: boolean | "cooperative" = false): TranscriptForwardPage => {
+  return (path: TranscriptSource, offset: number, wantTurns = PAGE_LIMIT, requireReadable: boolean | "cooperative" = false): TranscriptForwardPage<T> => {
     let size: number;
     try {
-      size = statSync(path).size;
+      size = sourceSize(path);
     } catch (error) {
       if (requireReadable) throw error;
       const at = Math.max(0, offset);
@@ -581,7 +629,7 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
     }
     let finish = start;
     let reachedEof = false;
-    const read = (bytes: number): TranscriptMessage[] => {
+    const read = (bytes: number): T[] => {
       const far = Math.min(size, start + bytes);
       const buf = readRange(path, start, far);
       if (requireReadable && buf.length !== far - start) throw new Error("Short transcript page read");
@@ -596,7 +644,7 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
       const text = buf.subarray(0, to).toString("utf8");
       return parseMany(text ? text.split("\n") : []);
     };
-    let messages: TranscriptMessage[];
+    let messages: T[];
     try {
       ({ messages } = grow(size - start, wantTurns, PAGE_TAIL_BYTES, read));
     } catch (error) {
@@ -609,24 +657,12 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
       // so step over it in fixed-size reads and return an empty page that still advances.
       // An empty page is not an empty conversation - a long stretch of tool output fills
       // one routinely - so only EOF or an unreadable file may end the walk.
-      const pageAt = (boundary: number | null): TranscriptForwardPage => boundary === null
-        ? { messages: [], start, end: start, atEnd: true, ...(requireReadable && { partialTailEnd: size }) }
-        : { messages: [], start, end: boundary, atEnd: false, ...(requireReadable && { skippedRecord: true }) };
-      if (reachedEof) return pageAt(null);
-      // grow has already checked every byte through the parse ceiling for a newline.
+      if (reachedEof) return boundaryPage(start, null, size, !!requireReadable);
       const from = start + MAX_SCAN_BYTES;
-      if (requireReadable !== "cooperative") return pageAt(nextRecordEnd(path, from, size, requireReadable));
-      return { messages: [], start, end: start, atEnd: false, async finishOversizedRecord(signal) {
-        const scan = scanRecordEnd(path, from, size, true);
-        for (;;) {
-          await yieldToDaemon();
-          signal?.throwIfAborted();
-          const step = scan.next();
-          if (step.done) return pageAt(step.value);
-        }
-      } };
+      return requireReadable === "cooperative" ? oversizedPage(path, start, from, size)
+        : boundaryPage(start, nextRecordEnd(path, from, size, requireReadable), size, requireReadable);
     }
-    const repaired = repairTrailingBatch(path, size, finish, messages);
+    const repaired = repairTrailingBatch?.(path, size, finish, messages) ?? { end: finish, messages };
     return {
       messages: repaired.messages,
       start,
@@ -635,17 +671,24 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
       ...(requireReadable && reachedEof && repaired.end < size ? { partialTailEnd: size } : {}),
     };
   };
+}
 
-  /** Read whatever complete lines were appended since `pos`. */
-  const appended = (path: string, pos: number, size = statSync(path).size): TranscriptStreamRead => {
-    if (size <= pos) return { messages: [], pos };
-    const buf = readRange(path, pos, size);
-    const lastNl = buf.lastIndexOf(NL);
-    if (lastNl < 0) return { messages: [], pos }; // no complete line yet
-    const text = buf.subarray(0, lastNl + 1).toString("utf8");
-    return { messages: parseMany(text.split("\n")), pos: pos + lastNl + 1 };
+export function jsonlReplyEvidence(parse: (raw: unknown, emit: EmitReplyRecord) => void) {
+  const read = forwardReader(lines => {
+    const records: NativeReplyRecord[] = [];
+    const emit: EmitReplyRecord = record => records.push(record);
+    for (const raw of jsonlRecords(lines)) parse(raw, emit);
+    return records;
+  });
+  return (path: string, offset: number, count: number, oversizedThrough?: number): ReplyEvidencePage => {
+    const page = oversizedThrough === undefined ? read(path, offset, count, "cooperative")
+      : oversizedPage<NativeReplyRecord>(path, offset, oversizedThrough, statSync(path).size);
+    const { messages: records, finishOversizedRecord, ...range } = page;
+    return { ...range, records, ...(finishOversizedRecord && {
+      async finishOversizedRecord(signal: AbortSignal) {
+        const { start, end, atEnd, partialTailEnd, skippedRecord } = await finishOversizedRecord(signal);
+        return { start, end, atEnd, partialTailEnd, skippedRecord, records: [] };
+      },
+    }) };
   };
-
-  return { window, since, size: transcriptSize, snapshot: transcriptSnapshot, boundary: transcriptBoundary,
-    prepareHandoffBoundaries, initial, before, after, appended, narration };
 }

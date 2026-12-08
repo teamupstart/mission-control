@@ -85,7 +85,7 @@ function frozenValidation(f: Awaited<ReturnType<typeof fixture>>) {
   const { submission } = f.workflows.store.createInitialSubmission({ id: runId, binding: f.binding!, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: Date.now() }, { id: subId, triggerSource: "manual", triggerKey: subId, context: {}, evidence: {}, now: Date.now() });
   freezeLocalPlanSubmission(f.registry, f.workflows, f.binding!, submission);
   const content = f.files.filter((file) => file.name.endsWith(".md")).map((file) => `${file.name}\n${file.content}`).join("\n\n");
-  f.workflows.store.finalizeSubmissionTextArtifacts(subId, [{ id: randomUUID(), stagingId: randomUUID(), ordinal: 0, displayName: "Final bundle", caption: "Exact Markdown for validation", repositoryScope: "repo-01", mimeType: "text/plain", bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex"), content, createdAt: Date.now() }]);
+  f.workflows.store.finalizeSubmissionTextArtifacts(subId, [{ stagingId: randomUUID(), ordinal: 0, displayName: "Final bundle", caption: "Exact Markdown for validation", repositoryScope: "repo-01", mimeType: "text/plain", bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex"), content, createdAt: Date.now() }]);
   f.workflows.store.updateSubmissionCapture(subId, { context: {}, evidence: {}, fingerprint: "a".repeat(64), status: "running" });
   f.workflows.store.setRunState(runId, "running", "persona_review", null);
   return { runId, subId };
@@ -417,7 +417,7 @@ test("workflow publication requires the approved revision, active exact binding,
   freezeLocalPlanSubmission(f.registry, f.workflows, binding, submission);
   assert.throws(() => verifyLocalPlanEvidence(f.workflows.store, subId), /missing the exact complete Markdown/);
   const content = f.files.filter((file) => file.name.endsWith(".md")).map((file) => `${file.name}\n${file.content}`).join("\n\n");
-  f.workflows.store.finalizeSubmissionTextArtifacts(subId, [{ id: randomUUID(), stagingId: randomUUID(), ordinal: 0, displayName: "Final bundle", caption: "Exact Markdown for validation", repositoryScope: "repo-01", mimeType: "text/plain", bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex"), content, createdAt: Date.now() }]);
+  f.workflows.store.finalizeSubmissionTextArtifacts(subId, [{ stagingId: randomUUID(), ordinal: 0, displayName: "Final bundle", caption: "Exact Markdown for validation", repositoryScope: "repo-01", mimeType: "text/plain", bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex"), content, createdAt: Date.now() }]);
   f.workflows.store.updateSubmissionCapture(subId, { context: {}, evidence: {}, fingerprint: "a".repeat(64), status: "running" });
   for (const state of ["running", "blocked"] as const) {
     f.workflows.store.setRunState(runId, state, state === "blocked" ? "round_limit" : "persona_review", state === "blocked" ? { maxRepairRounds: 1, parkedPhase: "persona_review" } : null);
@@ -894,10 +894,7 @@ test("a source sync that would drop a pinned plan input's prerequisite is refuse
   assert.equal(f.tasks.get(dependent.id)!.title, "Pinned merge");
 });
 
-test("explicit revision changes refuse a completed replacement origin without merge proof atomically", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
+test("explicit revision changes refuse a completed replacement origin without merge proof atomically", async () => {
   const f = await fixture(false, "ship");
   const from = { ...f.input, files: ["plan.md"] };
   const dependent = f.tasks.create({ kind: "ship", repoRoot: f.repo, title: "Keep the saved origin", intent: "Refuse completion without merge proof", backlog: true, workflowId: null,
@@ -928,10 +925,7 @@ test("explicit revision changes refuse a completed replacement origin without me
   assert.deepEqual(loadActiveTasks().find(task => task.id === dependent.id), persistedBefore, "refusal persists neither half of the pin/origin change");
 });
 
-test("explicit revision changes preserve shared origins and never reinterpret mixed local work as publication", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
+test("explicit revision changes preserve shared origins and never reinterpret mixed local work as publication", async () => {
   const f = await fixture(false, "ship");
   const from = { ...f.input, files: ["plan.md"] };
   const shared = { ...f.input, files: ["phase-1.md"] };

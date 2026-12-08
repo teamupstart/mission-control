@@ -48,20 +48,21 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-/** The flag on, and one enabled `command` shaper at the select stage. */
+/** The flag on, and one enabled `command` shaper, at the select stage unless a router is named. */
 async function registerShaper(
   daemon: DaemonHandle,
   id: string,
   label: string,
   args: string[],
   timeoutMs = 30_000,
+  stage: "select" | "route" = "select",
 ): Promise<void> {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true }, "PUT");
   // A long step, so a held shaper is released by the spec rather than by the deadline.
   await api(daemon, "/api/shaping", { kind: "settings", limits: { deadlineMs: 60_000 } }, "PUT");
   await api(daemon, "/api/shaping", {
     kind: "upsert",
-    shaper: { id, label, stage: "select", timeoutMs, transport: { type: "command", command: process.execPath, args: [SHAPER, ...args] } },
+    shaper: { id, label, stage, timeoutMs, transport: { type: "command", command: process.execPath, args: [SHAPER, ...args] } },
   }, "PUT");
   await api(daemon, "/api/shaping", { kind: "enable", id, enabled: true }, "PUT");
 }
@@ -161,10 +162,151 @@ test("a shaped dispatch shows Shaping context, then the context its session rece
   await viewer.getByRole("button", { name: "Close" }).click();
   await expect(viewer).toBeHidden();
 
+  // In the conversation the launch turn still reads exactly the request, and the section it
+  // carried is one collapsed line under it that opens to the viewer's text.
+  const detail = dashboard.locator(".console-detail");
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1);
+  await expect(yours.locator(".turn-text")).toHaveText("Make charging idempotent.");
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries · \d+(\.\d)? (B|KiB)$/);
+  const cardText = card.getByRole("region", { name: "Task context as delivered" });
+  await expect(cardText).toBeHidden();
+  await shoot(dashboard, "conversation-card-collapsed", detail);
+  await card.locator("summary").click();
+  await expect(cardText).toContainText("### Acme guidance: Idempotent charges");
+  expect((await cardText.innerText()).trim()).toBe(deliveredText.trim());
+  await shoot(dashboard, "conversation-card-open", detail);
+  // Per-shaper outcomes stay in the viewer, one click from the card.
+  await card.getByRole("button", { name: "Open details" }).click();
+  await expect(viewer.getByRole("listitem", { name: "Acme guidance: Answered" })).toBeVisible();
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toBeHidden();
+
+  // The terminal rendering draws the same card under the same command line.
+  const conversationView = detail.getByRole("button", { name: "Conversation view" });
+  await conversationView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Terminal" }).click();
+  await expect(detail.getByRole("region", { name: "Conversation terminal" })).toBeVisible();
+  await expect(yours.locator(".pty-command")).toHaveText("Make charging idempotent.");
+  await expect(yours.getByRole("group", { name: "Task context" }).locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries/);
+  await shoot(dashboard, "conversation-card-terminal", detail);
+  await conversationView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Chat" }).click();
+
   // Task reads carry the same record, for the session it describes.
   const read = (await api<Array<{ id: string; sessionId: string | null; shaping?: { state: string; sessionId: string } }>>(daemon, "/api/tasks"))
     .find((entry) => entry.id === task.id);
   expect(read?.shaping).toMatchObject({ state: "ok", sessionId: read?.sessionId });
+
+  // Switched off live, the card leaves with the chip, with no reload, and the turn is unchanged.
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: false }, "PUT");
+  await expect(chip).toHaveCount(0);
+  await expect(yours.getByRole("group", { name: "Task context" })).toHaveCount(0);
+  await expect(yours.locator(".turn-text")).toHaveText("Make charging idempotent.");
+});
+
+test("context read from files, each ending in a newline, still folds into the card under a Claude launch turn", async ({ dashboard, daemon }) => {
+  // Claude's transcript parser trims each user turn and cuts runs of three or more newlines to
+  // two. A section that kept a file's own newlines never matched the parsed turn, so the whole
+  // composed prompt was drawn as the turn's text, with no card.
+  await registerShaper(daemon, "repo-files", "Repository files", ["file"]);
+  await useLayout(dashboard, daemon, "console");
+  const title = "Follow the repository guidance";
+  await dispatch(dashboard, daemon, "Tidy the payment helpers.", title);
+
+  const turnOne = () => recordedUserTurns(daemon).find((turn) => turn.includes("Tidy the payment helpers.")) ?? "";
+  await expect.poll(turnOne, { timeout: 60_000 }).toContain("### Repository files: docs/style.md");
+  // What the worker received has no gap the parser would fold, and does not end in a newline.
+  expect(turnOne()).not.toMatch(/\n{3,}/);
+  expect(turnOne()).toMatch(/Name things plainly\.$/);
+
+  await sessionRail(dashboard, title).click();
+  const detail = dashboard.locator(".console-detail");
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1, { timeout: 30_000 });
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries · /, { timeout: 30_000 });
+  // The turn reads exactly the request: neither the launch contract nor the section is prose.
+  await expect(yours.locator(".turn-text")).toHaveText("Tidy the payment helpers.");
+  await expect(yours.locator(".turn-text")).not.toContainText("## Task context");
+  await shoot(dashboard, "file-context-card-collapsed", detail);
+  await card.locator("summary").click();
+  const cardText = card.getByRole("region", { name: "Task context as delivered" });
+  await expect(cardText).toContainText("### Repository files: AGENTS.md");
+  await expect(cardText).toContainText("Prefer small functions.");
+  await expect(cardText).toContainText("Name things plainly.");
+  await shoot(dashboard, "file-context-card-open", detail);
+});
+
+test("a launch whose delivered text cannot be loaded still shows its card, saying so, until the route answers again", async ({ dashboard, daemon }) => {
+  await registerShaper(daemon, "acme-guidance", "Acme guidance", ["ok"]);
+  await useLayout(dashboard, daemon, "console");
+  // The card's one read fails, as it would across a daemon restart. The fetch resolves to no view
+  // rather than rejecting, so the card must leave loading and say the text is unavailable.
+  const shapingRoute = "**/api/tasks/*/shaping";
+  let refused = 0;
+  await dashboard.route(shapingRoute, async (route) => {
+    refused += 1;
+    await route.fulfill({ status: 500, contentType: "application/json", body: "{\"error\":\"unavailable\"}" });
+  });
+  const title = "Charge once";
+  await dispatch(dashboard, daemon, "Charge each key once.", title);
+
+  await sessionRail(dashboard, title).click();
+  const detail = dashboard.locator(".console-detail");
+  await expect(detail.getByRole("button", { name: "Context: 2 entries", exact: true })).toBeVisible({ timeout: 60_000 });
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1, { timeout: 30_000 });
+  await expect(yours.locator(".turn-text")).toHaveText("Charge each key once.");
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries/);
+  expect(refused, "the card asked for the delivered text").toBeGreaterThan(0);
+  await card.locator("summary").click();
+  await expect(card.getByRole("note")).toHaveText("The delivered text could not be loaded for this launch.");
+  await expect(card.getByRole("region", { name: "Task context as delivered" })).toHaveCount(0);
+
+  // Not stuck: once the route answers, the next read shows the text.
+  await dashboard.unroute(shapingRoute);
+  await dashboard.reload();
+  await sessionRail(dashboard, title).click();
+  const again = dashboard.locator(".console-detail").locator('.transcript-log article[aria-label="you"]').getByRole("group", { name: "Task context" });
+  await again.locator("summary").click();
+  await expect(again.getByRole("region", { name: "Task context as delivered" })).toContainText("### Acme guidance: Idempotent charges");
+});
+
+test("a skills-only launch whose text cannot be loaded keeps its card, and its viewer never says nothing was added", async ({ dashboard, daemon }) => {
+  await registerShaper(daemon, "skill-router", "Skill router", ["route", "lint-fix:during,wrap-notes:after-work"], 30_000, "route");
+  await useLayout(dashboard, daemon, "console");
+  // A skills-only launch counts no entries but delivered its skills section, so a failed read of
+  // it is unavailable rather than a launch that added nothing.
+  const shapingRoute = "**/api/tasks/*/shaping";
+  let refused = 0;
+  await dashboard.route(shapingRoute, async (route) => {
+    refused += 1;
+    await route.fulfill({ status: 500, contentType: "application/json", body: "{\"error\":\"unavailable\"}" });
+  });
+  const title = "Fix the lint";
+  await dispatch(dashboard, daemon, "Fix the lint.", title);
+
+  await sessionRail(dashboard, title).click();
+  const detail = dashboard.locator(".console-detail");
+  const chip = detail.getByRole("button", { name: "Skills: 2", exact: true });
+  await expect(chip).toBeVisible({ timeout: 60_000 });
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1, { timeout: 30_000 });
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 skills/);
+  expect(refused, "the card asked for the delivered text").toBeGreaterThan(0);
+  await card.locator("summary").click();
+  await expect(card.getByRole("note")).toHaveText("The delivered text could not be loaded for this launch.");
+
+  await chip.click();
+  const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
+  await expect(viewer.getByRole("note").filter({ hasText: "could not be loaded" })).toBeVisible();
+  await expect(viewer).not.toContainText("No context was added to turn one.");
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toBeHidden();
 });
 
 test("a slow shaper still launches and shows Context degraded, and a redispatch without it shows nothing", async ({ dashboard, daemon }) => {
@@ -266,7 +408,7 @@ test.describe("handed over to a running agent", () => {
     // One entry per task, named for it, so two tasks' sections can be told apart.
     await registerShaper(daemon, "task-briefs", "Task briefs", ["brief"]);
     await useLayout(dashboard, daemon, "console");
-    const pane = startPaneAgent(daemon, { prefix: "mc-e2e-shaped-handover", turns: true });
+    const pane = startPaneAgent(daemon, { prefix: "mc-e2e-shaped-handover", turns: true, transcript: true });
     try {
       const sessionId = await paneSession(daemon, pane);
       const backlogTask = (title: string, intent: string) => api<{ id: string }>(daemon, "/api/tasks", {
@@ -324,6 +466,50 @@ test.describe("handed over to a running agent", () => {
       await shoot(dashboard, "handover-viewer", viewer);
       await viewer.getByRole("button", { name: "Close" }).click();
       await expect(viewer).toBeHidden();
+
+      // In the conversation the handed-over turn is drawn literally, with no launch marker, so
+      // its section is cut out of the prose by exact match and drawn as the card instead. The
+      // handover's clear started a new transcript, and an open conversation reads the one it
+      // connected to, so the session is opened afresh.
+      await dashboard.reload();
+      await sessionRail(dashboard, title).click();
+      const turn = detail.locator(".transcript-log article").filter({ hasText: intent });
+      await expect(turn).toHaveCount(1, { timeout: 30_000 });
+      const card = turn.getByRole("group", { name: "Task context" });
+      await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 1 entry · /, { timeout: 30_000 });
+      const prose = turn.locator(".turn-text");
+      await expect(prose).toContainText(intent);
+      await expect(prose).not.toContainText(`Brief for ${title}`);
+      await expect(prose).not.toContainText("Mission Control added this context for the task");
+      await shoot(dashboard, "handover-conversation-card", detail);
+      await card.locator("summary").click();
+      const cardText = card.getByRole("region", { name: "Task context as delivered" });
+      expect((await cardText.innerText()).trim()).toBe(received);
+
+      // Find on a word inside the section draws the turn whole and literal, so the match it
+      // counts is visible; closing find puts the card back.
+      await detail.locator(".detail-body").focus();
+      await dashboard.keyboard.press("Meta+f");
+      const findBox = detail.getByRole("searchbox", { name: "Find in conversation" });
+      await findBox.fill(`Brief for ${title}`);
+      await expect(turn.locator("mark.find-hit").first()).toBeVisible();
+      await expect(turn.getByRole("group", { name: "Task context" })).toHaveCount(0);
+      await expect(turn.locator(".turn-text")).toContainText("Mission Control added this context for the task");
+      await findBox.press("Escape");
+      await expect(findBox).toHaveCount(0);
+      await expect(card).toBeVisible();
+
+      // The terminal rendering cuts it the same way.
+      const conversationView = detail.getByRole("button", { name: "Conversation view" });
+      await conversationView.click();
+      await dashboard.getByRole("menuitemradio", { name: "Terminal" }).click();
+      await expect(detail.getByRole("region", { name: "Conversation terminal" })).toBeVisible();
+      await expect(turn.locator(".pty-command")).toContainText(intent);
+      await expect(turn.locator(".pty-command")).not.toContainText(`Brief for ${title}`);
+      await expect(turn.getByRole("group", { name: "Task context" })).toBeVisible();
+      await shoot(dashboard, "handover-conversation-card-terminal", detail);
+      await conversationView.click();
+      await dashboard.getByRole("menuitemradio", { name: "Chat" }).click();
 
       // Every task read agrees: this task's record names the session that took the turn, and the
       // previous task's, which named the same session, is no longer shown by any reader.

@@ -148,6 +148,26 @@ and every override, independent of key order. It is not a `LINE_INPUT_EVENTS` me
 stage consumes flags. Writes and settings restores publish after persistence, without polling.
 See [Feature flags](feature-flags.md).
 
+## Achievements
+
+`achievements` carries `{ view, batch }`: the whole achievements view and the batch that unlocked
+in this change, or `null` when only a ladder value moved or nothing new unlocked. Only the
+achievements tracker emits it, and only while the `achievements` flag is on. It is not in the
+reconnect snapshot. `src/web/achievements/store.ts` is the only browser owner: it reads
+`GET /api/achievements` on every snapshot and when a `feature_flags` frame turns the flag on,
+replaces the view whole on each frame, ignores a read that an event overtook, and forgets the view
+when the flag turns off. Acknowledging a celebration or a digest receipt emits it too, so every
+window drops what another showed, and the tracker emits it when a return from Away mode changes
+`awayDigestWaiting`. It is not a `LINE_INPUT_EVENTS` member. A stream opened by a caller
+carrying an agent's marks (`sessionControlCallerRefusal` in `src/server/session-control.ts`) never
+receives it. See [Achievements](achievements.md).
+
+The view's `tourActive` reports the tour window: whether a guided tour is running in any
+dashboard. The window is held in the daemon's memory and its changes write nothing, so the tracker
+emits the event itself, with `batch` null, when the first tour run starts and when the last one
+leaves (finished, exited or expired). A run joining or leaving while another keeps the window
+open, and a repeated `started` that only refreshes a run, emit nothing.
+
 ## Task shaping
 
 `shaping_config` carries `{ config }`, Task shaping's config view: `caller`, `limits`, `shapers`,
@@ -218,6 +238,28 @@ both open cards and in-flight deliveries in `voiceCards`
 while voice is enabled. The daemon drops them and the dashboard clears its map when voice turns
 off. Recently heard stays in daemon memory and is read separately through the voice routes.
 
+A [resend](voice.md#resending-a-lost-message) card is an ordinary `voice_card`. Its reason is
+`resend` (counting down, delivering, then its receipt) or `resend-recipient` (a **Who is this for?**
+card for a doubtful name, `resend` once picked), and its optional `resend` field,
+`{ sourceId, heardAt, firstRecipient?, firstOutcome }`, says where its words came from. A resend
+that sends nothing is a `cancelled` notice whose reason is its rule (`resend-nothing`,
+`resend-stop`, `resend-in-flight`, `resend-duplicate`, `resend-delivered`, `resend-two-parts`,
+`resend-expired`, `resend-no-recipient`) and whose `detail` is the sentence to show; a
+`resend-expired` notice keeps the words in `parts`. A dashboard that ignores the field draws a
+resend card as an ordinary `To <name>` card. There is no new event type, so `useEventStream` is
+unchanged. `GET /api/voice/heard` returns three optional, memory-only `HeardEntry` fields:
+`message` (the words an entry holds as a message, per part, with recipient and outcome),
+`resentBy` (on a source: `{ id, recipient, state: "choosing" | "pending" | "delivered", at }`) and
+`resendOf` (on a command: `{ id, heardAt, words }`). The heard log's columns do not carry them.
+
+`voice_focus_session` carries `{ windowId, requestId, sessionId, resident, activate, dictation? }`:
+a voice focus ([focus a session by voice](voice.md#focus-a-session-by-voice)) for the one dashboard
+window `windowId`, which opens the session's conversation with the caret in its message box, then
+claims and completes `requestId`. `activate` is “Bring Mission Control forward” when the request was
+made. `dictation` (`{ capture, target, text }`) is a phrase heard in one of that window's fields:
+the window removes its live preview when it moves, or types it back when it cannot. Sent only while
+the `voice` flag is on. A reconnect snapshot carries none, and a reconnecting window never replays one.
+
 `voice_roster` carries `{ roster }`, who can be addressed (`SpokenName[]` in
 `src/shared/voice-names.ts`), whenever it changes: a resident profile or run, a task's call sign,
 or a session starting or stopping a task with a call sign. It replaces `VoiceState.roster` and
@@ -250,16 +292,12 @@ latest of its chain. It is bounded by what the operator has not read yet. A sess
 history, older versions and read reports included, is read on demand from
 `GET /api/sessions/:id/reports` rather than carried here.
 
-Both are behind the `inbox` flag. While it is off the snapshot has no `reports` field and no
-`report_upsert` is sent. Turning the flag on sends a `report_upsert` for every report waiting to be
-read, so an open window fills its Reports section and **to read** figure with no reload.
 `report_mutes` carries `{ mutes }`, the whole list of muted report authors (`ReportMute` in
 `src/shared/reports.ts`), after every mute and unmute. It is sent whole because the list is small
 and applying it twice ends in the same state. The snapshot's `reportMutes` field holds the same
 list. A muted author's reports still arrive in `reports` and `report_upsert`: the dashboard's
-inbox fold leaves them out, so an unmute lists them again without a fetch. Both follow the
-`inbox` flag like `reports`; turning the flag on sends `report_mutes` before the reports it
-resends. `MissionState.reportMutes` is their only browser owner.
+inbox fold leaves them out, so an unmute lists them again without a fetch.
+`MissionState.reportMutes` is their only browser owner.
 
 `MissionState.reports` is the only browser owner. It is not a `LINE_INPUT_EVENTS` member: no Line
 stage folds reports.

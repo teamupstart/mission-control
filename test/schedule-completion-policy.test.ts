@@ -383,6 +383,22 @@ test("a mission set to auto-complete lands its task on Foreman's empty verdict",
   assert.match(task?.outcome ?? "", /changed nothing/);
 });
 
+test("an auto-on-conclusion mission records managed shutdown and requests its own stop", async t => {
+  const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+  const {managedEpisode} = await import("../src/server/managed-episodes.ts");
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  t.after(() => { applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false}); });
+  const f = runningMission({completionPolicy: "auto-on-conclusion"});
+  f.registry.bindTaskToWorkEpisode(f.taskId, f.sessionId);
+  f.registry.renameSession(f.sessionId, "Managed recurring run");
+  const episode = f.registry.getSession(f.sessionId)!.managedEpisode!;
+  assert.equal(episode.refusal, null);
+  await f.tasks.concludeScheduledMissionRun(f.sessionId, {outcome: "empty", summary: "No changes", gaps: []});
+  assert.equal(f.registry.getTask(f.taskId)?.status, "done");
+  assert.equal(managedEpisode(episode.id)?.state, "ending");
+  assert.ok(f.kill.killed.includes(f.sessionId));
+});
+
 test("the conclusion is terminal, and the session that produced it is closed with it", async () => {
   const f = runningMission({ completionPolicy: "auto-on-conclusion" });
   await f.tasks.concludeScheduledMissionRun(f.sessionId, {
@@ -555,7 +571,11 @@ test("the prompted-consumption route is what carries the verdict to the task", a
  * finished one turn and parked idle, with no blocker, and whose reconciled objective carries
  * an operator-only handoff. Foreman's real prompted tick runs against the real routes.
  */
-function heldMissionRun(t: import("node:test").TestContext, prompt: string) {
+function heldMissionRun(
+  t: import("node:test").TestContext,
+  prompt: string,
+  kind: import("../src/shared/types.ts").TaskKind = "ship",
+) {
   const registry = new Registry();
   const kill = killRecorder();
   const tasks = new TaskManager(registry, kill.deps);
@@ -571,7 +591,7 @@ function heldMissionRun(t: import("node:test").TestContext, prompt: string) {
   });
   registry.bindLaunchedAgentSession(sessionId, "claude", noteKey);
   registry.upsertTask(mkTask({
-    id: taskId, status: "running", sessionId, repoRoot: "/repo",
+    id: taskId, kind, status: "running", sessionId, repoRoot: "/repo",
     scheduleId: schedule.id, scheduleOccurrenceId: occurrenceId, scheduledFor: T0 + HOUR,
   }));
 
@@ -623,7 +643,9 @@ test("a report run the operator kept off a PR is concluded by Foreman's own tick
   // as an operator-only handoff. Before the fix Foreman skipped it on every tick, wrote no
   // queue row and no log line, and the task stayed running so `skip-active` would refuse the
   // next occurrence. Its earlier runs, with the same report but no recorded hold, retired.
-  const f = heldMissionRun(t, "Write the weekly dependency report. Do not open a PR.");
+  // A report mission is a Scout: a ship task's wording no longer retires it as a review
+  // artifact, so under a ship kind the same run is held for the operator instead.
+  const f = heldMissionRun(t, "Write the weekly dependency report. Do not open a PR.", "scout");
   const session = f.registry.getSession(f.sessionId)!;
   assert.equal(session.state, "idle", "fixture must actually be idle");
   assert.equal(session.blocker, null);
@@ -641,7 +663,7 @@ test("a report run the operator kept off a PR is concluded by Foreman's own tick
   const decision = f.registry.getQueue(f.sessionId)?.promptedDecision;
   assert.equal(decision?.outcome, "retired");
   assert.equal(decision?.logicalKey, f.noteKey, "the queue row is the conversation's own");
-  assert.match(decision?.summary ?? "", /review artifact/);
+  assert.match(decision?.summary ?? "", /scout/);
   const until = Date.now() + 2_000;
   while (f.registry.getTask(f.taskId)?.status !== "done" && Date.now() < until) {
     await new Promise((r) => setTimeout(r, 10));

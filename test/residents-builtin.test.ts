@@ -35,6 +35,7 @@ beforeEach(() => {
 });
 
 const SHEPHERD = builtinResidentProfileId("agent-shepherd");
+const SIDEKICK = builtinResidentProfileId("sidekick");
 
 function settings(name: string, instructions = "Do the thing.") {
   return ResidentProfileRevisionSchema.parse({ identity: { name }, instructions: { markdown: instructions } });
@@ -79,6 +80,8 @@ test("Agent Shepherd ships as a launchable built-in whose whole role is its docu
     shepherd.settings.instructions.markdown,
     readFileSync(join(root, "residents", "agent-shepherd.md"), "utf8"),
   );
+  assert.equal(shepherd.settings.identity.name, "Agent Shepherd");
+  assert.equal(shepherd.settings.identity.referenceName, "Shepherd");
   assert.equal(shepherd.settings.authority.controlOtherSessions, true);
   assert.equal(shepherd.settings.loop.spendCapUsd, 40);
   assert.equal(shepherd.settings.mcp.nativeSources, "pinned", "upgrades preserve the shipped profile’s server set");
@@ -245,7 +248,7 @@ test("an operator profile that held the name before it shipped keeps it and its 
   store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 2);
 
   const live = store.listLiveResidentProfiles();
-  assert.deepEqual(live.map((profile) => profile.id).sort(), [SHEPHERD, "mine"]);
+  assert.deepEqual(live.map((profile) => profile.id).sort(), [SHEPHERD, SIDEKICK, "mine"]);
   const saved = store.updateResidentProfile({ id: "mine", expectedRevision: 1, settings: settings("Agent Shepherd", "edited"), at: 3 });
   assert.equal(saved.status, "ok", "keeping its own name is not a rename into the built-in's");
 
@@ -305,6 +308,7 @@ test("built-ins do not count toward the live operator profile bound", () => {
     store.ResidentProfileLimitError,
   );
   const live = store.listLiveResidentProfiles();
-  assert.equal(live.length, RESIDENT_LIMITS.liveProfiles + 1, "a full operator catalog still lists the built-in");
+  assert.equal(live.length, RESIDENT_LIMITS.liveProfiles + 2, "a full operator catalog still lists the default built-ins");
   assert.ok(live.some((profile) => profile.id === SHEPHERD));
+  assert.ok(live.some((profile) => profile.id === SIDEKICK));
 });

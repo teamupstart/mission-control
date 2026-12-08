@@ -34,13 +34,14 @@ import { holdQuitUntilDrained } from "./quit-drain.ts";
 import { startForeman, type ForemanController } from "./foreman.ts";
 import { foremanLogPath } from "../server/foreman/decision-log.ts";
 import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showWindow, stopWindowStartup } from "./window.ts";
+import { voiceRevealHandler } from "./voice-reveal.ts";
 import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
 import { createTray, destroyTray, setTrayVoice } from "./tray.ts";
 import { shellVoiceSigner } from "./voice-signing.ts";
 import { startShellVoice } from "./voice-state.ts";
 import { installIntegrations, removeIntegrations, migrationIntegrationPorts } from "./integrations.ts";
 import { armProductIssueAuthorization } from "./product-issue-authorization.ts";
-import { armResidentLaunchAuthorization, armSessionControlAuthorization, armSessionSettingsAuthorization } from "./session-control-authorization.ts";
+import { armResidentLaunchAuthorization, armSessionControlAuthorization, armSessionSettingsAuthorization, armWorkflowDecisionAuthorization } from "./session-control-authorization.ts";
 import { serveDashboardClick } from "./dashboard-click-ipc.ts";
 import { registerWindowBackgroundIpc } from "../server/window-background.ts";
 import { isQuitting, setQuitting } from "./lifecycle.ts";
@@ -240,10 +241,12 @@ function registerIpc(updateController: UpdateController): void {
     }
     return "unavailable";
   });
-  ipcMain.on("mission:voice-reveal-dashboard", event => {
-    const owner = getMainWindow()?.webContents;
-    if (owner && event.sender === owner && event.senderFrame === owner.mainFrame) showWindow(paths.preload);
-  });
+  ipcMain.on("mission:voice-reveal-dashboard", voiceRevealHandler({
+    owner: () => getMainWindow()?.webContents,
+    show: () => showWindow(paths.preload),
+    focusApp: () => app.focus({ steal: true }),
+    platform: process.platform,
+  }));
   ipcMain.handle("mission:version", () => app.getVersion());
   ipcMain.handle("mission:open-external", (_e, url: string) => shell.openExternal(url));
   ipcMain.handle("mission:install-integrations", () => {
@@ -261,6 +264,7 @@ function registerIpc(updateController: UpdateController): void {
   serveDashboardClick(ipcMain, "mission:session-control-click", dashboard, armSessionControlAuthorization);
   serveDashboardClick(ipcMain, "mission:session-settings-click", dashboard, armSessionSettingsAuthorization);
   serveDashboardClick(ipcMain, "mission:resident-launch-click", dashboard, armResidentLaunchAuthorization);
+  serveDashboardClick(ipcMain, "mission:workflow-decision-click", dashboard, armWorkflowDecisionAuthorization);
   ipcMain.handle("mission:update-get-state", () => updateController.getSnapshot());
   ipcMain.handle("mission:update-check", () => updateController.check(true));
   ipcMain.handle("mission:update-set-alpha", (event, alpha: boolean) => {

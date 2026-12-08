@@ -3,6 +3,7 @@ import { viewBuilder, type ViewBuilder } from "./builder.ts";
 import { addChrome, askLabel, rowBudget } from "./chrome.ts";
 import type { PaneController } from "./controller.ts";
 import { rowKey } from "./controller.ts";
+import { capped, drawRepoGroups, moreLine, partitionByRepo, repoTag, thisRepoName } from "./groups.ts";
 import { nameSpans, nameText } from "./names.ts";
 import { span, STATE_GLYPH, type PaneSpan } from "./roles.ts";
 import { clip, formatAge, plain, wrap } from "./text.ts";
@@ -42,8 +43,8 @@ function hintFor(item: HomeDispatchInboxItem | undefined): string {
   // A row the pane does not decide draws no chat button, so its footer does not offer one.
   if (!pending || pending.dashboardOnly) return "↑↓ move";
   if (isQuestionLike(pending.kind)) return `↑↓ move · ${pending.options?.length ? "1-9 answer" : "type an answer"}${chat}`;
-  if (pending.kind === "plan") return `↑↓ move · Enter approve · m changes${chat}`;
-  return `↑↓ move${chat}`;
+  if (pending.kind === "plan" && pending.revisionHash) return `↑↓ move · Enter approve · m changes${chat}`;
+  return "↑↓ move";
 }
 
 function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {
@@ -58,27 +59,33 @@ function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {
   }
   const now = props.now ?? Date.now();
   const budget = rowBudget(props);
-  // The open row always draws, even past the budget, so a focus never lands on nothing.
-  const shown = items.slice(0, budget);
-  if (open && !shown.includes(open)) shown.push(open);
-  for (const item of shown) {
-    const isOpen = item.taskId === open?.taskId;
-    const left = [glyphSpan(item), span(" "), ...nameSpans(item, cols - 24)];
-    const right = [span(`${askLabel(item)} · ${formatAge(now - item.changedAt)}`, "meta")];
-    b.button({
-      label: `${nameText(item, cols - 24)}`,
-      key: rowKey(item.taskId),
-      owner: item.taskId,
-      group: "row",
-      ...(isOpen ? { open: true as const } : {}),
-      plain: true,
-      spans: left,
-      right,
-      press: () => ctl.select(item.taskId),
-    });
-    if (isOpen) drawOpen(b, props, ctl, item);
-  }
-  if (items.length > shown.length) b.text(`+${items.length - shown.length} more in the dashboard`, "meta");
+  const groups = partitionByRepo(items);
+  drawRepoGroups(b, groups, thisRepoName(ctl, items), (rows, other) => {
+    // The cap is per group, so a long other-repos list never pushes this repo's rows out of view. The open row
+    // always draws, even past the cap, so a focus never lands on nothing.
+    const shown = capped(rows, budget);
+    const pinned = open && rows.includes(open) && !shown.includes(open) ? open : null;
+    if (pinned) shown.push(pinned);
+    for (const item of shown) {
+      const isOpen = item.taskId === open?.taskId;
+      const left = [glyphSpan(item), span(" "), ...nameSpans(item, cols - 24)];
+      const where = other ? `${repoTag(item)} · ` : "";
+      const right = [span(`${where}${askLabel(item)} · ${formatAge(now - item.changedAt)}`, "meta")];
+      b.button({
+        label: `${nameText(item, cols - 24)}`,
+        key: rowKey(item.taskId),
+        owner: item.taskId,
+        group: "row",
+        ...(isOpen ? { open: true as const } : {}),
+        plain: true,
+        spans: left,
+        right,
+        press: () => ctl.select(item.taskId),
+      });
+      if (isOpen) drawOpen(b, props, ctl, item);
+    }
+    moreLine(b, rows.length - shown.length);
+  });
   b.hint(hintFor(open));
 }
 

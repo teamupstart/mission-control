@@ -1,3 +1,4 @@
+import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
 import type { KindWorkflowDefaults } from "./task.ts";
@@ -182,6 +183,7 @@ export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
   verdictJsonBytes: 12_000,
+  personaRejectionBytes: 64_000,
   verdictSummary: 2_000,
   verdictReason: 4_000,
   verdictChanges: 20,
@@ -913,13 +915,23 @@ export interface WorkflowSubmissionEvidenceCoverage {
   coverage: WorkflowEvidenceCoverageClaim[];
 }
 
-export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
-export const WORKFLOW_PERSONA_MODEL_SPEC: ModelChoiceSpec = {
-  label: "Workflow Persona",
-  envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-  fallback: providerModelDefault("claude", "balanced"),
-  blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
+  claude: "claude-sonnet-5-5",
+  codex: providerModelDefault("codex", "balanced"),
+  gemini: providerModelDefault("gemini", "balanced"),
 };
+
+export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
+
+/** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
+export function workflowPersonaModelSpec(runner: LlmRunnerId): ModelChoiceSpec {
+  return {
+    label: "Workflow Persona",
+    envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
+    fallback: WORKFLOW_PERSONA_DEFAULTS[runner],
+    blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+  };
+}
 
 /**
  * Where an imported Persona's guidance came from, so drift against it can be SEEN.
@@ -1066,7 +1078,12 @@ export function personaEffortLevels(
   model: string | null,
 ): readonly ThinkingLevel[] {
   if (runner !== null) return launchEffortLevels(runner, model);
-  const [first, ...rest] = LLM_RUNNER_IDS;
+  // A provider with no effort control at all (Gemini) cannot be asked for any level: it runs
+  // at its own default and the routing line says the level was unsupported. Counting it here
+  // would empty the intersection and take effort away from every inheriting Persona, so only
+  // providers that offer levels decide which ones survive whatever Inherit resolves to.
+  const [first, ...rest] = LLM_RUNNER_IDS.filter((id) => launchEffortLevels(id, null).length > 0);
+  if (!first) return [];
   return launchEffortLevels(first, model).filter((level) =>
     rest.every((id) => launchEffortLevels(id, model).includes(level)));
 }
@@ -2106,9 +2123,34 @@ export interface WorkflowDraftGraph {
   edges: WorkflowEdge[];
 }
 
-export function workflowRequiresRepositoryCapture(graph: PublishedWorkflowGraph, localInspectorEnabled = false): boolean {
-  return graph.nodes.some((node) => (node.kind === "persona" && node.persona.repositoryAccess === "read")
-    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector"));
+export function workflowNodeReadsRepository(node: PublishedWorkflowNode, localInspectorEnabled: boolean): boolean {
+  return (node.kind === "persona" && node.persona.repositoryAccess === "read")
+    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector");
+}
+
+export function workflowRequiresRepositoryCapture(
+  graph: PublishedWorkflowGraph,
+  localInspectorEnabled = false,
+  submission?: Pick<WorkflowSubmission, "refinementReason" | "continuationNodeId">,
+): boolean {
+  if (submission?.refinementReason !== "session_action" || !submission.continuationNodeId) {
+    return graph.nodes.some(node => workflowNodeReadsRepository(node, localInspectorEnabled));
+  }
+  const start = submission.continuationNodeId;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const pending = graph.edges.filter(edge => edge.source === start && edge.sourcePort === "complete").map(edge => edge.target);
+  const visited = new Set([start]);
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = nodes.get(id);
+    // Session and Session Action capture their own subsequent submission.
+    if (!node || node.kind === "session" || node.kind === "session_action" || node.kind === "end") continue;
+    if (workflowNodeReadsRepository(node, localInspectorEnabled)) return true;
+    for (const edge of graph.edges) if (edge.source === id) pending.push(edge.target);
+  }
+  return false;
 }
 
 export function workflowCapturedLocalInspector(evidence: WorkflowJson): boolean {
@@ -3538,6 +3580,10 @@ export interface WorkflowPolicy {
  * one authority rather than a second copy of it.
  */
 export interface WorkflowConfig extends WorkflowPolicy {
+  /** Read-only policy used by the daemon to resolve these retention limits. */
+  retentionMode: WorkflowRetentionMode;
+  /** Read-only. Cleanup is paused until the operator saves valid retention limits. */
+  retentionNeedsRepair?: boolean;
   /**
    * A LIST rather than a `Record<repoRoot, …>` for `repoAllowlist`'s reason: repository
    * roots are absolute paths and make poor object keys, and the flat shape is how this
@@ -3547,6 +3593,9 @@ export interface WorkflowConfig extends WorkflowPolicy {
    */
   checkCommands: WorkflowCheckCommand[];
 }
+
+export const WORKFLOW_RETENTION_MODES = ["legacy", "age-only"] as const;
+export type WorkflowRetentionMode = typeof WORKFLOW_RETENTION_MODES[number];
 
 export interface WorkflowRetentionConfig {
   /** Remove raw evidence from eligible terminal runs after this many days. */
@@ -3558,9 +3607,11 @@ export interface WorkflowRetentionConfig {
 }
 
 /** A decrease can remove content during the next retention sweep. */
-export function retentionShortens(next: Partial<WorkflowRetentionConfig>, current: WorkflowRetentionConfig): boolean {
+export function retentionShortens(
+  next: Partial<WorkflowRetentionConfig>, current: WorkflowRetentionConfig, mode: WorkflowRetentionMode,
+): boolean {
   return (Object.keys(current) as (keyof WorkflowRetentionConfig)[])
-    .some(key => (next[key] ?? current[key]) < current[key]);
+    .some(key => (key !== "maxCompletedRuns" || mode === "legacy") && (next[key] ?? current[key]) < current[key]);
 }
 
 export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
@@ -3574,7 +3625,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   kindWorkflowDefaults: {},
   retention: {
     rawEvidenceDays: 30,
-    completedRunDays: 180,
+    completedRunDays: 30,
     maxCompletedRuns: 1_000,
   },
   // Authorised, and gated on `repoAllowlist` exactly as `liveEnabled` is - see the field.
@@ -3586,6 +3637,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
 /** The default policy under the legacy wire shape: no commands, because none are stored. */
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = {
   ...DEFAULT_WORKFLOW_POLICY,
+  retentionMode: "age-only",
   checkCommands: [],
 };
 
@@ -4071,6 +4123,8 @@ export interface WorkflowCompletionClaim {
   evidenceFingerprint: string;
   expectedIntent: SessionIntentGuard | null;
   expectedContinuationPacket?: string;
+  /** Digest of operator answers shown to the prompted completion verifier. */
+  expectedOperatorAnswersDigest?: string;
   /** Comparison guard for verified plan ownership; never selects or creates a binding. */
   expectedPlanPublication?: PlanPublicationContext;
 }
@@ -4428,6 +4482,8 @@ export type WorkflowRunIntentSnapshot = WorkflowSteeringContext & {
    */
   fingerprint: string;
   frozenAt: number;
+  /** Last recorded decision ordinal at freeze. Older snapshots use the timestamp alone. */
+  decisionOrderAtFreeze?: number;
 };
 
 /**
@@ -4529,6 +4585,10 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** Explicit retry of this submission's reserved repository capture. */
+    captureSubmissionId?: WorkflowSubmissionId;
+    /** A fresh round with new evidence is also available beside this reserved capture. */
+    freshRoundAvailable?: boolean;
   } | null;
   grantRounds: number;
 }
@@ -4727,6 +4787,8 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   version: 1;
+  /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
+  citationManifest?: { images: string[]; artifacts: string[] };
   operationId: string;
   submissionId: string;
   round: number;
@@ -4742,6 +4804,22 @@ export interface WorkflowPersonaReviewInput {
     evidenceIds: string[];
     gaps: WorkflowEvidenceReadinessGapCode[];
   }>;
+}
+
+export interface WorkflowPersonaRejection {
+  execution: number;
+  basis: string;
+  raw: string;
+  /** Absent on historical records, which retained only the raw prefix. */
+  rawTruncated?: boolean;
+  /** Fitted guidance retained for clipped replies and provider continuations. */
+  correction?: {
+    format?: "exact_paths_v1" | "path_fingerprints_v1" | "direct_manifest_v1" | "direct_conversation_v1";
+    manifestDigest: string;
+    suffix: string;
+    hasCitationIssues?: true;
+    conversation?: { id: string; runner: LlmRunnerId; operationId: string; openingUsage?: LlmSpendModelUsage[] };
+  };
 }
 
 export interface WorkflowNodeAttempt {
@@ -4768,7 +4846,7 @@ export interface WorkflowNodeAttempt {
    */
   checkEvidence?: WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;
-  reviewRejections?: Array<{ execution: number; basis: string; raw: string }>;
+  reviewRejections?: WorkflowPersonaRejection[];
   /** Actual provider/model resolved at attempt start. */
   runner: LlmRunnerId | null;
   model: string | null;
@@ -4834,6 +4912,8 @@ export interface WorkflowDelivery {
   payloadPrunedAt?: number | null;
 }
 
+export const PERSONA_TURN_LIMIT = "persona_turn_limit";
+
 export interface WorkflowLlmCall {
   id: WorkflowLlmCallId;
   runId: WorkflowRunId;
@@ -4873,6 +4953,21 @@ export interface WorkflowHumanDecision {
     id: string;
   };
 }
+
+/** Complete decisions must fit in one review prompt section. */
+export const WORKFLOW_OPERATOR_ANSWERS_BYTES = 200_000;
+export const WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE =
+  "The complete operator decision history exceeds the review prompt budget. Start a new run with the current requirements stated together.";
+
+/** An operator's recorded answer to a session question after the run froze its intent. */
+export type WorkflowOperatorAnswer = {
+  answeredAt: number;
+  answer: string;
+} & ({ reviewId: string; question: string } | {
+  decisionId: string;
+  /** Optional for submissions captured before direct decisions carried scope. */
+  scope?: { runId: string; repositoryRoot: string | null };
+});
 
 export interface PersonaFeedbackSummary {
   omittedBefore?: number;
@@ -4939,6 +5034,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     sourceNoteKey: string;
   };
   humanDecisions: WorkflowHumanDecision[];
+  operatorAnswers?: WorkflowOperatorAnswer[];
   /**
    * Digest of only intent-bearing inputs: raw/refined goal and genuine human decision text.
    * Optional so snapshots captured before stable criterion reuse remain readable.
@@ -4989,6 +5085,8 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     workingTreeStatusTruncated: boolean;
     transcript: WorkflowTranscriptMessage[];
     transcriptAnchor: number | null;
+    /** Opaque file identity and prefix proof for resuming this submission's frozen window. */
+    transcriptSeal?: { file: string; prefix: string } | null;
     transcriptTruncated: boolean;
     /** Bytes from older retained turns dropped to keep newest transcript evidence in budget. */
     transcriptOmittedHeadBytes?: number;

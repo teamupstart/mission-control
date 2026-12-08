@@ -5,7 +5,7 @@ import type { ReportItem } from "@shared/reports.ts";
 import type { TranscriptRow } from "@shared/transcript-tools.ts";
 
 /**
- * The turn that carried a review message to the agent (`async-input`), when the card is drawn
+ * The turn that carried a review message to the agent, when the card is drawn
  * there. Only a turn the daemon bound to its own recorded delivery carries the presentation
  * this is read from, so a pasted marker never becomes one.
  */
@@ -28,7 +28,7 @@ export interface ReviewRowDelivery {
  * the same reading: a decision Foreman made about the session, an answer the human gave it, and
  * a question its agent filed and kept working past.
  *
- * - `asked`: a message-mode question (`async-input`), where it was filed. The agent's turn does
+ * - `asked`: a message-mode question, where it was filed. The agent's turn does
  *   not stop there, so without this the log would show the agent carrying on past a question it
  *   never appears to have asked. The entry also says how the question ended.
  * - `closed`: a question its agent waited on inside the call that a merge closed while it was
@@ -50,7 +50,7 @@ export type ConversationRow =
   | { kind: "asked"; ts: number; review: ReviewItem }
   | { kind: "closed"; ts: number; review: ReviewItem }
   /**
-   * An agent report (`inbox` flag), where it was posted. Every version is an entry: a report
+   * An agent report, where it was posted. Every version is an entry: a report
    * replaced later keeps its place here, saying it was replaced.
    */
   | { kind: "report"; ts: number; report: ReportItem }

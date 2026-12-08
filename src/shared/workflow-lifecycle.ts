@@ -50,6 +50,7 @@ export const WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE = "check_cleanup_unresolved
  * that automatic handoff takes ownership.
  */
 export const WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE = "preflight_refinement_exhausted";
+export const WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE = "operator_decision_refresh_required";
 
 /**
  * Every phase the GitHub Inspector gate machinery may park a run in, as a closed registry.
@@ -195,6 +196,7 @@ export const WORKFLOW_RUN_PHASES = [
   ...WORKFLOW_INSPECTOR_GATE_PHASES,
   "evidence_reconciliation_error",
   "provider_token_exhausted",
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
 ] as const;
 
 /**
@@ -278,6 +280,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   invalid_version: ["failed"],
   missing_workflow_version: ["failed"],
   persona_feedback: ["waiting_for_session"],
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: ["waiting_for_session"],
   persona_review: ["running"],
   pr_handoff: ["waiting_for_session"],
   pr_handoff_prepare_error: ["blocked"],
@@ -431,6 +434,7 @@ const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   // resubmit" - the second half would be the button repeating itself into a column that
   // cannot hold it.
   reattached_resubmit_required: "reattached",
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: "decisions need fresh review",
 };
 
 /** The short cause for `phase`, or the phase code made readable when it is unmapped. */
@@ -541,7 +545,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   capture_error: ["error", "code"],
   capture_interrupted: ["error"],
   capturing: [],
-  check_cleanup_unresolved: ["nodeId", "attempts", "error"],
+  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention"],
   command_action_required: ["nodeId", "attempts", "error"],
   complete: [...PERSONA_VERDICT_KEYS, "label", "completionPolicy"],
   conversation_changed: ["reason"],
@@ -570,6 +574,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // Three writers: the Persona's verdict packet, the delivery confirmation, and the
   // operator's manual resolution of an uncertain send.
   persona_feedback: [...PERSONA_VERDICT_KEYS, ...DELIVERY_CARRIED_KEYS],
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: ["submissionId", "error"],
   persona_review: [],
   pr_handoff: [...DELIVERY_CARRIED_KEYS],
   pr_handoff_prepare_error: ["submissionId", "error"],
@@ -581,7 +586,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // The sweep could not resume a parked round: eight failures in a row for one reason, or 32
   // in a row for any reasons. `attempts` is the count of the rule that fired.
   resumption_failed: ["submissionId", "round", "attempts", "code", "error"],
-  round_limit: ["maxRepairRounds", "parkedPhase"],
+  round_limit: ["maxRepairRounds", "parkedPhase", "captureFailure"],
   session_action: ["nodeId", "attemptId", "action", ...DELIVERY_CARRIED_KEYS],
   session_action_blocked: ["nodeId", "attemptId", "code", "detail"],
   session_action_capture: ["nodeId", "attemptId", "submissionId"],
@@ -634,6 +639,8 @@ export interface WorkflowRoundLimitBudget {
   maxRepairRounds: number | null;
   /** The phase the run was parked in before the block, or null when it was never recorded. */
   parkedPhase: string | null;
+  /** Low-space refusal retained when a fresh request parks an otherwise retryable capture. */
+  captureFailure?: WorkflowCaptureFailure;
 }
 
 /** The withheld check retry a resolved worktree lease lets `resumeClearedCheckCleanup` schedule. */
@@ -641,6 +648,11 @@ export interface WorkflowCheckCleanupBlock {
   nodeId: string;
   attempts: number;
   error: string;
+  /**
+   * Set only on `check_cleanup_unresolved`, when the cleanup cannot clear itself: what a
+   * person has to do first. Null while the reclamation pass is expected to finish on its own.
+   */
+  attention: string | null;
 }
 
 /**
@@ -684,16 +696,54 @@ export interface WorkflowPreparationRecovery {
   idleSince: number | null;
 }
 
-export function workflowPreparationRecovery(
-  record: WorkflowRunLifecycleRecord,
-): WorkflowPreparationRecovery | null {
-  if (record.status !== "blocked"
-      || !["image_evidence_capture", "evidence_reconciliation_error"].includes(record.phase)) return null;
-  const value = asRecord(asRecord(record.gateState)?.preparationRecovery ?? null);
+type ResumptionAction = "session" | "readiness" | WorkflowPreparationRecovery["kind"];
+export interface WorkflowResumptionRule {
+  status: WorkflowRunStatus;
+  phase?: WorkflowRunPhase;
+  action: ResumptionAction;
+}
+
+/** These rules also define the daemon's versioned candidate index and gate projection. */
+export const WORKFLOW_RESUMPTION_RULES: readonly WorkflowResumptionRule[] = [
+  { status: "waiting_for_session", action: "session" },
+  { status: "waiting_for_evidence_readiness", action: "readiness" },
+  { status: "capturing", action: "readiness" },
+  { status: "running", phase: "activating", action: "readiness" },
+  { status: "blocked", phase: WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, action: "readiness" },
+  { status: "blocked", phase: "capture_interrupted", action: "readiness" },
+  { status: "blocked", phase: "image_evidence_capture", action: "capture" },
+  { status: "blocked", phase: "evidence_reconciliation_error", action: "mapping" },
+];
+
+export function needsPreparationGate(action: ResumptionAction): action is WorkflowPreparationRecovery["kind"] {
+  return action === "capture" || action === "mapping";
+}
+
+export function workflowResumption(record: WorkflowRunLifecycleRecord):
+  { action: "session" | "readiness" } | { action: "preparation"; recovery: WorkflowPreparationRecovery } | null {
+  const rule = WORKFLOW_RESUMPTION_RULES.find(r => r.status === record.status && (!r.phase || r.phase === record.phase));
+  if (!rule) return null;
+  if (!needsPreparationGate(rule.action)) return { action: rule.action };
+  const recovery = readPreparationRecovery(record.gateState, rule.action);
+  return recovery && { action: "preparation", recovery };
+}
+
+export function workflowPreparationRecovery(record: WorkflowRunLifecycleRecord): WorkflowPreparationRecovery | null {
+  const resumption = workflowResumption(record);
+  return resumption?.action === "preparation" ? resumption.recovery : null;
+}
+
+export function preparationRecoveryDue(recovery: WorkflowPreparationRecovery, now: number): boolean {
+  return recovery.state === "pending"
+    && (recovery.kind === "capture" || (recovery.retryAt !== null && recovery.retryAt <= now));
+}
+
+function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: WorkflowPreparationRecovery["kind"]): WorkflowPreparationRecovery | null {
+  const value = asRecord(asRecord(gate)?.preparationRecovery ?? null);
   if (!value) return null;
   const { kind, submissionId, attempts, limit, state, retryAt } = value;
   const idleSince = value.idleSince ?? null;
-  if (kind !== (record.phase === "image_evidence_capture" ? "capture" : "mapping")
+  if (kind !== expectedKind
       || typeof submissionId !== "string" || !submissionId
       || typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 0
       || typeof limit !== "number" || !Number.isInteger(limit) || limit < 1
@@ -811,16 +861,23 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
     ? parked
     : null;
   if (maxRepairRounds === null && parkedPhase === null) return null;
-  return { maxRepairRounds, parkedPhase };
+  const storedFailure = parkedPhase === "capture_error" ? asRecord(detail.captureFailure) : null;
+  const failure = storedFailure && captureFailure(storedFailure);
+  return { maxRepairRounds, parkedPhase, ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: failure } : {}) };
 }
 
 function checkCleanupBlock(
   detail: { [key: string]: WorkflowJson },
 ): WorkflowCheckCleanupBlock | null {
-  const { nodeId, attempts, error } = detail;
+  const { nodeId, attempts, error, attention } = detail;
   if (typeof nodeId !== "string" || nodeId === "") return null;
   if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 1) return null;
-  return { nodeId, attempts, error: typeof error === "string" ? error : "" };
+  return {
+    nodeId,
+    attempts,
+    error: typeof error === "string" ? error : "",
+    attention: optionalText(attention),
+  };
 }
 
 /** A string that is actually there. */
@@ -946,6 +1003,15 @@ export function workflowInspectorGateNeedsFreshReview(gate: WorkflowInspectorGat
   return gate?.waitReason === "reviewed_tree_changed" || gate?.reviewedContent != null;
 }
 
+/**
+ * A run blocked on check cleanup never asked for a repair: its checks were withheld while a
+ * worktree hand-back was unresolved. Resubmitting the unchanged repository is its recovery, so
+ * the unchanged-repository refusal does not apply to it.
+ */
+export function workflowResubmitRerunsWithheldChecks(run: { status: string; currentPhase: string }): boolean {
+  return run.status === "blocked" && run.currentPhase === WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE;
+}
+
 /** Inspector-only repair cannot waive an outstanding full review of published content. */
 export function workflowInspectorOnlyRepair(
   policy: WorkflowCompletionPolicy | undefined,
@@ -975,9 +1041,16 @@ export function workflowCaptureFailure(
   record: WorkflowRunLifecycleRecord,
 ): WorkflowCaptureFailure | null {
   const lifecycle = decodeWorkflowRunLifecycle(record);
+  if (lifecycle.executable && record.status === "blocked" && record.phase === "round_limit" && lifecycle.detail.kind === "round_limit") {
+    return lifecycle.detail.budget.captureFailure ?? null;
+  }
   return lifecycle.executable && lifecycle.detail.kind === "capture_failure"
     ? lifecycle.detail.failure
     : null;
+}
+
+export function isRepositoryCaptureSpaceCode(code: unknown): code is "artifact_storage_space" | "ENOSPC" {
+  return code === "artifact_storage_space" || code === "ENOSPC";
 }
 
 /** What a spent run recorded on the way into its block, for the grant that undoes it. */

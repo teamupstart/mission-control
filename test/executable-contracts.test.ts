@@ -104,14 +104,18 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/executables/locator.ts": [
     { operation: "spawn", command: "shell", contract: "bootstrap-login-shell", reason: "bounded shell probe that constructs the locator snapshot" },
   ],
+  "src/server/git/patch-prefix.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "checkout verification streams a bounded patch from the locator-selected Git executable" },
+  ],
   "src/server/git/worktree-activity.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git stream reader" },
   ],
-  "src/server/harness/claude/sdk-deps.ts": [
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Claude SDK local-spawn callback uses the harness-resolved CLI path and reports its exact child identity for transfer recovery" },
+  "src/server/recovery/return.ts": [
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed shell gate holds a managed checkout removal until its process group is durably recorded, then execs the locator-selected Git" },
   ],
-  "src/server/harness/codex/sdk-deps.ts": [
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Codex path resolved by the harness before transport creation" },
+  "src/server/sdk/spawn-child.ts": [
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable" },
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary" },
   ],
   "src/server/harness/pi/model-catalog.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Pi path resolved before catalog discovery" },
@@ -121,6 +125,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   ],
   "src/server/llm/codex.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Codex CLI" },
+  ],
+  "src/server/llm/gemini.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Gemini CLI for headless offline calls" },
   ],
   "src/server/mission-mcp.ts": [
     { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "absolute Node or Electron runtime recorded in the MCP descriptor" },
@@ -163,7 +170,7 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "the voice supervisor starts its child through the pinned platform filesystem sandbox before granting playback authority" },
   ],
   "src/server/util/git.ts": [
-    { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "bounded Git config parser for synchronous repository identity, cached for configs without includes" },
+    { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "the module's one bounded synchronous Git call: the bare-config parser for repository identity (cached for configs without includes), branch ancestry, and remote URLs as Git decodes them" },
   ],
   "src/server/util/remove-tree.ts": [
     { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "recursive deletes of operator trees through the pinned /bin/rm, which has no Electron asar layer; never a PATH search" },
@@ -171,8 +178,8 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/workflows/check-identity.ts": [
     { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "resolved process-status utility" },
   ],
-  "src/server/workflows/publication-revision.ts": [
-    { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "bounded checkout revision read using resolved Git at the publication claim" },
+  "src/server/workflows/checkout-revision.ts": [
+    { operation: "execFileSync", command: "gitPath", contract: "resolved-path-parameter", reason: "bounded capture and publication revision reads using Git resolved by the caller" },
   ],
   "src/server/workflows/repository-artifact/git.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Git reads checkout metadata with closed arguments" },
@@ -341,7 +348,7 @@ function validBoundaryCommand(boundary: ChildProcessBoundary): boolean {
     case "operator-command":
       return boundary.command === "runtime.command";
     case "resolved-path-parameter":
-      return ["executable", "options.command"].includes(boundary.command);
+      return ["executable", "options.command", "gitPath"].includes(boundary.command);
     case "test-provider":
       return boundary.command === "bin";
   }

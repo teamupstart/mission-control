@@ -280,8 +280,7 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
   assert.deepEqual(read.planInputs, planInputs);
   assert.deepEqual(read.dependencies, stored.dependencies);
 
-  await t.test("update_task previews and atomically replaces exact pins and prerequisites", async (t) => {
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  await t.test("update_task previews and atomically replaces exact pins and prerequisites", async () => {
     const subject = await f.create({ workflowId: null, planInputs, planPrerequisites: [identity],
       dependencies: [{ type: "task", taskId: code.id }] });
     const second = await savePlan(planAuthority(f.registry, f.registry.getSession("sdk:backlog-test")!, "repo-01"), {
@@ -292,9 +291,6 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
     const to = { ...identity, revision: second.manifest.revision, files: ["phase.md"] };
     const before = getTask(subject.id)!;
     const planInputChange = { from: planInputs[0], to, expectedUpdatedAt: before.updatedAt };
-    await f.call("update_task", { taskId: subject.id, planInputChange, previewOnly: true }, /preview is disabled/);
-    applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
     for (const conflicting of [{ planInputs: [to] }, { dependencies: [] }]) {
       await f.call("update_task", { taskId: subject.id, planInputChange, ...conflicting },
         /Use planInputChange separately from planInputs and dependencies/);
@@ -315,13 +311,11 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
     await f.call("update_task", { taskId: subject.id, planInputChange }, /Task changed|Pinned input changed/);
     const deps = before.dependencies.map(edge => edge.type === "task" ? { type: "task", taskId: edge.taskId }
       : { type: "plan", ...identity });
-    applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false });
     await f.call("update_task", { taskId: subject.id, planInputs, dependencies: deps });
-    assert.deepEqual(getTask(subject.id)!.planInputs, planInputs, "raw MCP atomic updates remain available with the preview disabled");
+    assert.deepEqual(getTask(subject.id)!.planInputs, planInputs, "raw MCP atomic updates remain available");
     const restored = getTask(subject.id)!;
     await f.call("update_task", { taskId: subject.id, planInputs: [to] }, /must also be an exact Markdown input/);
-    await f.call("update_task", { taskId: subject.id, planInputChange: { from: planInputs[0], to } }, /preview is disabled/);
-    assert.deepEqual(getTask(subject.id), restored, "validation and the new action gate still refuse without writing");
+    assert.deepEqual(getTask(subject.id), restored, "validation still refuses without writing");
     const dashboard = await f.app.request("/api/tasks/" + subject.id + "/update", {
       method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
       body: JSON.stringify({ planInputs: [to], dependencies: [
@@ -329,7 +323,7 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
       ] }),
     });
     assert.equal(dashboard.status, 200, await dashboard.clone().text());
-    assert.deepEqual(getTask(subject.id)!.planInputs, [to], "dashboard atomic updates also remain available with the preview disabled");
+    assert.deepEqual(getTask(subject.id)!.planInputs, [to], "dashboard atomic updates also remain available");
     assert.deepEqual(getTask(subject.id)!.dependencies[0], before.dependencies[0]);
   });
 
@@ -378,6 +372,48 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
     assert.equal(Object.hasOwn(listed, "intent"), false, "the default list remains compact");
     const full = (await f.call<TaskPage>("list_tasks", { repository: repoA, status: "running", labels, includeIntent: true }))!;
     assert.deepEqual(full.tasks, [{ ...listed, intent: stored.intent }], "full lists retain every summary field and add intent");
+  });
+
+  await t.test("get_task and list_tasks return a held stack's siblings, pending decisions and ownership conflicts", async () => {
+    const prUrl = "https://github.com/example/repo/pull/1369";
+    const sibling = "https://github.com/example/repo/pull/1370";
+    const { episode_id: episodeId, session_id: sessionId } = openDb()
+      .prepare("SELECT episode_id, session_id FROM task_work_episode_bindings WHERE task_id = ?")
+      .get(created.id) as { episode_id: string; session_id: string };
+    // The task's own session also opened 1370, from a branch not built on the task's own.
+    openDb().prepare(`INSERT INTO work_episode_sibling_prs (episode_id, pr_url, session_id, task_id, branch,
+      in_checkout_repo, needs_decision, pr_state, recorded_at, updated_at)
+      VALUES (?, ?, ?, ?, 'fix/split', 1, 1, 'open', 1, 1)`).run(episodeId, sibling, sessionId, created.id);
+    // Another task tracks the stack's base, 1369, as its own pull request.
+    const other = await f.create({ title: "Also tracks 1369" });
+    openDb().prepare(`INSERT INTO task_work_episode_bindings
+      (task_id, episode_id, session_id, agent_session_id, pr_url, bound_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, 1)`).run(other.id, randomUUID(), `sdk:other-${other.id}`, "other-native-id", prUrl);
+    // An ordinary task with one pull request and no stack.
+    const single = await f.create({ title: "One pull request" });
+    openDb().prepare(`INSERT INTO task_work_episode_bindings
+      (task_id, episode_id, session_id, agent_session_id, pr_url, bound_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, 1)`).run(single.id, randomUUID(), `sdk:single-${single.id}`, "single-native-id",
+      "https://github.com/example/repo/pull/1371");
+
+    const stackFields = {
+      stackedPrs: [{ prUrl: sibling, state: "open", holdsCompletion: true, awaitingDecision: true }],
+      stackOwnershipConflicts: [{ prUrl, otherTaskIds: [other.id] }],
+      stackDecisionPrs: [sibling],
+    };
+    const read = (await f.call<ReadTask & typeof stackFields>("get_task", { taskId: created.id }))!;
+    for (const [field, value] of Object.entries(stackFields)) {
+      assert.deepEqual(read[field as keyof typeof stackFields], value, `get_task returns ${field}`);
+    }
+    const page = (await f.call<TaskPage>("list_tasks", { repository: repoA }))!;
+    const listed = page.tasks.find((task) => task.id === created.id) as unknown as typeof stackFields;
+    for (const [field, value] of Object.entries(stackFields)) {
+      assert.deepEqual(listed[field as keyof typeof stackFields], value, `list_tasks returns ${field}`);
+    }
+    const plain = (await f.call<Record<string, unknown>>("get_task", { taskId: single.id }))!;
+    for (const field of Object.keys(stackFields)) {
+      assert.equal(Object.hasOwn(plain, field), false, `${field} is absent on an ordinary single-pull-request task`);
+    }
   });
 });
 
@@ -905,9 +941,6 @@ test("concurrent backlog-only edits refuse a stale update and preserve the newer
 
 test("update_task preview uses the preparation base after an in-flight title settles", async (t) => {
   const f = await fixture(t);
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
   const task = await f.create({ workflowId: null });
   const titling = (f.tasks as unknown as { titling: Map<string, Promise<void>> }).titling;
   let finishTitle!: () => void;

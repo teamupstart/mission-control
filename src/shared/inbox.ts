@@ -1,20 +1,10 @@
-// Reports and inbox upgrades (`inbox` preview flag), said once for every side.
+// Reports and inbox upgrades, said once for every side.
 //
-// Browser-safe: no `node:` import may reach this module. The flag id, and the registry of every
-// action an inbox card offers with the words a voice command would use for it, live here so the
+// Browser-safe: no `node:` import may reach this module. The registry of every action an inbox
+// card offers with the words a voice command would use for it, live here so the
 // daemon, the dashboard and a later voice layer read one declaration rather than three copies.
 
 import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
-
-/**
- * The preview flag for reports and inbox upgrades. Today it turns on agent reports (the Reports
- * section and the to read figure) and the one naming rule (`agentDisplayName`) on alert titles,
- * inbox rows, the review modal and question cards. Stuck rows are planned to join it in a later
- * phase, behind this same flag.
- * "inbox" also names headless mode's dispatch inbox, which is why the flag's label spells out
- * what it turns on.
- */
-export const INBOX_FLAG = "inbox" as const;
 
 /**
  * Why an inbox control has no spoken form. A control that only moves you somewhere else, only
@@ -139,6 +129,10 @@ export const INBOX_ACTIONS = [
   // The Reports heading's Mark all read. It names no agent, and voice routes speech only by an
   // agent's name or "reply", so it is reached by a click alone.
   { id: "mark-all-read", label: "Mark all read", spoken: null, clickOnly: "section-wide" },
+  // A Stuck row's Remind me later, under the `inbox-title-bar` preview: it only sets the row
+  // aside until a chosen time, and Show now on the Snoozed tab brings it back early.
+  { id: "remind-later", label: "Remind me later", spoken: null, clickOnly: "dismissal" },
+  { id: "show-now", label: "Show now", spoken: null, clickOnly: "dismissal" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { z } from "zod";
-import { SESSION_SETTINGS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { LOCAL_PLAN_VALIDATION_WORKFLOW_ID, NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN_VALIDATION_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import type { SettingsErrorCode, SettingsRequest, SettingsResult, SettingsValue } from "../src/shared/settings-mcp.ts";
 import { settingsFailure } from "../src/shared/settings-mcp.ts";
@@ -64,7 +64,7 @@ const { getShippingConfig, setShippingConfig } = await import("../src/server/shi
 const { getCostConfig, setCostConfig } = await import("../src/server/cost.ts");
 const { launcherPromptSetting, shouldOfferLauncher } = await import("../src/server/home-dispatch/launcher.ts");
 const { getSkillsConfig, setSkillsConfig } = await import("../src/server/skills/config.ts");
-const { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, onFeatureFlagsChanged, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
+const { applyFeatureFlagIntent, getFeatureFlagsConfig, onFeatureFlagsChanged, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { onUiSkinChanged, getUiConfig, setUiConfig } = await import("../src/server/ui-config.ts");
@@ -92,6 +92,74 @@ type QueueManager = import("../src/server/queue.ts").QueueManager;
 const find = { operation: "find", query: "theme" } as const;
 const get = { operation: "get", key: "ui.skin" } as const;
 const set = { operation: "set", key: "ui.skin", value: "daylight" } as const;
+
+async function spokenReplyCaller(t: TestContext, handler: typeof handleRequest) {
+  const previous = handleRequest;
+  handleRequest = handler;
+  t.after(() => { handleRequest = previous; });
+  const client = new Client({ name: "spoken-reply-test", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath,
+    args: ["--import", "tsx", fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url))],
+    env: { ...process.env, MISSION_HOME: home, MISSION_API_TOKEN: "fixture" } as Record<string, string>,
+    stderr: "pipe",
+  }));
+  return (requestId: string) => client.callTool({ name: "spoken_reply", arguments: { requestId, kind: "information", final: true } });
+}
+
+test("one spoken_reply tool call waits for matching delivery confirmation and a foreign refusal is final", async t => {
+  const seen: string[] = [];
+  const receipt = randomUUID();
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    const { requestId } = await request.json() as { requestId: string };
+    seen.push(requestId);
+    if (requestId === "foreign") return Response.json({ error: "No matching delivered request." }, { status: 409 });
+    return seen.length < 3 ? Response.json({ error: "Confirming pickup" }, { status: 425 }) : Response.json({ instruction: "append-receipt", receipt });
+  });
+  const accepted = await propose("my-delivery");
+  assert.ok(!accepted.isError);
+  assert.ok(JSON.stringify(accepted.content).includes(receipt));
+  assert.equal((await propose("foreign")).isError, true);
+  assert.deepEqual(seen, ["my-delivery", "my-delivery", "my-delivery", "foreign"]);
+});
+
+test("spoken_reply renders the daemon's ordinary, exact-prose and receipt decisions", async t => {
+  const receipt = randomUUID();
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    const { requestId } = await request.json() as { requestId: string };
+    return Response.json({ instruction: requestId, receipt: requestId === "append-receipt" ? receipt : null });
+  });
+  const ordinary = await propose("ordinary");
+  assert.deepEqual(ordinary.content, [{ type: "text", text: "Write your full final answer as usual." }]);
+  const exact = (await propose("exact-prose")).content as { text: string }[];
+  assert.match(exact[0]!.text, /using the exact prose you proposed/);
+  assert.match(exact[0]!.text, /"requestId":"exact-prose".*"afterAdditionalInput":true/);
+  const signed = (await propose("append-receipt")).content as { text: string }[];
+  assert.ok(signed[0]!.text.endsWith("[mission-control:final receipt=" + receipt + "]"));
+  assert.equal((await propose("unknown-instruction")).isError, true);
+});
+
+test("spoken_reply stops retrying without a receipt when delivery stays unconfirmed through its deadline", { timeout: 35_000 }, async t => {
+  const seen: string[] = [];
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    seen.push((await request.json() as { requestId: string }).requestId);
+    return Response.json({ error: "Confirming pickup" }, { status: 425 });
+  });
+  const start = performance.now();
+  const result = await propose("unconfirmed");
+  assert.ok(performance.now() - start >= 16_000, "the call waited for its delivery deadline");
+  assert.equal(result.isError, true);
+  assert.match(JSON.stringify(result.content), /abort|timed? ?out/i);
+  assert.doesNotMatch(JSON.stringify(result), /\[mission-control:final receipt=/);
+  assert.ok(seen.length > 1);
+  assert.deepEqual([...new Set(seen)], ["unconfirmed"]);
+  const attempts = seen.length;
+  await delay(1_100); // Observe past the longest retry interval while the MCP client is still connected.
+  assert.equal(seen.length, attempts);
+});
 
 test("registered SDK and terminal callers use one real stdio tool and lose live access immediately", async (t) => {
   const registry = new Registry();
@@ -164,21 +232,18 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   assert.equal((await mcp(get, { "x-harness-token": token, "x-mission-scout-credential": "forged" })).status, 403);
   assert.equal((await mcp({ ...get, sessionId: sdk.id }, { "x-harness-token": token })).status, 403);
   const inactive = await mcp(get, valid);
-  assert.equal(inactive.status, 403, "the preview starts off on a fresh profile");
+  assert.equal(inactive.status, 403, "access starts off on a fresh profile");
   assert.deepEqual(await inactive.json(), settingsFailure("access_disabled"));
   setAppConfig(APP_CONFIG_ENTRIES.ui, { layout: "console" } as never);
   setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: true, overrides: {} });
   reloadFeatureFlags();
-  assert.equal(featureEnabled(SESSION_SETTINGS_FLAG_ID), true, "the saved master switch enables the new preview");
   assert.equal(getAppConfig(APP_CONFIG_ENTRIES.sessionSettingsAccess), undefined, "the old profile has no Trust choice");
   for (const request of [find, get, set]) {
     const denied = await mcp(request, valid);
-    assert.equal(denied.status, 403, "the preview master switch cannot grant access on upgrade");
+    assert.equal(denied.status, 403, "the feature flag master switch cannot grant access on upgrade");
     assert.deepEqual(await denied.json(), settingsFailure("access_disabled"));
   }
   assert.deepEqual(await (await app.request("/api/session-settings-access", { headers })).json(), { enabled: false });
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true });
-  assert.equal((await mcp(get, valid)).status, 403, "the individual preview switch also requires desktop consent");
   assert.equal((await setAccess(true, operatorClick(true))).status, 200);
   assert.equal(getAppConfig(APP_CONFIG_ENTRIES.sessionSettingsAccess), true);
   assert.deepEqual(accessChanges, [true]);
@@ -272,11 +337,11 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       handleRequest = request => new URL(request.url).pathname === "/mcp/settings" ? fixture.fetch(request) : app.fetch(request);
       const small = (await claude.listTools()).tools;
       const names = small.map(tool => tool.name);
-      // Sorted pre-feature tools as shipped at c683881ac, before Phase 1 added the sole tool.
-      const existing = names.filter(name => name !== "mission_settings").sort();
+      // Preserve the original stdio surface alongside the settings and spoken reply operations.
+      const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
         "a7b576876d68f5b0844dc22a7055e878be53e6bb47e2cb96b4f8fcea9ebee2b0");
-      assert.equal(names.length, existing.length + 1);
+      assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
       });
@@ -316,7 +381,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("an individual flag choice matching Enable all survives turning Enable all off", async () => {
-    const id = "idle-rail-section-counts";
+    const id = "resident-card-names";
     const key = `featureFlags.${id}`;
     const before = getFeatureFlagsConfig();
     const read = { ok: true, operation: "get", key, value: true, type: "boolean" };
@@ -341,7 +406,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("individual flags share live intent and retry behavior while bulk and consent flags stay protected", async () => {
-    const key = "featureFlags.idle-rail-section-counts";
+    const key = "featureFlags.resident-card-names";
     const config = getFeatureFlagsConfig();
     let publishes = 0;
     const stop = onFeatureFlagsChanged(() => publishes++);
@@ -352,15 +417,15 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key, value: false });
       assert.equal(publishes, 1);
       assert.deepEqual(getFeatureFlagsConfig(), {
-        ...config, overrides: { ...config.overrides, "idle-rail-section-counts": false },
+        ...config, overrides: { ...config.overrides, "resident-card-names": false },
       });
-      for (const key of ["featureFlags.enableAll", "featureFlags.overrides", "featureFlags.voice", "featureFlags.inbox",
-        "featureFlags.persona-repository-access", "featureFlags.shaper-sign-in", `featureFlags.${SESSION_SETTINGS_FLAG_ID}`]) {
+      for (const key of ["featureFlags.enableAll", "featureFlags.overrides", "featureFlags.voice",
+        "featureFlags.persona-repository-access", "featureFlags.shaper-sign-in"]) {
         await call(claude, { ...set, key, value: true }, "protected", "Manage this setting in Settings > Feature flags.");
       }
       assert.equal(publishes, 1);
       const dashboard = await app.request("/api/feature-flags", {
-        method: "PUT", headers, body: JSON.stringify({ kind: "flag", id: "idle-rail-section-counts", enabled: true }),
+        method: "PUT", headers, body: JSON.stringify({ kind: "flag", id: "resident-card-names", enabled: true }),
       });
       assert.equal(dashboard.status, 200);
       assert.deepEqual(await call(claude, { ...get, key }), { ok: true, operation: "get", key, value: true, type: "boolean" });
@@ -409,7 +474,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("spoken inbox switches are offered with their preview, and only the operator can make titles audible again", async () => {
-    const keys = ["voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
+    const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
     for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
@@ -429,6 +494,22 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.deepEqual(getVoiceConfig().spokenReplies, before);
     } finally {
       applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    }
+  });
+
+  await t.test("a session can turn the heard log off, and only the operator can turn it back on", async () => {
+    const before = getVoiceConfig();
+    assert.equal(before.heardLog, true);
+    try {
+      const read = await call(claude, { ...get, key: "voice.heardLog" });
+      assert.ok(read.ok && read.operation === "get");
+      await call(claude, { ...set, key: "voice.heardLog", value: false });
+      assert.equal(getVoiceConfig().heardLog, false);
+      // Keeping ambient speech is the operator's choice: refused for a session, nothing written.
+      await call(claude, { ...set, key: "voice.heardLog", value: true }, "protected", "Manage this setting in Settings > Voice.");
+      assert.deepEqual(getVoiceConfig(), { ...before, heardLog: false });
+    } finally {
+      setVoiceConfig({ heardLog: true });
     }
   });
 
@@ -641,6 +722,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("workflow history can be kept longer while destructive edits and report muting retain operator authority", async t => {
+    const { workflowHistoryMode } = await import("../src/server/workflows/config.ts");
     const before = getWorkflowPolicy().retention;
     for (const field of ["maxCompletedRuns", "rawEvidenceDays", "completedRunDays"] as const) {
       const key = `workflows.retention.${field}`;
@@ -668,7 +750,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.equal(getWorkflowPolicy().skipPassedJudges, true);
     }
     assert.equal((await write(patch, "PUT")).status, 409);
-    assert.equal((await write({ ...patch, retentionConfirmation: { current: latest, proposed: before } })).status, 200);
+    assert.equal((await write({ ...patch, retentionConfirmation: { mode: workflowHistoryMode(), current: latest, proposed: before } })).status, 200);
     assert.deepEqual(getWorkflowPolicy().retention, before);
     for (const [key, destination] of [
       ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"], ["workflows.autoTrustRepos", "Workflows"],
@@ -952,6 +1034,19 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.reports), config);
   });
 
+  await t.test("sessions cannot change the sweep flag or the operator's preserved dependency roots", async () => {
+    const repo = join(home, "sweep-policy", ".git");
+    const configured = setWorktreesConfig({ repositories: { [repo]: { preservePaths: ["cache/*/deps"] } } });
+    const flags = getFeatureFlagsConfig();
+    await call(claude, { ...set, key: "worktrees.preservePaths", value: ["bypass"] },
+      "protected", "Manage this setting in Settings > Worktrees.");
+    await call(claude, { ...set, key: "featureFlags.pooled-ignored-sweep", value: true },
+      "protected", "Manage this setting in Settings > Feature flags.");
+    assert.deepEqual(getFeatureFlagsConfig(), flags);
+    assert.deepEqual(getWorktreesConfig(), configured);
+    assert.deepEqual(resolveWorktreePolicy(repo).preservePaths, ["cache/*/deps"]);
+  });
+
   await t.test("an explicit repository override persists even when it equals the inherited value", async () => {
     const repo = join(home, "repository", ".git");
     setWorktreesConfig({ enabled: true, repositories: { [repo]: { maxSlots: 2 } } });
@@ -962,6 +1057,47 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     setWorktreesConfig({ enabled: false });
     assert.equal(resolveWorktreePolicy(repo).enabled, true);
     assert.deepEqual(await call(claude, { ...get, key }), { ok: true, operation: "get", key, value: true, type: "boolean" });
+  });
+
+  await t.test("recovery diff retention shares validation, persistence and restart with the dashboard", async () => {
+    const key = "worktrees.recoveryDiffRetentionDays";
+    const put = (body: unknown) => app.request("/api/worktrees/config", { method: "PUT", headers, body: JSON.stringify(body) });
+    const before = setWorktreesConfig({ recoveryDiffRetentionDays: 14 });
+    for (const value of [0, -1, 1.5, 366]) {
+      await call(claude, { ...set, key, value }, "invalid_value");
+      assert.equal((await put({ recoveryDiffRetentionDays: value })).status, 400);
+    }
+    await call(claude, { ...set, key, value: "7" }, "invalid_value");
+    assert.deepEqual(getWorktreesConfig(), before, "rejected values never mutate");
+    await setPreference(key, 21);
+    const dashboard = await put({ taskRetentionDays: before.taskRetentionDays });
+    assert.equal((await dashboard.json()).config.recoveryDiffRetentionDays, 21, "the dashboard reads the session write");
+    assert.equal((await put({ recoveryDiffRetentionDays: 30 })).status, 200);
+    await assertPreference(key, 30);
+    // The stored record, which a restarted daemon reads, holds the same value.
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.worktrees)?.recoveryDiffRetentionDays, 30);
+    assert.deepEqual(getWorktreesConfig(), { ...before, recoveryDiffRetentionDays: 30 });
+    // Both inclusive limits save through either entry point and read back through the other.
+    await setPreference(key, 1);
+    assert.equal((await (await put({ taskRetentionDays: before.taskRetentionDays })).json()).config.recoveryDiffRetentionDays, 1);
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.worktrees)?.recoveryDiffRetentionDays, 1);
+    assert.equal((await put({ recoveryDiffRetentionDays: 365 })).status, 200);
+    await assertPreference(key, 365);
+    assert.equal(getWorktreesConfig().recoveryDiffRetentionDays, 365);
+    setWorktreesConfig({ recoveryDiffRetentionDays: 14 });
+  });
+
+  await t.test("a damaged stored recovery diff retention reads back as the 14-day default", async () => {
+    const key = "worktrees.recoveryDiffRetentionDays";
+    const stored = getAppConfig(APP_CONFIG_ENTRIES.worktrees)!;
+    try {
+      for (const damaged of [0, 366, -3, 2.5, "30", null]) {
+        // Written straight to the store, past both entry points' validation, as an old or hand-edited record would be.
+        setAppConfig(APP_CONFIG_ENTRIES.worktrees, { ...stored, recoveryDiffRetentionDays: damaged } as never);
+        assert.equal(getWorktreesConfig().recoveryDiffRetentionDays, 14, String(damaged));
+        await assertPreference(key, 14);
+      }
+    } finally { setAppConfig(APP_CONFIG_ENTRIES.worktrees, stored); }
   });
 
   await t.test("a registered worktree pool exposes its slot limit and preserves operator setup", async t => {
@@ -1159,8 +1295,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   await call(claude, { ...set, value: "invalid-private-value" }, "invalid_value");
   await call(claude, { ...set, key: "sessionSettings.access", value: true }, "protected",
     "Manage this setting in Settings > Trust.");
-  await call(claude, { ...set, key: `featureFlags.${SESSION_SETTINGS_FLAG_ID}`, value: true }, "protected",
-    "Manage this setting in Settings > Feature flags.");
   await call(claude, { ...get, value: false }, "invalid_request");
   await call(claude, { ...set, value: "x".repeat(20_000) }, "value_too_large");
 
@@ -1169,9 +1303,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   await call(codex, get, "unauthorized");
   assert.equal((await mcp(get, { ...valid, "x-mission-scout-credential": stale })).status, 403);
 
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: false });
-  await call(claude, get, "access_disabled");
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true });
   const revoke = operatorClick(false);
   assert.equal((await setAccess(false, revoke)).status, 200);
   assert.equal(getAppConfig(APP_CONFIG_ENTRIES.sessionSettingsAccess), false);
@@ -1188,8 +1319,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   for (const request of [find, get, { ...set, value: "paper" }]) await call(claude, request, "access_disabled");
   await assert.rejects(piTool.execute("revoked", get), /access_disabled/);
   assert.equal(getUiConfig().skin, "daylight");
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: false });
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true });
   await call(claude, get, "access_disabled");
   assert.equal((await setAccess(true, operatorClick(true))).status, 200);
   assert.equal((await setAccess(true, operatorClick(true))).status, 200);

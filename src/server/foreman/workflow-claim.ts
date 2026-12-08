@@ -50,6 +50,7 @@ export function promptedCompletionClaim(input: {
   transcriptAnchor: number | null;
   summary: string;
   expectedContinuationPacket?: string;
+  expectedOperatorAnswersDigest?: string;
   expectedPlanPublication?: WorkflowCompletionClaim["expectedPlanPublication"];
 }): WorkflowCompletionClaim {
   return {
@@ -64,6 +65,7 @@ export function promptedCompletionClaim(input: {
     }),
     expectedIntent: input.intent,
     ...(input.expectedContinuationPacket ? { expectedContinuationPacket: input.expectedContinuationPacket } : {}),
+    ...(input.expectedOperatorAnswersDigest ? { expectedOperatorAnswersDigest: input.expectedOperatorAnswersDigest } : {}),
     ...(input.expectedPlanPublication ? { expectedPlanPublication: input.expectedPlanPublication } : {}),
   };
 }

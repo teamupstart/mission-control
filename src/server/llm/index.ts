@@ -3,6 +3,7 @@ import { DEFAULT_LLM_RUNNER_ID, LLM_RUNNER_IDS } from "@shared/llm.ts";
 import type { LlmRunner, LlmRunnerId } from "@shared/llm.ts";
 import { claudeRunner } from "./claude.ts";
 import { codexRunner } from "./codex.ts";
+import { geminiRunner } from "./gemini.ts";
 
 // The registry of offline model providers. Extend this; do not start a parallel list.
 //
@@ -19,6 +20,7 @@ import { codexRunner } from "./codex.ts";
 export const LLM_RUNNERS: Record<LlmRunnerId, LlmRunner> = {
   claude: observedRunner(claudeRunner),
   codex: observedRunner(codexRunner),
+  gemini: observedRunner(geminiRunner),
 };
 
 /**
@@ -57,12 +59,18 @@ export function killLiveLlmRuns(): void {
 }
 
 // A daemon observer may describe failures. The HTTP-only Foreman installs no database sink.
+//
+// Copied by property DESCRIPTOR, not spread: a spread reads a getter once and freezes its
+// value, and `structuredOutput` on Gemini is a getter because whether the provider enforces a
+// schema depends on the transport resolved for each call.
 export function observedRunner(runner: LlmRunner): LlmRunner {
-  return { ...runner, async run(prompt, opts) {
+  const observed = Object.defineProperties({}, Object.getOwnPropertyDescriptors(runner)) as LlmRunner;
+  observed.run = async (prompt, opts) => {
     try { return await runner.run(prompt, opts); }
     catch (error) {
       observeLlmFailure(error);
       throw error;
     }
-  } };
+  };
+  return observed;
 }

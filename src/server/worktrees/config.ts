@@ -1,4 +1,4 @@
-import { normalizeTaskRetentionDays } from "@shared/worktree-retention.ts";
+import { normalizeRecoveryDiffRetentionDays, normalizeTaskRetentionDays } from "@shared/worktree-retention.ts";
 import {
   WorktreesConfigSchema,
   type WorktreeClaim,
@@ -14,6 +14,7 @@ const CONFIG_ENTRY = APP_CONFIG_ENTRIES.worktrees;
 export interface WorktreePolicy {
   enabled: boolean;
   maxSlots: number;
+  preservePaths?: readonly string[];
   setupArgv: readonly string[] | null;
   /**
    * The pool's dependency claim, or null when none is configured. Optional so a focused
@@ -28,6 +29,7 @@ export function getWorktreesConfig(): WorktreesConfig {
   return WorktreesConfigSchema.parse({
     ...stored,
     taskRetentionDays: normalizeTaskRetentionDays(stored?.taskRetentionDays),
+    recoveryDiffRetentionDays: normalizeRecoveryDiffRetentionDays(stored?.recoveryDiffRetentionDays),
   });
 }
 
@@ -44,14 +46,16 @@ export function setWorktreesConfig(patch: WorktreesConfigPatch): WorktreesConfig
       delete repositories[commonDirectory];
       continue;
     }
-    const prior = repositories[commonDirectory] ?? {};
     const { setupArgv, claim, ...scalarPatch } = repositoryPatch;
-    const next = { ...prior, ...scalarPatch };
+    // The retired review marker is dropped on the next save of its repository.
+    const { setupPreservationPending: _retired, ...prior } = repositories[commonDirectory] ?? {};
+    const next: typeof prior = { ...prior, ...scalarPatch };
     if (setupArgv === null) delete next.setupArgv;
     else if (setupArgv !== undefined) next.setupArgv = setupArgv;
     if (claim === null) delete next.claim;
     else if (claim !== undefined) next.claim = claim;
-    repositories[commonDirectory] = next;
+    if (next.preservePaths?.length === 0 && Object.keys(next).length === 1) delete repositories[commonDirectory];
+    else repositories[commonDirectory] = next;
   }
   const resolved = WorktreesConfigSchema.parse({
     ...current,
@@ -72,6 +76,7 @@ export function resolveWorktreePolicy(
     enabled: override?.enabled ?? config.enabled,
     maxSlots: override?.maxSlots ?? config.maxSlots,
     setupArgv: override?.setupArgv ?? null,
+    ...(override?.preservePaths && { preservePaths: override.preservePaths }),
     claim: override?.claim ?? null,
   };
 }

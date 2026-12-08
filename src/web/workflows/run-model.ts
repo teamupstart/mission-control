@@ -44,7 +44,7 @@ import {
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { blockedPhaseClause, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, isRepositoryCaptureSpaceCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -1408,6 +1408,7 @@ export function runRecordSummary(
     detail.submissions.find((submission) => submission.id === submissionId)?.round ?? null;
   const { state, context } = runRecordIntentState(detail, viewed);
   const decisions = context?.humanDecisions ?? [];
+  const operatorAnswers = context?.operatorAnswers ?? [];
   const readiness = viewed?.readiness ?? null;
   const parked = readinessParked(detail, viewed);
   return {
@@ -1462,10 +1463,10 @@ export function runRecordSummary(
       // does not appear to have been classified separately.
       provenanceVerdict: detail.run.intentProvenance?.verdict ?? null,
       provenanceReason: detail.run.intentProvenance?.reason ?? null,
-      decisionCount: decisions.length,
+      decisionCount: decisions.length + operatorAnswers.length,
       decisionCharacters: decisions.reduce(
         (total, decision) => total + decision.decision.length + (decision.rationale?.length ?? 0),
-        0,
+        operatorAnswers.reduce((total, decision) => total + decision.answer.length, 0),
       ),
       decisionsWithRationale: decisions.filter((decision) => Boolean(decision.rationale)).length,
       constraintCount: context?.constraints.length ?? 0,
@@ -2048,7 +2049,15 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         ?? "This review is standing still. The path forward is yours to pick.");
     }
     case "blocked": {
-      if (workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null })) {
+      const cleanup = workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
+      if (cleanup?.attention) {
+        // The one cleanup that cannot clear itself: the reclamation pass refused to delete a
+        // directory it could not prove was the check's, and says what a person has to do.
+        // The request last: it can end in a command on its own line, copied as it reads.
+        return yoursPosture("Worktree cleanup needs you. The check can retry in this round once cleanup is"
+          + ` confirmed. ${cleanup.attention}`);
+      }
+      if (cleanup) {
         return autoPosture("Mission Control retries worktree cleanup automatically."
           + " The check can retry in this round once cleanup is confirmed.");
       }
@@ -2141,6 +2150,9 @@ function captureRefusedSentence(detail: WorkflowRunDetail): string | null {
     gateState: detail.run.gateState ?? null,
   });
   if (!failure) return null;
+  if (isRepositoryCaptureSpaceCode(failure.code) && (detail.run.currentPhase === "capture_error" || detail.run.currentPhase === "round_limit")) {
+    return failure.error;
+  }
   const item = captureFailureItem(failure);
   const reason = failure.error.replace(/[.\s]+$/, "");
   /*

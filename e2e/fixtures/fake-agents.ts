@@ -35,6 +35,7 @@ export interface FakeAgents {
     claude: string;
     codex: string;
     pi: string;
+    gemini: string;
     cmux: string;
     herdr: string;
     wezterm: string;
@@ -1091,6 +1092,7 @@ export function writeFakeAgents(home: string): FakeAgents {
   mkdirSync(recordDir, { recursive: true });
 
   copyFileSync(fileURLToPath(new URL("./fake-repository-review.mjs", import.meta.url)), join(binDir, "fake-repository-review.mjs"));
+  writeFileSync(join(binDir, "spoken-reply-probe.mjs"), `export * from ${JSON.stringify(new URL("./spoken-reply-probe.mjs", import.meta.url).href)};`);
   const claude = join(binDir, "fake-claude");
   copyFileSync(fileURLToPath(new URL("./fake-claude.mjs", import.meta.url)), claude);
   chmodSync(claude, 0o755);
@@ -1109,6 +1111,10 @@ export function writeFakeAgents(home: string): FakeAgents {
   // The managed runtime's half of the same dam. Written rather than passed as an env list
   // so a spec can widen it without restarting the daemon.
   writeFileSync(piSdkModelsPath(home), JSON.stringify(FAKE_PI_SDK_MODELS, null, 2));
+
+  const gemini = join(binDir, "fake-gemini");
+  copyFileSync(fileURLToPath(new URL("./fake-gemini.mjs", import.meta.url)), gemini);
+  chmodSync(gemini, 0o755);
 
   const cmux = writeNativeTerminalProbe(binDir, "cmux", FAKE_CMUX);
   const herdr = writeNativeTerminalProbe(binDir, "herdr", FAKE_HERDR);
@@ -1133,5 +1139,5 @@ export function writeFakeAgents(home: string): FakeAgents {
   writeFileSync(acli, FAKE_ACLI);
   chmodSync(acli, 0o755);
 
-  return { recordDir, bins: { claude, codex, pi, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
+  return { recordDir, bins: { claude, codex, pi, gemini, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
 }

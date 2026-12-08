@@ -21,7 +21,7 @@ const {
   setupFamilyAvailable,
   visibleSetupFamilyIds,
 } = await import("../src/shared/conductor-integration.ts");
-const { SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_INFO, SETUP_FAMILY_IDS } = await import(
+const { ACTIVE_SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_INFO, SETUP_FAMILY_IDS } = await import(
   "../src/shared/setup-catalog.ts"
 );
 const {
@@ -32,8 +32,15 @@ const {
   visibleSettingsCategories,
 } = await import("../src/web/lib/settings-registry.ts");
 const { settingsControls } = await import("../src/web/lib/settings-search.ts");
-// Every preview on, so the only category withheld is the one the build hides.
-const ALL_FLAGS_ON = { enableAll: true, overrides: {} };
+const { FEATURE_FLAGS } = await import("../src/shared/feature-flag-registry.ts");
+// Every preview on, so the only category withheld is the one the build hides. `enableAll` leaves
+// opt-in previews off, so each is named too (Settings > Inbox sits behind one).
+const ALL_FLAGS_ON = {
+  enableAll: true,
+  overrides: Object.fromEntries(
+    (FEATURE_FLAGS as readonly { id: string; optIn?: boolean }[]).filter((flag) => flag.optIn).map((flag) => [flag.id, true]),
+  ),
+};
 const VISIBLE_SETTINGS_CATEGORIES = visibleSettingsCategories(ALL_FLAGS_ON);
 const SETTINGS_CONTROLS = settingsControls(ALL_FLAGS_ON);
 const { parseMissionRoute } = await import("../src/web/workflows/useWorkflowRoute.ts");
@@ -91,7 +98,7 @@ test("Setup hides the ai-conductor row and the Pipelines family it empties, and 
   assert.equal(setupDependencyAvailable("ai-conductor", false), false);
   assert.deepEqual(
     availableSetupDependencyIds(false),
-    SETUP_DEPENDENCY_IDS.filter((id) => id !== "ai-conductor"),
+    ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => id !== "ai-conductor"),
   );
   assert.equal(setupFamilyAvailable("pipelines", false), false);
   assert.deepEqual(
@@ -108,8 +115,8 @@ test("Setup hides the ai-conductor row and the Pipelines family it empties, and 
   // The defaults are the shipped switch.
   assert.deepEqual(availableSetupDependencyIds(), availableSetupDependencyIds(CONDUCTOR_INTEGRATION_ENABLED));
 
-  // Flipped back on, everything returns.
-  assert.deepEqual(availableSetupDependencyIds(true), [...SETUP_DEPENDENCY_IDS]);
+  // Flipped back on, everything but a retired id returns.
+  assert.deepEqual(availableSetupDependencyIds(true), [...ACTIVE_SETUP_DEPENDENCY_IDS]);
   assert.deepEqual(visibleSetupFamilyIds([], true), [...SETUP_FAMILY_IDS]);
 });
 

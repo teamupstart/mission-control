@@ -1,9 +1,13 @@
+import type { TaskRepoRef } from "@shared/task-repos.ts";
+import { removeOrphanedTaskCheckout, type OrphanRemovalGuard } from "./orphaned-task-checkout.ts";
+import { storageUnitTouched, type StorageReason, type StorageUnitSink } from "../storage-unit-sink.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { managedReturnAuthorizedForLease } from "../recovery/return-intents.ts";
 import type { WorktreeClaim } from "@shared/protocol.ts";
 import type { WorktreeProvider } from "@shared/types.ts";
 import { isWorktreeOwnerKind, type WorktreeOwnerKind, type WorktreeRecoveryCheck } from "@shared/worktrees.ts";
@@ -37,11 +41,15 @@ import {
 } from "./claim.ts";
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
+import { ignoredSweepMode, type NativeReturnTarget, type NativeReturnRetention } from "./native-lease-return.ts";
+import { installedRootFingerprint, pruneIgnoredEvidence, sweepIgnored } from "./ignored-sweep.ts";
 import { inspectPooledCheckInputs, type ShippedNodePackageGo } from "./check-inputs.ts";
 import {
   NativeWorktreeGit,
   type GitResult,
   type WorktreeGit,
+  type SelectiveReset,
+  type PreparedWorktreeRemoval,
   type WorktreeRegistration,
 } from "./git.ts";
 import {
@@ -52,6 +60,7 @@ import {
 } from "./marker.ts";
 import { bothAttempts, OBSERVATION_RETRY_DELAY_MS, pauseFor } from "./observation-retry.ts";
 import { observeSlotOrphan, type SlotOrphanEvidence } from "./orphan.ts";
+import { checkoutRegistration } from "./registration.ts";
 import { taskOwner } from "./owners.ts";
 import {
   inspectWorktreeOccupancy,
@@ -66,6 +75,7 @@ import {
   quarantineRecoverable,
   type WorktreePoolRow,
   type WorktreeQuarantineCategory,
+  type TerminalTaskHandoff,
   type WorktreeSlotRow,
 } from "./store.ts";
 
@@ -73,6 +83,8 @@ const SHA = /^[0-9a-f]{40}$/;
 const MAX_OWNER_BYTES = 512;
 const MAX_ERROR_BYTES = 2048;
 const DEFAULT_SWEEP_MS = 300_000;
+// Cover automatic retries and short bursts of parallel checks with the same residue.
+const CONTAMINATION_WINDOW_MS = 5 * 60_000;
 const MIN_SWEEP_MS = 30_000;
 const MAX_SWEEP_MS = 604_800_000;
 const STOPPING_REASON = "the daemon is stopping, so no dependency claim can start";
@@ -171,6 +183,25 @@ export interface NativePoolStatus {
   slots: NativeSlotStatus[];
 }
 
+interface TerminalTaskRemoval {
+  slotId: string;
+  expectedVersion: number;
+  leaseId: string;
+  ownerKey: string;
+  handoff: TerminalTaskHandoff;
+}
+
+interface RemoveSlotOptions {
+  slotId: string;
+  expectedVersion?: number;
+  allowDirty: boolean;
+  allowUnmerged: boolean;
+  /** Delete a slot Git no longer recognizes, whose files nothing can verify. */
+  allowUnverifiable?: boolean;
+  /** Preview-first Destroy alone may discard a positively unreferenced quarantine lease. */
+  allowStaleLease?: boolean;
+}
+
 export type WorktreeRemoveResult =
   | { outcome: "removed" }
   | { outcome: "alreadyRemoved" }
@@ -194,7 +225,19 @@ interface SetupResult {
   outcomeUnknown: boolean;
 }
 
+interface ContaminationFinding {
+  fingerprint: string;
+  reason: string;
+  summary: string;
+}
+
+interface SweepPolicy {
+  mode: "report-only" | "enforce";
+  preservePaths: readonly string[];
+}
+
 export interface WorktreeManagerDeps {
+  storageUnitSink?: StorageUnitSink;
   git: WorktreeGit;
   occupancy: (paths: readonly string[]) => Promise<Map<string, WorktreeOccupancy>>;
   resolvePolicy: (commonDirectory: string) => WorktreePolicy;
@@ -224,9 +267,17 @@ export interface WorktreeManagerDeps {
    * unless a test pins its own fixture bytes.
    */
   shippedDependencyGo?: readonly ShippedNodePackageGo[];
+  inspectCheckInputs?: typeof inspectPooledCheckInputs;
+  sweepObservation?: Parameters<typeof sweepIgnored>[1];
+  /**
+   * Whether another owner, the guarded return of a managed end obligation, must finish this
+   * lease's interrupted return. Reconciliation leaves such a slot alone.
+   */
+  managedReturnPending: (db: DatabaseSync, leaseId: string) => boolean;
 }
 
 const DEFAULT_DEPS: WorktreeManagerDeps = {
+  managedReturnPending: managedReturnAuthorizedForLease,
   git: new NativeWorktreeGit(),
   occupancy: inspectWorktreeOccupancy,
   resolvePolicy: resolveWorktreePolicy,
@@ -389,7 +440,7 @@ export const ORPHANED_SLOT_REASON =
 
 const ORPHAN_NOT_PHYSICAL = "orphaned slot path is not its exact physical directory";
 
-async function pathAbsent(path: string): Promise<boolean> {
+export async function pathAbsent(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return false;
@@ -485,8 +536,22 @@ export function worktreeSweepIntervalMs(raw = envVar("WORKTREE_SWEEP_MS")): numb
  * New Git registrations serialize per repository because their metadata directory is shared.
  */
 export class WorktreeManager {
+  reportCheckoutChange(path: string, reason: StorageReason) {
+    storageUnitTouched(path, reason, this.deps.storageUnitSink);
+  }
+
+  async removeOrphanedTaskCheckout(
+    ref: TaskRepoRef, slotPath: string, expectedDigest: string | undefined,
+    occupied: (path: string) => Promise<string | null>, guard: OrphanRemovalGuard,
+  ) {
+    const result = await removeOrphanedTaskCheckout(ref, slotPath, expectedDigest, occupied, guard);
+    if (result === "removed") this.reportCheckoutChange(slotPath, "removed");
+    return result;
+  }
+
   readonly store: WorktreeStore;
   private readonly deps: WorktreeManagerDeps;
+  private readonly db: DatabaseSync;
   private readonly queues = new Map<string, Promise<void>>();
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -502,6 +567,10 @@ export class WorktreeManager {
    * `ls-tree` instead of reading the whole tree again.
    */
   private readonly defaultFingerprints = new Map<string, { key: string; fingerprint: string | null }>();
+  /** Retry suppression is daemon-local; the actual quarantines remain in the store. */
+  private readonly recentContamination = new Map<string, {
+    slotId: string; ordinal: number; path: string; version: number; expiresAt: number;
+  }>();
   private readonly changeBatch = new AsyncLocalStorage<{ pending: boolean }>();
   /**
    * The `warm` owners whose operation is running in this daemon right now. In memory by
@@ -517,6 +586,7 @@ export class WorktreeManager {
   readonly manualRequests: ManualAcquireRequests;
 
   constructor(db: DatabaseSync = openDb(), deps: Partial<WorktreeManagerDeps> = {}) {
+    this.db = db;
     this.store = new WorktreeStore(db);
     this.deps = { ...DEFAULT_DEPS, ...deps };
     this.manualRequests = new ManualAcquireRequests(this, {
@@ -539,6 +609,26 @@ export class WorktreeManager {
     } catch {
       return null;
     }
+  }
+
+  /** Plan the retention archive against the same default commit and roots as release. */
+  async retentionReturnTarget(repositoryPath: string, lease?: { leaseId: string; path: string }): Promise<NativeReturnTarget | null> {
+    const identity = this.identity(repositoryPath);
+    if (!identity) throw new Error("Could not identify retention repository");
+    const policy = this.sweepPolicy(identity.gitCommonDirectory);
+    const slot = lease ? this.store.slotByLeaseId(lease.leaseId) : null;
+    if (slot?.state === "returning" && slot.activeLeaseId === lease?.leaseId && slot.path === lease.path &&
+        this.store.poolForSlot(slot.id)?.gitCommonDirectory === identity.gitCommonDirectory) {
+      const preservePaths = policy?.mode === "enforce" ? policy.preservePaths
+        : this.interruptedOptOutPaths(slot, identity.gitCommonDirectory, policy);
+      if (preservePaths === undefined) return null;
+      if (!slot.requestedHeadSha || !SHA.test(slot.requestedHeadSha)) throw new Error("Interrupted return has no exact target HEAD");
+      return { sha: slot.requestedHeadSha, preservePaths };
+    }
+    if (policy?.mode !== "enforce") return null;
+    const target = await this.deps.git.fetchDefaultSha(identity);
+    if (!target.ok) throw new Error(target.reason);
+    return { sha: target.value, preservePaths: policy.preservePaths };
   }
 
   private async acquireLock(key: string): Promise<() => void> {
@@ -623,7 +713,8 @@ export class WorktreeManager {
     category: WorktreeQuarantineCategory,
     reason: string,
     error: string | null = null,
-  ): void {
+    resetHead?: string,
+  ): boolean {
     try {
       const quarantined = this.store.quarantine(
         slot.id,
@@ -635,14 +726,211 @@ export class WorktreeManager {
         // A provisioning reservation was never granted. Drop only that exact reservation
         // in the quarantine CAS; a granted or returning lease still belongs to its owner.
         slot.state === "provisioning" ? slot.activeLeaseId ?? undefined : undefined,
+        resetHead,
       );
       if (quarantined) {
         this.logSlot(slot, "quarantined", reason, error);
         this.publish();
+        return true;
       }
     } catch (quarantineError) {
       console.error(`[worktrees] could not quarantine slot ${slot.id}:`, quarantineError);
     }
+    return false;
+  }
+
+  private quarantineGitFailure(slot: WorktreeSlotRow, result: GitResult<unknown>, transition?: string, detail?: string) {
+    if (!result.ok && "kind" in result && result.kind === "inventoryFailure") {
+      this.quarantine(slot, "observation", result.reason);
+    } else if (transition) {
+      this.quarantine(slot, "transition", transition, result.ok ? detail : result.reason);
+    }
+  }
+
+  private sweepPolicy(commonDirectory: string): SweepPolicy | undefined {
+    const mode = ignoredSweepMode();
+    if (mode === "off") return undefined;
+    // Swept setup output is rebuilt: a slot the sweep moved files out of runs setup at its next lease.
+    return { mode, preservePaths: this.deps.resolvePolicy(commonDirectory).preservePaths ?? [] };
+  }
+
+  private interruptedOptOutPaths(slot: WorktreeSlotRow, commonDirectory: string, policy?: SweepPolicy) {
+    return !policy && slot.returnCleanupIgnored !== null
+      ? this.deps.resolvePolicy(commonDirectory).preservePaths ?? []
+      : undefined;
+  }
+
+  private sweepPolicyBlocker(commonDirectory: string, expected: SweepPolicy | undefined,
+    offPreservePaths?: readonly string[]): string | null {
+    try {
+      const sameSweep = JSON.stringify(this.sweepPolicy(commonDirectory)) === JSON.stringify(expected);
+      if (sameSweep && (offPreservePaths === undefined ||
+          JSON.stringify(this.deps.resolvePolicy(commonDirectory).preservePaths ?? []) === JSON.stringify(offPreservePaths))) {
+        return null;
+      }
+    } catch {
+      return "Pool sweep policy could not be verified. Retry after checking the saved settings.";
+    }
+    return "Pool sweep policy changed during preparation. Retry with the saved settings.";
+  }
+
+  private inspectIdleInstall(slot: WorktreeSlotRow, pool: WorktreePoolRow) {
+    const policy = this.sweepPolicy(pool.gitCommonDirectory);
+    const proof = policy?.mode !== "report-only" && !slot.activeLeaseId && slot.returnedInstallProof;
+    return this.deps.git.inspect(slot.path, policy?.preservePaths, proof ? { expected: proof } : undefined);
+  }
+
+  private resetOptions(slot: WorktreeSlotRow, targetSha: string, policy?: SweepPolicy, omittedPaths?: readonly string[],
+    preserveBeforeClean?: SelectiveReset["preserveBeforeClean"],
+    cleanupProgress?: Pick<SelectiveReset, "recordCleanup" | "resumeCleanup" | "beforeResumedCleanup"> & {
+      offPreservePaths?: readonly string[];
+    }) {
+    const { offPreservePaths, ...progress } = cleanupProgress ?? {};
+    const preservePaths = policy?.preservePaths ?? offPreservePaths;
+    if (preservePaths === undefined) {
+      if (slot.depsFingerprint && (slot.depsRequireSelectiveReset || slot.returnedInstallProof)) {
+        this.store.invalidateClaim(slot.id, slot.version);
+      } else if (slot.depsInstalledRoots !== null && slot.depsFingerprint && slot.currentHeadSha !== targetSha) {
+        return { invalidateLegacyClaim: () => this.store.invalidateClaim(slot.id, slot.version) };
+      }
+      return undefined;
+    }
+    const preserveBeforeCleanOrHold: SelectiveReset["preserveBeforeClean"] = !policy
+      ? async () => ({ ok: false, category: "capacity",
+        reason: "Pool sweep is off. Save preservation paths for the previously ignored output before retrying cleanup." })
+      : preserveBeforeClean;
+    return { ...progress, preservePaths, omittedPaths, preserveBeforeClean: preserveBeforeCleanOrHold,
+      installedProof: slot.depsInstalledRoots,
+      policyBlocker: () => {
+        const pool = this.store.poolForSlot(slot.id);
+        return pool ? this.sweepPolicyBlocker(pool.gitCommonDirectory, policy, offPreservePaths)
+          : "Pool no longer exists. Retry after checking the slot.";
+      },
+      invalidateClaim: () => { if (slot.depsFingerprint) this.store.invalidateClaim(slot.id, slot.version); } };
+  }
+
+  private sweepSlot(slot: WorktreeSlotRow, pool: WorktreePoolRow, sha: string, policy: SweepPolicy,
+    attribution: { lease: string | null; owner: string | null; kind: string | null }, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>, formerlyIgnored?: string[]) {
+    const policyBlocker = () => this.sweepPolicyBlocker(pool.gitCommonDirectory, policy);
+    return sweepIgnored({ path: slot.path, pool: pool.poolPath, commonDirectory: pool.gitCommonDirectory, sha, preservePaths: policy.preservePaths,
+      beforeReset: phase === "beforeReset", formerlyIgnored, reportOnly: policy.mode === "report-only", installedProof: slot.depsInstalledRoots,
+      beforeMove: async (installChanged) => {
+        const blocker = await beforeMove() ?? policyBlocker();
+        if (!blocker && installChanged && slot.depsFingerprint) this.store.invalidateClaim(slot.id, slot.version);
+        // Setup output may be among the moved files. Its next lease rebuilds it.
+        if (!blocker) this.store.markSetupStale(slot.id);
+        return blocker;
+      },
+      policyBlocker,
+      log: (manifest) => this.logSlot(slot, "ignored_sweep", JSON.stringify(attribution), manifest),
+    }, this.deps.sweepObservation);
+  }
+
+  private async sweepReturnSlot(slot: WorktreeSlotRow, pool: WorktreePoolRow, sha: string,
+    policy: SweepPolicy, reference: WorktreeOwnerReference, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>) {
+    const attribution = { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind };
+    const result = await this.sweepSlot(slot, pool, sha, policy, attribution, phase, beforeMove);
+    return this.returnSweepRefusal(slot, result, phase);
+  }
+
+  private returnSweepRefusal(slot: WorktreeSlotRow, result: Awaited<ReturnType<typeof sweepIgnored>>,
+    phase: "beforeReset" | "beforeClean" | "afterReset") {
+    if (result.ok) {
+      if ("wouldSweep" in result && phase === "beforeClean") {
+        return { outcome: "refused", reason: "Report-only sweep found previously ignored residue. Return deferred before cleanup." } as const;
+      }
+      // Reset can replace an ignored file or install ignore rules that let clean delete it.
+      if ("wouldSweep" in result && result.wouldSweep && phase === "beforeReset") {
+        return { outcome: "refused", reason: "Report-only sweep found ignored residue. Return deferred before reset." } as const;
+      }
+      return null;
+    }
+    if (result.category === "capacity") return { outcome: "refused", reason: result.reason } as const;
+    if (result.category === "state") {
+      const decision = this.quarantineContamination(slot, result);
+      const reason = decision.status === "duplicate"
+        ? decision.reason + " Lease return deferred. " + decision.remediation : decision.reason;
+      return { outcome: "outcomeUnknown", reason } as const;
+    }
+    this.quarantine(slot, "observation", result.reason);
+    return { outcome: "outcomeUnknown", reason: result.reason } as const;
+  }
+
+  /**
+   * Why a reserved slot cannot be used, whether it is settled (quarantined or back to available),
+   * and whether it was only report-only residue.
+   */
+  private checkInputRefusal(reservation: WorktreeSlotRow, leaseId: string,
+    inputs: Awaited<ReturnType<typeof sweepIgnored | typeof inspectPooledCheckInputs>>, resetHead?: string,
+  ): { reason: string; settled: boolean; residue?: true } | null {
+    const cancel = (reason: string) => this.cancelledReservation(reservation, leaseId, reason, resetHead);
+    if (!inputs.ok) {
+      if (inputs.category === "state") {
+        const decision = this.quarantineContamination(reservation, inputs, resetHead);
+        if (decision.status === "quarantined") return { reason: decision.reason, settled: true };
+        return cancel(decision.status === "duplicate"
+          ? decision.reason + " Slot not used. " + decision.remediation : decision.reason);
+      }
+      if (inputs.category === "capacity") return cancel(inputs.reason);
+      return this.quarantine(reservation, "observation", inputs.reason, null, resetHead)
+        ? { reason: inputs.reason, settled: true }
+        : cancel(inputs.reason + " The slot's quarantine could not be confirmed.");
+    }
+    if ("wouldSweep" in inputs && inputs.wouldSweep) {
+      return { ...cancel("Report-only sweep found ignored residue. Slot not used."), residue: true };
+    }
+    return null;
+  }
+
+  private quarantineContamination(slot: WorktreeSlotRow, finding: ContaminationFinding, resetHead?: string) {
+    const { fingerprint, reason, summary } = finding;
+    const now = this.deps.now();
+    const key = `${slot.poolId}:${fingerprint}`;
+    for (const [seen, finding] of this.recentContamination) {
+      if (finding.expiresAt <= now) this.recentContamination.delete(seen);
+    }
+    // This lookup and the quarantine CAS run synchronously in the single allocator, so
+    // concurrent check scans cannot both quarantine a slot for the same finding.
+    const prior = this.recentContamination.get(key);
+    if (!prior) {
+      const quarantinedReason = reason + " Slot quarantined. Inspect and preserve the artifacts before recovering or destroying the slot.";
+      if (this.quarantine(slot, "state", quarantinedReason, null, resetHead)) {
+        this.recentContamination.set(key, {
+          slotId: slot.id, ordinal: slot.ordinal, path: slot.path, version: slot.version + 1,
+          expiresAt: now + CONTAMINATION_WINDOW_MS,
+        });
+        return { status: "quarantined", reason: quarantinedReason } as const;
+      }
+      return { status: "unconfirmed", reason: reason + " The slot's quarantine could not be confirmed." } as const;
+    }
+
+    const earlier = this.store.slot(prior.slotId);
+    const recovery = earlier?.state === "quarantined" && earlier.version === prior.version
+      ? " Inspect that slot as well and use Recover once it is safe."
+      : " The earlier quarantine has cleared.";
+    return { status: "duplicate",
+      reason: `Pool contamination in ${slot.path} matches the finding that quarantined slot ${prior.ordinal} (${prior.path}).`,
+      remediation: "Inspect and preserve the artifacts in this checkout, then clear the residue before retrying." + recovery + ` Found ${summary}.`,
+    } as const;
+  }
+
+  /** Cancel an unused reservation; settled when the slot is confirmed back to available. */
+  private cancelledReservation(slot: WorktreeSlotRow, leaseId: string, reason: string, resetHead?: string) {
+    const cancelled = this.cancelUnusedReservation(slot, leaseId, reason, resetHead);
+    return { reason: cancelled, settled: cancelled === reason };
+  }
+
+  private cancelUnusedReservation(slot: WorktreeSlotRow, leaseId: string, reason: string, resetHead?: string): string {
+    try {
+      if (this.store.cancelReservation(slot.id, slot.version, leaseId, this.deps.now(), resetHead)) {
+        this.logSlot(slot, "reservation_cancelled", reason);
+        this.publish();
+        return reason;
+      }
+    } catch (error) {
+      console.error(`[worktrees] could not cancel unused reservation for slot ${slot.id}:`, error);
+    }
+    return reason + " The slot's reservation could not be confirmed cancelled.";
   }
 
   private logSlot(slot: WorktreeSlotRow, event: string, reason: string, detail: string | null = null): void {
@@ -783,9 +1071,10 @@ export class WorktreeManager {
   }
 
   /**
-   * Which of these available slots are idle: the one definition acquisition uses. A slot is quarantined here only for a positively bad fact: a wrong path or
+   * Which available slots are idle. State quarantine requires a wrong path or
    * common directory, lease identity an available slot must not carry, an occupant, an unsafe
-   * registration, or dirty work. A probe that did not answer - the registration list, the
+   * registration, or dirty work. An incomplete preview dependency inventory records observation
+   * quarantine for that slot. A general probe that did not answer - the registration list, the
    * process listing, a domain-ownership lookup, or a Git read - is not evidence against any
    * slot, so it only makes that slot ineligible for this screen; `unknown` names why, and the
    * caller defers rather than growing the pool or falling back. A slot whose last owner still
@@ -866,12 +1155,13 @@ export class WorktreeManager {
       }
       let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>>;
       try {
-        inspection = await this.deps.git.inspect(slot.path);
+        inspection = await this.inspectIdleInstall(slot, pool);
       } catch (error) {
         unobserved(`slot Git state could not be inspected: ${String(error)}`);
         continue;
       }
       if (!inspection.ok) {
+        this.quarantineGitFailure(slot, inspection);
         unobserved(`slot Git state could not be inspected: ${inspection.reason}`);
         continue;
       }
@@ -1000,30 +1290,44 @@ export class WorktreeManager {
       this.store.slots(pool.id).filter((slot) => slot.state === "available"),
     );
     if (!screened.ok) return { outcome: "outcomeUnknown", reason: screened.reason };
-    // An idle slot that could not be observed is not proof the pool is out of idle slots.
-    // Defer, rather than add a slot beside it or fall back to a disposable worktree.
-    if (screened.idle.length === 0 && screened.unknown !== null) {
-      return { outcome: "outcomeUnknown", reason: screened.unknown };
+    const skipped: string[] = [];
+    for (;;) {
+      const result = await this.acquireCandidate(input, identity, pool, policy, claim, screened);
+      if (result.outcome !== "skipSlot") {
+        if (result.outcome !== "notAcquired" || !skipped.length) return result;
+        // Skipped slots were left unreserved or quarantined. A task falls back to a disposable
+        // worktree; a check keeps failing closed rather than running beside a held slot.
+        const reason = bounded(`${result.reason}; skipped ${skipped.join("; ")}`);
+        return { outcome: input.owner.kind === "task" ? "notAcquired" : "outcomeUnknown", reason };
+      }
+      skipped.push(result.reason);
     }
-    const eligible = screened.idle.map((entry) => entry.slot);
+  }
 
+  private async acquireCandidate(input: Parameters<WorktreeManager["acquire"]>[0], identity: WorktreeRepositoryIdentity,
+    pool: WorktreePoolRow, policy: WorktreePolicy, claim: WorktreeClaim | null,
+    screened: { idle: Array<{ slot: WorktreeSlotRow; head: string }>; unknown: string | null },
+  ): Promise<WorktreeAcquireResult | { outcome: "skipSlot"; reason: string }> {
     const leaseId = this.deps.randomId();
-    let allocation: { reservation: WorktreeSlotRow | null; created: boolean };
+    let allocation: { reservation: WorktreeSlotRow | null; screenedSlot?: { slot: WorktreeSlotRow; head: string } };
     try {
       allocation = await this.withPoolReservation(identity.gitCommonDirectory, async () => {
         let reservation: WorktreeSlotRow | null = null;
-        for (const candidate of eligible) {
+        while (screened.idle.length) {
+          const candidate = screened.idle.shift()!;
           reservation = this.store.reserveAvailable({
-            slotId: candidate.id,
-            version: candidate.version,
+            slotId: candidate.slot.id,
+            version: candidate.slot.version,
             leaseId,
             ownerKind: input.owner.kind,
             ownerKey: input.owner.key,
             requestedHeadSha: input.baseSha,
             now: this.deps.now(),
           });
-          if (reservation) return { reservation, created: false };
+          if (reservation) return { reservation, screenedSlot: candidate };
         }
+        // An unobserved idle slot is not proof that the pool needs more capacity.
+        if (screened.unknown !== null) return { reservation: null };
         const slotId = this.deps.randomId();
         reservation = this.store.reserveNew({
           poolId: pool.id,
@@ -1036,15 +1340,18 @@ export class WorktreeManager {
           requestedHeadSha: input.baseSha,
           now: this.deps.now(),
         });
-        return { reservation, created: reservation !== null };
+        return { reservation };
       });
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
     }
-    const { reservation, created } = allocation;
+    const { reservation, screenedSlot } = allocation;
     if (!reservation) {
-      return { outcome: "notAcquired", reason: `native pool capacity ${policy.maxSlots} is exhausted` };
+      return screened.unknown !== null
+        ? { outcome: "outcomeUnknown", reason: screened.unknown }
+        : { outcome: "notAcquired", reason: `native pool capacity ${policy.maxSlots} is exhausted` };
     }
+    const created = !screenedSlot;
     // Registered BEFORE the slot lock is taken, in the same synchronous run as the
     // reservation's return: maintenance asks the registry before it queues on a slot lock, so
     // it can never queue behind a claim it did not see.
@@ -1058,40 +1365,79 @@ export class WorktreeManager {
     if (claimControl && input.abandoned?.()) claimControl.abort("stopped");
     return this.withSlot(reservation.id, async () => {
       try {
-        if (!created) {
+        const sweepPolicy = this.sweepPolicy(pool.gitCommonDirectory);
+        // A reused slot is swept before and after its reset for every owner, so debris goes to evidence.
+        const preview = created ? undefined : sweepPolicy;
+        const attribution = { lease: reservation.lastReleasedLeaseId, owner: reservation.lastReleasedOwnerKey, kind: reservation.lastReleasedOwnerKind };
+        // A settled slot can be passed over for other capacity. A task must start, so it passes over
+        // any settled slot; a check keeps its one-finding-per-attempt contamination breaker.
+        const skipOrFail = (refusal: { reason: string; settled: boolean; residue?: true }) =>
+          refusal.settled && (input.owner.kind === "task" || refusal.residue)
+          ? { outcome: "skipSlot", reason: `slot ${reservation.ordinal}: ${refusal.reason}` } as const
+          : { outcome: "outcomeUnknown", reason: refusal.reason } as const;
+        if (screenedSlot) {
+          const current = await this.inspectIdleInstall(screenedSlot.slot, pool);
+          if (!current.ok) {
+            const quarantined = current.kind === "inventoryFailure" &&
+              this.quarantine(reservation, "observation", current.reason);
+            return { outcome: "outcomeUnknown", reason: quarantined
+              ? current.reason
+              : this.cancelUnusedReservation(reservation, leaseId, current.reason) };
+          }
+          if (current.value.dirty || current.value.head !== screenedSlot.head ||
+              current.value.path !== reservation.path || current.value.commonDirectory !== pool.gitCommonDirectory) {
+            const reason = "idle checkout changed before the reservation could reset it";
+            this.quarantine(reservation, "state", reason);
+            return { outcome: "outcomeUnknown", reason };
+          }
           const entered = await this.enteredSinceReservation(reservation, "reset");
           if (entered) return { outcome: "outcomeUnknown", reason: entered };
-          if (input.owner.kind === "check") {
-            const inputs = await inspectPooledCheckInputs(reservation.path, this.deps.shippedDependencyGo);
-            if (!inputs.ok) {
-              this.quarantine(reservation, inputs.category, inputs.reason);
-              // A reserved slot is accounted for in quarantine, never silently handed back
-              // or replaced by a cold fallback in this same check attempt.
-              return { outcome: "outcomeUnknown", reason: inputs.reason };
-            }
+          const inspectInputs = this.deps.inspectCheckInputs ?? inspectPooledCheckInputs;
+          const inputs = preview
+            ? await this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, "beforeReset", () => this.occupancyBlocker(reservation.path))
+            : input.owner.kind === "check"
+              ? await inspectInputs(reservation.path, this.deps.shippedDependencyGo, { poolId: reservation.poolId })
+              : null;
+          if (inputs) {
+            const refusal = this.checkInputRefusal(reservation, leaseId, inputs);
+            if (refusal) return skipOrFail(refusal);
             // The scan can take seconds. Do not reset using the earlier occupancy proof.
             const enteredAfterScan = await this.enteredSinceReservation(reservation, "reset");
             if (enteredAfterScan) return { outcome: "outcomeUnknown", reason: enteredAfterScan };
           }
+          const blocker = this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy);
+          if (blocker) return { outcome: "outcomeUnknown", reason: this.cancelUnusedReservation(reservation, leaseId, blocker) };
         }
 
-        const mutation = created
+        const mutation: Awaited<ReturnType<WorktreeGit["reset"]>> = created
           // Git can enumerate another add's registration before its commondir is written.
           // Serialize only creation, separately from the short pool reservation lock.
           ? await this.withLock(`git-add:${identity.gitCommonDirectory}`, () =>
               this.deps.git.add(identity, reservation.path, input.baseSha))
-          : await this.deps.git.reset(reservation.path, input.baseSha);
+          : await this.deps.git.reset(reservation.path, input.baseSha, this.resetOptions(reservation, input.baseSha, sweepPolicy, undefined,
+              preview ? entries => this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, "afterReset",
+                () => this.occupancyBlocker(reservation.path), entries) : undefined));
         if (!mutation.ok) {
-          this.quarantine(
-            reservation,
-            "transition",
-            created ? "worktree creation failed" : "worktree reset failed",
-            mutation.reason,
-          );
+          if (mutation.kind === "sweepRefused") {
+            const refusal = this.checkInputRefusal(reservation, leaseId, mutation.sweep, mutation.beforeCheckout ? undefined : input.baseSha);
+            return refusal ? skipOrFail(refusal) : { outcome: "outcomeUnknown", reason: mutation.reason };
+          }
+          this.quarantineGitFailure(reservation, mutation, created ? "worktree creation failed" : "worktree reset failed");
           return { outcome: "outcomeUnknown", reason: mutation.reason };
         }
 
-        if (created && policy.setupArgv) {
+        // Reset installs the target's .gitignore files. Its clean leaves newly
+        // ignored residue in place, so inventory it before claims, setup or check commands run.
+        if (preview) {
+          const inputs = await this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, "afterReset",
+            () => this.occupancyBlocker(reservation.path));
+          const refusal = this.checkInputRefusal(reservation, leaseId, inputs, input.baseSha);
+          if (refusal) return skipOrFail(refusal);
+        }
+
+        // Setup normally runs once per slot. A sweep that moved files may have taken its output.
+        const setupStale = !created && this.store.slot(reservation.id)?.setupStale === true;
+        if ((created || setupStale) && policy.setupArgv) {
           // The same base as a claim step, with the union of every name the pool's claim
           // lists. A setup command that relied on an unlisted credential from the daemon's
           // environment no longer receives it.
@@ -1110,6 +1456,23 @@ export class WorktreeManager {
             const reason = setup.reason !== null
               ? redactClaimValues(setup.reason, received)
               : setup.outcomeUnknown ? "setup outcome could not be proven" : "setup failed";
+            if (setupStale) {
+              // A rerun can fail transiently (a registry outage). A slot it left clean stays
+              // available and stale, so its next lease retries setup.
+              const left = await this.deps.git.inspect(reservation.path, sweepPolicy?.preservePaths);
+              if (!left.ok) {
+                // An unanswered inspection proves nothing about the files; reconciliation can recover it.
+                const unanswered = `Setup argv failed on a swept slot and Git could not inspect it afterwards. ${reason}`;
+                return skipOrFail({ reason: unanswered, settled: this.quarantine(reservation, "observation", left.reason, reason, input.baseSha) });
+              }
+              if (!left.value.dirty) {
+                return skipOrFail(this.cancelledReservation(reservation, leaseId,
+                  `Setup argv failed on a swept slot; it will run again at the slot's next lease. ${reason}`, input.baseSha));
+              }
+              // Files the failed run left that Git tracks or does not ignore are kept in place.
+              const held = `Setup argv failed on a swept slot and left changes Git does not ignore; the slot is held with them. ${reason}`;
+              return skipOrFail({ reason: held, settled: this.quarantine(reservation, "state", held, reason, input.baseSha) });
+            }
             this.quarantine(
               reservation,
               "transition",
@@ -1130,6 +1493,7 @@ export class WorktreeManager {
             input.baseSha,
             claimControl,
             input.onClaimStart,
+            sweepPolicy?.preservePaths,
           );
           if (claimed.kind === "shutdown") {
             // Left exactly as the write-ahead left it. Startup finds the slot provisioning with
@@ -1146,7 +1510,7 @@ export class WorktreeManager {
 
         // A claim step that modified a tracked file, or attached a branch, fails this proof and
         // quarantines the slot like any other unproven materialization.
-        const inspection = await this.deps.git.inspect(reservation.path);
+        const inspection = await this.deps.git.inspect(reservation.path, sweepPolicy?.preservePaths);
         if (
           !inspection.ok ||
           inspection.value.path !== reservation.path ||
@@ -1163,7 +1527,7 @@ export class WorktreeManager {
           const reason = inspection.ok
             ? "materialized slot failed path, repository, exact HEAD, cleanliness, or detached-HEAD verification"
             : inspection.reason;
-          this.quarantine(reservation, "transition", "materialized slot verification failed", reason);
+          this.quarantineGitFailure(reservation, inspection, "materialized slot verification failed", reason);
           return { outcome: "outcomeUnknown", reason };
         }
         // Shutdown grants no claimed lease, including one whose claim finished just before it.
@@ -1174,11 +1538,14 @@ export class WorktreeManager {
           reservation.version,
           input.baseSha,
           this.deps.now(),
+          input.owner.kind === "task" ? checkoutRegistration(reservation.path, identity.gitCommonDirectory) : null,
+          inspection.value.hasUntrackedDependencies,
         );
         if (!leased) {
           this.quarantine(reservation, "transition", "lease commit lost its slot compare-and-swap");
           return { outcome: "outcomeUnknown", reason: "lease commit could not be proven" };
         }
+        this.reportCheckoutChange(dirname(leased.path), created ? "created" : "reset");
         this.publish();
         if (input.awaitingDomainRecord) this.pendingDomainLeases.add(leaseId);
         return {
@@ -1221,13 +1588,16 @@ export class WorktreeManager {
     sha: string,
     control: AbortController,
     onClaimStart: (() => void) | undefined,
+    preservePaths?: readonly string[],
   ): Promise<ClaimRun> {
     const fingerprint = await this.commitFingerprint(reservation.path, claim, sha);
     const recorded = this.store.slot(reservation.id);
     if (
       fingerprint !== null &&
       recorded?.depsState === "current" &&
-      recorded.depsFingerprint === fingerprint
+      recorded.depsFingerprint === fingerprint &&
+      (preservePaths === undefined ||
+        recorded.depsInstalledRoots && recorded.depsInstalledRoots === await installedRootFingerprint(reservation.path, sha, preservePaths))
     ) {
       return { kind: "skipped" };
     }
@@ -1269,10 +1639,15 @@ export class WorktreeManager {
     });
     if (!outcome.ok && this.claims.stopping) return { kind: "shutdown" };
     if (!outcome.ok) return settleFailed(outcome.warning);
+    // An empty proof cannot authorize a preview skip. It still identifies an
+    // install created under the preview if the next reset uses legacy cleanup.
+    const installedRoots = fingerprint && preservePaths
+      ? await installedRootFingerprint(reservation.path, sha, preservePaths) ?? ""
+      : null;
     const settled = this.store.finishClaim(
       reservation.id,
       reservation.version,
-      { state: "current", fingerprint, sha },
+      { state: "current", fingerprint, installedRoots, sha },
       this.deps.now(),
     );
     if (!settled) return { kind: "unrecorded", reason: "the dependency claim outcome could not be recorded" };
@@ -1508,13 +1883,36 @@ export class WorktreeManager {
     };
   }
 
+  /** Whether this exact lease's slot is mid-return (its reset intent is persisted). */
+  returningLease(lease: NativeWorktreeLease): boolean {
+    const slot = this.store.slot(lease.slotId);
+    return slot?.state === "returning" && slot.activeLeaseId === lease.leaseId && slot.version === lease.slotVersion;
+  }
+
   async release(
     lease: NativeWorktreeLease,
     options: {
       ownerAuthorized?: boolean;
       requireClean?: boolean;
+      retainedUnder?: NativeReturnRetention;
       /** Task policy rechecked under the slot lock, after all provider awaits. */
       beforeReset?: () => Promise<string | null>;
+      /**
+       * Rechecked after the final Git verification and immediately before the slot is published
+       * as available. A blocker leaves the slot `returning` (unavailable) with its verified
+       * target, so a later release through the same lease finishes the accounting without
+       * another reset.
+       */
+      beforePublish?: () => Promise<string | null>;
+      /** Written in the same transaction that publishes availability. */
+      releaseReceipt?: (released: WorktreeSlotRow, db: DatabaseSync) => void;
+      /**
+       * Resume an interrupted return only when nothing destructive is left: the checkout must
+       * already be clean at the recorded target with no pending cleanup and no ignored file to
+       * move. For a caller whose write exclusion lapsed between attempts, so nothing establishes
+       * what was written to the slot since its reset began.
+       */
+      accountingOnly?: boolean;
     } = {},
   ): Promise<WorktreeReleaseResult> {
     if (lease.provider !== "mission") return { outcome: "refused", reason: "lease provider is not mission" };
@@ -1543,8 +1941,11 @@ export class WorktreeManager {
     // process, and Git check below is repeated before the reset intent is persisted.
     // Refusing solely because a prior observation was uncertain made an exact
     // quarantined lease impossible to destroy through the only UI that offers it.
+    const resuming = slot.state === "returning";
     if (
-      (slot.state !== "leased" && slot.state !== "quarantined") ||
+      (!resuming && slot.state !== "leased" && slot.state !== "quarantined") ||
+      slot.path !== lease.path ||
+      pool.id !== lease.poolId ||
       slot.activeLeaseId !== lease.leaseId ||
       slot.activeOwnerKind !== lease.owner.kind ||
       slot.activeOwnerKey !== lease.owner.key ||
@@ -1568,6 +1969,11 @@ export class WorktreeManager {
     const marker = await readWorktreePoolMarker(pool.poolPath);
     if (marker?.poolId !== pool.id) {
       return { outcome: "refused", reason: "native pool marker is missing or does not match" };
+    }
+    if (resuming) {
+      const safe = await this.validateResetTarget(pool, identity, slot);
+      if (!safe.ok) return { outcome: safe.outcomeUnknown ? "outcomeUnknown" : "refused", reason: safe.reason };
+      return this.resumeReturning(slot, pool, reference, options);
     }
     if (options.ownerAuthorized) {
       // A slot Git no longer recognizes can never be reset, so the reset below would refuse
@@ -1598,10 +2004,16 @@ export class WorktreeManager {
       ? await this.occupancyBlocker(slot.path)
       : await this.releaseBlocker(reference, slot.path);
     if (freshBlocker) return { outcome: "refused", reason: freshBlocker };
+    const sweepPolicy = this.sweepPolicy(pool.gitCommonDirectory);
+    const expected = options.retainedUnder;
+    if (expected && (sweepPolicy?.mode !== "enforce" || expected.sha !== target.value ||
+        JSON.stringify(expected.preservePaths) !== JSON.stringify(sweepPolicy.preservePaths))) {
+      return { outcome: "refused", reason: "pool return target or dependency policy changed after local work was archived" };
+    }
     if (options.requireClean) {
       let clean: Awaited<ReturnType<WorktreeGit["inspect"]>>;
       try {
-        clean = await this.deps.git.inspect(slot.path);
+        clean = await this.deps.git.inspect(slot.path, sweepPolicy?.preservePaths);
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
       }
@@ -1616,6 +2028,17 @@ export class WorktreeManager {
     }
     const policyBlocker = await options.beforeReset?.();
     if (policyBlocker) return { outcome: "refused", reason: policyBlocker };
+    const recheck = async () => (options.ownerAuthorized
+      ? await this.occupancyBlocker(slot.path) : await this.releaseBlocker(reference, slot.path)) ?? await options.beforeReset?.() ??
+      this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy);
+    if (sweepPolicy) {
+      const refusal = await this.sweepReturnSlot(slot, pool, target.value, sweepPolicy, reference, "beforeReset", recheck);
+      if (refusal) return refusal;
+    }
+    if (sweepPolicy) {
+      const blocker = await recheck();
+      if (blocker) return { outcome: "refused", reason: blocker };
+    }
     let returning: WorktreeSlotRow | null;
     try {
       returning = this.store.markReturning(slot.id, slot.version, target.value, this.deps.now());
@@ -1625,28 +2048,138 @@ export class WorktreeManager {
     if (!returning) return { outcome: "outcomeUnknown", reason: "return intent could not be persisted" };
     let reset: Awaited<ReturnType<WorktreeGit["reset"]>>;
     try {
-      reset = await this.deps.git.reset(slot.path, target.value);
+      reset = await this.deps.git.reset(slot.path, target.value, this.resetOptions(returning, target.value, sweepPolicy, expected?.omittedPaths,
+        sweepPolicy ? entries => this.sweepSlot(returning, pool, target.value, sweepPolicy,
+          { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind }, "afterReset", recheck, entries) : undefined,
+        { recordCleanup: ignored => {
+          if (!this.store.recordReturnCleanup(returning.id, returning.version, ignored)) {
+            throw new Error("return cleanup progress could not be persisted");
+          }
+        } }));
     } catch (error) {
       const reason = bounded(String(error));
       this.quarantine(returning, "transition", "return reset failed", reason);
       return { outcome: "outcomeUnknown", reason };
     }
     if (!reset.ok) {
-      this.quarantine(returning, "transition", "return reset failed", reset.reason);
+      if (reset.kind === "sweepRefused") {
+        if (reset.beforeCheckout) {
+          if (!this.store.cancelReturnBeforeCheckout(slot, returning.version, this.deps.now())) {
+            return { outcome: "outcomeUnknown", reason: "unstarted return could not be cancelled" };
+          }
+          this.publish();
+        }
+        return this.returnSweepRefusal(returning, reset.sweep, "beforeClean") ?? { outcome: "outcomeUnknown", reason: reset.reason };
+      }
+      this.quarantineGitFailure(returning, reset, "return reset failed");
       return { outcome: "outcomeUnknown", reason: reset.reason };
+    }
+    return this.finishReturning(returning, pool, target.value, sweepPolicy, reference, recheck, undefined, undefined, options);
+  }
+
+  /** Finish the persisted return without fetching a newer target or resetting the checkout again. */
+  private async resumeReturning(slot: WorktreeSlotRow, pool: WorktreePoolRow, reference: WorktreeOwnerReference,
+    options: Parameters<WorktreeManager["release"]>[1] = {},
+    authorizeSweep?: () => Promise<string | null>): Promise<WorktreeReleaseResult> {
+    const { beforeReset, retainedUnder, requireClean, accountingOnly } = options;
+    const target = slot.requestedHeadSha;
+    const policy = this.sweepPolicy(pool.gitCommonDirectory);
+    if (accountingOnly && slot.returnCleanupIgnored !== null) {
+      return { outcome: "refused", reason: "The interrupted reset still has cleanup to run, and exclusive access lapsed since it stopped. The slot stays unavailable and its files are kept." };
+    }
+    // The write-ahead already passed authorization for this lease. The same domain reference
+    // can remain until the caller observes completion; the checkout still has to be empty.
+    const occupancy = async () => await this.occupancyBlocker(slot.path) ?? await beforeReset?.() ?? null;
+    const pending = slot.returnCleanupIgnored;
+    // Only a fresh release through the exact lease may clean ordinary files.
+    // Reconciliation can still complete a return whose checkout is already clean.
+    const resumeCleanup = pending !== null && !authorizeSweep;
+    // A return that already reset can finish selective cleanup after an opt-out.
+    // The legacy clean would discard paths the original return meant to keep.
+    const offPreservePaths = resumeCleanup ? this.interruptedOptOutPaths(slot, pool.gitCommonDirectory, policy) : undefined;
+    const archivePaths = policy?.mode === "enforce" ? policy.preservePaths : offPreservePaths;
+    if (retainedUnder && (archivePaths === undefined || retainedUnder.sha !== target ||
+        JSON.stringify(retainedUnder.preservePaths) !== JSON.stringify(archivePaths))) {
+      return { outcome: "refused", reason: "pool return target or dependency policy changed after local work was archived" };
+    }
+    const verify = async (allowPendingCleanup = false): Promise<string | null> => {
+      const observed = await this.deps.git.inspect(slot.path, policy?.preservePaths ?? offPreservePaths);
+      if (!observed.ok) return observed.reason;
+      const checkout = observed.value;
+      if (checkout.path !== slot.path || checkout.commonDirectory !== pool.gitCommonDirectory ||
+          !checkout.detached || checkout.head !== target ||
+          (checkout.dirty && !(allowPendingCleanup && !requireClean && checkout.trackedDirty === false))) {
+        return "interrupted return failed exact verification";
+      }
+      return occupancy();
+    };
+    try {
+      if (!target || !SHA.test(target)) return { outcome: "refused", reason: "interrupted return has no exact target HEAD" };
+      const blocker = await verify(resumeCleanup);
+      if (blocker) return { outcome: "refused", reason: blocker };
+      if (resumeCleanup) {
+        const outgoingIgnored: unknown = JSON.parse(pending);
+        if (!Array.isArray(outgoingIgnored) || !outgoingIgnored.every(path => typeof path === "string")) {
+          return { outcome: "refused", reason: "interrupted return has an invalid cleanup inventory" };
+        }
+        const recheck = async () => await verify(true) ?? this.sweepPolicyBlocker(pool.gitCommonDirectory, policy, offPreservePaths);
+        const reset = await this.deps.git.reset(slot.path, target, this.resetOptions(slot, target, policy, retainedUnder?.omittedPaths,
+          policy && (entries => this.sweepSlot(slot, pool, target, policy,
+            { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind }, "afterReset", recheck, entries)),
+          { resumeCleanup: outgoingIgnored, beforeResumedCleanup: recheck, offPreservePaths }));
+        if (!reset.ok) {
+          if (reset.kind === "sweepRefused") {
+            return this.returnSweepRefusal(slot, reset.sweep, "beforeClean") ?? { outcome: "outcomeUnknown", reason: reset.reason };
+          }
+          this.quarantineGitFailure(slot, reset, "return cleanup failed");
+          return { outcome: "outcomeUnknown", reason: reset.reason };
+        }
+      }
+      const beforeSweep = async () => await authorizeSweep?.() ?? await verify();
+      if (accountingOnly && policy) {
+        // Observe only: a file written since the reset began must not be moved by this resume.
+        const residue = await this.sweepSlot(slot, pool, target, { ...policy, mode: "report-only" },
+          { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind }, "afterReset", beforeSweep);
+        if (!residue.ok) return this.returnSweepRefusal(slot, residue, "afterReset") ?? { outcome: "outcomeUnknown", reason: residue.reason };
+        if ("wouldSweep" in residue && residue.wouldSweep) {
+          return { outcome: "refused", reason: "Ignored files appeared in the slot after its interrupted reset, while exclusive access had lapsed. The slot stays unavailable and its files are kept." };
+        }
+      }
+      // Successful cleanup changes the archive's activity fingerprint itself.
+      // Recheck occupancy before committing the return, and require the full
+      // guard again if the final sweep still needs to move files.
+      const beforeRelease = resumeCleanup ? () => this.occupancyBlocker(slot.path) : occupancy;
+      return await this.finishReturning(slot, pool, target, policy, reference, beforeSweep, beforeRelease, offPreservePaths, options);
+    } catch (error) {
+      return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
+    }
+  }
+
+  private async finishReturning(returning: WorktreeSlotRow, pool: WorktreePoolRow, target: string,
+    sweepPolicy: SweepPolicy | undefined, reference: WorktreeOwnerReference,
+    recheck: () => Promise<string | null>, resumeGuard?: () => Promise<string | null>,
+    offPreservePaths?: readonly string[],
+    publish: Pick<NonNullable<Parameters<WorktreeManager["release"]>[1]>, "beforePublish" | "releaseReceipt"> = {}): Promise<WorktreeReleaseResult> {
+    if (sweepPolicy) {
+      // The reset target can introduce ignore rules. Attribute those files while
+      // the returning row still holds the exact lease and before making it available.
+      const refusal = await this.sweepReturnSlot(returning, pool, target, sweepPolicy, reference, "afterReset", recheck);
+      if (refusal) return refusal;
     }
     let inspected: Awaited<ReturnType<WorktreeGit["inspect"]>>;
     try {
-      inspected = await this.deps.git.inspect(slot.path);
+      inspected = await this.deps.git.inspect(returning.path, sweepPolicy?.preservePaths ?? offPreservePaths, { capture: true });
     } catch (error) {
       const reason = bounded(String(error));
       this.quarantine(returning, "transition", "return verification failed", reason);
       return { outcome: "outcomeUnknown", reason };
     }
+    const policyBlocker = this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy, offPreservePaths);
+    if (policyBlocker) return { outcome: "refused", reason: policyBlocker };
     if (
       !inspected.ok ||
-      inspected.value.path !== slot.path ||
-      inspected.value.head !== target.value ||
+      inspected.value.path !== returning.path ||
+      inspected.value.head !== target ||
       inspected.value.dirty ||
       inspected.value.commonDirectory !== pool.gitCommonDirectory ||
       // A slot goes back into the warm pool holding no branch, so the next acquisition
@@ -1656,21 +2189,37 @@ export class WorktreeManager {
       !inspected.value.detached
     ) {
       const reason = inspected.ok ? "returned slot failed exact verification" : inspected.reason;
-      this.quarantine(returning, "transition", "return verification failed", reason);
+      this.quarantineGitFailure(returning, inspected, resumeGuard && inspected.ok ? reason : "return verification failed", reason);
       return { outcome: "outcomeUnknown", reason };
+    }
+    if (resumeGuard) {
+      const blocker = await resumeGuard() ?? this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy, offPreservePaths);
+      if (blocker) return { outcome: "refused", reason: blocker };
+    }
+    if (publish.beforePublish) {
+      // A guarded caller may defer publication after this point. Record that cleanup is done so
+      // its replay finishes the accounting without running the reset's cleanup again.
+      if (!this.store.completeReturnCleanup(returning.id, returning.version)) {
+        return { outcome: "outcomeUnknown", reason: "verified return cleanup could not be recorded" };
+      }
+      const unpublished = await publish.beforePublish();
+      if (unpublished) return { outcome: "refused", reason: unpublished };
     }
     let available: WorktreeSlotRow | null;
     try {
       available = this.store.completeRelease(
         returning.id,
         returning.version,
-        target.value,
+        target,
         this.deps.now(),
+        inspected.value.returnedInstallProof,
+        publish.releaseReceipt,
       );
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
     }
     if (!available) return { outcome: "outcomeUnknown", reason: "completed return could not be recorded" };
+    this.reportCheckoutChange(dirname(available.path), "released");
     this.logSlot(available, "released", "return reset positively verified");
     this.publish();
     return { outcome: "released" };
@@ -1795,7 +2344,7 @@ export class WorktreeManager {
         [active, prior].filter((reference) => reference !== null),
         active
           ? { leaseId: active.leaseId, ownerKind: active.owner.kind, ownerKey: active.owner.key }
-          : undefined);
+          : undefined)?.slot ?? null;
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: `prune ownership transaction failed: ${bounded(String(error))}` };
     }
@@ -1837,6 +2386,7 @@ export class WorktreeManager {
     if (!this.store.removePruned(pruning.id, pruning.version)) {
       return { outcome: "outcomeUnknown", reason: "removed slot row could not be settled" };
     }
+    this.reportCheckoutChange(dirname(slot.path), "removed");
     this.logSlot(slot, "orphan_removed", "operator destroyed a slot Git no longer recognizes", orphaned);
     this.publish();
     return { outcome: "removed" };
@@ -1898,7 +2448,7 @@ export class WorktreeManager {
     check("Git registration", registered, registered ? "Safe Git registration" : "slot path or safe Git registration is missing or unknown");
     let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>> | null = null;
     if (registered) {
-      try { inspection = await this.deps.git.inspect(slot.path); } catch { /* Unknown. */ }
+      try { inspection = await this.inspectIdleInstall(slot, pool); } catch { /* Unknown. */ }
     }
     const git = inspection?.ok ? inspection.value : null;
     const matching = git ? git.path === slot.path && git.commonDirectory === pool.gitCommonDirectory : null;
@@ -1931,7 +2481,7 @@ export class WorktreeManager {
     // External Git writes do not advance the durable version. Inspect again at the boundary.
     let final: Awaited<ReturnType<WorktreeGit["inspect"]>> | null = null;
     if (matching) {
-      try { final = await this.deps.git.inspect(slot.path); } catch { /* Unknown. */ }
+      try { final = await this.inspectIdleInstall(slot, pool); } catch { /* Unknown. */ }
     }
     const unchanged = final?.ok ? final.value.path === slot.path && final.value.commonDirectory === pool.gitCommonDirectory &&
       final.value.head === git!.head && !final.value.dirty && final.value.detached : null;
@@ -2005,6 +2555,9 @@ export class WorktreeManager {
       await failPool("pool marker is missing, malformed, or belongs to another pool", "state");
       return;
     }
+    if (ignoredSweepMode() === "enforce") {
+      await pruneIgnoredEvidence(pool.poolPath).catch((error) => console.warn("[worktrees] evidence prune failed", error));
+    }
     let listed: Awaited<ReturnType<WorktreeGit["list"]>>;
     try {
       listed = await this.deps.git.list(identity);
@@ -2062,9 +2615,16 @@ export class WorktreeManager {
           continue;
         }
         const registration = registrationFor(listed.value, slot.path);
-        if (slot.state === "pruning" && !existsSync(slot.path) && !registration) {
+        if (slot.state === "pruning" && !registration) {
+          if (!(await pathAbsent(slot.path))) {
+            reject("state", "Git registration was removed but checkout files remain; inspect the files and use explicit Destroy to remove the unregistered checkout");
+            continue;
+          }
           if (!this.store.removePruned(slot.id, slot.version)) errors.push(`slot ${slot.ordinal}: prune completion raced`);
-          else this.publish();
+          else {
+            this.reportCheckoutChange(dirname(slot.path), "removed");
+            this.publish();
+          }
           continue;
         }
         if (!existsSync(slot.path) || !registration) {
@@ -2077,7 +2637,7 @@ export class WorktreeManager {
         }
         let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>>;
         try {
-          inspection = await this.deps.git.inspect(slot.path);
+          inspection = await this.inspectIdleInstall(slot, pool);
         } catch (error) {
           reject("observation", "slot Git state is unknown", String(error));
           continue;
@@ -2113,24 +2673,40 @@ export class WorktreeManager {
           continue;
         }
         if (slot.state === "returning") {
+          // A managed end obligation's return publishes availability with its release receipt,
+          // under its own guards and mode check. Leave that slot to its coordinator.
+          if (slot.activeLeaseId && this.deps.managedReturnPending(this.db, slot.activeLeaseId)) {
+            errors.push(`slot ${slot.ordinal}: interrupted managed return waits for its guarded replay`);
+            continue;
+          }
           const returningReference = activeReference(slot);
           if (!returningReference || returningReference === "invalid") {
             reject("state", "interrupted return has incomplete active lease identity");
             continue;
           }
-          if (observedOccupancy.occupants.length > 0 || inspection.value.dirty) {
-            reject("state", "interrupted return is occupied or dirty");
+          if (!inspection.value.detached) {
+            reject("transition", "interrupted return is attached to a branch");
             continue;
           }
           if (!slot.requestedHeadSha || inspection.value.head !== slot.requestedHeadSha) {
             reject("transition", "interrupted return did not reach its requested exact HEAD");
             continue;
           }
-          const completed = this.store.completeRelease(slot.id, slot.version, inspection.value.head, now);
-          if (!completed) errors.push(`slot ${slot.ordinal}: proven return completion raced`);
-          else {
-            this.logSlot(slot, "released", "interrupted return positively verified");
-            this.publish();
+          if (inspection.value.dirty) {
+            if (slot.returnCleanupIgnored !== null && inspection.value.trackedDirty === false) {
+              errors.push(`slot ${slot.ordinal}: interrupted cleanup needs a fresh release for the exact lease`);
+            } else {
+              reject("state", "interrupted return is dirty");
+            }
+            continue;
+          }
+          const resumed = await this.resumeReturning(slot, pool, returningReference, undefined, async () => {
+            return await this.ownerReferenced(returningReference)
+              ? "a referenced return with pending sweep output needs an owner-authorized retry"
+              : null;
+          });
+          if (resumed.outcome !== "released" && resumed.outcome !== "alreadyReleased") {
+            errors.push(`slot ${slot.ordinal}: ${resumed.reason}`);
           }
           continue;
         }
@@ -2155,7 +2731,7 @@ export class WorktreeManager {
             const detail = `recorded=${slot.currentHeadSha}; observed=${inspection.value.head}`;
             let confirmation: Awaited<ReturnType<WorktreeGit["inspect"]>>;
             try {
-              confirmation = await this.deps.git.inspect(slot.path);
+              confirmation = await this.inspectIdleInstall(slot, pool);
             } catch (error) {
               reject("observation", "available slot HEAD mismatch could not be confirmed", `${detail}; confirmation failed: ${String(error)}`);
               continue;
@@ -2299,6 +2875,7 @@ export class WorktreeManager {
         let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>> | null = null;
         if (existsSync(slot.path)) {
           try {
+            // Maintenance must use the same cleanliness proof as unforced Git removal.
             inspection = await this.deps.git.inspect(slot.path);
           } catch {
             inspection = null;
@@ -2399,16 +2976,20 @@ export class WorktreeManager {
    * Dirty or unmerged work may be explicitly acknowledged; unknown identity, ownership,
    * registration, or process state is never overrideable.
    */
-  async removeSlot(input: {
-    slotId: string;
-    expectedVersion?: number;
-    allowDirty: boolean;
-    allowUnmerged: boolean;
-    /** Delete a slot Git no longer recognizes, whose files nothing can verify. */
-    allowUnverifiable?: boolean;
-    /** Preview-first Destroy alone may discard a positively unreferenced quarantine lease. */
-    allowStaleLease?: boolean;
-  }): Promise<WorktreeRemoveResult> {
+  removeSlot(input: RemoveSlotOptions): Promise<WorktreeRemoveResult> {
+    return this.removeSlotWithPolicy(input);
+  }
+
+  removeTerminalTaskSlot(input: TerminalTaskRemoval): Promise<WorktreeRemoveResult> {
+    return this.removeSlotWithPolicy({
+      slotId: input.slotId, expectedVersion: input.expectedVersion,
+      allowStaleLease: true, allowDirty: true, allowUnmerged: true,
+    }, input);
+  }
+
+  private async removeSlotWithPolicy(input: RemoveSlotOptions,
+    authority?: TerminalTaskRemoval,
+  ): Promise<WorktreeRemoveResult> {
     // Its occupancy checks take the observation lock for the process read alone (see
     // `occupancyBlocker`). The Git removal itself is not under it: a slow `git worktree
     // remove` must never make an unrelated preview wait. Lock order is slot, then
@@ -2430,9 +3011,15 @@ export class WorktreeManager {
       if (prior === "invalid") {
         return { outcome: "refused", reason: "last-released lease identity is incomplete" };
       }
+      const reference = active ?? prior;
+      if (authority && (slot.state !== "quarantined" || !reference || (active && prior) ||
+          reference.owner.kind !== "task" || reference.owner.key !== authority.ownerKey ||
+          reference.leaseId !== authority.leaseId || !authority.handoff.current())) {
+        return { outcome: "conflict", reason: "terminal task ownership changed" };
+      }
+      const unreferenced = [active, prior].filter((ref): ref is WorktreeOwnerReference => ref !== null && !(authority && ref === reference));
       const ownershipBlocker = async (): Promise<WorktreeRemoveResult | null> => {
-        for (const reference of [active, prior]) {
-          if (!reference) continue;
+        for (const reference of unreferenced) {
           try {
             if (await this.ownerReferenced(reference) !== false) {
               return { outcome: "refused", reason: "domain owner still references this lease" };
@@ -2466,21 +3053,23 @@ export class WorktreeManager {
       if (!listed.ok) return { outcome: listed.outcomeUnknown ? "outcomeUnknown" : "refused", reason: listed.reason };
       const registration = registrationFor(listed.value, slot.path);
       if (!registration) {
+        if (authority) return { outcome: "refused", reason: "terminal cleanup requires a registered checkout" };
         return this.removeOrphanLocked(slot, input.allowUnverifiable === true, [active, prior], ownershipBlocker);
       }
-      let observed: [
-        Awaited<ReturnType<WorktreeGit["inspect"]>>,
-        Awaited<ReturnType<WorktreeGit["observedDefaultSha"]>>,
-      ];
+      let registrationCurrent: (() => boolean) | undefined;
+      if (authority) {
+        const expected = checkoutRegistration(slot.path, identity.gitCommonDirectory);
+        if (!expected || !this.store.matchesLeaseRegistration(slot, expected)) {
+          return { outcome: "conflict", reason: "terminal checkout registration cannot be verified" };
+        }
+        registrationCurrent = () => checkoutRegistration(slot.path, identity.gitCommonDirectory) === expected;
+      }
+      let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>>;
       try {
-        observed = await Promise.all([
-          this.deps.git.inspect(slot.path),
-          this.deps.git.observedDefaultSha(identity),
-        ]);
+        inspection = await this.deps.git.inspect(slot.path);
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
       }
-      const [inspection, target] = observed;
       if (registration.bare || registration.locked || registration.prunable) {
         return { outcome: "refused", reason: "slot has no safe Git worktree registration" };
       }
@@ -2493,20 +3082,28 @@ export class WorktreeManager {
       if (inspection.value.dirty && !input.allowDirty) {
         return { outcome: "refused", reason: "slot is dirty" };
       }
-      if (!target.ok) {
-        return { outcome: target.outcomeUnknown ? "outcomeUnknown" : "refused", reason: target.reason };
+      if (!authority) {
+        try {
+          const target = await this.deps.git.observedDefaultSha(identity);
+          if (!target.ok) return { outcome: target.outcomeUnknown ? "outcomeUnknown" : "refused", reason: target.reason };
+          const merged = await this.deps.git.mergedInto(slot.path, target.value);
+          if (!merged.ok) return { outcome: merged.outcomeUnknown ? "outcomeUnknown" : "refused", reason: merged.reason };
+          if (!merged.value && !input.allowUnmerged) {
+            return { outcome: "refused", reason: "slot HEAD is not merged into the observed remote default" };
+          }
+        } catch (error) {
+          return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
+        }
       }
-      let merged: Awaited<ReturnType<WorktreeGit["mergedInto"]>>;
-      try {
-        merged = await this.deps.git.mergedInto(slot.path, target.value);
-      } catch (error) {
-        return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
-      }
-      if (!merged.ok) {
-        return { outcome: merged.outcomeUnknown ? "outcomeUnknown" : "refused", reason: merged.reason };
-      }
-      if (!merged.value && !input.allowUnmerged) {
-        return { outcome: "refused", reason: "slot HEAD is not merged into the observed remote default" };
+      let remove: PreparedWorktreeRemoval = () => this.deps.git.remove(identity, slot.path, inspection.value.dirty);
+      if (registrationCurrent) {
+        try {
+          const prepared = await this.deps.git.prepareTerminalRemoval(identity, slot.path, inspection.value.dirty, registrationCurrent);
+          if (!prepared.ok) return { outcome: prepared.outcomeUnknown ? "outcomeUnknown" : "refused", reason: prepared.reason };
+          remove = prepared.value;
+        } catch (error) {
+          return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
+        }
       }
       const finalOwnershipBlocker = await ownershipBlocker();
       if (finalOwnershipBlocker) return finalOwnershipBlocker;
@@ -2515,21 +3112,37 @@ export class WorktreeManager {
       // with the versioned prune intent, without yielding after the process scan.
       const finalBlocker = await this.occupancyBlocker(slot.path);
       if (finalBlocker) return { outcome: "refused", reason: finalBlocker };
-      let pruning: WorktreeSlotRow | null;
+      if (registrationCurrent && !registrationCurrent()) {
+        return { outcome: "conflict", reason: "terminal checkout registration changed before prune intent" };
+      }
+      let intent: ReturnType<WorktreeStore["markPruning"]>;
       try {
-        pruning = this.store.markPruning(slot.id, slot.version, this.deps.now(),
-          [active, prior].filter((reference) => reference !== null),
+        intent = this.store.markPruning(slot.id, slot.version, this.deps.now(),
+          unreferenced,
           active
             ? { leaseId: active.leaseId, ownerKind: active.owner.kind, ownerKey: active.owner.key }
-            : undefined);
+            : undefined,
+          authority ? {
+            current: () => !this.pendingDomainLeases.has(authority.leaseId) && authority.handoff.current(),
+            releaseInTransaction: authority.handoff.releaseInTransaction,
+          } : undefined);
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: `prune ownership transaction failed: ${bounded(String(error))}` };
       }
-      if (!pruning) return { outcome: "conflict", reason: "slot or domain ownership changed before prune intent" };
-      this.publish();
+      if (!intent) return { outcome: "conflict", reason: "slot or domain ownership changed before prune intent" };
+      const pruning = intent.slot;
       let removed: Awaited<ReturnType<WorktreeGit["remove"]>>;
       try {
-        removed = await this.deps.git.remove(identity, slot.path, inspection.value.dirty);
+        // Start the command before notifying subscribers that the checkout was handed off.
+        // Even a synchronous subscriber must not slip a new owner into that gap.
+        let pending;
+        try {
+          pending = remove();
+        } finally {
+          intent.publish?.();
+          this.publish();
+        }
+        removed = await pending;
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
       }
@@ -2545,13 +3158,14 @@ export class WorktreeManager {
       if (!after.ok) {
         return { outcome: "outcomeUnknown", reason: after.reason };
       }
-      if (existsSync(slot.path) || registrationFor(after.value, slot.path)) {
+      if (registrationFor(after.value, slot.path) || !(await pathAbsent(slot.path))) {
         this.quarantine(pruning, "transition", "worktree removal could not be verified");
         return { outcome: "outcomeUnknown", reason: "worktree removal could not be verified" };
       }
       if (!this.store.removePruned(pruning.id, pruning.version)) {
         return { outcome: "outcomeUnknown", reason: "removed worktree row could not be settled" };
       }
+      this.reportCheckoutChange(dirname(slot.path), "removed");
       this.publish();
       return { outcome: "removed" };
     });

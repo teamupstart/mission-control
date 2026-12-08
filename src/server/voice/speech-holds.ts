@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { SpeechInstanceSchema } from "@shared/voice-speech.ts";
+import { SpeechInstanceSchema, VOICE_SPEECH_PURPOSES } from "@shared/voice-speech.ts";
 import { supervisorIssuer } from "./supervisor-auth.ts";
 import { announcementName, listVoiceRecords, readVoiceRecord, removeVoiceRecord, writeVoiceRecord } from "./recovery-files.ts";
 export { announcementName } from "./recovery-files.ts";
@@ -15,7 +15,7 @@ type Launch = z.infer<typeof launchSchema>;
 const exitRecord = z.object({ instance: SpeechInstanceSchema, proof: z.string().length(128) }).strict();
 const receiptName = z.string().regex(/^announced-[a-f0-9]{64}$/u);
 const entry = z.union([
-  z.object({ jobId: z.string().uuid(), instance: SpeechInstanceSchema, purpose: z.enum(["ask", "audition", "announcement"]) }).strict(),
+  z.object({ jobId: z.string().uuid(), instance: SpeechInstanceSchema, purpose: z.enum(VOICE_SPEECH_PURPOSES) }).strict(),
   z.object({ jobId: z.string().uuid(), supervisor, lastCandidate: receiptName.optional(), confirmed: z.array(receiptName).optional() }).strict(),
 ]);
 export type Hold = z.infer<typeof entry>;

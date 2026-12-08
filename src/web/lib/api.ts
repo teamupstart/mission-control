@@ -1,9 +1,12 @@
+import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
+import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
 import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
@@ -121,6 +124,8 @@ import type {
   WorktreesConfigPatch,
   AttentionDismissal,
   AttentionDismissalWrite,
+  AttentionSnooze,
+  SnoozeAttentionItem,
   InspectorFindingsResponse,
   ReportGuidanceView,
 } from "@shared/protocol.ts";
@@ -449,6 +454,19 @@ export const openSetupInstaller = (body: SetupInstallerLaunchBody) =>
 /** Ask the daemon to start one local background service a Setup row offered to start. */
 export const startSetupService = (body: SetupServiceStartBody) =>
   post<SetupServiceStartResult>("/api/setup/service", body);
+
+// ---- Headless mode setup (Settings > Feature flags > Headless mode > mctl setup) ----
+/** The daemon's readiness rows, or null when the read failed or the flag is off. */
+/** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
+export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
+/** Write the `mctl` command shim. */
+export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
+/** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
+export const runHeadlessSetupStep = (id: SetupStepId) =>
+  post<ActionResult & { line?: HeadlessSetupLine }>(HEADLESS_SETUP_ROUTES.runStep, { id });
+/** Run every `mctl setup` step, in order. */
+export const runHeadlessSetup = () =>
+  post<ActionResult & { failed?: number; lines?: HeadlessSetupLine[] }>(HEADLESS_SETUP_ROUTES.runAll, {});
 /**
  * The operator's dashboard preferences, plus whether one was ever saved. `configured` is
  * what gates the one-time adoption of pre-rename `localStorage`; see `lib/uiConfig.ts`.
@@ -556,7 +574,23 @@ export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-
   }
 }
 export const fetchRecentlyHeard = (signal: AbortSignal) =>
-  fetchJsonWithSignal<{ entries: HeardEntry[] }>("/api/voice/heard", signal);
+  fetchJsonWithSignal<{ entries: HeardEntry[]; log?: HeardLogStatus }>("/api/voice/heard", signal);
+/**
+ * A page of the heard log, newest first: strictly below a `before`/`beforeId` cursor, heard at or
+ * after `since`, the rows named in `ids`, or from the newest when `from` is null. Null on a failed read.
+ */
+export async function fetchHeardLogPage(from: { before: number; beforeId: string } | { since: number } | { ids: readonly string[] } | null,
+  limit: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (from && "since" in from) query.set("since", String(from.since));
+  else if (from && "ids" in from) query.set("ids", from.ids.join(","));
+  else if (from) {
+    query.set("before", String(from.before));
+    query.set("beforeId", from.beforeId);
+  }
+  const read = await fetchJsonWithSignal<{ log: HeardLogPage }>("/api/voice/heard?" + query.toString(), signal);
+  return read?.log ?? null;
+}
 /** The live listener's input devices, or null while the `voice` flag is off or on a failed read. */
 export const fetchVoiceDevices = (signal?: AbortSignal) => fetchJson<{ devices: VoiceInputDevice[]; listener: boolean }>("/api/voice/devices", { signal });
 /** The decision provider in use and each provider's key source; never a key. Null while voice is off. */
@@ -2054,9 +2088,9 @@ export const api = {
       `/api/sessions/${encodeURIComponent(id)}/file/open`,
       { path, target },
     ),
-  sendText: (id: string, text: string, submit = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit }),
-  /** Queue a Stuck row's fixed Nudge, Continue or push message (`inbox` flag). */
+  sendText: (id: string, text: string, submit = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit, answerAloud, answerCommand }),
+  /** Queue a Stuck row's fixed Nudge, Continue or push message. */
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
   /**
@@ -2134,6 +2168,17 @@ export const api = {
   /** End a session's declared wait. `awaitingId` refuses a wait the session re-declared since. */
   clearAwaiting: (id: string, awaitingId: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/awaiting/clear`, { awaitingId }),
+  managedHistory: () => fetchJson<import("@shared/types.ts").ManagedEpisodeView[]>("/api/managed-episodes"),
+  endEpisode: (episode: ManagedEpisodeView) => post(`/api/managed-episodes/${encodeURIComponent(episode.id)}/end`, {
+    expectedSessionId: episode.sessionId, expectedTaskId: episode.taskId, expectedDisposition: managedEndDisposition(episode)
+  }),
+  resumeEpisode: (id: string, backend: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/resume`, {backend,payload:"agent"}),
+  /** Retry the guarded return of an ended episode's held checkouts; every guard is rechecked. */
+  retryEpisodeReturn: (id: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/return`, {}),
+  /** Restore a recovery diff to a separate checkout. The daemon replays and verifies before handoff. */
+  restoreRecoveryItem: (itemId: string, destination: string) =>
+    post<ActionResult & { restore?: import("@shared/types.ts").RecoveryRestoreView; baseOid?: string }>(
+      `/api/recovery-items/${encodeURIComponent(itemId)}/restore`, { destination }),
   kill: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/kill`),
   /** Pause one session: freeze it now, or once its current turn ends. */
   pauseSession: (id: string, mode: SessionPauseMode = "now") =>
@@ -2323,8 +2368,11 @@ export const api = {
     selections?: PlanDecisionAnswer[] | null,
     approveFutureBundles = false,
     voiceSubmitId?: string,
+    workflowDecisionRequestId?: string,
+    goalAmendmentClick?: string,
   ) =>
-    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles, voiceSubmitId }),
+    post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
+      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick }),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -2473,6 +2521,15 @@ export const api = {
       accepted?: { itemId: string; revision: number }[];
       superseded?: string[];
     }>(`/api/attention/dismissals`, { items }),
+  // Stuck rows set aside with Remind me later (`src/server/attention-snoozes.ts`), under the
+  // `inbox-title-bar` preview. Null from the read means "not known", never "nothing snoozed".
+  listAttentionSnoozes: () =>
+    fetchJsonWithSignal<{ snoozes: AttentionSnooze[] }>("/api/attention/snoozes"),
+  // The daemon sets the return time from its own clock and the chosen preset.
+  snoozeAttentionItem: (snooze: SnoozeAttentionItem) =>
+    post<ActionResult & { snooze?: AttentionSnooze }>(`/api/attention/snoozes`, snooze),
+  // Show now: brings the row back before its time, through the sweep's own clear path.
+  clearAttentionSnooze: (itemId: string) => del(`/api/attention/snoozes/${encodeURIComponent(itemId)}`),
   reportLaunchFailure: (taskId: string, repoRoot: string) =>
     post<ActionResult & { task?: Task; existing?: boolean }>(`/api/launch-failures/report`, { taskId, repoRoot }),
   retryLaunchFailure: (taskId: string) =>
@@ -2608,6 +2665,7 @@ export const api = {
     return signal.aborted ? { ok: false, error: "The request timed out." } : result;
   },
   clearRecentlyHeard: (signal: AbortSignal) => request("DELETE", "/api/voice/heard", undefined, { signal }),
+  clearHeardLog: (signal: AbortSignal) => request("DELETE", "/api/voice/heard/log", undefined, { signal }),
   setVoiceIndicator: (id: VoiceIndicatorId, enabled: boolean, signal: AbortSignal) =>
     put<VoiceUiWriteResult>("/api/voice/indicators", { id, enabled }, { signal }),
   setVoiceMuted: (muted: boolean, signal: AbortSignal) =>
@@ -2844,8 +2902,8 @@ export const api = {
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),
   /** Deliver a whole multi-line prompt as one bracketed-paste submission. */
-  injectPrompt: (id: string, text: string, buffer = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer }),
+  injectPrompt: (id: string, text: string, buffer = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer, answerAloud, answerCommand }),
 
   // ---- Archives ----
 

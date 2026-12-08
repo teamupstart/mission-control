@@ -125,8 +125,13 @@ test("a resident's retro turns the operator's steering into selectable changes, 
   await expect(form.locator(".kind-tag")).toHaveText("input");
   await expect(question).toContainText(`Which of these changes to ${NAME}'s standing instructions should Mission Control apply?`);
   await expect(question).toContainText("Proposed from 2 steering turn(s) in this conversation.");
-  await expect(question).toContainText(`1. Check every 30 minutes\nWhere: Profile instructions\nWhy: You told me: "${CADENCE}"\nReplace:\n    every hour\nWith:\n    every 30 minutes`);
-  await expect(question).toContainText(`Where: Persona guidance (${PERSONA})\nWhy: You told me: "${STATUS_RULE}"\nAppend:\n    ${STATUS_RULE}`);
+  // The question renders as Markdown: each change is a numbered item, and every passage it would
+  // write is a code block, shown verbatim, so nothing in it can be read as markup.
+  const changes = question.getByRole("listitem");
+  await expect(changes).toHaveCount(2);
+  await expect(changes.nth(0)).toContainText(`Check every 30 minutes\nWhere: Profile instructions\nWhy: You told me: "${CADENCE}"\nReplace:`);
+  await expect(changes.nth(1)).toContainText(`Where: Persona guidance (${PERSONA})\nWhy: You told me: "${STATUS_RULE}"\nAppend:`);
+  await expect(question.locator("pre")).toHaveText(["every hour", "every 30 minutes", STATUS_RULE]);
   const cadence = form.getByRole("checkbox", { name: /1\. Check every 30 minutes/ });
   const statusRule = form.getByRole("checkbox", { name: /2\. Every status should lead with what/ });
   await expect(cadence).toBeVisible();

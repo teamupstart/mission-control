@@ -23,7 +23,7 @@ const { TaskManager } = await import("./task-manager-fixture.ts");
 const { QueueManager } = await import("../../src/server/queue.ts");
 const { PendingTurnManager } = await import("../../src/server/pending-turns.ts");
 const { voiceStateStore, wireVoiceStateEvents } = await import("../../src/server/voice/state.ts");
-const { VOICE_REQUIRED_FLAGS, VOICE_LISTENER_PROTOCOL_VERSION } = await import("../../src/shared/voice.ts");
+const { VOICE_LISTENER_PROTOCOL_VERSION } = await import("../../src/shared/voice.ts");
 const { applyFeatureFlagIntent } = await import("../../src/server/feature-flags/index.ts");
 const { ensureToken } = await import("../../src/server/auth.ts");
 const { closeDb } = await import("../../src/server/db.ts");
@@ -83,7 +83,7 @@ const queued = (agent: string) => registry.getSession("sdk:" + agent)!.pendingTu
 beforeEach(async () => {
   voiceStateStore.reset();
   rmSync(join(home, "voice/capture-grants"), { recursive: true, force: true });
-  for (const id of [...VOICE_REQUIRED_FLAGS, "voice"] as const) applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
   await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "always-on", muted: false, cancelWindow: { enabled: true, seconds: 1 } }) });
   const hello = await post("/voice/listener/hello", { backend: "fluidaudio", version: VOICE_LISTENER_PROTOCOL_VERSION,

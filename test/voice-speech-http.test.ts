@@ -24,7 +24,7 @@ import { Hono } from "hono";
 import { act, app, applyFeatureFlagIntent, capture, home, listenerId, post, readHeard, registry, token, utterancePath, voiceStateStore as store } from "./helpers/voice-http.ts";
 import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE } from "../src/shared/voice.ts";
+import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_DEFAULT_NEURAL } from "../src/shared/voice-speech.ts";
 
 Object.assign(process.env, fixtureSupervisorEnv);
@@ -651,11 +651,16 @@ test("delayed utterances are logged within the playback history window and disca
   await holder.announce(); await holder.hello();
   const early = Date.now();
   await holder.event(await audition(), "ended");
-  t.mock.timers.tick(180_000);
+  t.mock.timers.tick(389_999);
   await holder.hello();
   const send = (time: number, text: string) => holder.request(utterancePath(), { ...capture(text), capturedAt: time });
   assert.deepEqual(await (await send(early, "Steve delayed")).json(), { accepted: false });
-  assert.equal((await readHeard())[0]?.text, "Steve delayed");
+  const retained = await readHeard();
+  assert.equal(retained[0]?.text, "Steve delayed");
+  assert.equal(retained[0]?.rule, "while-speaking");
+  t.mock.timers.tick(1);
+  assert.deepEqual(await (await send(early, "Steve at cutoff")).json(), { accepted: false });
+  assert.deepEqual(await readHeard(), retained, "at 390,000 ms the expired interval adds no history entry");
   const recentJob = await audition();
   const recent = Date.now();
   t.mock.timers.tick(1); // Capture strictly within playback, before the new grant.
@@ -2136,7 +2141,7 @@ test("a backward wall-clock step during playback excludes buffered frames under 
     assert.deepEqual(await (await holder.request(utterancePath(grant.revision), frame)).json(), { accepted: false });
     assert.equal((await readHeard())[0]?.rule, "while-speaking");
   }
-  steady += 180_001; wall += 180_001;
+  steady += 390_001; wall += 390_001;
   await holder.hello();
   const fresh = await holder.poll();
   const recent = await readHeard();
@@ -2179,6 +2184,26 @@ for (const playing of [false, true]) {
     assert.equal(ask.state, "stopped");
     assert.equal(store.speech.held, false);
     assert.equal((await p.poll()).capture, true, "the held shortcut captures once the player confirms silence");
+  });
+}
+
+for (const playing of [false, true]) {
+  test(`a call that starts stops a ${playing ? "playing" : "ready"} focus confirmation through the holder`, async t => {
+    const p = player();
+    await p.announce(); await p.hello();
+    t.after(() => store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: false })));
+    const line = store.speech.open("confirmation", "You're talking to Steve.", null)!;
+    assert.equal(line.state, "ready");
+    if (playing) {
+      assert.equal((await p.pickup()).speak.id, line.id);
+      assert.equal((await p.event(line.id, "started")).status, 200);
+      assert.equal(line.state, "speaking");
+    }
+    store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true }));
+    assert.equal(line.state, "stopping", "already handed to the listener, it stops through the stop handshake");
+    assert.deepEqual((await p.poll()).speak, { id: line.id, stop: true });
+    assert.equal((await p.event(line.id, "ended")).status, 200);
+    assert.equal(line.state, "stopped");
   });
 }
 

@@ -1,3 +1,4 @@
+import type { StorageHealth } from "../src/shared/storage-health.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
@@ -25,10 +26,10 @@ import {
   storageStateFixture,
 } from "./helpers/storage-fixtures.ts";
 
-function render(tab: StorageTabId, options: { plan?: typeof IDLE_PLAN | null } = {}): string {
+function render(tab: StorageTabId, options: { health?: StorageHealth; plan?: typeof IDLE_PLAN | null } = {}): string {
   const anchor = STORAGE_TABS.find((entry) => entry.id === tab)!.anchor;
   return renderToStaticMarkup(createElement(StorageSettingsPanelView, {
-    state: storageStateFixture(),
+    state: storageStateFixture(options.health),
     actions: STORAGE_ACTIONS,
     idle: idleStateFixture(options.plan === undefined ? IDLE_PLAN : options.plan),
     idleActions: IDLE_ACTIONS,
@@ -365,4 +366,43 @@ test("a backup save reports the deletions the copies read back confirm, never mo
     backupSaveNotice(["scheduled-a.sqlite3"], null),
     "Backup settings saved. The copies could not be read back, so whether the 1 copy the new limits no longer keep is gone is unknown.",
   );
+});
+
+test("ledger line shows update, last comparison, and saved age with next check after restart", () => {
+  const health = storageHealthFixture();
+  const usage = health.usage;
+  usage.updatedAt = NOW - 120_000;
+  usage.tracking = {mode: "ledger", watcher: "off", restored: false, pendingUnits: 0, unconfirmedUnits: 0};
+  const line = () => text(render("overview", {health}));
+  assert.doesNotMatch(line(), /File-change tracking is unavailable/);
+  assert.match(line(), /Updated 2m ago\./);
+  usage.reconcile = {startedAt: NOW - 130_000, finishedAt: NOW - 120_000, durationMs: 10_000,
+    nextDueAt: NOW + 3600_000, driftBytes: null, absDriftBytes: null, trigger: "manual", outcome: "complete"};
+  assert.match(line(), /Last checked against a full walk 2m ago\./);
+  usage.reconcile.absDriftBytes = 0;
+  assert.match(line(), /matched within 0\.00%/);
+  usage.totalBytes = 4096;
+  usage.reconcile.driftBytes = -16;
+  usage.reconcile.absDriftBytes = 128;
+  assert.match(line(), /matched within 3\.13%\./);
+  usage.totalBytes = 0;
+  const zeroTotal = line();
+  assert.match(zeroTotal, /Last checked against a full walk 2m ago\./);
+  assert.doesNotMatch(zeroTotal, /matched within/);
+  usage.tracking.restored = true;
+  assert.match(line(), /As of 2m ago, from before the daemon restarted. Next full check in 1h/);
+});
+
+test("a failed walk leaves the last checked line at the earlier successful measurement", () => {
+  const health = storageHealthFixture();
+  health.usage.measuredAt = NOW - 3600_000;
+  health.usage.updatedAt = NOW - 120_000;
+  health.usage.tracking = {mode: "ledger", watcher: "off", restored: false, pendingUnits: 0, unconfirmedUnits: 0};
+  health.usage.reconcile = {startedAt: NOW - 20_000, finishedAt: NOW - 10_000, durationMs: 10_000,
+    nextDueAt: NOW + 3600_000, driftBytes: null, absDriftBytes: null, trigger: "manual", outcome: "failed"};
+  health.usage.error = "Storage walk timed out.";
+  const line = text(render("overview", {health}));
+  assert.match(line, /Updated 2m ago\. Last checked against a full walk 1h ago\./);
+  assert.doesNotMatch(line, /matched within/);
+  assert.match(line, /Storage walk timed out/);
 });

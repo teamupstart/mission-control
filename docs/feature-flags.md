@@ -1,68 +1,20 @@
 # Feature flags
 
 The flag core stores one set of operator choices for this machine. The registry includes
-[Agent environment](configuration.md#agent-environment),
 [Bug Fix Inspector](residents.md#built-in-residents),
-[Resident active hours](residents.md#active-hours),
-[Automatic PR branch updates](inspector-and-shipping.md#automatic-pr-branch-updates-preview),
-**Headless mode** (`headless-mode`), [Claude Code launcher](headless-mode.md#the-v2-mods-launcher-preview) (`modv2-launcher`), [Claude Code keyboard shortcuts](headless-mode.md#keyboard-shortcuts-preview) (`modv2-keys`), **Hibernate tasks** (below), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Claude Code launcher](headless-mode.md#the-v2-mods-launcher-preview) (`modv2-launcher`), [Claude Code keyboard shortcuts](headless-mode.md#keyboard-shortcuts-preview) (`modv2-keys`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
-[Session control requests](sessions.md#when-a-session-asks-for-control),
-[Fold the drawer's Profiles](residents.md#the-residents-drawer),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
-[Ask without stopping](sessions.md#asking-without-stopping) (`async-input`),
-[File plan decisions](sessions.md#filed-plan-decisions) (`filed-plan-decisions`),
-[MCP call attribution](work-units.md#the-launch-environment) (`work-unit-id`),
-[Awaiting background work](sessions.md#sessions-awaiting-a-background-process-preview) (`session-awaiting`),
-[Reports and inbox upgrades](attention-and-alerts.md#one-name-for-an-agent) (`inbox`),
-[Unified split inbox](attention-and-alerts.md#unified-split-inbox-preview) (`inbox-split`),
-[Stalled section in Idle](attention-and-alerts.md#stuck-rows) (`idle-stalled`),
 [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
-[Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`),
+[Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
-[Markdown questions](sessions.md#markdown-questions-preview) (`markdown-questions`) as previews.
+[Achievements](achievements.md) (`achievements`) and
+[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) as previews.
+[Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
-
-**File plan decisions** (`filed-plan-decisions`) files a `request_plan_decisions` form instead of
-holding its tool call open. It takes effect only while **Ask without stopping** is also on: the
-registry has no flag-to-flag dependency, so the one route that decides how an ask waits reads both
-flags for every ask, and with either off a plan form blocks exactly as before. A form filed while
-both were on stays filed after either is turned off; turning a flag off closes nothing.
-
-**Change pinned plan revision** (`pinned-plan-change`) enables the backlog editor and MCP
-[atomic pin change](dispatch-and-backlog.md#change-a-pinned-plan-revision-preview). Turning it off
-refuses `planInputChange` and `previewOnly` requests; it does not change saved pins or dependencies.
-This release also adds raw `planInputs` and `dependencies` edits to MCP `update_task`, independently
-of this flag. Those edits remain subject to authentication and existing task, repository, and
-dependency validation. The dashboard task-update endpoint already supported these raw atomic edits.
-
-**Recurring missions through MCP** (`mcp-schedules`) enables `create_schedule`,
-`preview_schedule` and `list_schedules`. The daemon gates their authenticated `/mcp/schedules`
-entry points on every request. Turning it off does not pause saved missions or change the
-existing dashboard API. See [Recurring missions](recurring-missions.md#creating-missions-from-a-session-through-mcp).
-`test/mcp-schedules.test.ts` covers tool discovery, validation, persistence and scheduled task
-creation; `e2e/specs/mcp-schedules.spec.ts` covers the flag's persisted, live dashboard toggle.
-
-**Reclaim orphaned task worktrees** (`orphaned-worktree-reclaim`) lets automatic worktree
-retention return two classes it otherwise holds for ever: disposable task checkouts Git no
-longer recognizes, and tasks whose terminal home can be proved absent. It is its own flag rather
-than an extension of `seven-day-worktree-cleanup`, because that flag only chooses the retention
-window and turning it off still enforces cleanup; a new class of unattended deletion needs an
-off switch of its own. Its session policy is protected: a session can read it but not change it.
-`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates both classes from read-only evidence
-whatever the flag says. See [Orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts).
-
-**Return worktree pool slots automatically** (`native-lease-auto-return`) returns a finished
-task's native pool slots without waiting out the retention window: at once when every slot is
-clean and published, and after the window even when files are left in them, which are archived
-first. Without it retention cannot return a warm pool slot at all, because it counts ignored
-dependency caches as local work. It is its own flag for the reason `orphaned-worktree-reclaim`
-is: it adds a class of unattended return, and the window flag only chooses a duration. Its
-session policy is protected. `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` disables both halves
-whatever the flag says. See [Pool slots of finished tasks](worktrees-and-checks.md#pool-slots-of-finished-tasks).
-`test/native-lease-auto-return.test.ts` covers both halves against real checkouts, and
-`e2e/specs/native-lease-auto-return-flag.spec.ts` covers the persisted, live dashboard toggle.
+Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
+are always on.
 
 **Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
 tuning and the Local review setting in GitHub Inspector. It uses the repository workload
@@ -72,6 +24,38 @@ controls and skips the stage when a saved workflow reaches it. It is an
 `local-inspector`, now retired, so the upgrade that introduced it switched it off for every
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
+
+**Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
+agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
+## Factory Droid readiness preview
+
+On **Settings > Feature flags**, turn on **Factory Droid preview** (`factory-droid-preview`),
+then open **Settings > Setup > Factory Droid**. The flag is off by default; neither Enable all
+nor Alpha updates turns it on. Turning it off hides the family without a restart. Dispatch,
+models, and background jobs are unchanged, even when the flag is on.
+
+- **CLI:** [Install Droid](https://docs.factory.com/droid-cli/quickstart) on the host running
+  the Mission Control daemon. Setup checks `~/.local/bin/droid` and then searches the daemon's
+  PATH. Set [`MISSION_DROID_BIN`](configuration.md#configuration) in the daemon environment
+  to select a different executable. Setup shows the resolved path and its source.
+- **API key:** On the daemon host, use your secret manager or a private editor to put only the
+  Factory key in a regular file named `FACTORY_API_KEY` at the root of the daemon's state
+  directory (`MISSION_HOME` if configured, normally `~/.mission-control`). The daemon's user
+  must own it, with mode `0600`; symbolic links are not accepted. Do not add it to Agent
+  environment, shell profiles, settings JSON or command arguments. For remote installs, use
+  the remote daemon's account and state directory, not those of the machine with the browser.
+
+Press **Re-check** after changing the prerequisites. Setup resolves the executable without
+running it and checks only for a readable key, not whether Factory accepts it. No SDK load,
+Droid process, or Factory network request happens from Setup. Remove the key file to clear the
+reading, and revoke the key at Factory if it was exposed.
+
+The offline smoke test bundles Mission Control's [Factory connection probe](harnesses-and-terminals.md#factory-droid-sdk-probe).
+It opens, closes, and resumes a session against a local executable fixture without sending a prompt.
+Run `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` to repeat the smoke
+with a staged macOS app and its Electron runtime. A real CLI, Factory account, and shell-tool and
+MCP child credential inheritance require separate validation before dispatch.
 
 ## Operator controls
 
@@ -84,7 +68,9 @@ With no preview declared the panel shows its empty state instead of a list.
 **Headless mode** (`headless-mode`) enables the Claude Code session control preview. It ships off
 until chosen. [Setup and doctor](headless-mode.md) enable the flag, install the mod, and report
 problems. `mctl setup --off` disables the flag without uninstalling the mod. With it off, every
-`/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent.
+`/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent. While it is on, its row
+has an expandable `mctl setup` sub-menu that checks and fixes the install; see
+[Set up from Settings](headless-mode.md#set-up-from-settings).
 
 `headless-mode` is the only flag for everything headless. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
@@ -110,20 +96,6 @@ shortcut commands say so and run nothing, and the pane draws no keycaps and keep
 most recently changed order. `mctl setup` turns it on and binds the chords. A command reads the
 flag again when it runs, so a toggle applies to the next keypress.
 
-**Hibernate tasks** adds [Hibernate](sessions.md#hibernate-a-task-and-resume-it-later) to a
-task session's pause menu. Turning it off hides Hibernate. Tasks already hibernated stay in the
-Backlog and can still be resumed, so switching the preview off never strands a conversation.
-
-**Awaiting background work** (`session-awaiting`) lets a session declare, with `report_awaiting`,
-that it is idle on purpose while a background process finishes. Turning it off refuses new
-declarations and ends every standing wait, so no card is left holding automation it no longer
-explains. Clearing a wait, by the session or from the dashboard, keeps working either way.
-
-**Session control requests** (`session-control-requests`) lets a session ask for **Control other
-sessions** with `request_session_control`; only a desktop click on the card's Accept grants it.
-Turning it off refuses new asks and withdraws every pending card at once, telling each waiting
-agent its ask ended without a decision. A grant already given is unaffected.
-
 **Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them
 off**, **Turn them on too**, or **Cancel**. Cancel and Escape write nothing. Turning the master
@@ -146,7 +118,7 @@ answer within 10 seconds counts as failed, so Retry is never stuck behind a stal
 
 Declare flags in `src/shared/feature-flag-registry.ts`. It exports `FEATURE_FLAGS`,
 `RETIRED_FEATURE_FLAG_IDS` and one `<FLAG>_ID` constant for each flag whose gates need to name it
-(today `HEADLESS_MODE_FLAG_ID`, `SESSION_AWAITING_FLAG_ID` and `IDLE_STALLED_FLAG_ID`), so a gate imports the id instead
+(for example `HEADLESS_MODE_FLAG_ID`, `HEADLESS_PANE_EXTRAS_FLAG_ID` and `SHAPER_SIGN_IN_FLAG_ID`), so a gate imports the id instead
 of respelling it. It holds data
 only, so a test build can substitute it without replacing logic; a substitute keeps those constants.
 Each definition has `id`, `label`, `description`, `stage` and `keywords`. An id is kebab-case,
@@ -249,13 +221,61 @@ Do not skip the default-on release: it gives operators a way to disable a proble
 feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
 gates, not by resolving an unknown id as on.
 
-Session settings through MCP starts as an opt-in preview. Even with all previews enabled, the
-operator must turn on **Allow sessions to access Mission Control settings** in **Settings > Trust**
-in the desktop app. Trust starts off when there is no saved choice and remains independent of the
-rollout flag, including after the flag retires.
+### Workflow history retention starts at default-on
+
+The operator approved an exception to the preview stage for `workflow-history-retention`.
+Existing installations enable age-based cleanup on upgrade. A valid saved history duration
+still applies, and installations with no saved duration use 30 days. The first sweep can
+delete eligible history that the legacy newest-runs floor protected and cancel stale blocked
+runs that are eligible for cleanup. Operators can select the legacy policy by turning off
+**Workflow history retention** under **Settings > Feature flags > Advanced**.
+See [workflow retention safeguards](workflows.md#retention-history-exports-and-workflow-health).
+
+### Recorded exception: 23 previews retired without a default-on release
+
+In December 2026 the operator retired 23 previews straight from `preview`, without a
+default-on release, and confirmed the full removal when asked to choose between it and a
+default-on release:
+
+- Session settings through MCP (`session-settings-mcp`)
+- Agent environment (`agent-environment`)
+- Change pinned plan revision (`pinned-plan-change`)
+- Resident active hours (`resident-active-hours`)
+- Automatic PR branch updates (`automatic-pr-branch-update`)
+- Hibernate tasks (`task-hibernation`)
+- Session control requests (`session-control-requests`)
+- Fold the drawer's Profiles (`resident-profiles-fold`)
+- Ask without stopping (`async-input`)
+- Counts on Idle rail sections (`idle-rail-section-counts`)
+- File plan decisions (`filed-plan-decisions`)
+- MCP call attribution (`work-unit-id`)
+- Awaiting background work (`session-awaiting`)
+- Reports and inbox upgrades (`inbox`)
+- Unified split inbox (`inbox-split`)
+- Stalled section in Idle (`idle-stalled`)
+- Recurring missions through MCP (`mcp-schedules`)
+- macOS Terminal (`macos-terminal`)
+- Background reasoning effort (`background-reasoning-effort`)
+- Markdown questions (`markdown-questions`)
+- Seven-day worktree cleanup (`seven-day-worktree-cleanup`)
+- Reclaim orphaned task worktrees (`orphaned-worktree-reclaim`)
+- Return worktree pool slots automatically (`native-lease-auto-return`)
+
+Their ids are in `RETIRED_FEATURE_FLAG_IDS`, so none of them can be switched off from Settings.
+Two brakes remain outside this registry:
+
+- `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates the two worktree reclaim classes
+  with read-only evidence and returns nothing.
+- Settings > Trust still gates session settings through MCP.
+
+This exception does not change the rule for any other flag.
+
+A session reaches settings through MCP only after the operator turns on **Allow sessions to
+access Mission Control settings** in **Settings > Trust** in the desktop app. Trust starts off
+when there is no saved choice.
 
 A permitted session can change individual flags whose registry entries allow session writes.
-For example, setting `featureFlags.idle-rail-section-counts` to `true` updates every open
+For example, setting `featureFlags.resident-card-names` to `true` updates every open
 dashboard. Enable all, override resets, workstation capture flags and flags that confer
 authority require an operator. Each new feature flag declares its session policy in the
 [flag registry](../src/shared/feature-flag-registry.ts).
@@ -264,53 +284,42 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
-| `seven-day-worktree-cleanup` | preview | Seven-day task worktree retention. Off uses the configured window | [Worktrees and checks](worktrees-and-checks.md#task-worktree-retention) |
-| `orphaned-worktree-reclaim` | preview | Automatic retention of disposable task checkouts Git no longer recognizes, after archiving their local-only files, and of tasks whose terminal home is proved absent. Off holds both classes as before | [Worktrees and checks](worktrees-and-checks.md#orphaned-task-checkouts) |
-| `native-lease-auto-return` | preview | Return of a finished task's native pool slots before the retention window when clean and published, and after it with local files archived first. Off holds them for the window and refuses warm slots as before | [Worktrees and checks](worktrees-and-checks.md#pool-slots-of-finished-tasks) |
-| `background-reasoning-effort` | preview | Per-call effort settings for background jobs, Foreman and GitHub Inspector. Turning it off suspends the saved overrides for new calls | [Models](models.md#reasoning-effort-for-background-work) |
+| `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
+| `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
+| `inbox-launch-failures` | preview | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start (preview)](attention-and-alerts.md#did-not-start-preview) |
+| `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
+| `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
-| `resident-active-hours` | preview | A resident's active hours | [Residents](residents.md#active-hours) |
-| `automatic-pr-branch-update` | preview | Automatic PR branch updates | [Inspector and shipping](inspector-and-shipping.md#automatic-pr-branch-updates-preview) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
-| `session-settings-mcp` | preview | Let registered sessions find, read and change supported settings | [Discover and edit typed settings](skills-and-settings.md#discover-and-edit-typed-settings) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
 | `modv2-launcher` | preview | The v2 mod's first menu (`offerLauncher` for a `launcherMenu` client), the registration answer's `launcherMenu`, and with it the mod's `start_dispatch` tool | [The v2 mod's launcher](headless-mode.md#the-v2-mods-launcher-preview) |
 | `modv2-keys` | preview | The v2 mod's `ctrl+x` shortcut commands, the pane's keycaps and launch order, and the registration answer's `keyboardShortcuts` | [Keyboard shortcuts](headless-mode.md#keyboard-shortcuts-preview) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
-| `resident-profiles-fold` | preview | The chevron on the Residents drawer's Profiles heading that folds the launch list | [Residents](residents.md#the-residents-drawer) |
-| `session-control-requests` | preview | `request_session_control`'s `/mcp/session-control/requests` routes, the decline route and the inbox Permission card | [Sessions](sessions.md#when-a-session-asks-for-control) |
-| `work-unit-id` | preview | `WORK_UNIT_ID` in the environment of an agent started for a task with a work unit, its launch record, and the `work_unit_id` attribute on that session's exported spans ([Telemetry](work-units.md#telemetry)). The id is tracked, never shown in the dashboard. Read once per launch, in `launchWorkUnitId`; work already in flight keeps what it was started with until its next start | [Work units](work-units.md#the-launch-environment) |
-| `session-awaiting` | preview | `report_awaiting`'s `/mcp/awaiting` route, the card's deadline track, Idle's Awaiting section, the rail mark and the Conversation band. Switching it off ends every standing wait | [Sessions](sessions.md#sessions-awaiting-a-background-process-preview) |
-| `inbox` | preview | Agent reports (`post_report`, the inbox's Reports section with its Mark all read and each report's Mute, the top bar's to read figure, and Settings > Reports with the report guidance and the muted agents), the inbox's Stuck section and `POST /api/sessions/:id/inbox-message`, and the one naming rule on alert titles, inbox row headers, the review modal header and question cards | [Agent reports](attention-and-alerts.md#agent-reports), [Stuck rows](attention-and-alerts.md#stuck-rows), [One name for an agent](attention-and-alerts.md#one-name-for-an-agent) |
-| `inbox-split` | preview | The attention inbox's list-and-pane layout: its tabs, one row per question and report, the detail pane drawing each row's existing card, moving on to the next row when the open one is settled, J and K, and the stacked layout below 800 px. Off, the stacked inbox is drawn as before. It stores nothing of its own | [Unified split inbox](attention-and-alerts.md#unified-split-inbox-preview) |
-| `idle-stalled` | preview | Idle's Stalled section on the Board and the Console rail, its head count, the card's fact sheet and fixes, and removing the two idle stall rules from the inbox's Stuck section. It also opens `POST /api/sessions/:id/inbox-message`, which the `inbox` flag opens too. Switching it off returns those stalls to the inbox's Stuck section while the `inbox` preview is on (with `inbox` off there is no Stuck section, so they appear in neither); dismissals carry over | [Stuck rows](attention-and-alerts.md#stuck-rows), [UI](ui.md) |
-| `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, and the Setup panel's Voice family. A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on. Voice needs `async-input`, `inbox` and `filed-plan-decisions` too; with any of them off it reads as unavailable, and the Setup family's Voice previews row turns them on | [Voice addressing](voice.md) |
+| `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, and the Setup panel's Voice family. A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
+| `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
 | `voice-first-preview-hold` | preview | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
-| `markdown-questions` | preview | Markdown rendering of a `request_input` question's body on the review card, in the attention inbox and in the conversation's question entries. The agent-facing rule asking for Markdown `context` is not gated | [Sessions](sessions.md#markdown-questions-preview) |
+| `gemini-integration` | preview | Exposes Google Gemini CLI across Setup (`gemini-cli`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini CLI sessions on the terminal runtime or the embedded Agent SDK runtime (`gemini --acp`), which is the default once the flag is on. Off, Gemini is hidden from new-selection controls and refused at dispatch while stored choices remain retained and readable | [Configuration](configuration.md) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.
 `e2e/specs/feature-flags.spec.ts` covers the shipped rows, and
 `e2e/specs/task-shaping-flag.spec.ts` is Task shaping's own browser assertion: its row appears,
 a toggle reaches a second window without a reload, and the `/api/shaping` gate follows it.
-`e2e/specs/inbox-flag.spec.ts` checks that the `inbox` row appears off, that a toggle is stored
-and reaches a second window without a reload, and that the panel's filter finds it.
-`e2e/specs/inbox-display-name.spec.ts` checks the names the flag changes: the inbox row, the review
+`e2e/specs/inbox-display-name.spec.ts` checks the one naming rule: the inbox row, the review
 modal header, the question card, an alert's title, and a resident's board colour.
 `e2e/specs/markdown-questions.spec.ts` checks that a bulleted context renders as list items on the
-review card, in the inbox and in the conversation, that a path inside it still opens Files, and that
-switching the flag off brings back the plain paragraph.
+review card, in the inbox and in the conversation, and that a path inside it still opens Files.
 `e2e/specs/reports-inbox.spec.ts` checks agent reports: a report posted on the tool's channel
 reaches the inbox and the to read figure, opening it changes no figure, Mark read clears it, a
-replacement shows once with its note, the session never turns amber, and nothing shows with the
-flag off.
+replacement shows once with its note, and the session never turns amber.
 `e2e/specs/inbox-split.spec.ts` checks the unified split inbox: one row per question and report,
 the selected row's card in the pane, the next row opening after an answer and a Mark read, J,
-the tabs, the stacked layout below 800 px, and the stacked inbox returning with the flag off.
+the tabs, and the list and pane stacking below 800 px.
 `e2e/specs/inbox-stuck.spec.ts` checks the Stuck section: a stalled session's row, its count in
 **to answer**, Continue reaching the agent, Mark done opening the Complete dialog, the row leaving when the session works,
 Dismiss holding across a reload, and a queue-only row without Mark done.
+`e2e/specs/inbox-rules.spec.ts` checks the `inbox-title-bar` preview: a category turned off leaving the list and its counts, a Stuck row snoozed onto Snoozed, coming back on its own and through **Show now**, a Stuck rule dismissed for good, and a report dismissed with its replacements. `e2e/specs/inbox-title-bar.spec.ts` checks the Inbox mark, its figures and held state, the bubbles against the Board's columns, the <kbd>i</kbd> key and its stand-downs, focus on open and close, and every route into an ask.
 `e2e/specs/task-shaping-settings.spec.ts` covers its Settings category, which follows the flag
 in every open window.
 `e2e/specs/reports-noise-controls.spec.ts` checks the report noise controls: guidance saved in
@@ -333,3 +342,87 @@ review dispatch. If the preview is off when a queued or retried read-enabled rev
 dispatched, the run blocks before that reviewer can access the checkout. Published grants
 and audit history remain readable. Publish a new workflow version after granting or
 removing read access. [Workflow instructions](workflows.md#give-a-persona-read-access-to-the-submitted-checkout)
+
+**Managed session completion** (`managed-session-completion`) preserves eligible work
+episodes across unexpected exits. The Board's Session history offers Resume or Complete.
+The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The Board shows an episode while it can be resumed or completed, shutdown or launch confirmation is pending, a checkout still needs to be returned, or an unexpired recovery diff still needs to be restored. The column disappears when the last item resolves. A history read error stays visible while the Board retries.
+The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
+History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
+Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
+review the updated confirmation and submit it again. End without shipping leaves unresolved dependencies waiting. A stop or resume whose
+outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes.
+Continue in terminal carries the same episode, its delivery status and its Complete action to the verified terminal successor. If an enrolled
+session later gains a task, its attached checkouts still pass through the provider admission check.
+Production checkout providers lack guarded recovery admission because none can prove write
+exclusion on ordinary storage, so tasks with owned checkouts retain their existing completion and
+retention behavior.
+When an enrolled episode that owns a checkout ends, history shows each checkout's recovery
+diff: waiting for shutdown, pending with a reason, saving, saved with its exact expiry, no
+changes, or expired. **Restore** recreates the saved commits, staged changes and working files
+in a separate checkout. Each checkout also shows its return: returned to its provider, or held
+with the precise reason and a **Retry return** action. See
+[recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions) and
+[guarded return](worktrees-and-checks.md#guarded-return-of-ended-managed-checkouts). Already
+enrolled episodes keep their return obligations, and those obligations keep being processed, after
+the preview is disabled.
+
+When discovery reports a recorded runtime PID as a zombie, the process has exited.
+History can verify its departure while its parent still has to reap it. A verified host reboot also
+proves a tracked SDK child has exited, even if its saved record lacked a start time and another
+process now occupies that PID. If a task-bound
+terminal was enrolled with a PID but no start time, a complete process inventory that
+no longer contains that PID also allows Resume or shutdown. A live process at the
+recorded PID keeps recovery pending when the original start time is unknown.
+
+After a daemon crash, a surviving Claude or Codex SDK child keeps history Resume and
+shutdown pending until the child exits. For an older session with no recorded child identity
+or close receipt, Resume and Retry shutdown check the host process inventory. The daemon
+can confirm departure on the same boot while unrelated services keep running. On macOS it
+checks the kernel's original parent identity. On Linux it checks possible adoptive parents
+and direct systemd service launches. For an orphan under PID 1, recovery requires independent launch evidence even when its POSIX session differs. It can use a retained kernel syscall audit record in the local
+system journal. The record must identify that same process lifetime under PID 1 while the
+former daemon was still writing SDK state. A recorded launch by another SDK driver can also
+identify an unrelated process. An incomplete inventory or a survivor whose origin is
+still ambiguous keeps the episode pending. A verified host reboot also proves departure.
+
+When a complete inventory finds a possible child, history reports its PID and observed
+start time. If the service owner identifies the process as theirs and independent launch
+records are unavailable, they can wait until the new daemon has finished startup and the next wall-clock second has begun, start a replacement, check that the replacement is serving, and retire the old
+process. Retry **Resume** or **Retry shutdown** in history. A fresh, complete inventory
+must verify that every ambiguous older lifetime has exited. The replacement can keep
+serving throughout verification. The service owner controls the rollover.
+
+### Recovering with a Linux launcher's fork record
+
+An administrator can identify a surviving service that shares the former daemon's POSIX
+session when its launcher has exited and PID 1 has adopted the survivor. For a survivor adopted by a subreaper, use the service rollover described above. Use an independent launch
+record that identifies the child's PID and kernel birth and the PID that actually forked
+it. A current process listing shows the adoptive parent and cannot establish the fork.
+The service can stay running throughout recovery.
+
+After checking the launcher's record, the administrator can publish a root-owned regular
+file at `/run/mission-control-fork-origins/<child-pid>.json`. Create the root-owned
+directory with mode 0755 and publish the readable file by rename with mode 0644.
+Use the PID namespace in which the daemon reads the process table. For example, a
+launcher that recorded child 4122, parent 4107 and kernel start tick 812340 would supply:
+
+```json
+{"pid":4122,"parentPid":4107,"namespace":"pid:[4026531836]","birth":"b363fd5e-a892-460e-ad7b-c23e9dd3dd93/812340","source":"jobs supervisor launch event 337"}
+```
+
+`birth` combines the kernel boot ID and field 22 of the child's procfs stat record.
+`namespace` is the link value of `/proc/self/ns/pid` from the observation.
+`parentPid` is the original launcher's own `getpid()` at fork, in its own PID namespace,
+which the daemon can compare with the PID the retired lock holder recorded for itself.
+`source` identifies the administrator-verified fork evidence.
+Retry **Resume** or **Retry shutdown** in history. The daemon
+rechecks the live birth and every other possible child. When no independent evidence
+identifies a survivor, the episode continues waiting for verified departure.
+
+`storage-ledger` is a preview controlled by the operator and readable by sessions.
+Off, Storage measures on the existing schedule and writes a history row for each
+walk. On restart with the preview enabled, Storage restores the saved sizes and
+uses the previous daemon's final scheduling handoff. Without a handoff, an
+existing installation waits six hours from startup. See [Storage](storage.md).
+Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

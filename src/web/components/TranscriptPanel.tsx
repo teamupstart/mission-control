@@ -1,5 +1,7 @@
+import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ComposerFocusReport } from "../lib/composer-focus.ts";
 import { ComposerPauseButton, ComposerPausedBand } from "./PauseControls.tsx";
 import { usePauseConsoleControls } from "../lib/pause-controls.ts";
 import type {
@@ -19,12 +21,13 @@ import { isFrozen, pausedAt } from "@shared/pause.ts";
 import type { ConversationView } from "@shared/protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { withAttachments } from "@shared/attachments.ts";
-import { messageBlockReason } from "@shared/pane.ts";
+import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
-import { clearDraft, readDraft, writeDraft } from "../lib/drafts.ts";
+import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
+import { clearDraft, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
 import { useComposerActivity } from "../lib/composer-activity.ts";
 import { composerEditorRequested, composerKeysHint } from "../lib/composer-editor.ts";
 import { chordFromEvent, formatChord, useKeybindings } from "../lib/keybindings.ts";
@@ -107,6 +110,7 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 import { ConversationArtifacts } from "./ConversationArtifacts.tsx";
 import { AdvisorNote } from "./AdvisorNote.tsx";
+import { shapedTurnFor, ShapingTurnCard, useDeliveredShaping, type ShapedTurn } from "./ShapingTurnCard.tsx";
 import { InProgressRow } from "./InProgressRow.tsx";
 import { useDisplayChoice, useDisplayItems } from "../lib/board-card.ts";
 import { hasSubagents } from "@shared/subagents.ts";
@@ -272,7 +276,8 @@ function useOffscreenInFlight(
  */
 export interface TranscriptHandle {
   /** Focus the reply box, reporting whether one is mounted. */
-  focusReply: () => boolean;
+  /** Focus the reply box at the end of its draft. `report` hears whether the box took the caret. */
+  focusReply: (report?: ComposerFocusReport) => boolean;
   /** Scroll to the inline Foreman entry for this episode marker, if it's rendered. */
   scrollToEpisode: (marker: string | null) => void;
   /** Move the conversation reader by an arrow step or a whole visible page. */
@@ -392,17 +397,17 @@ export function TranscriptPanel({
    */
   reviewHistory?: ReviewHistory;
   /**
-   * Every report this session posted, every version (`inbox` flag; empty while it is off), each
+   * Every report this session posted, every version, each
    * drawn where it was posted (`useSessionReports`).
    */
   reports?: ReportItem[];
   /** Opening an entry and marking it read. Without them report entries are not drawn. */
   reportControls?: ReportEntryControls;
   /**
-   * Open the card that answers this session's open questions, from an Asked entry
-   * (`async-input`). Without it an open Asked entry has no Answer button.
+   * Open the card that answers one of this session's open questions, from its Asked entry, given
+   * that question's review id. Without it an open Asked entry has no Answer button.
    */
-  onAnswerQuestion?: () => void;
+  onAnswerQuestion?: (reviewId: string) => void;
   /**
    * Bumped whenever this session is reset. The reply box is uncontrolled - its text
    * lives in the draft map, re-read only on mount - so a reset that clears the draft
@@ -598,6 +603,10 @@ export function TranscriptPanel({
   }
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // Why the reply box would refuse the caret now, for a voice focus that lands on it.
+  const blockedRef = useRef("");
+  blockedRef.current = !canSend ? composerUnavailableSentence(messageBlockReason(session) ?? "no-pane")
+    : dialogOpen ? composerUnavailableSentence("menu") : "It did not take the cursor.";
   const composerActivity = useComposerActivity(sessionId);
   /**
    * WHY this session cannot be replied to, when it cannot: the reason behind `canSend`.
@@ -649,7 +658,23 @@ export function TranscriptPanel({
    * (`collapseSteerEchoes`).
    */
   const voiceEnabled = useFeatureFlag("voice");
-  const visible = useMemo(() => collapseSteerEchoes(projectLaunchPresentation(messages, voiceEnabled)), [messages, voiceEnabled]);
+  const visible = useMemo(() => collapseSteerEchoes(projectLaunchPresentation(messages, voiceEnabled)).map(message => {
+    if (message.verifiedReplyReceipt) {
+      const final = parseWrittenReply(message.text);
+      if (final?.receipt === message.verifiedReplyReceipt) return { ...message, text: final.answer };
+    }
+    if (message.verifiedRequestId && !message.presentation) {
+      return { ...message, text: withoutRequestLine(message.text, message.verifiedRequestId) };
+    }
+    return message;
+  }), [messages, voiceEnabled]);
+  /**
+   * The turn that carried this session's task context section, drawn with a collapsed card
+   * (`ShapingTurnCard`). Chosen over the projection, never the native messages, so the turn it
+   * names and the text a handover is cut from are the ones the log draws and find searches.
+   */
+  const deliveredShaping = useDeliveredShaping(session);
+  const shapedTurn = useMemo(() => shapedTurnFor(visible, deliveredShaping), [visible, deliveredShaping]);
   /**
    * The conversation as rows, computed once and shared by the renderer and the
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
@@ -859,7 +884,7 @@ export function TranscriptPanel({
   // boolean rather than assumed: the detail may have another tab mounted and must know
   // whether to fall back to its own send box.
   useImperativeHandle(ref, () => ({
-    focusReply: () => {
+    focusReply: (report) => {
       const el = inputRef.current;
       if (!el) return false;
       el.focus();
@@ -867,6 +892,9 @@ export function TranscriptPanel({
       // whatever offset the last mount happened to leave behind.
       const end = el.value.length;
       el.setSelectionRange(end, end);
+      // A disabled box takes no focus: only the caret really being there counts.
+      if (report) report(el.ownerDocument.activeElement === el ? { result: "focused" }
+        : { result: "box-unavailable", reason: blockedRef.current });
       return true;
     },
     scrollToEpisode: (marker) => {
@@ -923,7 +951,7 @@ export function TranscriptPanel({
     // Show whatever this session already has while the stream connects, instead of
     // clearing to "Loading…" and throwing away scroll-back the map still holds.
     const held = readHistory(sessionId);
-    let refreshFrom = voiceEnabled && held && (held.spokenDeferred || held.voiceRefreshFrom !== undefined) ? markVoiceRefresh(held) : undefined;
+    let refreshFrom = held && (held.spokenDeferred || (voiceEnabled && held.voiceRefreshFrom !== undefined)) ? markVoiceRefresh(held) : undefined;
     if (held && !voiceEnabled) markVoiceRefresh(held);
     setMessages(flattenHistory(held));
     setCanLoadOlder(backAnchor(held) !== null);
@@ -949,7 +977,7 @@ export function TranscriptPanel({
     const proofAbort = new AbortController();
     const retryDisclosure = (end: number) => {
       const heldPage = readHistory(sessionId);
-      if (!voiceEnabled || !heldPage || closed) return;
+      if (!heldPage || closed) return;
       heldPage.spokenDeferred = true;
       if (proofRetry !== undefined) return;
       // Probe in the background. The existing stream keeps advancing while proof is
@@ -979,7 +1007,7 @@ export function TranscriptPanel({
       if (closed) return;
       // A byte resume only returns new turns. Refresh the held range to acquire spoken attribution.
       const cached = readHistory(sessionId);
-      if (voiceEnabled && cached?.spokenDeferred) refreshFrom = markVoiceRefresh(cached);
+      if (cached?.spokenDeferred) refreshFrom = markVoiceRefresh(cached);
       const from = refreshFrom === undefined ? resumeAnchor(sessionId) : null;
       const base = `/api/sessions/${encodeURIComponent(sessionId)}/transcript/stream`;
       const params = new URLSearchParams();
@@ -1119,12 +1147,12 @@ export function TranscriptPanel({
   // scrollback paging, including its scroll anchoring, cancellation and retry controls.
   useEffect(() => {
     const restore = voiceHistoryRestore.current;
-    if (!voiceEnabled || !restore) return;
+    if (!restore) return;
     const held = readHistory(sessionId);
     if (!held) return;
     const anchor = backAnchor(held);
     if (anchor === null || anchor <= restore.to) {
-      delete held.voiceRefreshFrom;
+      if (voiceEnabled) delete held.voiceRefreshFrom;
       voiceHistoryRestore.current = null;
     } else if (!loadingOlder && !olderError && !pagingStalled(restore.askedFrom, anchor, loadingOlder)) {
       restore.askedFrom = anchor;
@@ -1296,7 +1324,9 @@ export function TranscriptPanel({
     // this guard is a nuisance if it slips; this one silently answers a question.
     if (dialogOpen || drop.uploading || sending || (!text && ready.length === 0)) return;
     setSending(true);
-    const r = await api.injectPrompt(sessionId, withAttachments(text, ready));
+    const delivered = withAttachments(text, ready);
+    const command = composerAnswerCommand(inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), delivered);
+    const r = await api.injectPrompt(sessionId, delivered, true, undefined, command);
     setSending(false);
     if (r.ok) {
       const confirmation = sdkDeliveryConfirmation(r.delivery);
@@ -1321,9 +1351,9 @@ export function TranscriptPanel({
    * uncontrolled, so React will not push this value in, and the draft is what re-hydrates it
    * on the next mount. Updating only one would look right until the card was collapsed.
    */
-  function stageComposerText(next: string): void {
+  function stageComposerText(next: string, paste?: CommandDraft): void {
     const el = inputRef.current;
-    writeDraft(sessionId, "reply", next);
+    writeDraft(sessionId, "reply", next, paste ?? null);
     setComposerEditorText(null);
     if (!el) return;
     el.value = next;
@@ -1348,7 +1378,7 @@ export function TranscriptPanel({
       turn,
       restore: (text) => {
         input.value = text;
-        writeDraft(sessionId, "reply", text);
+        writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)) ?? null);
         input.focus();
         input.setSelectionRange(text.length, text.length);
       },
@@ -1405,7 +1435,7 @@ export function TranscriptPanel({
   const received = useSteerReceipts(session.steerReceipts ?? NO_STEER_RECEIPTS, messages);
   const sendingRows = outboxRows.filter((turn) => turn.state === "sending");
   const inFlight = [
-    ...steered.map((turn) => ({ id: turn.id, label: "Steered", text: turn.text, since: turn.acceptedAt })),
+    ...steered.map((turn) => ({ id: turn.id, label: "Steered", text: turn.operatorWords ?? turn.text, since: turn.acceptedAt })),
     ...sendingRows.map((turn) => ({ id: turn.id, label: "Sent", text: turn.text, since: turn.claimedAt ?? turn.updatedAt })),
   ];
   const inFlightPill = inFlight[0] ? { ...inFlight[0], more: inFlight.length - 1 } : null;
@@ -1563,6 +1593,7 @@ export function TranscriptPanel({
                   filePaths={filePaths}
                   find={findFor(hits, row.id, find?.query ?? "", currentKey)}
                   flashed={row.id === flashedTurnId}
+                  shaped={shapedTurn?.id === row.message.id ? shapedTurn : null}
                 />
               ) : (
                 <Turn
@@ -1577,6 +1608,7 @@ export function TranscriptPanel({
                   find={findFor(hits, row.id, find?.query ?? "", currentKey)}
                   flashed={row.id === flashedTurnId}
                   receivedBy={received.has(row.message.id) ? agentLabel : undefined}
+                  shaped={shapedTurn?.id === row.message.id ? shapedTurn : null}
                 />
               ),
         )}
@@ -1729,9 +1761,9 @@ export function TranscriptPanel({
             aria-describedby={composerVoiceHint ? voiceHintId : undefined}
             placeholder={
               !canSend
-                ? "No pane to send to"
+                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
                 : dialogOpen
-                  ? "Waiting on a menu - pick an option above to answer it"
+                  ? COMPOSER_UNAVAILABLE_TEXT.menu + " - pick an option above to answer it"
                   : replyPrompt
             }
             rows={terminal ? 1 : 2}
@@ -1745,10 +1777,15 @@ export function TranscriptPanel({
             onFocus={composerActivity.onFocus}
             onBlur={composerActivity.onBlur}
             onChange={(e) => {
-              writeDraft(sessionId, "reply", e.currentTarget.value);
+              writeDraft(sessionId, "reply", e.currentTarget.value, inputCommandDraft(readDraftPaste(sessionId, "reply"), e.currentTarget, e.nativeEvent) ?? null);
               composerActivity.onInput();
             }}
-            onPaste={drop.onPaste}
+            onPaste={event => {
+              drop.onPaste(event);
+              if (event.defaultPrevented) return;
+              const paste = pastedCommandDraft(readDraftPaste(sessionId, "reply"), event.currentTarget, event.clipboardData.getData("text/plain"));
+              if (paste) writeDraft(sessionId, "reply", paste.text, paste);
+            }}
             onKeyDown={(e) => {
               if (
                 latestEditable &&
@@ -1804,7 +1841,7 @@ export function TranscriptPanel({
           <Tooltip
             label={
               !canSend
-                ? "No pane to send to"
+                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
                 : dialogOpen
                   ? "Answer the prompt above first"
                   : drop.uploading
@@ -1852,6 +1889,7 @@ export function TranscriptPanel({
       {composerEditorText !== null && (
         <ComposerEditorModal
           text={composerEditorText}
+          paste={readDraftPaste(sessionId, "reply")}
           reopenHint={formatChord(expandChord)}
           // This panel's own handle, not a second one: one client id, one lease, one
           // heartbeat across both boxes. See the prop's note.
@@ -2189,6 +2227,7 @@ function Turn({
   find,
   flashed,
   receivedBy,
+  shaped,
 }: {
   m: TranscriptMessage;
   sessionId: string;
@@ -2202,6 +2241,8 @@ function Turn({
   flashed?: boolean;
   /** This turn just replaced a steered row: who read it, said briefly. */
   receivedBy?: string;
+  /** This turn carried the session's task context section (`shapedTurnFor`). */
+  shaped?: ShapedTurn | null;
 }): React.JSX.Element {
   const [richText] = useRichText();
   const textHits = find ? find.hits.filter((h) => h.toolIndex === null) : [];
@@ -2223,6 +2264,7 @@ function Turn({
    * formatting.
    */
   const highlight = textHits.length > 0;
+  const { prose, card, rest } = shapedTurnParts(m.text, shaped, highlight);
   const artifacts = useMemo(
     () => retainDiscoveredArtifacts(
       sessionId,
@@ -2256,19 +2298,25 @@ function Turn({
         {receivedBy && <span className="turn-received" role="status">✓ received by {receivedBy}</span>}
         <ConversationTimestamp at={m.ts} className="turn-time" />
       </div>
-      {m.text && (
+      {prose && (
         // Formatted turns still wear `turn-text` - the bubble's colour, padding, and per-role
         // tint are the same either way. Only what's inside it changes, and `markdown` swaps
         // the `pre-wrap` raw text for parsed blocks.
         <div className={`turn-text${richText && !highlight ? " markdown" : ""}`}>
           <TurnProse
-            text={m.text}
+            text={prose}
             hits={textHits}
             currentKey={find?.currentKey ?? null}
             richText={richText}
             onOpenFile={onOpenFile}
             filePaths={filePaths}
           />
+        </div>
+      )}
+      {card}
+      {rest && (
+        <div className={`turn-text${richText ? " markdown" : ""}`}>
+          <TurnProse text={rest} hits={[]} currentKey={null} richText={richText} onOpenFile={onOpenFile} filePaths={filePaths} />
         </div>
       )}
       {m.presentation?.kind === "spoken" && <ReceivedMessage text={m.presentation.received} />}
@@ -2300,6 +2348,25 @@ function DelegatedByline({ source }: { source: TurnOriginSession }): React.JSX.E
       </Tooltip>
     </>
   );
+}
+
+/**
+ * A turn's text around the task context card. A handover's section is cut out of the prose and
+ * drawn as the card, with Mission Control's own text after it, if any, below the card. While find
+ * has matches in the turn it is drawn whole and literal with no card, because the offsets are over
+ * the whole text and every counted match has to stay visible. A launch turn's drawn text never
+ * held the section, so its card simply follows the prose.
+ */
+function shapedTurnParts(
+  text: string,
+  shaped: ShapedTurn | null | undefined,
+  highlight: boolean,
+): { prose: string; card: React.ReactNode; rest: string } {
+  if (!shaped) return { prose: text, card: null, rest: "" };
+  if (!shaped.split) return { prose: text, card: <ShapingTurnCard shaped={shaped} />, rest: "" };
+  if (highlight) return { prose: text, card: null, rest: "" };
+  // `after` is empty or opens with the blank line that separated it from the section.
+  return { prose: shaped.split.before, card: <ShapingTurnCard shaped={shaped} />, rest: shaped.split.after.slice(2) };
 }
 
 /**
@@ -2405,6 +2472,7 @@ function TerminalTurn({
   filePaths,
   find,
   flashed,
+  shaped,
 }: {
   m: TranscriptMessage;
   sessionId: string;
@@ -2420,11 +2488,14 @@ function TerminalTurn({
   find?: RowFind | null;
   /** The "Yours" rail just jumped here, so say so briefly. */
   flashed?: boolean;
+  /** This turn carried the session's task context section (`shapedTurnFor`). */
+  shaped?: ShapedTurn | null;
 }): React.JSX.Element {
   const [richText] = useRichText();
   const textHits = find ? find.hits.filter((h) => h.toolIndex === null) : [];
   const who = turnWho(m, agentLabel);
   const currentKey = find?.currentKey ?? null;
+  const { prose, card, rest } = shapedTurnParts(m.text, shaped, textHits.length > 0);
   const artifacts = useMemo(
     () => retainDiscoveredArtifacts(
       sessionId,
@@ -2479,7 +2550,7 @@ function TerminalTurn({
               {textHits.length > 0 ? (
                 <Highlighted text={m.text} hits={textHits} currentKey={currentKey} />
               ) : (
-                m.text
+                prose
               )}
             </span>
           )}
@@ -2489,11 +2560,17 @@ function TerminalTurn({
         {m.presentation?.kind === "spoken" && <ReceivedMessage text={m.presentation.received} />}
         {foreman && (
           <ForemanTerminalMessage
-            text={m.text}
+            text={prose}
             ts={m.ts}
             hits={textHits}
             currentKey={currentKey}
           />
+        )}
+        {card}
+        {rest && (
+          <p className="pty-commandline">
+            <span className="pty-command">{rest}</span>
+          </p>
         )}
         {m.tools.length > 0 && <ToolChips tools={m.tools} find={find} lines />}
         <ConversationArtifacts

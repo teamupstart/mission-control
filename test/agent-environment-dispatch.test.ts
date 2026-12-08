@@ -22,6 +22,11 @@ import { PLAIN_NAMES } from "../src/server/terminal/names.ts";
 const dir = tempDir("mission-dispatch-environment-");
 after(() => rmSync(dir, { recursive: true, force: true }));
 
+// Scenarios mock setTimeout to drive launch deadlines. An allocator retry is not one of them,
+// so it waits on the real clock, as in production, instead of a mocked timer nothing ticks.
+const realSetTimeout = setTimeout;
+const wallClockPause = (ms: number) => new Promise<void>((resolve) => { realSetTimeout(resolve, ms); });
+
 // Residents normally force the SDK. Override only the dispatcher's runtime selection so a
 // regression in the terminal branch cannot be hidden by that independent policy.
 const dispatcherUrl = new URL("../src/server/dispatcher.ts", import.meta.url).href;
@@ -36,8 +41,8 @@ const hooks = registerHooks({
 });
 after(() => hooks.deregister());
 
-async function checkTerminalDispatch(t: TestContext, scenario: "ship" | "resident" | "cleared" | "unconfirmed" | "never-started" | "already-exited" | "default-timeout" | "never-started-dirty" | "settled" | "cancel-probe" | "cancel-inventory" | "cancel-retry" | "exited" | "exited-dirty" | "late-dirty" | "late-settled") {
-  const timesOut = scenario === "already-exited" || scenario === "default-timeout" || scenario === "unconfirmed" || scenario === "never-started" || scenario === "never-started-dirty" || scenario === "settled" || scenario === "exited" || scenario === "exited-dirty" || scenario === "late-dirty" || scenario === "late-settled";
+async function checkTerminalDispatch(t: TestContext, scenario: "ship" | "resident" | "cleared" | "unconfirmed" | "never-started" | "already-exited" | "never-started-dirty" | "settled" | "cancel-probe" | "cancel-inventory" | "cancel-retry" | "exited" | "exited-dirty" | "late-dirty" | "late-settled") {
+  const timesOut = scenario === "already-exited" || scenario === "unconfirmed" || scenario === "never-started" || scenario === "never-started-dirty" || scenario === "settled" || scenario === "exited" || scenario === "exited-dirty" || scenario === "late-dirty" || scenario === "late-settled";
   const kind = scenario === "resident" ? "resident" : "ship";
   process.env.MISSION_HOME = join(dir, "state");
   process.env.SHELL = join(dir, "login-shell");
@@ -69,16 +74,15 @@ ${scenario === "already-exited" ? "" : "process.stdin.resume();"}
 
   const { Registry } = await import("../src/server/registry.ts");
   const { Dispatcher, spawnUniquely } = await import("../src/server/dispatcher.ts");
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { launchAgentEnvironment, saveAgentEnvironment } = await import("../src/server/agent-environment.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "agent-environment", enabled: true });
+  const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
+  const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
+  const { inspectWorktreeOccupancy } = await import("../src/server/worktrees/occupancy.ts");
   saveAgentEnvironment(["MC_DISPATCH_LISTED", "MC_DISPATCH_MISSING"]);
   if (scenario === "cleared") {
     saveAgentEnvironment([]);
     assert.equal(await launchAgentEnvironment(), undefined);
   }
-
-  if (scenario === "default-timeout") applyFeatureFlagIntent({ kind: "flag", id: "agent-environment", enabled: false });
 
   const registry = new Registry();
   const { clone: repo } = originAndCloneAt(join(dir, scenario));
@@ -189,6 +193,8 @@ ${scenario === "already-exited" ? "" : "process.stdin.resume();"}
     } }),
     homeDeps: fakeTerminals(mux, fakeEmulator()), piExtensionInstalled: () => true,
     verifyMissionMcpTools: async () => ({ ok: true }), sleep: async () => {},
+    worktrees: new WorktreeManager(undefined, { pause: wallClockPause, git: new NativeWorktreeGit(undefined, wallClockPause),
+      occupancy: (paths) => inspectWorktreeOccupancy(paths, { pause: wallClockPause }) }),
   }).dispatch(task.id);
 
   if (timesOut && scenario !== "already-exited") {
@@ -248,7 +254,7 @@ ${scenario === "already-exited" ? "" : "process.stdin.resume();"}
       assert.ok(existsSync(delayed.cwd));
       return;
     }
-    if (scenario === "never-started" || scenario === "default-timeout" || scenario === "never-started-dirty") {
+    if (scenario === "never-started" || scenario === "never-started-dirty") {
       const edit = join(delayed.cwd, "operator-edit.txt");
       if (scenario === "never-started-dirty") writeFileSync(edit, "work during startup");
       t.mock.timers.tick(RESUME_START_MS);
@@ -367,8 +373,6 @@ test("a backend timeout releases the failed task's checkout when its wrapper nev
 
 test("a timed-out backend whose wrapper already exited settles without advancing the launch deadline", { timeout: 15000 },
   (t) => checkTerminalDispatch(t, "already-exited"));
-test("a timeout with the preview disabled returns to the caller before the background release deadline", { timeout: 15000 },
-  (t) => checkTerminalDispatch(t, "default-timeout"));
 
 test("an edit made while waiting for an unstarted terminal wrapper survives the deadline",
   (t) => checkTerminalDispatch(t, "never-started-dirty"));

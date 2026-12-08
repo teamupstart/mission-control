@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, lstat, readdir, type FileHandle } from "node:fs/promises";
+import { constants, fstatSync, read } from "node:fs";
+import { open, lstat, opendir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { deflate } from "node:zlib";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { approvedPath } from "@shared/repository-policy.ts";
+import { cleanupBinding, openPublicationFile } from "./cleanup-native.ts";
 import type { RepositoryArtifactStorage } from "./storage.ts";
 import {
   RepositoryViewFieldsSchema,
@@ -21,6 +22,10 @@ export function decodedPath(key: string) {
   return Buffer.from(text).equals(raw) ? text : null;
 }
 export const oid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export function publishedFilename(name: string) {
+  return name === "manifest.json" || oid.safeParse(name).success;
+}
+
 export const digestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 export const objectBytes = (type: string, body: Buffer) =>
@@ -28,11 +33,12 @@ export const objectBytes = (type: string, body: Buffer) =>
 
 export class RepositoryArtifactUnavailable extends Error {
   readonly code = "artifact_unavailable";
-  constructor() {
-    super("Repository artifact unavailable");
+  constructor(options?: ErrorOptions) {
+    super("Repository artifact unavailable", options);
   }
 }
 export class RepositoryCaptureChanged extends RepositoryArtifactUnavailable {}
+export class RepositoryContentMismatch extends RepositoryArtifactUnavailable {}
 export const unavailable = (): never => {
   throw new RepositoryArtifactUnavailable();
 };
@@ -99,8 +105,10 @@ export function descriptor(manifest: Manifest, digest: string, objectView: strin
     ...(statusDeletions.length ? { statusDeletions } : {}) });
 }
 
+type FileReader = { read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> };
+
 /** Probe one byte beyond the sampled size. Short reads may precede EOF. */
-export async function readExactFile(fd: FileHandle, size: number, signal: AbortSignal) {
+export async function readExactFile(fd: FileReader, size: number, signal: AbortSignal) {
   signal.throwIfAborted();
   const buffer = Buffer.allocUnsafe(size + 1);
   let offset = 0;
@@ -113,27 +121,35 @@ export async function readExactFile(fd: FileHandle, size: number, signal: AbortS
   return offset === size ? buffer.subarray(0, size) : null;
 }
 
-async function ordinaryFile(path: string, mode: number, signal: AbortSignal, expected: number | string, syncFiles: boolean) {
-  const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+async function readFileBytes(fd: FileReader, size: number, expected: number | string, signal: AbortSignal) {
+  // Only the manifest lacks an authenticated size. Authenticate a large one in
+  // chunks before allowing its observed size to determine an allocation.
+  if (typeof expected === "string" && size > MAX_CAPTURE_OBJECT_BYTES) {
+    const hash = createHash("sha256");
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    for (let offset = 0; offset < size;) {
+      signal.throwIfAborted();
+      const { bytesRead } = await fd.read(chunk, 0, Math.min(chunk.length, size - offset), offset);
+      if (!bytesRead) unavailable();
+      hash.update(chunk.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    if (hash.digest("hex") !== expected) unavailable();
+  }
+  return (await readExactFile(fd, size, signal)) ?? unavailable();
+}
+
+type VerificationRoot = string | FileHandle;
+
+async function ordinaryFile(root: VerificationRoot, name: string, mode: number, signal: AbortSignal, expected: number | string, syncFiles: boolean) {
+  const fd = typeof root === "string"
+    ? await open(join(root, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    : await openPublicationFile(root.fd, name);
   try {
     const stat = await fd.stat();
     if (!stat.isFile() || (stat.mode & 0o777) !== mode ||
         (typeof expected === "number" && stat.size !== expected)) unavailable();
-    // Only the manifest lacks an authenticated size. Authenticate a large one in
-    // chunks before allowing its observed size to determine an allocation.
-    if (typeof expected === "string" && stat.size > MAX_CAPTURE_OBJECT_BYTES) {
-      const hash = createHash("sha256");
-      const chunk = Buffer.allocUnsafe(64 * 1024);
-      for (let offset = 0; offset < stat.size;) {
-        signal.throwIfAborted();
-        const { bytesRead } = await fd.read(chunk, 0, Math.min(chunk.length, stat.size - offset), offset);
-        if (!bytesRead) unavailable();
-        hash.update(chunk.subarray(0, bytesRead));
-        offset += bytesRead;
-      }
-      if (hash.digest("hex") !== expected) unavailable();
-    }
-    const data = (await readExactFile(fd, stat.size, signal)) ?? unavailable();
+    const data = await readFileBytes(fd, stat.size, expected, signal);
     if (syncFiles) await fd.sync();
     return data;
   } finally {
@@ -141,24 +157,41 @@ async function ordinaryFile(path: string, mode: number, signal: AbortSignal, exp
   }
 }
 
-async function readManifest(root: string, digest: string, signal: AbortSignal, syncFiles: boolean) {
-  if (!(await lstat(root)).isDirectory()) unavailable();
-  const bytes = await ordinaryFile(join(root, "manifest.json"), 0o400, signal, digest, syncFiles);
+function verifiedManifest(bytes: Buffer, digest: string) {
   if (sha256(bytes) !== digest) unavailable();
   const manifest = manifestSchema.parse(JSON.parse(bytes.toString()));
   if (!bytes.equals(Buffer.from(JSON.stringify(manifest)))) unavailable();
   descriptor(manifest, digest, "verified");
-  const files = new Set(await readdir(root));
-  files.delete("manifest.json");
-  for (const entry of manifest.objects) if (!files.delete(entry.id)) unavailable();
-  if (files.size) unavailable();
   return manifest;
 }
 
-async function readObject(root: string, entry: ObjectRecord, signal: AbortSignal, syncFiles: boolean) {
+// Older snapshots may predate the durable list of verified object IDs.
+// The caller pins the regular manifest file in its published or private slot.
+const readFd = promisify(read);
+export async function verifiedManifestFromFd(fd: number, digest: string, signal = AbortSignal.timeout(600_000)) {
+  const stat = fstatSync(fd);
+  if (!stat.isFile() || (stat.mode & 0o777) !== 0o400) unavailable();
+  const reader: FileReader = { read: (buffer, offset, length, position) => readFd(fd, buffer, offset, length, position) };
+  return verifiedManifest(await readFileBytes(reader, stat.size, digest, signal), digest);
+}
+
+async function readManifest(root: VerificationRoot, digest: string, signal: AbortSignal, syncFiles: boolean) {
+  if (typeof root === "string" && !(await lstat(root)).isDirectory()) unavailable();
+  const bytes = await ordinaryFile(root, "manifest.json", 0o400, signal, digest, syncFiles);
+  const manifest = verifiedManifest(bytes, digest);
+  const files = new Set(["manifest.json", ...manifest.objects.map(object => object.id)]);
+  if (files.size !== manifest.objects.length + 1) unavailable();
+  const entries = typeof root === "string" ? await opendir(root) :
+    (await cleanupBinding().readPlanDirectoryEntries(root.fd, files.size + 1, 600_000, true)).map(entry => ({ name: entry.name.toString("utf8") }));
+  for await (const entry of entries) if (!files.delete(entry.name)) unavailable();
+  if (files.size) unavailable();
+  return { manifest, bytes: bytes.length };
+}
+
+async function readObject(root: VerificationRoot, entry: ObjectRecord, signal: AbortSignal, syncFiles: boolean) {
   const header = Buffer.from(`${entry.type} ${entry.size}\0`);
   const size = header.length + entry.size;
-  const data = await ordinaryFile(join(root, entry.id), entry.mode, signal, size, syncFiles);
+  const data = await ordinaryFile(root, entry.id, entry.mode, signal, size, syncFiles);
   if (data.length !== size || !data.subarray(0, header.length).equals(header) ||
       sha256(data) !== entry.sha256 || createHash(entry.id.length === 40 ? "sha1" : "sha256")
         .update(data).digest("hex") !== entry.id) unavailable();
@@ -171,17 +204,19 @@ type VerificationOptions = {
   onIntegrityFailure?: () => void;
   syncFiles?: boolean;
 };
-export async function verifyDirectory(root: string, digest: string, signal: AbortSignal,
+export async function verifyDirectoryAndMeasure(root: VerificationRoot, digest: string, signal: AbortSignal,
   { lease, onIntegrityFailure, syncFiles = false }: VerificationOptions = {}) {
   const sourceFailure = (error: unknown): never => {
     if (!signal.aborted && isArtifactIntegrityFailure(error)) onIntegrityFailure?.();
     throw error;
   };
   signal.throwIfAborted();
-  const manifest = await readManifest(root, digest, signal, syncFiles).catch(sourceFailure);
+  const result = await readManifest(root, digest, signal, syncFiles).catch(sourceFailure);
+  const { manifest } = result;
   for (const entry of manifest.objects) {
     signal.throwIfAborted();
     const data = await readObject(root, entry, signal, syncFiles).catch(sourceFailure);
+    result.bytes += data.length;
     if (lease) {
       const path = join(lease.root, "objects", entry.id.slice(0, 2), entry.id.slice(2));
       await lease.storage.write(lease.root, path, await compress(data), "lease", signal);
@@ -191,5 +226,9 @@ export async function verifyDirectory(root: string, digest: string, signal: Abor
     await lease.storage.write(lease.root, join(lease.root, "shallow"),
       manifest.view.frontier.map((r) => r.revision + "\n").join(""), "lease", signal);
   signal.throwIfAborted();
-  return manifest;
+  return result;
+}
+
+export async function verifyDirectory(root: string, digest: string, signal: AbortSignal, options?: VerificationOptions) {
+  return (await verifyDirectoryAndMeasure(root, digest, signal, options)).manifest;
 }

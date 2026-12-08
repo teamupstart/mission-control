@@ -5,8 +5,11 @@ import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
 import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
+import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
+import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
   VOICE_CANCEL_WINDOW_SECONDS,
+  VOICE_CAPTURE_SECONDS,
   VOICE_END_OF_SPEECH_MS,
   TRANSCRIPT_WORD_LIMIT,
   VOICE_CONFIG_DEFAULTS,
@@ -54,6 +57,40 @@ import { SpokenReplies } from "./SpokenReplies.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
 import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
+
+/**
+ * The heard log's switch and Clear log, above Recently heard. On by default: the operator asked
+ * for a record of dropped speech to improve routing. Clear log deletes the stored text only.
+ */
+function HeardLogSetting({ state }: { state: VoiceConfigState }): React.JSX.Element {
+  const { config, update } = state;
+  const { clearingLog, logError } = useVoiceSettingsActions();
+  return <div className="settings-group" role="group" aria-labelledby="voice-heard-log-heading">
+    <p className="settings-group-label" id="voice-heard-log-heading">Heard log</p>
+    <div className="kb-row" data-anchor="voice/heard-log">
+      <div className="kb-row-text">
+        <span className="kb-row-label">Keep a log of what voice heard</span>
+        <span className="kb-row-desc">
+          Keeps the text of what voice heard on this Mac for {HEARD_LOG_RETENTION_DAYS} days, never audio, to improve routing.
+        </span>
+      </div>
+      <div className="kb-row-controls">
+        <Tooltip label="Clear log deletes every saved entry now">
+          <button type="button" className="btn rh-btn-sm" disabled={clearingLog} onClick={() => void clearHeardLog()}>
+            {clearingLog ? "Clearing…" : "Clear log"}
+          </button>
+        </Tooltip>
+        <Tooltip label={`Keep the text of what voice heard on this Mac for ${HEARD_LOG_RETENTION_DAYS} days`}>
+          <label className="skill-switch">
+            <input type="checkbox" checked={config?.heardLog ?? true} disabled={!config}
+              onChange={(e) => void update({ heardLog: e.target.checked })} aria-label="Keep a log of what voice heard" />
+          </label>
+        </Tooltip>
+      </div>
+    </div>
+    {logError && <p role="alert" className="settings-error">{logError}</p>}
+  </div>;
+}
 
 /** The lengths the cancel window offers. A stored length outside the list is offered as well. */
 const CANCEL_WINDOW_CHOICES = [2, 3, 4, 5, 6, 8, 10, 15, 20, 30] as const;
@@ -646,6 +683,24 @@ export function VoiceSettingsPanel({
         </div>
       </div>
       <SeparatorWordRow state={state} dedicated={dedicated} roster={voice?.roster} />
+      <div className="kb-row" data-anchor="voice/capture-duration">
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="voice-capture-duration">Maximum message duration</label>
+          <span className="kb-row-desc">Applies to Always-on and Push-to-talk with an updated macOS FluidAudio listener. Changing this limit restarts capture.</span>
+        </div>
+        <div className="kb-row-controls">
+          <Tooltip label="If your speech exceeds this limit, the listener discards the whole message.">
+            <select className="settings-select" id="voice-capture-duration" disabled={!config}
+              value={config?.captureSeconds ?? VOICE_CONFIG_DEFAULTS.captureSeconds}
+              onChange={event => {
+                const seconds = VOICE_CAPTURE_SECONDS.find(value => value === Number(event.target.value));
+                if (seconds !== undefined) void update({ captureSeconds: seconds });
+              }}>
+              {VOICE_CAPTURE_SECONDS.map(seconds => <option key={seconds} value={seconds}>{seconds / 60} min</option>)}
+            </select>
+          </Tooltip>
+        </div>
+      </div>
       <div className="kb-row" data-anchor="voice/cancel-window">
         <div className="kb-row-text">
           <span className="kb-row-label">Cancel window</span>
@@ -696,6 +751,24 @@ export function VoiceSettingsPanel({
               </Tooltip>
             ))}
           </div>
+        </div>
+      </div>
+      <div className="kb-row" data-anchor="voice/focus-bring-forward">
+        <div className="kb-row-text">
+          <span className="kb-row-label">Bring Mission Control forward</span>
+          <span className="kb-row-desc">
+            When you say “focus” and a name while another app is in front, bring Mission Control
+            forward with the cursor in that message box. Off: the conversation is prepared and a
+            notice says to switch.
+          </span>
+        </div>
+        <div className="kb-row-controls">
+          <Tooltip label="Let a voice focus bring Mission Control in front of another app">
+            <label className="skill-switch">
+              <input type="checkbox" checked={config?.focusBringsForward ?? false} disabled={!config}
+                onChange={(e) => void update({ focusBringsForward: e.target.checked })} aria-label="Bring Mission Control forward" />
+            </label>
+          </Tooltip>
         </div>
       </div>
     </FasterRoutingGroup>
@@ -787,7 +860,10 @@ export function VoiceSettingsPanel({
     routing,
     replies,
     screen,
-    heard: <RecentlyHeard roster={voice?.roster ?? []} />,
+    heard: <>
+      <HeardLogSetting state={state} />
+      <RecentlyHeard roster={voice?.roster ?? []} />
+    </>,
   };
 
   return (

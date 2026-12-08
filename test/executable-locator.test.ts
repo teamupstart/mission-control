@@ -314,6 +314,35 @@ test("prefixed and legacy absolute overrides win and keep one launch environment
   }
 });
 
+test("Droid resolves the installer location before PATH and honors its override", async () => {
+  const f = fixture();
+  try {
+    const installed = executable(join(f.root, ".local", "bin", "droid"));
+    const pathDir = join(f.root, "path");
+    executable(join(pathDir, "droid"));
+    f.env.PATH = pathDir;
+    const locator = new ExecutableLocator({
+      env: f.env,
+      executable: f.executable,
+      probeLoginShell: async () => ({ path: null, problem: null }),
+    });
+    const defaultDroid = await locator.resolveCommand("droid");
+    assert.deepEqual(
+      [defaultDroid?.id, defaultDroid?.path, defaultDroid?.source],
+      ["droid", installed, "supported-location"],
+    );
+    const override = executable(join(f.root, "custom", "droid-wrapper"));
+    f.env.MISSION_DROID_BIN = override;
+    const selected = await locator.diagnostic("droid");
+    assert.deepEqual(
+      [selected.path, selected.source, selected.sourceDetail],
+      [override, "operator-override", "MISSION_DROID_BIN"],
+    );
+  } finally {
+    f.clean();
+  }
+});
+
 test("a relative per-tool override is rejected instead of depending on daemon cwd", async () => {
   const f = fixture();
   const pi = executable(join(f.root, "custom", "pi"));

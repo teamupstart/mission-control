@@ -159,6 +159,39 @@ export function stubRun(partial: Pick<RunResult, "stdout" | "stderr" | "code">):
   return { ...partial, outcomeUnknown: false, overflowed: false };
 }
 
+interface RunOptions {
+  signal?: AbortSignal;
+  killSignal?: NodeJS.Signals;
+  timeoutMs?: number;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Preserve stdout bytes as a Latin-1 string for callers parsing filesystem names. */
+  stdoutEncoding?: "latin1";
+  /**
+   * Text to write to the child's stdin.
+   *
+   * Exists so a JSON body can be piped rather than crammed onto a command line -
+   * `gh api --input -` is the only sane way to POST a whole review with its inline
+   * comments, and argv is both size-limited and the wrong place for text a model
+   * wrote.
+   */
+  input?: string;
+  /**
+   * Bytes of stdout to buffer before the child is killed. Defaults to 8MB, which is
+   * generous for the discovery commands this was written for and NOT generous for a
+   * whole pull request diff - a regenerated lockfile or a vendored directory blows
+   * past it, and the overflow surfaces as an ordinary non-zero exit that a caller
+   * would otherwise retry forever.
+   */
+  maxBuffer?: number;
+  /**
+   * Called with the child's PID as soon as it exists, while it is still running. Lets a
+   * caller account for its own children - the worktree occupancy scan must not mistake
+   * this daemon's `git -C <slot>` for somebody working in that slot.
+   */
+  onSpawn?: (pid: number) => void;
+}
+
 /**
  * Run a command and capture stdout. Never throws on a non-zero exit or a
  * missing binary - discovery must degrade gracefully when wezterm/tmux aren't
@@ -166,43 +199,9 @@ export function stubRun(partial: Pick<RunResult, "stdout" | "stderr" | "code">):
  *
  * "Never throws" includes the argv being too big to spawn at all: see `E2BIG` below.
  */
-export async function run(
-  bin: string,
-  args: string[],
-  opts: {
-    timeoutMs?: number;
-    cwd?: string;
-    env?: NodeJS.ProcessEnv;
-    /**
-     * Text to write to the child's stdin.
-     *
-     * Exists so a JSON body can be piped rather than crammed onto a command line -
-     * `gh api --input -` is the only sane way to POST a whole review with its inline
-     * comments, and argv is both size-limited and the wrong place for text a model
-     * wrote.
-     */
-    input?: string;
-    /**
-     * Bytes of stdout to buffer before the child is killed. Defaults to 8MB, which is
-     * generous for the discovery commands this was written for and NOT generous for a
-     * whole pull request diff - a regenerated lockfile or a vendored directory blows
-     * past it, and the overflow surfaces as an ordinary non-zero exit that a caller
-     * would otherwise retry forever.
-     */
-    maxBuffer?: number;
-    /**
-     * Called with the child's PID as soon as it exists, while it is still running. Lets a
-     * caller account for its own children - the worktree occupancy scan must not mistake
-     * this daemon's `git -C <slot>` for somebody working in that slot.
-     */
-    onSpawn?: (pid: number) => void;
-  } = {},
-): Promise<RunResult> {
-  const executable = await executableLocator.resolveCommand(bin, {
-    env: opts.env,
-    cwd: opts.cwd,
-  });
-  if (!executable) {
+export async function run(bin: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const start = await prepareRun(bin, args, opts);
+  if (!start) {
     return {
       stdout: "",
       stderr: `executable "${bin}" was not found in the executable environment`,
@@ -212,9 +211,19 @@ export async function run(
       overflowed: false,
     };
   }
+  return start(opts.onSpawn);
+}
+
+/** The returned operation starts the child synchronously on invocation and resolves when
+ * it exits. All asynchronous lookup happens here, before the caller's final checks. */
+export async function prepareRun(bin: string, args: string[], opts: RunOptions = {}): Promise<
+  ((onSpawn?: (pid: number) => void) => Promise<RunResult>) | null
+> {
+  const executable = await executableLocator.resolveCommand(bin, { env: opts.env, cwd: opts.cwd });
+  if (!executable) return null;
   const resolved = executable.path;
   const timeoutMs = opts.timeoutMs ?? 4000;
-  return await new Promise((resolve) => {
+  return (onSpawn = opts.onSpawn) => new Promise((resolve) => {
     let child: ReturnType<typeof execFile>;
     let childPid: number | null = null;
     try {
@@ -223,12 +232,16 @@ export async function run(
         args,
         {
           timeout: timeoutMs,
+          signal: opts.signal,
+          killSignal: opts.killSignal,
           maxBuffer: opts.maxBuffer ?? 8 * 1024 * 1024,
           windowsHide: true,
           cwd: opts.cwd,
           env: executable.env,
+          encoding: opts.stdoutEncoding ?? "utf8",
         },
         (err, stdout, stderr) => {
+          if (opts.stdoutEncoding && stderr) stderr = Buffer.from(stderr, opts.stdoutEncoding).toString("utf8");
           const code =
             err && typeof (err as { code?: unknown }).code === "number"
               ? ((err as { code: number }).code as number)
@@ -256,12 +269,11 @@ export async function run(
           // `killed: false` and a `signal`, and would otherwise read as an ordinary
           // refusal. Every death-by-signal is the same conclusion - the command never
           // reported its own exit, so we do not know whether it did its work.
-          const e = err as { killed?: unknown; signal?: unknown } | null;
+          const e = err as { code?: unknown; killed?: unknown; signal?: unknown } | null;
           const outcomeUnknown =
-            !overflowed && !!err && (e?.killed === true || typeof e?.signal === "string");
-          // Node sets `killed` only for a kill it sent itself, and without an overflow the
-          // one kill it sends is the timeout's.
-          const timedOut = outcomeUnknown && e?.killed === true;
+            !overflowed && !!err && (e?.killed === true || typeof e?.signal === "string" || (childPid !== null && e?.code === "ABORT_ERR"));
+          // Node can kill the child for an overflow, an abort, or the timeout.
+          const timedOut = outcomeUnknown && e?.killed === true && !opts.signal?.aborted;
           // Checked only after an ENOENT refusal, so the hot path pays no extra stat and the
           // answer describes the directory at the moment the spawn actually failed.
           const missingCwd =
@@ -290,7 +302,7 @@ export async function run(
         },
       );
       childPid = child.pid ?? null;
-      if (childPid !== null) opts.onSpawn?.(childPid);
+      if (childPid !== null) onSpawn?.(childPid);
     } catch (err) {
       // `execFile` reports a non-existent binary through the CALLBACK, but an argv the
       // kernel will not take is thrown SYNCHRONOUSLY out of `spawn` - and a throw inside

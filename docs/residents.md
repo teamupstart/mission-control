@@ -26,7 +26,7 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 | Harness, model and effort | Claude Code or Codex; the model and effort the harness offers | Claude Code, harness defaults |
 | Workspace | The repository Dispatch pre-fills, and any repositories **+ Add another repo** attaches beside it | none |
 | Loop and guardrails | Loop prompt, cadence, requested-delay bounds, rolling caps and compaction | 5 minutes; 1 to 60 minute requests; 200 iterations and $20 per 24 hours; compact at 70% |
-| Active hours (preview) | The days and hours the loop may wake the resident; see [Active hours](#active-hours) | off: always awake |
+| Active hours | The days and hours the loop may wake the resident; see [Active hours](#active-hours) | off: always awake |
 | MCP servers | A pinned set or [all native sources](#all-native-sources), plus any selected [custom servers](#custom-mcp-servers) | all native sources, no custom servers selected |
 | Authority | **Control other sessions**: whether a desktop Launch click gives the run [session control](#session-control) | off |
 
@@ -61,12 +61,13 @@ checks the name as you type, with the same warnings and meter as a session's cal
 blocks a save. Cleared, it is saved blank, which means none.
 
 The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
-on) is the Mission Control voice the resident announces inbox items in: one of the ten built-in
-voices F1 to F5 and M1 to M5. It is a launch setting, so a change applies at the next launch and a
-running resident keeps the voice it launched with. A profile with no choice shows **Assigned**: a
-voice drawn once at random for the profile and kept, which a run pinned to that revision also
-uses. The editor's **Mute** box beside it is not a profile edit: it applies at once to every
-launch of the resident and never changes what is delivered or filed. See
+on) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
+ten built-in Mission Control voices F1 to F5 and M1 to M5. A change applies at the next launch.
+A running resident keeps the voice it launched with. A profile with no choice shows **Assigned**
+and uses a voice drawn once at random for that profile. The **Mute** box beside the voice picker
+immediately silences direct answers, work acknowledgments and inbox announcements across all runs of the resident.
+Messages are still delivered and inbox items are still filed while muted. For eligibility, see
+[Direct spoken answers](voice.md#direct-spoken-answers-preview) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
 
 Pi is not offered: the first release supports Claude Code and Codex, and a profile can only be
@@ -78,8 +79,9 @@ Mission Control installs these optional profiles. Choose **Launch** to start one
 
 | Resident | What it does |
 |---|---|
-| Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
+| Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. Its default voice reference name is **Shepherd**. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
 | Bug Fix Inspector | Helps improve Mission Control over time by checking recent logs, sessions, and workflows for bugs affecting users. Its default voice reference name is **Bugfix**. It runs Claude Sonnet 5.5 at extra-high effort, waits 45 minutes between automatic passes, and has a $20 spend cap per rolling 24 hours. A desktop Launch click grants read-only access to other sessions and workflows. The grant cannot steer sessions or change their workflows. It resumes inspection from a separate checkpoint for each source after an outage. |
+| Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort on [all native sources](#all-native-sources), so it sees Claude Code's own MCP servers and claude.ai connectors, has a $40 spend cap per rolling 24 hours, and **Control other sessions** is on |
 
 Enable **Settings → Feature flags → Bug Fix Inspector** to list and launch the built-in. Switching the preview off hides it from the catalog and prevents new launches. Existing runs keep their pinned revision. The inspector records missed history that its tools can no longer retrieve, including sessions that ended between snapshots. For known live sessions it pages back through the retained transcript to recover older turns. A desktop Launch grant can return after restart with the same run and conversation. Choose **Off** in the session control menu to revoke it. It checks the configured issue destination for duplicates and repeats the search if the destination changes.
 
@@ -94,8 +96,27 @@ unsaved profile named `<name> copy` with the same settings. Your copy is an ordi
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
 
-Agent Shepherd ships with a **$40 spend cap per rolling 24 hours**. New custom profiles default
-to $20.
+Agent Shepherd and Sidekick each ship with a **$40 spend cap per rolling 24 hours**. New custom
+profiles default to $20.
+
+Like Agent Shepherd, Sidekick needs no feature flag: it is listed and launchable on a fresh
+install. Like Agent Shepherd's, its **Control other sessions**
+grant is given only by the operator's desktop Launch or Restart click; see
+[session control](#session-control). An operator profile for the same role, such as one named
+"Project Manager", is untouched and stays listed under **Yours**.
+
+Sidekick's default prompt is the built-in **Sidekick** Persona, which is read-only like every
+built-in Persona and listed in **Library → Personas**. The built-in resident names that Persona and
+ships with empty profile instructions. **Duplicate to edit** copies the Persona association, so
+your copy starts with the Sidekick Persona and empty **Instructions**: whatever you write there is
+added after the Persona's guidance. To change the role itself, duplicate the Persona in the
+Library and choose your copy in the profile's **Persona** field. A Sidekick that launched before
+this change keeps the instructions-only revision it pinned until you choose **Restart on new
+profile**. A copy you duplicated from that earlier revision keeps the prompt in its own
+instructions, because an upgrade never touches your profiles.
+If a Persona of yours already held the name **Sidekick** before the built-in shipped, yours keeps
+the name and the built-in resident keeps the built-in Persona: its **Persona** field, and a
+duplicate's, reads `Sidekick (Built-in, shadowed by your Persona)`, as workflow pickers do.
 
 A built-in launches like any profile. **Upgrading Mission Control updates it**: when a new build
 ships different settings, the daemon writes them as the built-in's next revision at startup. A
@@ -111,7 +132,7 @@ reads `Launch <name> (built-in)`. Neither one hides the other. To run the built-
 your own, launch it, or archive yours once you no longer need it. Built-ins do not count toward the 200
 live-profile limit. Settings snapshots do not carry them, and a restore never archives one.
 
-The build includes the [Agent Shepherd instructions](../residents/agent-shepherd.md) and [Bug Fix Inspector instructions](../residents/bug-fix-inspector.md). See [`residents/README.md`](../residents/README.md) for how to change or add one.
+The build includes the [Agent Shepherd instructions](../residents/agent-shepherd.md), the [Bug Fix Inspector instructions](../residents/bug-fix-inspector.md) and the [Sidekick Persona](../personas/sidekick.md). See [`residents/README.md`](../residents/README.md) for how to change or add one.
 
 The **Meet your residents** guided tour walks this page on Agent Shepherd, then opens the
 [Residents drawer](#the-residents-drawer) and points at **Pin**. Start it from **Settings > Help &
@@ -334,12 +355,10 @@ and count.
 - **Footer.** **Profiles** lists every live profile with **Launch** or **Launch…**, with the
   same launch behavior the dock has (see below). The dock and the drawer share one launch
   state, so closing either while a launch is starting never starts a second resident.
-  With the **Fold the drawer's Profiles** preview on (`resident-profiles-fold`, in
-  **Settings > Feature flags**), a chevron beside the **Profiles** heading folds the list to its
-  heading, so the live residents above get the room, and opens it again. It works from the
-  keyboard with <kbd>Enter</kbd> or <kbd>Space</kbd>. The fold lasts while the drawer closes and
-  reopens, and a page reload opens the list again. With the preview off the heading has no
-  chevron and the list always shows, even if it was folded when the preview was switched off.
+  A chevron beside the **Profiles** heading folds the list to its heading, so the live residents
+  above get the room, and opens it again. It works from the keyboard with <kbd>Enter</kbd> or
+  <kbd>Space</kbd>. The fold lasts while the drawer closes and reopens, and a page reload opens
+  the list again.
 - **Pin.** Open, the drawer lasts until it is closed or the page reloads: a refresh or a
   restart closes it. **Pin** keeps it open through those too, and changes nothing on screen.
   The pin is stored per machine. **Unpin** leaves the drawer open until the next reload, and
@@ -457,8 +476,8 @@ messages, and never clears a blocker without evidence that its `resumeWhen` cond
 
 ### Sessions awaiting a background process
 
-While the **Awaiting background work** preview is on, sessions can declare that they are
-[idle on purpose](sessions.md#sessions-awaiting-a-background-process-preview) while a background process
+Sessions can declare that they are
+[idle on purpose](sessions.md#sessions-awaiting-a-background-process) while a background process
 they started finishes. `read_sessions` adds an `awaiting` summary (`id`, `what`, `wakeSource`,
 `expectedBy`, `referenceUrl`, `startedAt` and `overdue`) to every row of its list and accepts
 `awaiting: true` to list only sessions with a declared wait, overdue ones included; reading one
@@ -539,8 +558,8 @@ answering a review. Legacy automatic `needs-you` pauses recover on observation u
 cadence because their old pacing intent was already discarded. Pausing does not interrupt an
 already running turn.
 
-With the `async-input` preview flag on ([Ask without stopping](sessions.md#asking-without-stopping)),
-a resident's `request_input` questions are filed and do not hold its wakes: it keeps iterating on
+With [Ask without stopping](sessions.md#asking-without-stopping), a resident's `request_input`
+questions are filed and do not hold its wakes: it keeps iterating on
 its cadence while they wait in the attention inbox, and Resume is not refused for them. A question
 still waiting inside a call, a plan or diff review, and a permission dialog hold wakes exactly as
 above. An answer arrives as a message, which counts as human input and preserves pending pacing.
@@ -584,9 +603,7 @@ for that conversation.
 
 ### Active hours
 
-**Active hours** is a preview: turn on **Resident active hours** in
-[Settings > Feature flags](feature-flags.md) to see its card, which sits under **Loop and
-guardrails**. Check **Sleep outside active hours**, pick the days (Monday to Friday to start
+The **Active hours** card sits under **Loop and guardrails**. Check **Sleep outside active hours**, pick the days (Monday to Friday to start
 with, **Weekdays** and **Every day** as shortcuts), the time it **Wakes at** and **Sleeps at**,
 and a time zone. Turning active hours on picks this browser's zone, shown and changeable, so the
 clock that governs the windows is always named. A profile saved without a zone, through the API,
@@ -610,20 +627,18 @@ already due inside the next window. While the window is still open, a resident w
 falls after it closes reads as **waiting**, with the time the held wake goes out. Asleep is not paused: nothing
 durable changes, it needs no Resume, and the iteration and spend windows are untouched. Your own
 messages, **Run now** and the launch's opening turn are never held. A resident launched with
-active hours while the preview is on is told them in its standing instructions, so it knows a
-wake it requests outside them waits; launched with the preview off, it is told nothing about
-them, because its loop does not enforce them.
+active hours is told them in its standing instructions, so it knows a wake it requests outside
+them waits.
 
 On a daylight-saving night that skips the chosen start time, the window opens when the clock
 jumps past it, never before: a 02:30 start on a spring-forward night opens at 03:00. A start
 time the clocks repeat in autumn opens at its first occurrence.
 
 Like every profile setting, a running resident keeps the hours its launch pinned; **Restart on
-new profile** adopts edited ones. Turning the preview off sends any held wake that is already
-due at once and makes every resident ignore its hours; the saved schedules are kept and apply
-again when the preview is turned back on. A draft whose active hours cannot be saved, such as
-one with no day chosen, keeps the card on screen even after the preview is turned off, so the
-problem stays reachable and the draft can still be fixed and saved.
+new profile** adopts edited ones. A draft whose active hours cannot be saved, such as one with no
+day chosen, keeps the card on screen with the reason under the editor, and **Save** stays disabled
+until a day is chosen or active hours are turned off, so the problem stays reachable and the draft
+can still be fixed and saved.
 
 ### Compaction and guardrails
 
@@ -952,8 +967,8 @@ How each harness is held to exactly this set, and what was measured, is in
 
 A resident run has no [work unit](work-units.md), so its launch carries no `WORK_UNIT_ID` and its
 MCP calls are never tagged with one. The pinned catalog still recognizes the reference the
-[config guide](work-units.md#mcp-servers-the-worker-calls) recommends, with the `work-unit-id`
-preview on or off, because an MCP config is usually shared and must not break a resident:
+[config guide](work-units.md#mcp-servers-the-worker-calls) recommends, because an MCP config is
+usually shared and must not break a resident:
 
 - **Claude Code.** A header named `x-work-unit-id` (any case) whose whole value is
   `${WORK_UNIT_ID}` or `${WORK_UNIT_ID:-...}` is dropped before expansion: not stored, not a

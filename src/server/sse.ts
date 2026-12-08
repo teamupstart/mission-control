@@ -1,13 +1,14 @@
 import { streamSSE } from "hono/streaming";
 import type { Context } from "hono";
 import type { ServerEvent } from "@shared/types.ts";
-import { EVENT_STREAM_HEARTBEAT_MS } from "@shared/daemon-protocol.ts";
+import { EVENT_STREAM_HEARTBEAT_MS, REPORT_COUNTS_EVENT } from "@shared/daemon-protocol.ts";
 import type { Registry } from "./registry.ts";
 import { unref } from "./util/timers.ts";
 import { endedOnShutdown } from "./http-shutdown.ts";
 import { taskTitlePresenter } from "./task-titles.ts";
 import { REPO_INDEX_IDENTITY_UNKNOWN } from "@shared/repo-index.ts";
 import { repoIndexIdentity } from "./repos.ts";
+import { sessionControlCallerRefusal } from "./session-control.ts";
 
 /**
  * The index identity for a snapshot. When the config cannot be read, the sentinel - never an
@@ -32,20 +33,74 @@ interface RegistryEventStream {
   onAbort(callback: () => void): void;
 }
 
+/** Keep only an invalidation bit while a client write is pending. */
+async function streamReportCounts(registry: Registry, stream: RegistryEventStream): Promise<void> {
+  let dirty = true;
+  let last: string | undefined;
+  let wake: (() => void) | undefined;
+  let nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
+  const unsubscribe = registry.onReportCountsInvalidated(() => {
+    dirty = true;
+    wake?.();
+  });
+  stream.onAbort(() => {
+    unsubscribe();
+    wake?.();
+  });
+  try {
+    while (!stream.aborted) {
+      if (dirty) {
+        dirty = false;
+        const data = JSON.stringify(registry.reportCountsNow());
+        if (data !== last) {
+          last = data;
+          await stream.writeSSE({ event: REPORT_COUNTS_EVENT, data });
+          nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
+          continue;
+        }
+      }
+      // Registry events that leave counts unchanged must still let a heartbeat through.
+      const untilPing = nextPingAt - performance.now();
+      if (untilPing <= 0) {
+        await stream.writeSSE({ event: "ping", data: "" });
+        nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        const timer = unref(setTimeout(resolve, untilPing));
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      wake = undefined;
+    }
+  } finally {
+    unsubscribe();
+  }
+}
+
 /**
- * SSE endpoint. On connect it sends a full `snapshot`, then streams every
- * registry event as it happens. A periodic ping event keeps the
- * connection alive through proxies and lets us notice a dropped client.
+ * By default, sends a full `snapshot` on connect, then streams registry events.
+ * With `?report_counts=1`, sends an initial counts frame and updates when counts change.
+ * Periodic pings keep both modes alive through proxies and reveal dropped connections.
  */
 export function sseHandler(registry: Registry) {
   return (c: Context) =>
     streamSSE(c, endedOnShutdown(async (stream) => {
+      if (c.req.query(REPORT_COUNTS_EVENT) === "1") {
+        await streamReportCounts(registry, stream);
+        return;
+      }
       const windowId = crypto.randomUUID();
       // A dashboard can open its inbox before its first card report arrives.
       // Native event consumers share this endpoint and cannot confirm dashboard DOM.
       const browserStream = c.req.header("sec-fetch-site") === "same-origin" && c.req.header("sec-fetch-mode") === "cors";
       const disconnect = registry.voiceRouter?.openCards.connect(windowId, browserStream);
-      try { await streamRegistryEvents(registry, stream, windowId, c.req.header("Last-Event-ID")); }
+      // Achievements are the operator's own: a caller carrying an agent's marks is refused them
+      // here exactly as `GET /api/achievements` refuses it.
+      const withholdAchievements = sessionControlCallerRefusal(c) !== null;
+      try { await streamRegistryEvents(registry, stream, windowId, c.req.header("Last-Event-ID"), { withholdAchievements }); }
       finally { disconnect?.(); }
     }));
 }
@@ -64,6 +119,7 @@ export async function streamRegistryEvents(
   stream: RegistryEventStream,
   windowId?: string,
   lastEventId?: string,
+  options: { withholdAchievements?: boolean } = {},
 ): Promise<void> {
   const opened = performance.now();
   const voiceTimestamps = () => {
@@ -74,8 +130,13 @@ export async function streamRegistryEvents(
   const queue: { event: ServerEvent; id?: string }[] = [];
   let wake: (() => void) | null = null;
   let subscribed = true;
+  let snapshotCaptured = false;
   const unsub = registry.subscribe((event) => {
+    // Fleet publications during the initial ledger read are reflected in the
+    // snapshot. Start queuing them at capture, before the first transport write.
+    if (event.type === "cost_fleet" && !snapshotCaptured) return;
     if ((event.type === "voice_dictation" || event.type === "voice_dictation_probe") && event.windowId !== windowId) return;
+    if (event.type === "achievements" && options.withholdAchievements) return;
     // Capture the cursor with the frame, before a slow write can let later receipts arrive.
     queue.push({ event, id: event.type === "voice_card" ? registry.voiceRouter?.heard.receiptCursor : undefined });
     wake?.();
@@ -94,7 +155,7 @@ export async function streamRegistryEvents(
     // Agent-written lines reach the browser with task ids shown as titles (`task-titles.ts`).
     // The registry's own objects are never touched; the presenter copies what it changes.
     const titled = taskTitlePresenter(registry);
-    const snapshot = titled.snapshot(registry.snapshot());
+    const snapshot = titled.snapshot(await registry.snapshotForStream(() => { snapshotCaptured = true; }));
     const history = snapshot.voice && snapshot.voice.mode !== "off" ? registry.voiceRouter?.heard : undefined;
     const recovered = history?.receiptsAfter(lastEventId) ?? [];
     await stream.writeSSE({

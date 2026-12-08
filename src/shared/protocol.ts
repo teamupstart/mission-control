@@ -4,7 +4,7 @@ export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from
 export type { ShapingConfigView, UnsupportedShaperView } from "./shaping.ts";
 import type { TaskSkillPrompt } from "./shaping.ts";
 import { INBOX_MESSAGE_KINDS, type InboxMessageKind } from "./inbox.ts";
-import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
+import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_DEFAULT_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, RECOVERY_DIFF_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
@@ -50,9 +50,11 @@ import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
 import { LLM_JOB_IDS } from "./llm-jobs.ts";
-import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
+import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
+import type { StallKind } from "./stall.ts";
+import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
@@ -64,7 +66,7 @@ import {
   STANDING_INSTRUCTIONS_MAX_REPOSITORIES,
   STANDING_INSTRUCTIONS_MECHANISMS,
 } from "./standing-instructions.ts";
-import { LLM_SPEND_ROLES } from "./llm-spend.ts";
+import { LLM_SPEND_ROLES, REVIEW_CORRECTION_SPEND_SUFFIX } from "./llm-spend.ts";
 import { OPEN_TARGET_IDS } from "./open-targets.ts";
 import { SETUP_DEPENDENCY_IDS, SETUP_SERVICE_IDS } from "./setup-catalog.ts";
 import {
@@ -105,6 +107,7 @@ import {
   INSPECTOR_PR_STATES,
   INSPECTOR_SEVERITIES,
   INSPECTOR_SOURCES,
+  MANAGED_END_DISPOSITIONS,
   PROMPTED_COMPLETION_OUTCOMES,
   PROMPTED_DIRECT_HANDOFF_KINDS,
   PROMPTED_RECOVERY_DELIVERY_STATES,
@@ -137,6 +140,8 @@ import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } fro
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
   DEFAULT_WORKFLOW_POLICY,
+  DEFAULT_WORKFLOW_CONFIG,
+  WORKFLOW_RETENTION_MODES,
   DEFAULT_WORKFLOW_RESUMPTION_POLICY,
   DEFAULT_WORKFLOW_EVIDENCE_READINESS_POLICY,
   CONTEXT_EVIDENCE_REF_KINDS,
@@ -173,6 +178,8 @@ import {
   WORKFLOW_EVIDENCE_READINESS_WARNING_CODES,
   WORKFLOW_MISSING_PR_ACTIONS,
   WORKFLOW_EXECUTION_LIMITS,
+  WORKFLOW_OPERATOR_ANSWERS_BYTES,
+  WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE,
   WORKFLOW_STEERING_LIMITS,
   WORKFLOW_GATE_WAIT_REASONS,
   WORKFLOW_GOAL_PROVENANCE_SIGNALS,
@@ -480,7 +487,7 @@ export const TRANSCRIPT_DEFAULT_TAIL_TURNS = 48;
 const PromptOriginSchema = z.enum(["human", "foreman", "workflow"]).default("human");
 
 /**
- * A Stuck row's fixed message (`inbox` flag): Nudge, Continue or Tell it to push. The text is
+ * A Stuck row's fixed message: Nudge, Continue or Tell it to push. The text is
  * the daemon's, chosen by kind, so a caller can never send other words under the
  * daemon-written turn prefix.
  */
@@ -491,6 +498,10 @@ export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
 
 /** A message the user sends into a session from the dashboard. */
 export const SendTextSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -713,9 +724,11 @@ export const CreateReviewSchema = z
      * its agent is the one told how to carry on without an answer (`ReviewItem.snoozable`).
      */
     snoozable: z.boolean().optional(),
+    /** Whether this input question may supply a recorded workflow decision. */
+    workflowDecisionEligible: z.boolean().optional(),
     /**
-     * The MCP child can return a receipt instead of long-polling (`async-input`, and for a plan
-     * form `filed-plan-decisions` too). The daemon decides how the ask waits and answers
+     * The MCP child can return a receipt instead of long-polling, for a question and for a plan
+     * form. The daemon decides how the ask waits and answers
      * `wait: "message"` or `wait: "call"`; a child from an older build never sends this and is
      * always told `call`.
      */
@@ -742,6 +755,10 @@ export const CreateReviewSchema = z
   .refine((r) => r.kind === "input" || r.snoozable !== true, {
     message: "only kind 'input' can offer Remind me later",
     path: ["snoozable"],
+  })
+  .refine((r) => r.kind === "input" || r.workflowDecisionEligible !== true, {
+    message: "only kind 'input' can supply workflow decisions",
+    path: ["workflowDecisionEligible"],
   })
   .refine((r) => r.kind === "input" || r.meanwhile === undefined, {
     message: "only kind 'input' can carry a meanwhile line",
@@ -1101,7 +1118,9 @@ export type PlanDecisionAnswerInput = z.infer<typeof PlanDecisionAnswerSchema>;
  * answers stay out of the conversation the human is credited with.
  */
 export const ResolveReviewSchema = z.object({
+  goalAmendmentClick: z.uuid().optional(),
   voiceSubmitId: z.uuid().optional(),
+  workflowDecisionRequestId: z.uuid().optional(),
   action: z.enum(["approve", "reject", "answer", "dismiss"]),
   response: z.string().nullable().optional().default(null),
   selections: z.array(PlanDecisionAnswerSchema).max(MAX_PLAN_DECISIONS_WITH_APPROVAL)
@@ -1207,7 +1226,7 @@ export const McpClearBlockerSchema = z.object({
   resolution: blockerLine(SESSION_BLOCKER_LIMITS.resolution).optional(),
 });
 
-// ---- agent reports (`inbox` flag) ----
+// ---- agent reports ----
 
 /**
  * What an agent sends with `post_report`. The MCP tool validates the same fields first, so the
@@ -1846,6 +1865,49 @@ export const DismissAttentionItemsSchema = z
   .strict();
 
 /**
+ * The Stuck rules a "Remind me later" can name: every `StallKind`. A snooze hides only the rule
+ * it names, so a session that stalls under another rule shows its Stuck row at once.
+ */
+export const ATTENTION_SNOOZE_RULES = [
+  "escalated",
+  "silent-working",
+  "unfinished-work",
+  "workflow-parked",
+] as const satisfies readonly StallKind[];
+/** A stall rule a Stuck snooze can name. */
+export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
+// Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
+const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends never ? true : never = true;
+void _everyStallKindSnoozable;
+
+/**
+ * A Stuck row the operator asked to be reminded about later (`attention_snoozes`), as
+ * `GET /api/attention/snoozes` returns it. `itemId` is the row's own id, `stuck:<sessionId>`, so a
+ * session holds at most one. It hides the row while the stall's rule is `rule` and the daemon's
+ * clock is before `until`; the daemon's snooze sweep deletes it once `until` has passed.
+ */
+export interface AttentionSnooze {
+  itemId: string;
+  rule: AttentionSnoozeRule;
+  until: number;
+  snoozedAt: number;
+}
+
+/**
+ * Remind me later on a Stuck row (`POST /api/attention/snoozes`). The daemon computes `until` from
+ * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
+ * same row replaces the older one.
+ */
+export const SnoozeAttentionItemSchema = z
+  .object({
+    itemId: z.string().regex(/^stuck:./).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
+    rule: z.enum(ATTENTION_SNOOZE_RULES),
+    delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
+  })
+  .strict();
+export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
+
+/**
  * Start a report session for one launch failure (`POST /api/launch-failures/report`).
  *
  * The daemon builds the session's brief from `taskId` alone, so the browser never carries the
@@ -2042,10 +2104,48 @@ export const McpUpdateTaskSchema = UpdateTaskFieldsSchema.omit({
   additionalRepositories: z.array(z.string().trim().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
 }).strict();
 
+/**
+ * A further pull request the task's own session opened in its primary repository beside
+ * `prUrl`, such as one layer of a stack it split its change into. `holdsCompletion` is true
+ * while it is still open on an episode the task owns: the task does not complete, close its
+ * session or release its dependents on a merge until every such pull request has merged,
+ * closed, or been resolved by an operator's Mark done.
+ */
+export interface McpTaskStackedPr {
+  prUrl: string;
+  state: "open" | "merged" | "closed" | "resolved";
+  holdsCompletion: boolean;
+  /**
+   * Opened from a branch not built on the task's own branch and still holding: whether it
+   * belongs to the task is the operator's decision. It holds until it merges or closes, or
+   * until Mark done resolves it.
+   */
+  awaitingDecision: boolean;
+}
+
+export interface McpTaskStackOwnershipConflict {
+  prUrl: string;
+  otherTaskIds: string[];
+}
+
 /** Durable task facts plus pull request references, without session-private state. */
 export type McpTaskSnapshot = Task & {
   prUrl: string | null;
   repoPrs: TaskRepoPrSummary[];
+  /** Present only when the task's session opened more than one pull request in a repository. */
+  stackedPrs?: McpTaskStackedPr[];
+  /**
+   * Present only when the base of such a stack is also another task's own pull request. The
+   * task's merges do not complete it, and its dependents wait, until an operator decides with
+   * Mark done.
+   */
+  stackOwnershipConflicts?: McpTaskStackOwnershipConflict[];
+  /**
+   * Present only while such a stack holds the task and includes a pull request opened from a
+   * branch not built on the task's own: whether it belongs to the task is the operator's call,
+   * whichever pull request the poller adopted as the primary. Mark done resolves it.
+   */
+  stackDecisionPrs?: string[];
   /** The after-work prompt of the launch `shaping` describes, when one was written. */
   shapingAfterWork?: TaskSkillPrompt;
 };
@@ -2579,10 +2679,12 @@ export const ForemanConfigSchema = z.object({
    * Whether mockups and other explicit review-only artifacts are retired at completion
    * instead of reaching any automatic wrap-up action.
    *
-   * The classifier reads the resolved objective and, when available, the completed diff's
-   * paths. It stays independent from `skipScoutWrapup`: a ship-kind task can still request
-   * only mockups, while a scout task can also match both safeguards. On by default to keep
-   * No-Mistakes Review and Straight-to-PR for work that actually asks for implementation.
+   * The task kind decides which evidence the classifier reads. A ship or bugfix task, or a
+   * chat with a Workflow, is judged only by the completed diff's paths: its kind and Workflow
+   * already say its output ships for review, so its wording never retires it. A scout or a
+   * session with no task is also judged by the resolved objective. It stays independent from
+   * `skipScoutWrapup`: a scout task can match both safeguards. On by default to keep
+   * No-Mistakes Review and Straight-to-PR for work that actually produced an implementation.
    */
   skipReviewArtifactWrapup: z.boolean().default(true),
   /**
@@ -2703,8 +2805,9 @@ export const ForemanConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * The ceiling on how many agents may be running at once before the backlog autopilot
    * stops launching new ones.
@@ -2763,6 +2866,7 @@ export const ForemanConfigPatchSchema = partialPatch(ForemanConfigSchema)
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
   })
@@ -3414,7 +3518,10 @@ const TerminalBackendSchema = z.enum(TERMINAL_BACKEND_IDS);
  * driver, and flipping the default would move every existing Pi dispatch onto a runtime
  * whose provider credentials, project-trust posture and in-process shell isolation the
  * operator has not looked at yet. It is offered in the Harnesses panel and taken on
- * purpose. Claude and Codex keep the Agent SDK they shipped on.
+ * purpose. Claude and Codex keep the Agent SDK they shipped on. Gemini, a preview harness
+ * that only a switched-on `gemini-integration` flag offers, starts on its embedded ACP
+ * driver; a configuration saved before runtimes were selectable keeps every harness,
+ * Gemini included, on the terminal through `LEGACY_SESSION_RUNTIMES`.
  *
  * Kept beside the schema so the server's first read and the browser's pre-load state
  * cannot disagree.
@@ -3423,6 +3530,7 @@ export const DEFAULT_HARNESSES_SESSION_RUNTIMES = {
   claude: "sdk",
   codex: "sdk",
   pi: "terminal",
+  gemini: "sdk",
 } as const satisfies Record<AgentType, SessionRuntime>;
 
 /** An untouched installation keeps the existing automatic backend selection. */
@@ -3430,6 +3538,7 @@ export const DEFAULT_HARNESSES_TERMINAL_BACKENDS = {
   claude: null,
   codex: null,
   pi: null,
+  gemini: null,
 } as const satisfies Record<AgentType, null>;
 
 /**
@@ -3566,16 +3675,18 @@ export const HarnessesConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /** Launch-time reasoning effort per harness; null leaves the harness in control. */
   defaultEffort: z
     .object({
       claude: harnessEffortSchema("claude").nullable().default(null),
       codex: harnessEffortSchema("codex").nullable().default(null),
       pi: harnessEffortSchema("pi").nullable().default(null),
+      gemini: harnessEffortSchema("gemini").nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * How a dispatched session of each harness is DRIVEN: through a terminal pane, or
    * embedded through the harness's own programmatic interface.
@@ -3595,6 +3706,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.claude),
       codex: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.codex),
       pi: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.pi),
+      gemini: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini),
     })
     .prefault(DEFAULT_HARNESSES_SESSION_RUNTIMES),
   /**
@@ -3608,6 +3720,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredTerminalBackendSchema.default(null),
       codex: StoredTerminalBackendSchema.default(null),
       pi: StoredTerminalBackendSchema.default(null),
+      gemini: StoredTerminalBackendSchema.default(null),
     })
     .prefault(DEFAULT_HARNESSES_TERMINAL_BACKENDS),
   /**
@@ -3637,6 +3750,7 @@ export const HarnessesConfigSchema = z.object({
       claude: HarnessAdvisorDefaultsSchema,
       codex: HarnessAdvisorDefaultsSchema,
       pi: HarnessAdvisorDefaultsSchema,
+      gemini: HarnessAdvisorDefaultsSchema,
     })
     .prefault({}),
 });
@@ -3790,6 +3904,13 @@ export const WorktreeClaimSchema = z.preprocess(dropRetiredClaimSeed, z
   .strict());
 export type WorktreeClaim = z.infer<typeof WorktreeClaimSchema>;
 
+const WorktreePreservePathSchema = WorktreeClaimFingerprintPathSchema.refine(
+  (glob) => !glob.includes("**") && !glob.includes("\0") && !glob.toLowerCase().split("/").includes(".git"),
+  "Use one-level glob segments outside .git",
+);
+const MAX_WORKTREE_PRESERVE_PATHS = 64;
+export const WorktreePreservePathsSchema = z.array(WorktreePreservePathSchema).max(MAX_WORKTREE_PRESERVE_PATHS);
+
 const WorktreeRepositoryConfigSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -3801,6 +3922,10 @@ const WorktreeRepositoryConfigSchema = z
       .optional(),
     /** Operator-authored argv. It is never read from a repository-controlled file. */
     setupArgv: WorktreeSetupArgvSchema.optional(),
+    // A retired setup review could store a merged list of up to twice the editable limit.
+    preservePaths: z.array(WorktreePreservePathSchema).max(MAX_WORKTREE_PRESERVE_PATHS * 2).optional(),
+    /** Retired setup review marker. Accepted from stored settings and backups, never read. */
+    setupPreservationPending: z.literal(true).optional(),
     /** Operator-authored dependency claim. Also never read from the repository. */
     claim: WorktreeClaimSchema.optional(),
   })
@@ -3816,10 +3941,13 @@ const WorktreeRepositoryKeySchema = z
  * do not repeat any of these values.
  */
 const TaskRetentionDaysSchema = z.number().int().min(TASK_RETENTION_MIN_DAYS).max(TASK_RETENTION_MAX_DAYS);
+/** Stamped on each verified recovery diff when it is published; edits apply to future diffs. */
+const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETENTION_MIN_DAYS).max(RECOVERY_DIFF_RETENTION_MAX_DAYS);
 
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
       .number()
@@ -3852,6 +3980,7 @@ const WorktreeRepositoryConfigPatchSchema = z
       .optional(),
     /** Null removes an existing operator-authored setup command. */
     setupArgv: WorktreeSetupArgvSchema.nullable().optional(),
+    preservePaths: WorktreePreservePathsSchema.optional(),
     /** Replaces the whole claim. Null removes it. */
     claim: WorktreeClaimSchema.nullable().optional(),
   })
@@ -3862,6 +3991,7 @@ const WorktreeRepositoryConfigPatchSchema = z
 export const WorktreesConfigPatchSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.optional(),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.optional(),
     enabled: z.boolean().optional(),
     maxSlots: z
       .number()
@@ -3999,6 +4129,7 @@ export const HarnessesConfigPatchSchema = z
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
     defaultEffort: z
@@ -4006,6 +4137,7 @@ export const HarnessesConfigPatchSchema = z
         claude: harnessEffortSchema("claude").nullable().optional(),
         codex: harnessEffortSchema("codex").nullable().optional(),
         pi: harnessEffortSchema("pi").nullable().optional(),
+        gemini: harnessEffortSchema("gemini").nullable().optional(),
       })
       .optional(),
     sessionRuntime: z
@@ -4013,6 +4145,7 @@ export const HarnessesConfigPatchSchema = z
         claude: SessionRuntimeSchema.optional(),
         codex: SessionRuntimeSchema.optional(),
         pi: SessionRuntimeSchema.optional(),
+        gemini: SessionRuntimeSchema.optional(),
       })
       .optional(),
     terminalBackend: z
@@ -4020,6 +4153,7 @@ export const HarnessesConfigPatchSchema = z
         claude: TerminalBackendSchema.nullable().optional(),
         codex: TerminalBackendSchema.nullable().optional(),
         pi: TerminalBackendSchema.nullable().optional(),
+        gemini: TerminalBackendSchema.nullable().optional(),
       })
       .optional(),
     /**
@@ -4035,6 +4169,7 @@ export const HarnessesConfigPatchSchema = z
         claude: HarnessAdvisorPatchSchema.optional(),
         codex: HarnessAdvisorPatchSchema.optional(),
         pi: HarnessAdvisorPatchSchema.optional(),
+        gemini: HarnessAdvisorPatchSchema.optional(),
       })
       .strict()
       .optional(),
@@ -4071,6 +4206,7 @@ export const HarnessAdvisorEnvironmentsSchema = z.object({
   claude: AdvisorEnvironmentSchema.nullable(),
   codex: AdvisorEnvironmentSchema.nullable(),
   pi: AdvisorEnvironmentSchema.nullable(),
+  gemini: AdvisorEnvironmentSchema.nullable(),
 });
 export type HarnessAdvisorEnvironments = z.infer<typeof HarnessAdvisorEnvironmentsSchema>;
 
@@ -4663,9 +4799,8 @@ export const UI_CONFIG_DEFAULTS = {
   residentCardNameStyles: [] as readonly ResidentCardNameStyle[],
   keybindings: {},
   /**
-   * `notify` and `reportsInInbox` are the `inbox` flag's "What notifies you" switches. Every one
-   * defaults on, which is exactly what each kind of item did before the switches existed, and
-   * none is read while the flag is off.
+   * `notify` and `reportsInInbox` are the "What notifies you" switches. Every one defaults on,
+   * which is exactly what each kind of item did before the switches existed.
    */
   alerts: {
     notifications: false,
@@ -4673,6 +4808,20 @@ export const UI_CONFIG_DEFAULTS = {
     notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
     reportsInInbox: true,
   },
+  /**
+   * Which kinds of row the Inbox lists and counts (Settings > Inbox, behind the
+   * `inbox-title-bar` preview). Every category defaults on: turning one off is the operator's
+   * choice, never the shipped state.
+   */
+  inbox: {
+    categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+  },
+  /**
+   * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
+   * daemon, the first time it sees the `inbox-title-bar` flag on, so an operator who had turned
+   * reports out of the inbox keeps them out.
+   */
+  inboxCategoriesSeeded: false,
   richText: true,
   keybindingHints: true,
   guidedDispatch: true,
@@ -4766,6 +4915,13 @@ export const UI_CONFIG_DEFAULTS = {
    * button and the state badge's split half with its paused band, out of the box.
    */
   pauseConsoleControls: ["toolbar", "badge"] as readonly string[],
+  /**
+   * Achievements are shown, and celebrated, out of the box once the `achievements` flag is on.
+   * Off, tracking carries on quietly (`src/server/achievements/tracker.ts`).
+   */
+  achievementsEnabled: true,
+  /** An unlock plays its chime out of the box. */
+  achievementsChime: true,
   /**
    * Voice's half of the UI config (contract A): the floating pill for confirmations and the
    * status line as the one in-window indicator. Read only while the `voice` flag is on.
@@ -4863,7 +5019,7 @@ export const UiConfigSchema = z.object({
       notifications: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notifications),
       sound: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.sound),
       /**
-       * Which kinds of item raise a notification (`inbox` flag). A switch only stops the
+       * Which kinds of item raise a notification. A switch only stops the
        * notification; the item is still in the inbox. A record stored before these keys existed
        * parses to every switch on, which is what it already did, so no migration is owed.
        */
@@ -4882,6 +5038,23 @@ export const UiConfigSchema = z.object({
       reportsInInbox: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.reportsInInbox),
     })
     .prefault(UI_CONFIG_DEFAULTS.alerts),
+  /**
+   * The Inbox categories (`UI_CONFIG_DEFAULTS.inbox`). Each key defaults on, so a record stored
+   * before a category existed, or before this object existed at all, reads every category on.
+   * Published as `inbox.categories.<category>`, which is never renamed.
+   */
+  inbox: z
+    .object({
+      categories: z
+        .object(Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, z.boolean().default(true)])) as Record<
+          InboxCategory,
+          z.ZodDefault<z.ZodBoolean>
+        >)
+        .prefault({}),
+    })
+    .prefault({}),
+  /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
+  inboxCategoriesSeeded: z.boolean().default(UI_CONFIG_DEFAULTS.inboxCategoriesSeeded),
   /** Render agent/human turns as markdown. On by default: agents write markdown. */
   richText: z.boolean().default(UI_CONFIG_DEFAULTS.richText),
   /* `usageBarCollapsed` lived here and is gone: the topbar's second row it folded was
@@ -5050,6 +5223,14 @@ export const UiConfigSchema = z.object({
    */
   pauseCardControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseCardControls]),
   pauseConsoleControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseConsoleControls]),
+  /**
+   * The Achievements off switch, read only while the `achievements` flag is on. Off hides every
+   * achievement and celebration, while the daemon's tracker keeps counting quietly: what unlocks
+   * meanwhile is held, and turning the switch back on shows it as one summary.
+   */
+  achievementsEnabled: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsEnabled),
+  /** Whether a celebration plays its unlock chime, distinct from the voice routing chime. */
+  achievementsChime: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsChime),
   /**
    * Where voice confirmations appear and which in-window voice indicators are drawn. Owned whole
    * by Settings > Voice. See `src/shared/voice.ts`.
@@ -5237,6 +5418,15 @@ export const LlmConfigSchema = z.object({
     .catch("")
     .default(""),
   /**
+   * Gemini's headless transport: the operator's `gemini` CLI or the in-process Gen AI SDK.
+   * Same ladder and read tolerance. Kept while the `gemini-integration` flag is off, so
+   * turning the flag back on restores the stored choice.
+   */
+  geminiTransport: z
+    .union([z.enum(GEMINI_TRANSPORTS), z.literal("")])
+    .catch("")
+    .default(""),
+  /**
    * Per-job model overrides, keyed by `LlmJobId`. Empty or absent means the ladder decides.
    *
    * Keys are NOT validated on read for the reason above - a blob from a newer build must
@@ -5285,6 +5475,7 @@ export const LlmConfigPatchSchema = z
     runner: z.union([z.enum(LLM_RUNNER_IDS), z.literal("")]),
     claudeTransport: z.union([z.enum(CLAUDE_TRANSPORTS), z.literal("")]),
     codexTransport: z.union([z.enum(CODEX_TRANSPORTS), z.literal("")]),
+    geminiTransport: z.union([z.enum(GEMINI_TRANSPORTS), z.literal("")]),
     models: boundedRecord(z.string(), ModelOverrideSchema, LLM_JOB_IDS.length)
       .refine((m) => Object.keys(m).every((k) => (LLM_JOB_IDS as readonly string[]).includes(k)), {
         message: "unknown job id",
@@ -5756,13 +5947,19 @@ export const SpendModelUsageSchema = z.object({
   reportedCostUsd: z.number().min(0).max(100_000).nullable(),
 });
 
+const ClaudeCorrectionIdentitySchema = z.object({
+  runner: z.literal("claude"),
+  runId: z.templateLiteral([z.uuid(), REVIEW_CORRECTION_SPEND_SUFFIX]),
+});
 export const SpendReportSchema = z.object({
   role: z.enum(LLM_SPEND_ROLES),
   runner: z.string().min(1).max(64),
   runId: z.string().min(1).max(200),
+  otelSessionId: z.string().uuid().optional(),
   ts: z.number().int().positive(),
   models: z.array(SpendModelUsageSchema).min(1).max(32),
-});
+}).refine(report => report.otelSessionId === undefined || ClaudeCorrectionIdentitySchema.safeParse(report).success,
+  { path: ["otelSessionId"], message: "A separate OTel session ID requires a Claude review correction" });
 export type SpendReportBody = z.infer<typeof SpendReportSchema>;
 
 // ---- Foreman session work queues ----
@@ -5822,7 +6019,7 @@ export interface ForemanLeaseResult {
 }
 
 /** Cap on an item's intent: it gets typed into a pane, so it can't be unbounded. */
-const INTENT_MAX = 8000;
+export const INTENT_MAX = 8000;
 
 /**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -
@@ -5989,7 +6186,12 @@ export const ReattachQueueSchema = z.object({
 });
 export type ReattachQueue = z.infer<typeof ReattachQueueSchema>;
 
-/** Record the human's answer to the drain-time wrap-up ask. */
+const PromptedHandoffIdentitySchema = z.object({
+  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
+  generation: z.number().int().min(1),
+});
+
+/** Record a wrap-up answer or Foreman's receipt for a prompted direct handoff. */
 export const WrapupSchema = z.object({
   // INTENT_MAX like every sibling that carries human text, and for the same reason:
   // the answer is delivered into a pane. The panel injects it (already capped) before
@@ -5997,6 +6199,7 @@ export const WrapupSchema = z.object({
   // enforced at the boundary - and the boundary is where it belongs, since this value
   // is persisted and re-served on every queue read the worker polls.
   answer: z.string().max(INTENT_MAX).nullable(),
+  expectedDirectHandoff: PromptedHandoffIdentitySchema.optional(),
 });
 export type Wrapup = z.infer<typeof WrapupSchema>;
 
@@ -6102,10 +6305,7 @@ export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDis
  * used to write a decision, to spend a generation, or to relabel one that stopped for some
  * other reason.
  */
-export const PromptedHandoffUndeliveredSchema = z.object({
-  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
-  generation: z.number().int().min(1),
-});
+export const PromptedHandoffUndeliveredSchema = PromptedHandoffIdentitySchema;
 export type PromptedHandoffUndelivered = z.infer<typeof PromptedHandoffUndeliveredSchema>;
 
 /** Bounds for the recovery projection and its loopback mutation requests. */
@@ -6225,7 +6425,16 @@ export const CONVERSATION_TEXT_MAX_LENGTH = 100_000;
  * types literally, where every embedded newline submits - so it cannot deliver a
  * multi-line intent or a bulleted gap list at all.
  */
+const GoalAmendmentEditSchema = z.object({
+  replaces: z.string().min(1).max(INTENT_MAX),
+  replacement: z.string().min(1).max(4000),
+}).strict();
 export const InjectPromptSchema = z.object({
+  proposeGoalAmendment: GoalAmendmentEditSchema.optional(),
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see
@@ -6356,6 +6565,19 @@ export type OpenSessionFile = z.infer<typeof OpenSessionFileSchema>;
  * resume argv - so a request can say which of two things to run and never what to run.
  * A free-text command here would be remote code execution on the daemon's host.
  */
+export const EndManagedEpisodeSchema = z.object({
+  expectedSessionId: z.string().min(1),
+  expectedTaskId: z.string().min(1).nullable(),
+  expectedDisposition: z.enum(MANAGED_END_DISPOSITIONS),
+});
+
+export type EndManagedEpisode = z.infer<typeof EndManagedEpisodeSchema>;
+
+/** Restore a recovery diff to a separate checkout at an absolute path the daemon validates. */
+export const RestoreRecoveryItemSchema = z.object({
+  destination: z.string().min(1).max(4096),
+}).strict();
+
 export const LaunchSessionTerminalSchema = z.object({
   backend: z.enum(TERMINAL_BACKEND_IDS),
   payload: z.enum(["shell", "agent"]),
@@ -7317,6 +7539,10 @@ export type SubmitWorkflowEvidence = z.infer<typeof SubmitWorkflowEvidenceSchema
 
 export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewInput, WorkflowPersonaReviewInput> = z.object({
   version: z.literal(1),
+  citationManifest: z.object({
+    images: z.array(WorkflowEvidenceImageSchema.shape.id).max(WORKFLOW_IMAGE_LIMITS.maxCount),
+    artifacts: z.array(WorkflowEvidenceTextArtifactSchema.shape.id).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount),
+  }).optional(),
   operationId: z.string().min(1).max(200),
   submissionId: z.string().min(1).max(200),
   round: z.number().int().min(1),
@@ -7333,7 +7559,8 @@ export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewIn
     gaps: z.array(z.enum(WORKFLOW_EVIDENCE_READINESS_GAP_CODES)).max(WORKFLOW_EVIDENCE_READINESS_GAP_CODES.length),
   })).max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims),
 }).superRefine((input, ctx) => {
-  if (!utf8AtMost(JSON.stringify(input), 256 * 1_024)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Persona readiness input exceeds 256 KiB" });
+  const { citationManifest: _manifest, ...readiness } = input;
+  if (!utf8AtMost(JSON.stringify(readiness), 256 * 1_024)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Persona readiness input exceeds 256 KiB" });
   if (new Set(input.criteria.map((row) => row.criterionId)).size !== input.criteria.length
       || (input.status === "ready" && (input.evaluatorVersion === null || input.criteria.some((row) => row.material && row.gaps.length > 0)))) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Incoherent Persona readiness input" });
@@ -7386,6 +7613,30 @@ export const WorkflowHumanDecisionSchema = z.object({
     id: z.string().min(1).max(500),
   }),
 });
+
+const WorkflowOperatorAnswerFields = z.object({
+  answeredAt: z.number().int().nonnegative(),
+  answer: z.string().min(1),
+});
+const WorkflowRunDecisionFields = WorkflowOperatorAnswerFields.extend({
+  decisionId: z.uuid(),
+  scope: z.object({
+    runId: z.string().min(1),
+    repositoryRoot: z.string().nullable(),
+  }).optional(),
+});
+export const WorkflowRunDecisionSchema = WorkflowRunDecisionFields.refine(
+  value => jsonAtMost(value, WORKFLOW_LIMITS.eventPayloadBytes),
+  { message: "The complete decision exceeds the run event size limit" },
+);
+export const WorkflowOperatorAnswersSchema = z.array(z.union([
+  WorkflowOperatorAnswerFields.extend({ reviewId: z.string().min(1).max(500), question: z.string() }),
+  WorkflowRunDecisionFields,
+])).refine(value => jsonAtMost(value, WORKFLOW_OPERATOR_ANSWERS_BYTES), {
+  message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE,
+});
+
+export { RecordWorkflowDecisionSchema, type RecordWorkflowDecision } from "./session-control-authorization.ts";
 
 export const WorkflowCheckEvidenceSchema = z.object({
   nodeId: z.string().min(1).max(200),
@@ -7444,7 +7695,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   source: z.enum([".coderabbit.yaml", ".coderabbit.config.ts"]), committed: z.boolean().optional(), digest: z.string().length(64).nullable(), enabled: z.boolean(),
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
-const WorkflowContextSnapshotInputSchema = z.object({
+const WorkflowContextSnapshotFields = z.object({
   primaryGoal: z.object({
     rawPrompt: z.string().max(16_000),
     openingAsk: z.string().nullable().optional(),
@@ -7453,6 +7704,7 @@ const WorkflowContextSnapshotInputSchema = z.object({
     sourceNoteKey: z.string().min(1).max(1_000),
   }),
   humanDecisions: z.array(WorkflowHumanDecisionSchema).max(200),
+  operatorAnswers: WorkflowOperatorAnswersSchema.optional(),
   intentFingerprint: z.string().length(64).optional(),
   constraints: z.array(z.string().max(4_000)).max(100),
   acceptanceCriteria: z.array(z.string().max(4_000)).max(100),
@@ -7525,6 +7777,7 @@ const WorkflowContextSnapshotInputSchema = z.object({
       omittedMiddleBytes: z.number().int().positive().optional(),
     })).max(100),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
+    transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),
     transcriptTruncated: z.boolean(),
     transcriptOmittedHeadBytes: z.number().int().nonnegative().default(0),
     transcriptMiddleOmitted: z.boolean().default(false),
@@ -7572,7 +7825,18 @@ const WorkflowContextSnapshotInputSchema = z.object({
     error: z.string().max(8_000).nullable(),
     reusedFromSubmissionId: z.string().min(1).max(200).nullable().optional(),
   }),
-}).and(WorkflowSteeringContextSchema);
+});
+const WorkflowContextSnapshotInputSchema = WorkflowContextSnapshotFields.and(WorkflowSteeringContextSchema);
+
+const capturedEvidence = WorkflowContextSnapshotFields.shape.evidence.shape;
+export const RepositoryProbeEvidenceSchema = z.object({
+  headSha: capturedEvidence.headSha,
+  diffFingerprint: capturedEvidence.diffFingerprint,
+  contentTreeOid: capturedEvidence.contentTreeOid,
+  stagedImageGeneration: capturedEvidence.stagedImageGeneration,
+  workingTreeStatusDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  publication: capturedEvidence.publication.unwrap().pick({ version: true, localArtifacts: true }).optional(),
+});
 
 export const WorkflowContextSnapshotSchema = WorkflowContextSnapshotInputSchema.transform((value) => {
   const legacyMappings = value.canonicalCriteria.flatMap((criterion) =>
@@ -7627,6 +7891,7 @@ export const WorkflowRunIntentSnapshotSchema = z.object({
   decisions: z.array(WorkflowHumanDecisionSchema).max(200),
   fingerprint: z.string().length(64),
   frozenAt: z.number().int().nonnegative(),
+  decisionOrderAtFreeze: z.number().int().nonnegative().optional(),
 }).and(WorkflowSteeringContextSchema);
 
 /**
@@ -7832,6 +8097,7 @@ export const ManualWorkflowSubmitSchema = SubmitWorkflowSchema;
 
 export const ResubmitWorkflowSchema = z.object({
   requestId: z.string().min(1).max(200),
+  captureSubmissionId: WorkflowIdSchema.optional(),
   resubmitUnchanged: z.boolean().optional().default(false),
   evidence: WorkflowUploadEvidenceLocatorsSchema
     .optional()
@@ -8067,8 +8333,7 @@ export type UpdateWorkflowCommand = z.infer<typeof UpdateWorkflowCommandSchema>;
  * the kind's built-in, `null` is an explicit None, and a string names a workflow identity.
  * `pipeline` has no key: Conductor owns what runs after its work.
  *
- * Not `.strict()`: the tolerant read below falls back to the COMPLETE default on any parse
- * failure, so a key a newer build added would otherwise cost the operator their allowlist.
+ * Allow unknown keys so a kind added by a newer build does not invalidate the repository grants.
  */
 const KindWorkflowDefaultsSchema = z.object(
   Object.fromEntries(
@@ -8115,12 +8380,17 @@ const WorkflowRetentionLimitsSchema = z.strictObject({
   maxCompletedRuns: WorkflowPolicySchema.shape.retention.unwrap().shape.maxCompletedRuns.unwrap(),
 });
 export const WorkflowSettingsPatchSchema = WorkflowPolicyPatchSchema.safeExtend({
+  retentionRepairFrom: z.strictObject({
+    mode: z.enum(WORKFLOW_RETENTION_MODES),
+    limits: WorkflowRetentionLimitsSchema,
+  }).optional(),
   retentionConfirmation: z.strictObject({
+    mode: z.enum(WORKFLOW_RETENTION_MODES).optional(),
     current: WorkflowRetentionLimitsSchema,
     proposed: WorkflowRetentionLimitsSchema,
   }).optional(),
-}).refine(patch => !patch.retentionConfirmation || patch.retention !== undefined, {
-  message: "Retention confirmation requires proposed limits",
+}).refine(patch => (!patch.retentionConfirmation && !patch.retentionRepairFrom) || patch.retention !== undefined, {
+  message: "Retention confirmation or repair requires proposed limits",
 });
 export type WorkflowSettingsPatch = z.output<typeof WorkflowSettingsPatchSchema>;
 
@@ -8178,7 +8448,7 @@ function aliasLegacyDefaultWorkflowId(body: unknown): unknown {
  * schema is what lets the existing Settings form keep saving through one request while the
  * durable owner changes underneath it.
  */
-export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, WorkflowPolicySchema.extend({
+const workflowConfigBody = WorkflowPolicySchema.extend({
   checkCommands: z
     .array(WorkflowCheckCommandSchema)
     .max(WORKFLOW_LIMITS.checkCommands)
@@ -8198,6 +8468,23 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
       { message: "Each repository may configure a slot only once" },
     )
     .default([]),
+});
+
+export function workflowRetentionSchema(defaultHistoryDays: number) {
+  const fields = WorkflowPolicySchema.shape.retention.unwrap();
+  return fields.extend({
+    completedRunDays: fields.shape.completedRunDays.unwrap().default(defaultHistoryDays),
+  }).prefault({});
+}
+
+// Keep omissions observable until the compatibility route resolves the stored overrides.
+export const WorkflowConfigWriteSchema = z.preprocess(aliasLegacyDefaultWorkflowId, workflowConfigBody.extend({
+  retention: WorkflowPolicyPatchSchema.shape.retention.unwrap().strip().optional(),
+}));
+
+export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, workflowConfigBody.extend({
+  retentionMode: z.enum(WORKFLOW_RETENTION_MODES).default(DEFAULT_WORKFLOW_CONFIG.retentionMode),
+  retentionNeedsRepair: z.boolean().optional(),
 }));
 
 /**
@@ -8205,12 +8492,12 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
  * throw.
  *
  * `.default()` already covers an UPGRADE - a blob written before a field existed simply
- * lacks it - so this outer `.catch()` is only for a blob that is present and unreadable: a
+ * lacks it - so the fallback is only for a blob that is present and unreadable: a
  * downgrade from a newer build, or a hand-edited row. `getWorkflowPolicy` is on the path of
- * every workflow read, every binding gate and the retention sweep, so a throw there takes
+ * workflow reads and binding gates, so a throw there takes
  * all of them down over a preference.
  *
- * It falls back to the COMPLETE default rather than field by field, and that is what makes it
+ * It falls back to defaults for authorization as a unit, and that is what makes it
  * safe. The falling-back field is `repoAllowlist`, not the consent booleans: the default
  * allowlist is EMPTY, and `repoAllowlisted(cwd, root, [])` is false for every path, so an
  * unreadable config authorises nothing in any repository whatever `liveEnabled` reads as.
@@ -8219,15 +8506,43 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
  * the boolean would already be wrong; the pair is the gate and only the pair. A field-by-field
  * fallback would be the dangerous one - it could keep a parsed allowlist beside a defaulted
  * consent flag and grant exactly what neither half was written to allow. An operator whose
- * config cannot be read sees the panel showing defaults, which is a state they can fix.
+ * config cannot be read sees authorization defaults. Independently valid retention limits remain visible.
  *
  * Commands are deliberately NOT in this fallback any more. An unreadable policy blob no
  * longer takes an operator's configured commands with it: those live in their own table with
  * their own revisions, and a preference this build cannot parse says nothing about them.
  */
-export const StoredWorkflowPolicySchema = z
-  .preprocess(migrateLegacyDefaultWorkflowId, WorkflowPolicySchema)
-  .catch(DEFAULT_WORKFLOW_POLICY);
+function readStoredPolicyWith<Retention>(retentionSchema: z.ZodType<Retention>) {
+  const preferences = WorkflowPolicySchema.omit({ retention: true });
+  const readPreferences = z.preprocess(migrateLegacyDefaultWorkflowId, preferences).catch(() => preferences.parse({}));
+  const container = z.object({ retention: z.unknown().optional() });
+  return z.unknown().transform(input => {
+    const stored = container.safeParse(input);
+    return {
+      ...readPreferences.parse(input),
+      retention: retentionSchema.parse(stored.success ? stored.data.retention : null),
+    };
+  });
+}
+
+// The settings form displays defaults for damaged fields and keeps their valid siblings.
+export function storedWorkflowPolicySchema<Retention>(retentionSchema: z.ZodType<Retention>) {
+  const fields = WorkflowRetentionLimitsSchema.shape;
+  return readStoredPolicyWith(z.object({
+    rawEvidenceDays: fields.rawEvidenceDays.optional().catch(undefined),
+    completedRunDays: fields.completedRunDays.optional().catch(undefined),
+    maxCompletedRuns: fields.maxCompletedRuns.optional().catch(undefined),
+  }).catch({}).transform(limits => retentionSchema.parse(limits)));
+}
+
+// A backup must preserve the distinction between absent (use the active policy default)
+// and unreadable (pause the sweep). Store null for damage, including a damaged container.
+const backupLimits = WorkflowPolicySchema.shape.retention.unwrap().shape;
+export const StoredWorkflowPolicySchema = readStoredPolicyWith(z.object({
+  rawEvidenceDays: backupLimits.rawEvidenceDays.nullable().catch(null),
+  completedRunDays: backupLimits.completedRunDays.unwrap().optional().nullable().catch(null),
+  maxCompletedRuns: backupLimits.maxCompletedRuns.nullable().catch(null),
+}).prefault({}).nullable().catch(null));
 
 export const CodeRabbitComparisonSchema = z.object({
   interpreterVersion: z.literal(1), yaml: CodeRabbitConfigSnapshotSchema,
@@ -8301,6 +8616,7 @@ export const WorkflowCompletionClaimSchema = z.object({
   evidenceFingerprint: z.string().min(1).max(200),
   expectedIntent: SessionIntentGuardSchema.nullable().optional().default(null),
   expectedContinuationPacket: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedOperatorAnswersDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expectedPlanPublication: PlanPublicationContextSchema.optional(),
 }).superRefine((claim, ctx) => {
   if (claim.completionKind === "prompted" && !claim.expectedWorkCycle) {
@@ -9984,6 +10300,7 @@ export const SessionControlReadSchema = z.object({
 
 /** Fixed operations, never arbitrary URLs or caller-supplied actor attribution. */
 export const SessionControlActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("propose_goal_amendment"), edit: GoalAmendmentEditSchema, text: z.string().trim().min(1).max(4000) }).strict(),
   z.object({ action: z.literal("message"), text: z.string().min(1).max(CONVERSATION_TEXT_MAX_LENGTH) }).strict(),
   z.object({ action: z.literal("interrupt") }).strict(),
   z.object({ action: z.literal("select_option"), requestId: z.string().min(1), number: z.number().int().min(1).max(99), label: z.string().min(1) }).strict(),

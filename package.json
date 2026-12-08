@@ -1,6 +1,6 @@
 {
   "name": "mission-control",
-  "version": "2.3.0",
+  "version": "2.5.0",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -30,7 +30,7 @@
     "dev:foreman": "tsx watch src/server/foreman/worker.ts",
     "dev:desktop": "concurrently -n server,web,shell -c blue,magenta,green \"npm:dev:server\" \"npm:dev:web\" \"npm:dev:electron\"",
     "dev:start": "concurrently -n server,web,shell,foreman -c blue,magenta,green,cyan \"npm:dev:server\" \"npm:dev:web\" \"npm:dev:electron\" \"npm:dev:foreman\"",
-    "build": "npm run build:installer && npm run build:native && npm run build:voice-listener && npm run build:web && npm run build:server && npm run build:foreman && npm run build:main && npm run build:mcp && npm run build:repository-mcp && npm run build:cli && npm run build:mod && npm run build:hook && npm run build:codex-hook && npm run build:pi-extension && npm run build:pi-installer && npm run build:resume-guard && npm run build:resident-mcp-launcher",
+    "build": "npm run build:installer && npm run build:native && npm run build:voice-listener && npm run build:web && npm run build:server && npm run build:foreman && npm run build:main && npm run build:mcp && npm run build:repository-mcp && npm run build:cli && npm run build:mod && npm run build:hook && npm run build:codex-hook && npm run build:gemini-hook && npm run build:pi-extension && npm run build:pi-installer && npm run build:resume-guard && npm run build:resident-mcp-launcher",
     "build:installer": "node scripts/render-install-bootstrap.mjs",
     "build:pi-extension": "node --import tsx scripts/build-pi-extension.ts",
     "build:native": "node scripts/build-native.mjs",
@@ -40,9 +40,14 @@
     "build:keep-awake-native": "node scripts/build-keep-awake-native.mjs",
     "build:keychain-native": "node scripts/build-keychain-native.mjs",
     "build:web": "vite build",
-    "build:server": "esbuild src/server/index.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --banner:js=\"import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);\" --outfile=dist/server/index.mjs && npm run build:transcript-boundary && npm run build:backup-publication && npm run build:loop-watchdog",
+    "build:server": "esbuild src/server/index.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --banner:js=\"import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);\" --outfile=dist/server/index.mjs && npm run build:transcript-boundary && npm run build:checkout-revision && npm run build:backup-publication && npm run build:loop-watchdog && npm run build:storage-watch && npm run build:pooled-check-walk && npm run build:fleet-ledger && npm run build:factory-sdk",
+    "build:factory-sdk": "esbuild src/server/factory-droid/startup.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --banner:js=\"import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);\" --outfile=dist/server/factory-sdk.mjs",
+    "build:pooled-check-walk": "esbuild src/server/worktrees/pooled-check-walk-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/pooled-check-walk-worker.mjs",
     "build:backup-publication": "esbuild src/server/database-backups/publication-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/publication-worker.mjs",
     "build:loop-watchdog": "esbuild src/server/loop-watchdog-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/loop-watchdog-worker.mjs",
+    "build:storage-watch": "esbuild src/server/storage-watch-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/storage-watch-worker.mjs",
+    "build:fleet-ledger": "esbuild src/server/fleet-ledger-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/fleet-ledger-worker.mjs",
+    "build:checkout-revision": "esbuild src/server/workflows/checkout-revision-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/checkout-revision-worker.mjs",
     "build:transcript-boundary": "esbuild src/server/transcript-boundary-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/transcript-boundary-worker.mjs",
     "build:foreman": "esbuild src/server/foreman/worker.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --banner:js=\"import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);\" --outfile=dist/server/foreman-worker.mjs",
     "prebuild:main": "mkdir -p dist/main && cp build/voice-*Template*.png dist/main/",
@@ -64,6 +69,7 @@
     "docs:embed": "node scripts/embed-guide-images.mjs",
     "build:hook": "esbuild hooks/harness-hook.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/satellites/hook.mjs && esbuild hooks/harness-statusline.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/satellites/harness-statusline.mjs",
     "build:codex-hook": "esbuild hooks/codex-hook.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/satellites/codex-hook.mjs",
+    "build:gemini-hook": "esbuild hooks/gemini-hook.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/satellites/gemini-hook.mjs",
     "package": "npm run build && electron-builder --mac --publish never",
     "package:distribution": "node scripts/package-distribution.mjs",
     "publish:distribution": "node scripts/publish-distribution.mjs",
@@ -118,6 +124,7 @@
     "@codemirror/language-data": "^6.5.2",
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@google/genai": "3.6.1",
     "@hono/node-server": "^1.19.17",
     "@lezer/highlight": "^1.2.3",
     "@modelcontextprotocol/sdk": "^1.31.0",
@@ -170,7 +177,7 @@
     "oxlint": "^1.76.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "vite": "^6.4.4"
+    "vite": "^6.4.6"
   },
   "overrides": {
     "@anthropic-ai/claude-agent-sdk": {
@@ -181,7 +188,12 @@
       "shell-quote": "^1.11.0"
     },
     "@earendil-works/pi-coding-agent": {
-      "undici": "^8.12.2"
+      "undici": "^8.12.2",
+      "cross-spawn": "^7.1.0",
+      "minimatch": "^11.0.7"
+    },
+    "@earendil-works/pi-mcp": {
+      "cross-spawn": "^7.1.0"
     }
   },
   "electronmon": {

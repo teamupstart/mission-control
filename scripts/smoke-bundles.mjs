@@ -548,6 +548,7 @@ async function smokeSatellitePaths() {
   const expected = [
     ["MCP server", "dist/mcp/server.mjs"],
     ["Codex hook bridge", "dist/satellites/codex-hook.mjs"],
+    ["Gemini hook bridge", "dist/satellites/gemini-hook.mjs"],
     ["Managed resume guard", "dist/satellites/resume-guard.mjs"],
     ["resident MCP scoped launcher", "dist/satellites/resident-mcp-launcher.mjs"],
     ["Pi extension", "dist/pi-integration/extension.js"],
@@ -936,6 +937,11 @@ else {
   } finally { await rm(env.MISSION_HOME, {recursive:true,force:true}); }
 }
 await smokePiSdkBundle();
+try {
+  await (await import("./smoke-factory-sdk.mjs")).smokeFactorySdk();
+} catch (error) {
+  fail(`Factory Droid probe: ${error instanceof Error ? error.message : String(error)}`);
+}
 await smokeMermaidRenderer();
 // This server is a separate capability boundary from the Mission MCP smoke above.
 try {

@@ -50,6 +50,8 @@ export interface SetupDeps {
   refreshPath?(): Promise<void>;
   executableDiagnostic?(id: ExecutableId): Promise<{ path: string; source: string } | null>;
   environment: EnvironmentDeps;
+  /** Pi's configured agent directory; omitted fixtures use their isolated environment home. */
+  piAgentDir?: string;
   agentBin(agent: AgentType): string;
   installedBackend(id: TerminalBackendId): Promise<string | null>;
   /** An adapter-level host refusal that must win before installation probing. */
@@ -81,8 +83,7 @@ export interface SetupDeps {
   conductorIntegration?(): boolean;
   /**
    * Whether a preview flag resolves on. Defaults to the daemon's flag store; a test may answer
-   * for itself. A family that follows a flag (Voice) is probed and listed only while it is on,
-   * and the `voice-previews` probe reads the flags voice depends on through it.
+   * for itself. A family that follows a flag (Voice) is probed and listed only while it is on.
    */
   flagEnabled?(id: FeatureFlagId): boolean;
   /** The speech model's state, for the `voice-model` row. Defaults to the daemon's manager. */
@@ -92,6 +93,7 @@ export interface SetupDeps {
    * `voice-microphone` row, or null when neither has reported. Defaults to the voice state store.
    */
   voiceMicrophone?(): VoiceMicrophoneReading | null;
+  factoryKeyPresent?(): Promise<boolean>;
   terminalTargets(): TerminalTargetView[];
   /** The repository index this daemon walks: how many checkouts it found, and where it looked. */
   repositoryIndex(): Promise<SetupRepositoryIndexRead>;

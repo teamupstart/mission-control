@@ -12,6 +12,7 @@ export interface Proc {
   /** Raw `lstart` string, used as a stable component of session identity. */
   startRaw: string;
   startMs: number;
+  zombie?: boolean;
   /** Full argv as reported by ps. */
   command: string;
   /** Which agent this process is, if any. */
@@ -178,10 +179,29 @@ export function isBackgroundAgent(command: string): boolean {
   return found ? !isSession(found.harness, command) : false;
 }
 
+/**
+ * Locate the token index where a harness's own CLI flags/subcommands begin: right after
+ * argv[0] for a direct binary (`gemini --acp`, `claude daemon run`), or right after the
+ * script path matching `h.detect.argvSignatures` when launched through an interpreter
+ * (`node /.../gemini-cli/dist/index.js --acp`). Only the two tokens immediately after that
+ * entry are inspected so prompt prose further down argv can never match.
+ */
+function roleArgsStart(h: Harness, tokens: readonly string[]): number {
+  const base = (tokens[0] ?? "").replace(/.*\//, "");
+  if (h.detect.commands.includes(base)) return 1;
+  const sigIndex = tokens.findIndex(
+    (tok, index) => index > 0 && h.detect.argvSignatures.some((sig) => tok.includes(sig)),
+  );
+  return sigIndex >= 0 ? sigIndex + 1 : 1;
+}
+
 /** The role check itself, against one harness's declared vocabulary. */
 function isSession(h: Harness, command: string): boolean {
   const { subcommands, flags } = h.detect.background;
-  const [, one, two] = command.split(/\s+/).filter(Boolean);
+  const tokens = command.split(/\s+/).filter(Boolean);
+  const start = roleArgsStart(h, tokens);
+  const one = tokens[start];
+  const two = tokens[start + 1];
   if (one === undefined) return true;
   if (flags.includes(one) || subcommands.includes(one)) return false;
   return !(two !== undefined && subcommands.includes(`${one} ${two}`));
@@ -280,6 +300,8 @@ const PS_TIMEOUT_MS = 30_000;
 /** How a read runs. `timeoutScale` multiplies its usual timeout, for a caller's retry. */
 export interface ReadOptions {
   timeoutScale?: number;
+  /** Request unambiguous wall-clock births for comparisons with persisted UTC timestamps. */
+  utcStart?: boolean;
 }
 
 /**
@@ -302,6 +324,8 @@ export function describeFailure(result: RunResult): string {
 }
 
 export interface ProcessSnapshot {
+  /** The identity pass contained a nonempty row it could not parse. */
+  incompleteLifetimes?: boolean;
   processes: Proc[];
   /** Non-null when either system-wide ps read did not produce a complete answer. */
   unknownReason: string | null;
@@ -322,8 +346,9 @@ export async function listProcessesSnapshot(
   options?: ReadOptions,
 ): Promise<ProcessSnapshot> {
   const timeoutMs = PS_TIMEOUT_MS * (options?.timeoutScale ?? 1);
+  const identityEnv = options?.utcStart ? { ...process.env, TZ: "UTC0", LC_ALL: "C" } : undefined;
   const [a, b] = await Promise.all([
-    runCommand("ps", ["-Ao", "uid=,pid=,ppid=,state=,tty=,lstart="], { timeoutMs }),
+    runCommand("ps", ["-Ao", "uid=,pid=,ppid=,state=,tty=,lstart="], { timeoutMs, env: identityEnv }),
     runCommand("ps", ["-ww", "-A", "-o", "pid=,command="], { timeoutMs }),
   ]);
 
@@ -335,16 +360,22 @@ export async function listProcessesSnapshot(
   }
 
   const procs: Proc[] = [];
+  let incompleteLifetimes = false;
   const cwdScopePids: number[] = [];
   const effectiveUid = typeof process.geteuid === "function" ? process.geteuid() : null;
   for (const line of a.stdout.split("\n")) {
     // uid pid ppid state tty <lstart: Www Mmm DD HH:MM:SS YYYY>
     const m = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
-    if (!m) continue;
+    if (!m) {
+      if (line.trim()) incompleteLifetimes = true;
+      continue;
+    }
     const uid = Number(m[1]);
     const pid = Number(m[2]);
     const state = m[4] ?? "";
     if (effectiveUid !== null && uid === effectiveUid && !state.startsWith("Z")) cwdScopePids.push(pid);
+    const startMs = parseStart(m[6]!.trim() + (options?.utcStart ? " UTC" : ""));
+    if (startMs <= 0) incompleteLifetimes = true;
     const command = commands.get(pid) ?? "";
     const match = matchAgent(command);
     procs.push({
@@ -352,7 +383,8 @@ export async function listProcessesSnapshot(
       ppid: Number(m[3]),
       tty: normTty(m[5] ?? ""),
       startRaw: (m[6] ?? "").trim(),
-      startMs: parseStart((m[6] ?? "").trim()),
+      startMs,
+      ...(state.startsWith("Z") ? {zombie: true} : {}),
       command,
       agent: match?.agent ?? null,
       agentNative: match?.native ?? false,
@@ -363,6 +395,7 @@ export async function listProcessesSnapshot(
   );
   return {
     processes: procs,
+    incompleteLifetimes,
     unknownReason: failed
       ? `process listing failed: ${describeFailure(failed)}`
       : effectiveUid === null

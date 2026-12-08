@@ -13,6 +13,7 @@ const PR_NUMBER = 1545;
 const PR_URL = `https://github.com/acme/mission-e2e/pull/${PR_NUMBER}`;
 interface SessionRow {
   id: string;
+  name: string;
   state: string;
   agent: string;
   cwd: string;
@@ -101,6 +102,64 @@ async function expectConflictPromptReceived(daemon: DaemonHandle, session: Sessi
     .toContain(JSON.stringify({ role: "user", content: conflictPrompt }));
 }
 
+test("a Working Board rail keeps the task title readable while its PR waits for checks", async ({ dashboard: page, daemon }) => {
+  const session = await dispatch(page, daemon);
+  const worktree = await featureWorktree(daemon);
+  await announcePullRequest(daemon, session);
+  const pr: FakePullRequest = {
+    cwd: worktree, url: PR_URL, number: PR_NUMBER, state: "OPEN", createdAt: new Date().toISOString(),
+    mergedAt: null, headRefOid: "a".repeat(40),
+    checkContexts: [{ __typename: "StatusContext", context: "ci", state: "SUCCESS" }],
+    branchUpdate: { mergeStateStatus: "BEHIND", baseRefOid: "b".repeat(40), reviewDecision: "APPROVED" },
+  };
+  writeGhPullRequests(daemon.home, [pr]);
+  const consoleRow = page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: session.name });
+  await expect(consoleRow.getByRole("status")).toHaveText("Updating branch");
+  const pending: FakePullRequest = {
+    ...pr, headRefOid: "c".repeat(40),
+    checkContexts: [{ __typename: "StatusContext", context: "ci", state: "PENDING" }],
+    branchUpdate: { ...pr.branchUpdate!, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" },
+  };
+  writeGhPullRequests(daemon.home, [pending]);
+  await expect(consoleRow.getByRole("status")).toHaveText("Waiting for checks");
+
+  const hook = await page.request.post(`${daemon.baseURL}/hooks/UserPromptSubmit`, {
+    headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+    data: { agent: session.agent, cwd: session.cwd, sessionId: session.agentSessionId, prompt: "Continue release work" },
+  });
+  expect(hook.status()).toBe(204);
+  await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Board/ }).check();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 730, height: 850 });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.locator(".board-col.tone-working").getByText(session.name, { exact: true }).click();
+  const row = page.locator(".board-col.tone-working.is-rail").getByRole("button", { name: session.name });
+  await expect(row).toHaveAttribute("aria-current", "true");
+  await expect(row.getByText(`#${PR_NUMBER}`, { exact: true })).toBeVisible();
+  await expect(row.getByRole("status")).toBeVisible();
+  await expect(row.getByRole("status")).toHaveText("Waiting for checks");
+  const title = row.getByText(session.name, { exact: true });
+  await expect(title).toBeVisible();
+  const widthWhileWaiting = await title.evaluate(el => el.clientWidth);
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    const dir = artifactsDir("pr-branch-update");
+    mkdirSync(dir, { recursive: true });
+    await page.mouse.move(0, 0);
+    await row.screenshot({ path: join(dir, "working-rail-title.png"), animations: "disabled" });
+  }
+  writeGhPullRequests(daemon.home, [{
+    ...pending,
+    branchUpdate: { ...pr.branchUpdate!, mergeStateStatus: "CLEAN" },
+    checkContexts: pr.checkContexts,
+  }]);
+  await expect(row.getByRole("status")).toHaveCount(0);
+  await expect(row.getByText(`#${PR_NUMBER}`, { exact: true })).toBeVisible();
+  await expect.poll(() => title.evaluate(el => el.clientWidth), {
+    message: "Waiting for checks should leave the title the same room as a settled PR",
+  }).toBe(widthWhileWaiting);
+});
+
 // Real dispatch, PR poller, SQLite claims, GitHub adapter and SSE; only external agents and GitHub are faked.
 test("manual-merge PR updates once, follows the new checks/review, and offers conflict recovery", async ({ dashboard: page, daemon }) => {
   const session = await dispatch(page, daemon);
@@ -118,13 +177,6 @@ test("manual-merge PR updates once, follows the new checks/review, and offers co
   const script = () => writeGhPullRequests(daemon.home, [pr]);
   script();
   await expect(header.locator(".pr-chip")).toHaveAttribute("href", PR_URL);
-  expect(writes()).toHaveLength(0); // preview disabled; shipping/Inspector also remain at defaults
-  const flag = async (enabled: boolean) => {
-    const r = await fetch(`${daemon.baseURL}/api/feature-flags`, { method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kind: "flag", id: "automatic-pr-branch-update", enabled }) });
-    expect(r.ok).toBe(true);
-  };
-  await flag(true);
   await expect(header.getByText("Updating branch", { exact: true })).toBeVisible();
   await expect.poll(() => writes().length).toBe(1);
   expect(writes()[0]!.argv).toContain(`expected_head_sha=${pr.headRefOid}`);
@@ -180,8 +232,6 @@ test("manual-merge PR updates once, follows the new checks/review, and offers co
   await expect(header.getByText("Branch update conflicts", { exact: true })).toBeVisible();
   expect(writes()).toHaveLength(2);
   expect(calls().some(c => c.argv[0] === "pr" && c.argv[1] === "merge")).toBe(false);
-  await flag(false);
-  await expect(header.locator(".pr-branch-update")).toHaveCount(0);
 });
 
 
@@ -214,11 +264,6 @@ test("an attached repository PR gets its own guarded update and progress beside 
   const attachedRow = repos.locator(":scope > span").filter({ has: page.getByRole("link", { name: /second-repo.*#1546/ }) });
   const primaryRow = repos.locator(":scope > span").filter({ has: page.getByRole("link", { name: /demo-repo.*#1545/ }) });
   await expect(attachedLink).toHaveAttribute("href", attachedUrl);
-  const flag = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "automatic-pr-branch-update", enabled: true }),
-  });
-  expect(flag.ok).toBe(true);
   await expect(attachedRow.getByText("Updating branch", { exact: true })).toBeVisible();
   await expect(primaryRow.locator(".pr-branch-update")).toHaveCount(0);
   await expect(page.locator("header.detail-head .pr-chip")).toHaveAttribute("href", PR_URL);
@@ -271,11 +316,6 @@ type BranchUpdateTestWindow = Window & { branchUpdateTestStream: EventSource };
 
 for (const oldStatus of [200, 409]) test(`a late ${oldStatus} recovery response cannot change the replacement attached PR`, async ({ dashboard: page, daemon }) => {
   const dispatched = await dispatch(page, daemon, daemon.secondRepo);
-  const flag = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "automatic-pr-branch-update", enabled: true }),
-  });
-  expect(flag.ok).toBe(true);
   await page.addInitScript(() => {
     const NativeEventSource = window.EventSource;
     window.EventSource = class extends NativeEventSource {

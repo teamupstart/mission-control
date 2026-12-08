@@ -92,11 +92,9 @@ you` and means something narrower: `need you` counts SESSIONS in an attention st
 answer` counts the things you can actually settle - and it is the figure that has to match what
 the click opens.
 
-The leading connection segment is itself a button: it opens the
-[Keep awake](#keep-awake-prevent-idle-system-sleep) dropdown, and while that mode is on the
-segment reads **`live · awake`** (or **`live · awake failed`** when the assertion is not
-held) - the connection word stays, because it still qualifies every streamed figure beside
-it.
+Select the leading connection segment to open the
+[Keep awake](#keep-awake-prevent-idle-system-sleep) dropdown. The segment reports both the live
+connection and the Keep awake state.
 
 When the desktop window narrows, the bar progressively collapses secondary labels instead
 of adding ragged rows. The filter becomes its **⌕** glyph; click it or press <kbd>/</kbd> to
@@ -121,12 +119,16 @@ all still win - this is an idle-sleep inhibitor, not a wake scheduler, and it ne
 the display awake or simulates activity. It does use more battery than letting the machine
 sleep, and the dropdown says so.
 
-While it is on, the indicator reads **`live · awake`** with a purple dot - the word
-carries the mode, so color is never the only signal. A native load failure makes the control
-unavailable for that daemon run. If assertion creation or release fails, the indicator reads
-**`live · awake failed`** and the dropdown carries the bounded error. Mission Control does not
-retry automatically or fall back to a command provider; another explicit switch action retries,
-reconciling an exact retained handle before reacquiring when a release failed.
+While Keep awake is off, the indicator reads **`live · awake off`** with the green connection
+dot. While it is on, it reads **`live · awake`** with a purple dot. The off words are the first
+thing a narrowing title bar drops, so they never cost another control its label. When the title
+bar collapses the label, hover over the indicator to read the state. The segment reads **`live`** while the
+daemon reports a transition, the status is unknown, or the host has no Keep awake provider.
+
+A native load failure makes the control unavailable for that daemon run. If assertion creation
+or release fails, the indicator reads **`live · awake failed`** and the dropdown carries the
+bounded error. Another explicit switch action retries, reconciling an exact retained handle
+before reacquiring when a release failed.
 
 The switch **stays where you leave it**. Mission Control saves your choice (the operational
 `keepAwake` value in `app_config`) and applies it every time the daemon starts, so a restart
@@ -351,9 +353,11 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
   has already put on screen.
 - **Agent SDK** - the daemon runs the agent itself: Claude Code through
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
-  and Pi through `@earendil-works/pi-coding-agent`'s own session runtime. There is no pane.
-  On Claude and Codex a permission prompt or an approval arrives as data, including what is
-  being asked and the exact rows to offer, which the session detail renders directly.
+  Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
+  `gemini-integration` preview flag, Gemini CLI through `gemini --acp` (the Agent Client
+  Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
+  or an approval arrives as data, including what is being asked and the exact rows to offer,
+  which the session detail renders directly.
 
 Human messages from either conversation composer first enter Mission Control's **editable
 outbox**, on both runtimes. The full message appears as a `You · queued` turn instead of a
@@ -465,9 +469,14 @@ Dispatch re-checks both prerequisites and refuses an SDK launch if either one la
 Turn it on per harness when you want it. [What a managed Pi session does
 differently](#what-a-managed-pi-session-does-differently) is below.
 
+Gemini CLI is a preview harness: nothing about it is offered until the `gemini-integration`
+flag is on. Once it is, a dispatched Gemini session starts on **Agent SDK** unless you choose
+Terminal for it in **Settings → Harnesses**. [What a managed Gemini session does
+differently](#what-a-managed-gemini-session-does-differently) is below.
+
 The runtime is chosen **per harness, in Settings → Harnesses**, and it is read at dispatch
 time, so flipping it mid-batch reaches the next session you launch. New installations use
-`sdk` for Claude and Codex and `terminal` for Pi. There is no per-task override. It is also
+`sdk` for Claude, Codex and Gemini and `terminal` for Pi. There is no per-task override. It is also
 scoped to dispatch, exactly like the model and effort defaults next to it: a Claude session
 you started yourself is pane-backed whatever this says, because Mission Control does not own
 your terminal.
@@ -652,12 +661,50 @@ looking up, and everything below follows from that or from what Pi itself has.
 The managed adapter pins `@earendil-works/pi-coding-agent` **0.85.1**. The
 [Pi Bedrock plan](plans/pi-bedrock-models/plan.md) records the implementation scope.
 
+#### What a managed Gemini session does differently
+
+Gemini CLI's embedded runtime is the `gemini` you already installed, started as
+`gemini --acp` and driven over the Agent Client Protocol (JSON-RPC over stdio). It is
+measured against Gemini CLI 0.72.1 and stays behind the `gemini-integration` preview flag.
+
+- **Gemini CLI owns every credential.** Sign in by running `gemini` once in a terminal, or
+  export `GEMINI_API_KEY` (or your Vertex AI environment) before starting Mission Control. A
+  failed sign-in names that remedy; a key never appears in the message.
+- **Reopening needs a saved sign-in.** Gemini CLI reopens a saved conversation
+  (`session/load`) only with a sign-in method saved in its settings: an exported API key starts
+  a session but cannot reopen one. A daemon restart, or a resume, of a session that signed in
+  only through the environment says so and asks you to run `gemini` once and choose a sign-in
+  method.
+- **Permission prompts arrive in the Attention Inbox** as **Yes**, **Yes, and don't ask
+  again** and **No**. "Don't ask again" is Gemini's own "Allow for this session": Mission
+  Control never chooses an option that saves a rule for every future session.
+- **A message sent mid-turn waits its turn.** Gemini CLI cancels a running turn when a new
+  prompt arrives, so Mission Control holds the message and sends it when the running turn
+  ends. The message still reports as delivered (`queued`), and each one ends in a turn of its
+  own.
+- **Folder trust can lower the approval mode, never raise it.** Gemini CLI refuses Auto Edit
+  and YOLO in a folder it has not been told to trust, and a dispatched worktree is a new
+  folder. The session then keeps Gemini's stricter Default mode, the card says so, and every
+  tool Gemini would have approved by itself is asked in the inbox instead. A session asked to
+  start in Plan mode that Gemini cannot put in Plan mode fails to launch rather than running
+  in a mode that can write. A live mode change from the card is never lowered: the refusal is
+  shown.
+- **No Mission MCP tools yet.** An embedded Gemini session starts with no MCP servers, and a
+  dispatch that requires Mission tools or secondary worktrees is refused. Mission tools,
+  multi-repository dispatch and usage-ledger accounting are planned for a later phase of the
+  [Gemini integration plan](plans/gemini-integration/plan.md).
+- **The transcript, the resume and the handoff are the same file.** Gemini CLI writes the
+  same chat file under `~/.gemini/tmp/` in this mode that its terminal UI writes, so the
+  conversation view reads it, a restart reopens it, and `gemini --resume <session id>`
+  continues it in a terminal.
+
 #### Continue in terminal
 
 `⇧T`, or the button where **Focus** sits on a pane-backed session detail. It stops the driver and
 reopens **the same conversation** in a terminal home in the same checkout -
-`claude --resume <session id>`, `codex resume <thread id>`, or `pi --session <session id>`,
-whichever harness the session detail is. All three vendors keep one session store across
+`claude --resume <session id>`, `codex resume <thread id>`, `pi --session <session id>`, or
+`gemini --resume <session id>`, whichever harness the session detail is. All four vendors keep
+one session store across
 their programmatic and interactive surfaces, which is what makes this a handoff rather than
 a lost conversation. Mission Control reserves the running task and every active pinned
 workflow before stopping the SDK. Discovery must prove the same native conversation,
@@ -669,15 +716,16 @@ The permission mode crosses with it, where the harness has one - Pi does not, so
 rides along on its resume. An embedded session's mode lives in the driver's own options -
 nothing on disk records it - so a bare resume would reopen a session you were running in
 auto back in the CLI's default mode. The handoff therefore re-asserts the stored
-mode on the command line: `--permission-mode` for Claude, and `--sandbox` /
-`--ask-for-approval` (plus the approvals-reviewer override that separates **Ask for
-approval** from **Approve for me**) for Codex. The same carry applies when an exited
+mode on the command line: `--permission-mode` for Claude, `--approval-mode` for Gemini, and
+`--sandbox` / `--ask-for-approval` (plus the approvals-reviewer override that separates **Ask
+for approval** from **Approve for me**) for Codex. The same carry applies when an exited
 session's session detail resumes its conversation. Model and reasoning effort are deliberately not
 re-stated; the resumed conversation carries those itself.
 
 Before stopping the SDK, Mission Control verifies its required tools and prepares a private
 environment. Claude and Codex receive launch-scoped Mission MCP configuration; Pi uses its
-verified installed extension. A missing bundle, tool, extension, executable, or unusable
+verified installed extension. Gemini has no Mission tools integration yet, so it resumes
+without one, and a task that requires Mission tools refuses the handoff. A missing bundle, tool, extension, executable, or unusable
 configuration refuses the handoff while the SDK remains available. Attached worktrees keep
 their existing write scope.
 
@@ -908,9 +956,8 @@ want to leave blocked for days stops using memory. The task, its conversation, i
 local changes, and its recorded blocker are all kept. **Resume** starts a new agent process that
 reopens the same conversation in the same worktree, under the same task.
 
-It is a preview: switch on **Hibernate tasks** in Settings → Feature flags. It then appears as
-the last row of the pause menu (the run chip, the card's ⋯ menu and the console's toolbar button
-all open that menu).
+It is the last row of the pause menu (the run chip, the card's ⋯ menu and the console's toolbar
+button all open that menu).
 
 **What can be hibernated.** An idle session of a running task, in a terminal or on the Agent
 SDK, with Claude Code or Codex. A terminal Pi session can be hibernated too. The row is offered but
@@ -1018,9 +1065,6 @@ launch another agent while it may still be running, and the record is kept throu
 failure in between. A launch that never started its agent but whose terminal would not close is
 recorded too: Retry closes that terminal again, and since no agent is in it, reopens the
 conversation either way.
-
-Turning the preview off hides Hibernate. Tasks already hibernated stay in the Backlog and can
-still be resumed, so switching the preview off never strands a conversation.
 
 ### What each agent can do is declared, not assumed
 
@@ -2191,9 +2235,10 @@ across later changes to the objective. A chat task with no explicit Workflow is 
 retired under a hold. A Scout or a review artifact is still retired only while its
 safeguard under **Settings → Foreman → Safety** is on; see
 [the completion safeguards](foreman.md#registered-proof-after-a-continuation). With the
-safeguards on, a recurring mission whose run writes a report under a no-PR instruction
-concludes. With a safeguard off, that class of work is ordinary work and the hold keeps it
-pending. A turn that requests both release and a deliverable change keeps the hold. Once the
+safeguards on, a Scout mission whose run writes a report under a no-PR instruction concludes.
+A ship or bugfix mission's wording is never read as a review artifact, so the same report
+under a ship kind is held pending; give report missions the Scout kind. With a safeguard off,
+that class of work is ordinary work and the hold keeps it pending. A turn that requests both release and a deliverable change keeps the hold. Once the
 Goal reflects the intended work, send **Resume automatic handoff** as its own message to lift
 the restriction and let Foreman evaluate the next completed work cycle.
 
@@ -2250,6 +2295,23 @@ three harnesses, and only agents whose harness can never read turns get an unsup
 sentence.
 
 ### Cost telemetry
+
+Each session card reads durable totals grouped by cost basis, model and pricing version.
+Ledger inserts, repricing, replacements and retention update those totals in the same
+transaction. The daemon expires old ledger rows in indexed batches and yields between commits.
+The latest retained session timestamp comes from an indexed lookup.
+Fleet reads combine indexed time buckets for the local day and rolling hour. The daily PR
+count and the Line's seven-day shipped count use separate totals keyed by adoption time.
+Fleet buckets accumulate priced rows in whole nanodollars so attribution changes can reverse
+each charge exactly. When automation attribution changes, the write reconciles
+a bounded batch of buckets for each affected session.
+The daemon drains the remaining buckets in batches, yielding to the event loop between batches.
+Each refresh includes pending attribution corrections in both windows, even while reconciliation
+is still in progress. When multiple sessions have outstanding corrections, a read-only worker
+calculates the fleet figures in one SQLite snapshot. Connected dashboards can show cached figures
+until the daemon publishes the refreshed totals. New dashboard connections await that read. If it crosses local
+midnight, the daemon reads the new reporting day before sending fleet totals to new or connected dashboards. Usage commits
+during the read share a follow-up refresh. An upgrade initializes the card and fleet totals from existing rows.
 
 You run a fleet; this values its usage consistently without pretending a subscription has
 a per-request dollar bill. Codex session estimates are automatic, and so are Claude sessions
@@ -2560,8 +2622,7 @@ forged browser headers.
 
 #### When a session asks for control
 
-With the **Session control requests** preview on (Settings > Feature flags, off by default), a
-session that needs this grant can ask for it with the `request_session_control` tool, giving a
+A session that needs this grant can ask for it with the `request_session_control` tool, giving a
 reason. The ask appears as a **Permission** card in the attention inbox,
 showing the session's name and its reason verbatim, with **Decline** and **Accept**.
 
@@ -2578,7 +2639,7 @@ without a decision. `granted` records your decision when you made it, not curren
 turning control off later, or a reset, ends the grant without changing that answer, and the
 session's `read_sessions` and `control_session` calls then refuse. An ask lasts as long as the conversation that raised it: a reset,
 replacement conversation, different task, the session ending or a daemon restart withdraws the
-card, and so does turning the preview off. A session that already holds the grant is answered
+card. A session that already holds the grant is answered
 at once, and a repeated call rejoins its one pending ask without changing the reason you are
 reading.
 
@@ -2643,6 +2704,12 @@ These tools cannot change the controller grant or global settings, delete sessio
 worktrees. A session closes only through `complete`, with its task recorded first. The target's normal runtime and resource guards continue to apply. See
 [Security](security.md#delegated-session-control) for the caller identity and local trust boundary.
 
+#### Confirming a relayed Goal amendment
+
+Enable **Relayed Goal amendments** in Settings → Feature flags. A controller with **Control other sessions** can use `read_sessions` on a running Ship or Bugfix session to read its resolved Goal. With `control_session`, choose `propose_goal_amendment`, supply the instruction in `text`, and specify the exact passage in `edit.replaces` and its new wording in `edit.replacement`. The passage must occur once, and the target's bound workflow must still be waiting for its first run. The delivery receipt includes `amendmentReviewId` when the daemon files the confirmation. If delivery succeeded but the request could not be filed, the receipt explains why in `amendmentError`.
+
+In the desktop attention inbox, compare **Current Goal** and **Proposed Goal**. The sender and delivered instruction have separate fields. Expand **Delivery details** to inspect the target session and task. A pending amendment holds completion while the session remains available for addressed follow-ups. Select **Confirm amendment** and submit. That click advances the Goal revision for Foreman and the next workflow run. The opening ask and the controller's attribution stay in the record. If a workflow starts on the target conversation during delivery, the delivery receipt reports that no confirmation was filed, even if the binding has since been removed. If the proposal is already in the inbox when the workflow starts, the first submission freezes the current Goal. The proposal releases its Foreman hold and stays in the inbox for reference. Pausing, archiving, or removing that binding cannot revive the proposal. A proposal from an earlier preview that lacks a binding record also needs to be filed again before the operator can confirm it. A proposal also releases its hold if its Goal revision or target conversation changes, its task ceases to be the session’s running implementation task, or the preview is turned off. Re-enabling the preview restores the hold for proposals still eligible for confirmation. Other open questions keep their own completion holds. **Keep current Goal** closes a proposal with the current contract in force. If the target conversation, task or Goal has changed, request a fresh proposal to make a further amendment. Ordinary controller messages continue to deliver directly.
+
 ### Blocked sessions
 
 A session that cannot go on because it is waiting on **someone or something other than you**
@@ -2695,7 +2762,28 @@ kind, reason, time since the blocker started (`sinceMs`) and whether it followed
 (`checked`). `session_blocker_reply_flagged` records `sinceMs`. `session_blocker_cleared` records
 how long the blocker stood (`durationMs`) and any one-line `resolution`.
 
-### Sessions awaiting a background process (preview)
+### Waiting for long-running local commands
+
+Mission Control's dispatch instructions for Claude Code, Codex, and Pi favor a completion
+notification or a wait that returns when the command exits. If a running command needs polling,
+the agent should do independent work first, check near the expected finish, and space out
+subsequent checks within the harness's limits. A command waiting for input or reporting an
+error can need attention sooner.
+
+Codex exposes separate controls for the code cell, the subprocess, and the turn.
+
+- Code-mode `functions.wait` observes an existing cell. It accepts a `yield_time_ms` of
+  `600000` (ten minutes). Codex 0.173.0 applies a host-supplied maximum when configured.
+  Mission Control sets no limit on that wait.
+  [Codex cell runtime](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/code-mode-runtime/src/service.rs)
+- An empty `write_stdin` polls the command itself and can return when the command exits. In
+  Codex 0.173.0, `background_terminal_max_timeout` caps each poll at five minutes by default.
+  [Codex configuration schema](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/config.schema.json)
+- When available, `clock.sleep` accepts up to 12 hours and can end early on new input.
+  Use the command's wait or completion notification when you need to react as soon as it exits.
+  [Codex sleep handler](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/tools/handlers/sleep.rs)
+
+### Sessions awaiting a background process
 
 A session that has handed work to a background process and will resume on its own when it
 reports back declares that with `report_awaiting`: CI checks on a pull request it pushed, a long
@@ -2704,10 +2792,8 @@ it set for itself. The declaration carries `what` it waits for (one line), its `
 (`command`, `monitor`, `wakeup` or `other`), a required `expectedBy` (when the process should be
 done, as an ISO 8601 date-time with a time zone, which must be in the future and no more than 240
 minutes after the daemon receives it), an optional http(s) `referenceUrl` and optional Markdown
-`details`. It is not a blocker kind: nobody is asked to do
-anything. It ships behind the **Awaiting background work** preview (`session-awaiting`) in
-**Settings > Feature flags**; with the preview off the tool answers that it is turned off and
-records nothing.
+`details`. The declaration relies on the harness or another wake source to resume the session
+when the work finishes.
 
 `report_awaiting` is refused while the session has a `request_input` question pending, while it
 stands on a blocker, and once its task has finished. A question for you never hides behind a
@@ -2755,8 +2841,7 @@ controlling session clear it, when the task it was declared for reaches a termin
 (including a reset that cancels it), and when the session is removed after its process exits or
 has not been seen live for three minutes, because the wake source it declared was its own and is
 presumed gone with it. The exited card a missed discovery sweep draws is not that removal: a
-process the next sweep sees again keeps its wait. Switching the preview off ends
-every wait.
+process the next sweep sees again keeps its wait.
 
 While a wait stands and its deadline has not passed, the same idle-triggered automation a
 blocker holds leaves the session alone: prompted completion (without consuming the work-cycle
@@ -2860,9 +2945,9 @@ The MCP tools are:
 
 - `request_plan_decisions(title, plan, decisions, revises?)` - show a plan with selectable
   options (radios / checkboxes) as a **gate** until the human submits their choices or
-  dismisses that decision set without an answer. The call waits for that answer, or, with
-  [filed plan decisions](#filed-plan-decisions) on, returns a receipt at once and the answer
-  arrives later as a message; the agent stops on the form either way. Every decision also has an optional note
+  dismisses that decision set without an answer. The call returns a receipt at once and the
+  answer arrives later as a message ([filed plan decisions](#filed-plan-decisions)), or waits for
+  that answer where a receipt cannot be used; the agent stops on the form either way. Every decision also has an optional note
   box, so the human can pick an option and send instructions with it; a note returns to the
   agent as a `Note:` line under that decision, and never answers a decision on its own. Pass
   an empty `decisions` list to show a plan for approval with no open choices. Any decision
@@ -2937,17 +3022,17 @@ The MCP tools are:
   rules. Running and dispatching tasks must be cancelled with `cancel_task` first. Archive preservation and resource
   cleanup run before the record is removed; a cleanup refusal keeps the record and returns the
   reason. The tool returns `{taskId, deleted: true}` on success and reports a missing task as an error.
-- `request_input(question, context?, options?, meanwhile?)` - ask a question. By default the call
-  **blocks** for an answer or dismissal; with the `async-input` preview flag on, it files the
-  question and returns at once (see [Asking without stopping](#asking-without-stopping)). The human can always type an answer. With `options` the card also shows radios
+- `request_input(question, context?, options?, meanwhile?)` - ask a question. It files the
+  question and returns at once (see [Asking without stopping](#asking-without-stopping)), or
+  **blocks** for an answer or dismissal where a receipt cannot be used. The human can always type an answer. With `options` the card also shows radios
   (or checkboxes with `multiSelect`), and text sent alongside a choice is included as context.
   Use `question` for the decision itself, which becomes the card's heading. The card prints
   `context` (up to 4000 characters) beneath it, preserving line breaks. Include what the human
   needs to decide on their own, including why the decision came up, what the agent found, and the tradeoffs.
   Each option's `detail` states that option's tradeoff, and `recommended` marks the agent's
   pick. The rule also asks the agent to write `context` as Markdown, and says nothing about how
-  to lay it out: that choice stays with each operator and their own agent's instructions. With the
-  [Markdown questions](#markdown-questions-preview) preview on, the card renders it as Markdown.
+  to lay it out: that choice stays with each operator and their own agent's instructions. The
+  card renders it as [Markdown](#markdown-questions).
   The tool description carries this rule for every harness (`src/shared/decision-asks.ts`),
   and the dispatch-scoped Claude and Codex prompts repeat it in the same words. Either shape
   can be dismissed without sending an answer, or [moved to chat](#chat-about-it). An ask its
@@ -3173,20 +3258,14 @@ the first is evidence of your intent.
 Registering it by hand as above covers sessions **you** start. Sessions the dashboard
 dispatches get it automatically - see [The ask channel](#the-ask-channel).
 
-#### Markdown questions (preview)
+#### Markdown questions
 
-With the **Markdown questions** preview flag (`markdown-questions`) on, the part of a
-`request_input` question printed beneath its heading, usually its `context`, renders as Markdown
+The part of a `request_input` question printed beneath its heading, usually its `context`, renders as Markdown
 with the renderer plans use. Bullets become a list, headings and code read as written, and a
 single newline is still a line break, so a plain-text context looks as it always did. A path in
 the session's checkout still opens the file in Files. The same rendering applies wherever that
 text appears: the review card, the attention inbox, and the question's entry in the conversation.
 Raw HTML is shown as text and never rendered.
-
-Turning the flag off brings back the plain paragraph immediately, in every open window. It
-changes no question and no answer. The rule that asks agents to write `context` as Markdown is
-unconditional, so an agent writes the same text either way. With the flag off, that text shows
-as typed.
 
 #### Chat about it
 
@@ -3272,9 +3351,8 @@ operation or a page from another origin. The question stays open.
 
 #### Asking without stopping
 
-**Ask without stopping** is a preview feature behind the `async-input` flag (Settings > Feature
-flags). With it on, `request_input` files the question and returns at once with a receipt instead
-of waiting inside the call:
+With **Ask without stopping**, `request_input` files the question and returns at once with a
+receipt instead of waiting inside the call:
 
 - The receipt says the question is filed and not answered. The agent keeps doing every part of
   its task that does not depend on the answer, proceeds only on choices that are easy to reverse
@@ -3292,9 +3370,9 @@ of waiting inside the call:
   Goal prompt for the session and is not drawn as a turn you typed. Its first line is a marker,
   `[mission-control:answer review=<id>]` (or `reviews=<id>,<id>` when several answers travel
   together), followed by a blank line and the answer text; the agent reads both. A **Remind me
-  later** instruction carries `[mission-control:remind-later review=<id>]`. With the flag on, an
-  answer to a question that waited inside the call and lost it, and a Remind me later instruction
-  sent as a message, carry the line too; with the flag off they are sent exactly as before.
+  later** instruction carries `[mission-control:remind-later review=<id>]`. An answer to a
+  question that waited inside the call and lost it, and a Remind me later instruction sent as a
+  message, carry the line too.
 - In the conversation, the message is drawn as the gold answer entry, once, at the point the agent
   received it, with **Delivered to the agent** and its time, and the agent's reply directly below.
   Until the outbox delivers it, the entry stays where you answered and reads **On its way to the
@@ -3326,7 +3404,7 @@ of waiting inside the call:
   inbox and the review modal, carries a line under the title: **Still working** with the agent's `meanwhile` line, or
   **Stopped, waiting on this answer**, and how long ago it was asked. While the agent works, the
   state badge reads **N questions open** in the working colour and opens them, as **e** does once
-  every stopped session has been reached (or at once, when it is the selected session); a board tile carries the same count as a flag. The
+  every stopped session has been reached (or at once, when it is the selected session); a board tile carries the same count as a flag, which opens them as the badge does. The
   conversation shows an **Asked** entry where the question was filed. While it is open, the entry
   says **Still working** or **Stopped, waiting on this answer** and offers **Answer**; once it has
   ended, the entry says how instead: answered (your answer is the gold entry, where its agent
@@ -3334,9 +3412,8 @@ of waiting inside the call:
   "Your answer stays in the conversation" under [Review channel (MCP)](#review-channel-mcp)), dismissed, **Closed unanswered: pull request merged**, closed unanswered, or **Withdrawn by
   the agent** with its reason. A question that waited in a call and was closed by a merge shows the
   same merge line in a **Closed** entry: in place of its Snoozed entry if it had been snoozed, or
-  at the moment the merge closed it if it never was. These Closed entries show only while the flag
-  is on, because such a question was never in the conversation before this feature. All of these
-  entries come back after a reload.
+  at the moment the merge closed it if it never was. All of these entries come back after a
+  reload.
 
 Each answer restates the full question and context, the agent's `meanwhile` plan, and the elapsed
 time since the ask. It tells the agent to reconcile its work and resume anything interrupted;
@@ -3345,14 +3422,14 @@ conversation coalesce into one message only at the unclaimed answer tail of the 
 passing an intervening message. Claimed deliveries keep their original text, and call-mode
 answers keep their existing delivery behavior.
 
-With the flag on, a session may have at most ten open `request_input` questions in either wait
-mode, including snoozed ones. Existing questions above the limit are retained, but new asks
-cannot grow the set. With the flag off, call-mode asks keep their previous behavior. An exact
+A session may have at most ten open `request_input` questions in either wait mode, including
+snoozed ones. Existing questions above the limit are retained, but new asks cannot grow the set.
+An exact
 duplicate reattaches to the existing question even at the limit: message mode returns its
 receipt, while call mode waits on that question through the existing call path. A new ask beyond
 the limit returns an error with the open titles and tells the agent to work on what it can or
 end its turn.
-With the flag on, `list_open_questions` lists the caller's pending and snoozed `request_input`
+`list_open_questions` lists the caller's pending and snoozed `request_input`
 questions in either wait mode, including id, title, asked time and `meanwhile`.
 `withdraw_question(id, reason)` settles the caller's own open message-mode question as
 `withdrawn`, records the reason, and sends no answer. It releases that question's completion
@@ -3360,17 +3437,14 @@ hold. Questions belonging to other sessions and call-mode questions cannot be wi
 The receipt names the question id and both tools; listing is for housekeeping, not polling.
 
 The daemon decides how each ask waits and says so in its response. A question is filed this way
-only when the flag is on, the ask is `request_input`'s own, the MCP child is new enough to accept
-a receipt, and the session can receive a message. Everything else waits inside the call as
-before: the other review tools (plan decisions unless [filed plan decisions](#filed-plan-decisions)
-is also on, diff review, the confirmations other tools raise),
-an MCP child from an older build, and a session no message can reach, such as a Pipeline engine
-session or a terminal session with no writable pane. The flag is read for every ask, so it takes
-effect without a restart.
+only when the ask is `request_input`'s own, the MCP child is new enough to accept a receipt, and
+the session can receive a message. Everything else waits inside the call: the other review tools
+apart from [plan decisions](#filed-plan-decisions) (diff review, the confirmations other tools
+raise), an MCP child from an older build, and a session no message can reach, such as a
+Pipeline engine session or a terminal session with no writable pane.
 
 Two completion rules apply to **every outstanding `request_input` question** of a session, meaning
-one that is pending or snoozed, whether it waits in a call or was filed. They always apply to a
-filed question, and to a question waiting in a call while the flag is on:
+one that is pending or snoozed, whether it waits in a call or was filed:
 
 - **It holds completion.** Foreman's prompted completion, workflow resumption and automatic
   evidence preparation refuse while the session has one, whatever the session is doing. This
@@ -3381,17 +3455,12 @@ filed question, and to a question waiting in a call while the flag is on:
   is still waiting inside a call, is told the pull request merged before anyone answered.
 
 Operator messages, workflow repair rounds and `report_blocker` are not held by a filed question.
-Turning the flag off sends new asks back to waiting inside the call. Questions already filed stay
-answerable, their answers are still delivered, and both completion rules keep applying to them
-until they are settled; questions waiting in a call return to today's completion behavior.
 
 #### Filed plan decisions
 
-**File plan decisions** is a preview feature behind the `filed-plan-decisions` flag. It takes
-effect only while **Ask without stopping** (`async-input`) is also on; with either flag off,
-`request_plan_decisions` waits inside the call exactly as before. With both on, a current MCP
-child and a session that can receive a message, the form is filed and the tool returns a receipt
-at once, so no call is held open and nothing can time out.
+With a current MCP child and a session that can receive a message, a `request_plan_decisions`
+form is filed and the tool returns a receipt at once, so no call is held open and nothing can
+time out. Otherwise it waits inside the call.
 
 The form is still a gate:
 
@@ -3431,10 +3500,7 @@ filing, exactly as a blocking one is, and the approval, **Approve all future bun
 covers the bundle with nothing else to ask still returns the approval as the tool result; with
 other decisions left, only those are filed, and the receipt says the bundle is already approved.
 
-Operator messages, typed or spoken, still reach an agent behind a filed form. Switching a flag never
-changes a form that already exists: switching either flag off sends new forms back to waiting inside
-the call, while a form already filed stays filed and keeps its hold. It can still be answered, and
-is listed and withdrawn while `async-input` is on. Switching a flag off closes nothing.
+Operator messages, typed or spoken, still reach an agent behind a filed form.
 
 One thing does turn a filed form into a blocking one. If an MCP child from an older build re-asks
 the same form word for word, it cannot read a receipt and waits in its call, so the form becomes a
@@ -3465,8 +3531,8 @@ cards for one plan.
   plan revision with its own binding; the withdrawn earlier form stays an unapproved record. If a
   standing approval covers the revised bundle outright, the recorded approval carries the link
   and an open earlier form is still withdrawn.
-- The new form waits however this ask is decided now: filed with both flags on, or inside the
-  call otherwise. Only the earlier form must be a filed form.
+- The new form waits however this ask is decided now: filed, or inside the call when it cannot
+  be filed. Only the earlier form must be a filed form.
 
 `revises` is refused with its reason, and nothing is filed or withdrawn, when the review it names:
 
@@ -3484,51 +3550,45 @@ file a new, unlinked form.
 
 ### The ask channel
 
-Claude sessions the dashboard dispatches for a task do not use Claude's built-in
-`AskUserQuestion`, on either runtime. It is disallowed at launch, `request_input` is
-pre-approved, and the agent is told to ask every decision there instead - with the decision as
-`question`, the background in `context`, a tradeoff on each option and its recommended pick -
-so every decision a task asks arrives as the same `request_input` review, in the review queue
-with **Chat about it** and with what you need to make it, rather than as a menu drawn on a
-terminal nobody is watching or a driver-only form with no room for context. On the terminal
-runtime that is four argv flags; on the **Agent SDK runtime** the same three pieces ride on
-the query options on every launch (`sdkAskChannel` in `src/server/ask-channel-prompt.ts`):
-`allowedTools` pre-approves `request_input`, `disallowedTools` removes the built-in, and the
-redirect leads the one `systemPrompt.append`, ahead of any standing instructions. A Claude
-launch on either runtime that cannot be given the Mission Control MCP server is refused, and
-lands in **Did not start** with a message saying so (usually the MCP bundle is not built -
-run `npm run build`), rather than started with the built-in or with no way to ask at all; see
-[Session runtimes](#session-runtimes-terminal-or-the-agent-sdk). Restoring an SDK session after
-a restart applies the same check, but a refused restore costs a conversation, so only a bundle
-verified not to publish `request_input` fails the session. A bundle that is not built yet, or a
-handshake that did not complete, leaves it `suspended` for the next restore instead - for at
-most three restores in a row. A deferral that has not cleared by then is refused the ordinary
-way: the card appears, says why it could not be resumed, and its task settles. A resume that
-goes through starts the count over. The answer
-lands in the session's conversation as the same gold entry.
+Every newly dispatched session, including residents, receives guidance to use
+`request_input` for questions, clarifications and decisions that need your answer. The
+guidance points agents to `request_plan_decisions` for selectable plan decisions and plan
+approval. Both tools send requests to the attention inbox. The guidance asks agents to
+include context, tradeoffs and a recommendation when offering options.
 
-A Codex Agent SDK launch that successfully registers the bundled Mission MCP server also
-appends one developer instruction: whenever it needs a decision, a clarification or a choice
-from the operator, call `request_input` - with `options` for discrete choices, `context` for
-the background and a tradeoff on each option - and wait for the response instead of
-presenting the choices only as prose and ending the turn. Mission Control reads Codex's
-effective configured developer instruction first and preserves it ahead of this appendix. A
-Codex launch without the MCP server is refused, like a Claude one.
+Claude pre-approves both tools and disallows its built-in `AskUserQuestion`. On the
+terminal runtime, `--mcp-config` registers the server, `--allowed-tools` pre-approves the
+tools, `--disallowed-tools` removes the built-in, and `--append-system-prompt` carries the
+guidance. The Agent SDK applies the same policy in its query options and places the guidance
+before any standing instructions in `systemPrompt.append`.
 
-If that effective instruction cannot be read safely, the developer instruction is left as the
-operator configured it, and the decision instruction is sent in turn one instead. It comes
-after everything else turn one carries - the intent, or the standing instructions when those
-fell back to turn one too - so a turn one that opens with a skill invocation such as
-`$engineer` keeps it first. On a resume that sends nothing else, it is turn one by itself.
-Either way the session is still told to ask its decisions through `request_input`.
+Codex Agent SDK appends the guidance after the operator's effective configured developer
+instructions. If the configuration can be read but the developer instruction field is invalid,
+the guidance follows the launch prompt, so a skill invocation such as `$engineer` keeps its first
+position. A failed effective-config read refuses a fresh Codex launch and defers an SDK restore.
+Codex terminal uses a startup hook to add the Plan Mode routing rule separately from the
+configured developer instructions. Codex loads those instructions from their original location.
+If folder trust disables a project config that could disable the hook, change the Mission
+Control MCP server, or change permissions the inbox tools rely on, terminal dispatch asks you
+to resolve the project configuration before launch.
+Codex refuses a launch if its MCP filters exclude either input tool. Terminal Codex also
+requires both tools to run without a native approval prompt. With Auto mode on dispatch off,
+Codex's configured Full Access and Never approval policy satisfy this check. To approve just
+these tools, set `approval_mode = "approve"` for `request_input` and `request_plan_decisions`.
+Settings > Setup can also approve the Mission Control server's tools.
+Pi delivers the guidance through the system prompt and calls the tools through its extension.
+In both runtimes, guidance and pinned standing instructions follow the native system prompt
+and `APPEND_SYSTEM.md`. Terminal dispatch passes the absolute Setup extension path. Pi dispatch
+checks that the extension is healthy before provisioning a worktree on either runtime.
 
-For the terminal runtime, four flags go on together or not at all
-(`src/server/ask-channel.ts`): `--mcp-config`
-supplies the tool, `--allowed-tools` pre-approves it so calling it doesn't itself raise a
-permission prompt, `--disallowed-tools` removes the built-in, and `--append-system-prompt`
-carries the redirect that tells the agent where to go instead, inline.
+Claude and Codex launches that cannot register the Mission Control MCP server are refused.
+Claude and Codex dispatch verify that the MCP bundle publishes both input tools. On Agent SDK
+restore, the input-tool check fails the session if the bundle is verified to be missing either
+tool. When this check cannot get a conclusive handshake, it leaves the session suspended for
+the next restore, up to three consecutive deferrals. A successful restore resets the count.
+Managed Pipeline restores check their reporting tools first and can fail before reaching this check.
 
-If **anything** prevents the full set - the MCP bundle is missing (`npm run build` never
+For Claude terminal launches, if **anything** prevents the full set - the MCP bundle is missing (`npm run build` never
 ran), or the state directory cannot be written - then **none** of them are passed and the
 dispatch is refused, naming the condition it hit. The flags are still all or nothing: an
 agent with the built-in removed and nowhere to ask is worse than one with a menu. But a
@@ -3571,9 +3631,8 @@ leaves whatever **Install integrations** registered machine-wide alone.
 
 ### Agent reports
 
-With the **Reports and inbox upgrades** preview flag (`inbox`) on, an agent tells you it has
-finished something you need to read with the Mission Control MCP tool `post_report`. It takes a
-one-line `title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
+An agent tells you it has finished something you need to read with the Mission Control MCP tool
+`post_report`. It takes a one-line `title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
 `.html` or `.md` `file`, an http(s) `url`, and `replaces`, the id of one of its own earlier
 reports. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
 agent not to wait for a reply. Its description tells the agent when to report: by default, when
@@ -3642,9 +3701,7 @@ your decision is a `request_input` question; that half of the description never 
   report read. `POST /api/reports/:id/publish` is the operator's alone and takes nothing but
   the report id: a request that carries a page or a path is refused. A report with no document
   cannot be published.
-- **Flag off.** The tool is refused with a message saying where to turn the flag on, the reply,
-  follow-up, document and publish routes refuse, and no conversation entry is drawn. A session on an MCP bundle
-  older than this build does not have the tool.
+- **Older MCP bundles.** A session on an MCP bundle older than this build does not have the tool.
 
 ### Scout reports from a session
 

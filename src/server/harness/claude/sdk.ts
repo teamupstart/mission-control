@@ -1,3 +1,4 @@
+import { injectionFingerprint } from "../../injections.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
@@ -21,6 +22,7 @@ import type {
   SdkEvent,
   ResidentMcpEntry,
   SdkLaunchOptions,
+  LaunchedSdkSession,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -350,10 +352,13 @@ class TurnStream {
  * request map, the turn stream and the query object all have to outlive `launch()`.
  */
 class ClaudeSdkSession implements SdkSessionHandle {
+  acceptedPromptFingerprint: string | null = null;
   private readonly pending = new Map<string, Pending>();
   private readonly out = new EventStream();
   private turns = new TurnStream();
   private query: ClaudeSdkQuery | null = null;
+  private latestQueryStart?: Promise<ClaudeSdkQuery | null>;
+  private priorQueryClosure: Promise<void> | undefined = Promise.resolve();
   private queryPump: Promise<void> | null = null;
   /** The current query ended after an auth failure but remains the stale recovery source. */
   private queryEnded = false;
@@ -361,6 +366,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
     prompt: AsyncIterable<ClaudeSdkUserMessage>,
     resume: string,
     modelOverride: string | null,
+    onFailedStartClosure: (closed: Promise<void>) => void,
   ) => Promise<ClaudeSdkQuery> = async () => {
     throw new Error("this Claude SDK session cannot be relaunched");
   };
@@ -515,6 +521,19 @@ class ClaudeSdkSession implements SdkSessionHandle {
     }
   }
 
+  get runtimeClosed(): Promise<void> | undefined {
+    if (!this.stopped || !this.priorQueryClosure || !this.latestQueryStart) return undefined;
+    // Stop can win while a replacement is starting. The start promise also waits
+    // for children abandoned by a rejected constructor before it supplies closure.
+    const latestClosed = this.latestQueryStart.then(query => {
+      if (!query) return;
+      const closed = query.runtimeClosed;
+      if (!closed) throw new Error("Claude query has no runtime closure evidence");
+      return closed;
+    });
+    return Promise.all([this.priorQueryClosure, latestClosed]).then(() => {});
+  }
+
   get recoveryProcessId(): number | null {
     return this.authenticationRecovery ? null : this.query?.recoveryProcessId ?? null;
   }
@@ -622,7 +641,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.turnActive = false;
     // Resuming the same conversation retains its cumulative counters and baseline.
     try {
-      const fresh = await this.relaunch(this.turns, this.agentSessionId, this.modelOverride);
+      const staleClosure = stale.runtimeClosed;
+      this.priorQueryClosure = this.priorQueryClosure && staleClosure
+        ? Promise.all([this.priorQueryClosure, staleClosure]).then(() => {})
+        : undefined;
+      let failedClosure: Promise<void> | undefined;
+      const start = this.relaunch(this.turns, this.agentSessionId, this.modelOverride, closed => { failedClosure = closed; });
+      this.latestQueryStart = start.catch(async () => { await failedClosure; return null; });
+      const fresh = await start;
       if (this.stopped) {
         await fresh.return(undefined);
         throw new Error("this session's driver has stopped");
@@ -891,6 +917,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       message: { role: "user", content: prompt },
       parent_tool_use_id: null,
     });
+    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
     this.turnActive = true;
     this.out.emit({ kind: "state", state: "working", activity: null });
   }
@@ -904,12 +931,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
       prompt: AsyncIterable<ClaudeSdkUserMessage>,
       resume: string,
       modelOverride: string | null,
+      onFailedStartClosure: (closed: Promise<void>) => void,
     ) => Promise<ClaudeSdkQuery>,
   ): void {
     this.relaunch = relaunch;
   }
 
   attach(query: ClaudeSdkQuery): void {
+    this.latestQueryStart = Promise.resolve(query);
     this.query = query;
     this.queryEnded = false;
     this.authenticationClosedTurn = null;
@@ -1742,7 +1771,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
   return {
     clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
-    async launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle> {
+    async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Every decision a Claude SDK session asks goes through `request_input` - with its
       // context and per-option tradeoffs - never the built-in `AskUserQuestion`. That needs
       // the Mission Control MCP server on this very launch, so a launch without it is
@@ -1855,14 +1884,14 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // kills it). A turn ceiling here would end one mid-work with no way to say so.
         includePartialMessages: false,
       };
-      session.configureRelaunch(async (prompt, resume, modelOverride) => {
+      session.configureRelaunch(async (prompt, resume, modelOverride, onFailedStartClosure) => {
         const { resume: _previousResume, ...base } = options;
         // The relaunch after a lost login is a start like any other: an operator who has not
         // signed in again is told so before a replacement process is started.
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ prompt, options: {
+        const fresh = await deps.query({ childOwner: opts.childOwner, onFailedStartClosure, prompt, options: {
           ...base,
           ...claudeFlagOptions(opts),
           // The original options predate any accepted live model change.
@@ -1876,7 +1905,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       if (opts.residentMcp) {
         session.configureStartCheck((query, observed) => verifyResidentMcp(query, opts, settleMs, outcomeMs, observed));
       }
-      const query = await deps.query({ prompt: session.input(), options });
+      const query = await deps.query({ childOwner: opts.childOwner, prompt: session.input(), options });
       session.attach(query);
       await session.checkStart(query);
       return session;

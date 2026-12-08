@@ -1,4 +1,4 @@
-// The asynchronous input inbox (`async-input` preview flag), said once for every side.
+// The asynchronous input inbox, said once for every side.
 //
 // Browser-safe: no `node:` import may reach this module. The daemon decides how an ask waits
 // and writes the receipt with these functions, the MCP child returns that receipt verbatim, the
@@ -6,19 +6,9 @@
 // same words, so no two readers can disagree about what an open question is or what the agent
 // was told about it.
 
+import { isGoalAmendmentReview } from "./goal.ts";
 import { reviewToolResult } from "./review-item.ts";
 import type { ReviewItem, ReviewKind, Session } from "./types.ts";
-
-/** The preview flag that turns `request_input` into an ask that returns at once. */
-export const ASYNC_INPUT_FLAG = "async-input" as const;
-
-/**
- * The preview flag that files a `request_plan_decisions` form instead of holding its call open.
- * It takes effect only while `ASYNC_INPUT_FLAG` is also on, and it is read in one place: the
- * route that decides how an ask waits. Every other reader asks the review (`isFiledGate`), so a
- * form filed while both flags were on stays filed after either is switched off.
- */
-export const FILED_PLAN_DECISIONS_FLAG = "filed-plan-decisions" as const;
 
 /** A wait response carries the receipt only to a child that offered to return it. */
 export type ReviewWaitResponse = ReviewItem & { converted?: { receipt: string } };
@@ -26,7 +16,7 @@ export type ReviewWaitResponse = ReviewItem & { converted?: { receipt: string } 
 /** The longest `meanwhile` line an agent may file with a question. */
 export const MEANWHILE_MAX_CHARS = 300;
 
-/** With async-input enabled, pending and snoozed questions in either wait mode consume a slot. */
+/** Pending and snoozed questions in either wait mode consume a slot. */
 export const MAX_OPEN_QUESTIONS = 10;
 
 /** Collapse a `meanwhile` line's whitespace, line breaks included, so it reads as one line on a card. */
@@ -36,37 +26,33 @@ export function oneLine(text: string): string {
 
 /**
  * How the agent waits for a review's answer. `call`: inside its tool call, long-polling the
- * daemon (every gate, and every question asked with the flag off). `message`: the tool returned
- * a receipt at once and the answer reaches the agent later as a message.
+ * daemon (every gate other than a filed plan form, and every ask from a child that cannot return
+ * a receipt). `message`: the tool returned a receipt at once and the answer reaches the agent
+ * later as a message.
  */
 export type ReviewWaitMode = "call" | "message";
 
 /**
- * Decide how one ask waits. Every condition must hold for `message`; anything else is `call`,
- * which is exactly today's behavior:
+ * Decide how one ask waits. Every condition must hold for `message`; anything else is `call`:
  *
- * - `flagOn`: the `async-input` flag, read for this ask.
- * - `kind` and `snoozable`: `request_input`'s own asks, and, with `gateFlagOn`, a
- *   `request_plan_decisions` form. Every other gate (diff review, confirmations other tools
- *   raise) stays blocking, because its answer is the thing the agent is producing.
- * - `gateFlagOn`: the `filed-plan-decisions` flag, read for this ask. A plan form is filed only
- *   when both flags are on, and it is filed as a gate (`isFiledGate`): its agent stops on it.
+ * - `kind` and `snoozable`: `request_input`'s own asks, and a `request_plan_decisions` form,
+ *   which is filed as a gate (`isFiledGate`): its agent stops on it. Every other gate (diff
+ *   review, confirmations other tools raise) stays blocking, because its answer is the thing
+ *   the agent is producing.
  * - `asyncCapable`: the MCP child knows how to return a receipt. A child from an older build
  *   never says so and keeps long-polling.
  * - `messageable`: the session can receive the answer as a message (`canMessage`). A Pipeline
  *   engine session or a terminal session with no writable pane could never hear it.
  */
 export function decideWaitMode(input: {
-  flagOn: boolean;
-  gateFlagOn?: boolean;
   kind: ReviewKind;
   snoozable: boolean;
   asyncCapable: boolean;
   messageable: boolean;
 }): ReviewWaitMode {
-  if (!input.flagOn || !input.asyncCapable || !input.messageable) return "call";
+  if (!input.asyncCapable || !input.messageable) return "call";
   if (input.kind === "input" && input.snoozable) return "message";
-  return input.kind === "plan-decisions" && input.gateFlagOn === true ? "message" : "call";
+  return input.kind === "plan-decisions" ? "message" : "call";
 }
 
 /**
@@ -93,7 +79,7 @@ export function isRequestInputQuestion(review: Pick<ReviewItem, "kind" | "snooza
 }
 
 /**
- * A plan form filed rather than held in a call (`filed-plan-decisions`): the tool returned a
+ * A plan form filed rather than held in a call: the tool returned a
  * receipt, but the form is still a gate, so its agent stops on it. It counts as a review the
  * session waits on (`pendingReviews`), holds completion, and is closed by a merge.
  */
@@ -141,19 +127,15 @@ export function isOutstandingReview(review: Pick<ReviewItem, "status">): boolean
  * merge completes the task anyway.
  *
  * Both completion rules share this one scope: every outstanding `request_input` question,
- * pending or snoozed, and every outstanding filed plan form (`isFiledGate`). A message-mode ask
- * is covered always, since it exists only because the flags were on when it was asked; a
- * call-mode question only while the flag is on, so with the flag off and no message-mode ask open
- * completion is exactly what it was. A call-mode plan form is never covered: its agent is inside
- * the call, and the call ends with the form.
+ * pending or snoozed, in either wait mode, and every outstanding filed plan form (`isFiledGate`) or Goal amendment.
+ * A call-mode plan form is never covered: its agent is inside the call, and the call ends with
+ * the form.
  */
 export function questionHoldsCompletion(
-  review: Pick<ReviewItem, "kind" | "snoozable" | "status" | "waitMode">,
-  flagOn: boolean,
+  review: Pick<ReviewItem, "kind" | "snoozable" | "status" | "waitMode"> & Partial<Pick<ReviewItem, "decisions">>,
 ): boolean {
   if (!isOutstandingReview(review)) return false;
-  if (isFiledGate(review)) return true;
-  return isRequestInputQuestion(review) && (review.waitMode === "message" || flagOn);
+  return isFiledGate(review) || isRequestInputQuestion(review) || isGoalAmendmentReview(review);
 }
 
 /** `Session.openQuestions`, read as zero from a snapshot that predates it. */
@@ -210,7 +192,7 @@ export function asyncInputAnswer(review: ReviewItem, now = Date.now()): string {
 }
 
 /**
- * The tool result a filed `request_plan_decisions` call returns at once (`filed-plan-decisions`).
+ * The tool result a filed `request_plan_decisions` call returns at once.
  *
  * Five points, in order: the plan is filed and not answered; it is still a gate, so nothing
  * outward happens until the answer, though read-only preparation is fine; do not file it again
@@ -255,7 +237,7 @@ function elapsed(ms: number): string {
 }
 
 /**
- * The message a filed plan form's answer reaches its agent as (`filed-plan-decisions`). Self-
+ * The message a filed plan form's answer reaches its agent as. Self-
  * contained, because the agent ended its turn on the form and its context may have moved since:
  * which form, how long ago, the plan it filed, every decision with what was chosen (notes and
  * "Chat about it" included, through `reviewToolResult`), and what to do next.

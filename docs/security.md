@@ -221,10 +221,13 @@ The standalone browser dashboard cannot change this setting. A desktop app that 
 an independently launched daemon also refuses changes, because it has no private channel
 to that daemon. Stop the standalone daemon and reopen the app to use the menu.
 
+Direct workflow decisions use the same private desktop channel. A trusted **Record decision**
+click authorizes the exact run, request ID, and decision text once, for 15 seconds. A local API
+request without that authorization cannot add an operator decision.
+
 ### Session control requests
 
-Behind the `session-control-requests` preview flag, `request_session_control` lets a session ask
-for its own grant. Asking and accepting are separate authorities:
+`request_session_control` lets a session ask for its own grant. Asking and accepting are separate authorities:
 
 - **The ask.** `POST /mcp/session-control/requests` requires the machine token and the signed
   Registry session credential, so the asker is always the verified caller and never a body id.
@@ -245,8 +248,7 @@ for its own grant. Asking and accepting are separate authorities:
 - **The decline.** Declining only removes an ask, so like a revoke it needs no click, but it
   still refuses tool, agent-credential and agent-actor callers.
 
-An ask expires when its conversation changes, its session ends, the daemon restarts or the
-flag turns off. The limit stated below applies to it unchanged.
+An ask expires when its conversation changes, its session ends or the daemon restarts. The limit stated below applies to it unchanged.
 
 ### Resident launch grants
 
@@ -848,7 +850,6 @@ restart it afterwards, for the removal to take effect.
 A read-enabled Persona queries a sealed private view over local stdio. Its dedicated Claude or
 Codex adapter verifies the tool inventory before review. Known secret-bearing files are denied.
 The worker can inspect eligible committed, staged, unstaged and nonignored untracked content.
-The deterministic retained history covers at most 2,048 commits and 512 MiB of additional
-historical blobs. The daemon retains the query outcome, sizes and approved citation ranges.
+New captures keep HEAD and the comparison base and omit historical file payloads. The daemon retains the query outcome, sizes and approved citation ranges.
 File bodies and provider-selected excerpts are excluded from the audit.
 [Repository review workloads](repository-review-workloads.md)

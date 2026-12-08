@@ -183,6 +183,10 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     detail: asJson({ outcome: "fail", requestedChanges: [] }),
     kind: "opaque",
   },
+  operator_decision_refresh_required: {
+    detail: { submissionId: "s", error: "Operator decisions changed after capture." },
+    kind: "opaque",
+  },
   pr_handoff_prepare_error: { detail: asJson({ submissionId: "s", error: "e" }), kind: "opaque" },
   reattached_resubmit_required: {
     detail: asJson({ priorNoteKey: "a", noteKey: "b" }),
@@ -286,8 +290,24 @@ test("the same three keys are a withheld retry or an exhausted node, by phase al
   );
   assert.deepEqual(
     workflowCheckCleanupBlock(record("blocked", WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE, detail)),
-    { nodeId: "check-1", attempts: 3, error: "lease unresolved" },
+    { nodeId: "check-1", attempts: 3, error: "lease unresolved", attention: null },
   );
+});
+
+test("a cleanup block carries what a person must do once the reclamation pass cannot finish", () => {
+  const detail = asJson({
+    nodeId: "check-1",
+    attempts: 1,
+    error: "the worktree could not be handed back",
+    attention: "Move it out of /tmp/check; the next reclamation pass then settles the lease.",
+  });
+  const blocked = record("blocked", WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE, detail);
+  assert.equal(
+    workflowCheckCleanupBlock(blocked)?.attention,
+    "Move it out of /tmp/check; the next reclamation pass then settles the lease.",
+  );
+  // A declared key of this phase, so the run stays storable with it.
+  assert.equal(workflowRunLifecycleViolation(blocked), null);
 });
 
 test("a round-limit block keeps the gate the run was reviewing under", () => {
@@ -510,7 +530,7 @@ test("contradictory lifecycle combinations are refused before persistence", () =
     // NOTE: an unrecognised `inspector_`-prefixed phase is deliberately NOT in this table. It
     // is an unknown phase like any other, and a later test proves it is treated as one.
     // A spent-budget block that recorded neither the budget nor the gate cannot be granted out of.
-    [record("blocked", "round_limit", asJson({ error: "out" })), "round_limit records maxRepairRounds, parkedPhase, not error"],
+    [record("blocked", "round_limit", asJson({ error: "out" })), "round_limit records maxRepairRounds, parkedPhase, captureFailure, not error"],
     [record("blocked", "round_limit"), "must record the budget"],
     [record("waiting_for_session", "round_limit", asJson({ maxRepairRounds: 2 })), "is persisted as blocked"],
     // A cleanup block with nothing to resume, and one whose status says it is not blocked.
@@ -672,6 +692,18 @@ function seedRun(id: string, status: string, phase: string, gateState: unknown):
      ) VALUES (?, 'binding', 'version', ?, ?, 3, 'manual', ?, ?, 1, 1)`,
   ).run(id, status, phase, `trigger-${id}`, gateState === null ? null : JSON.stringify(gateState));
 }
+
+test("repeated round-limit refusals preserve only a known low-space capture remedy", () => {
+  clearWorkflowTables(db);
+  for (const code of ["artifact_storage_space", "ENOSPC", "repository_capture_unavailable"]) {
+    seedRun(code, "blocked", "capture_error", { code, error: "capture failed" });
+    const first = store.blockForRoundLimit(store.getRun(code)!, 10);
+    const second = store.blockForRoundLimit(first, 20);
+    assert.deepEqual(second.gateState, first.gateState);
+    const failure = workflowCaptureFailure(record(second.status, second.currentPhase, second.gateState));
+    assert.equal(failure?.code ?? null, code === "repository_capture_unavailable" ? null : code);
+  }
+});
 
 test("a run that spends its budget while gated keeps the pull request it was gated on", () => {
   clearWorkflowTables(db);

@@ -26,6 +26,8 @@ const ESBUILD = join(REPO_ROOT, "node_modules", "esbuild", "bin", "esbuild");
  */
 const DAEMON_LAUNCHED: Record<string, string> = {
   "dist/satellites/codex-hook.mjs": "dispatched Codex sessions' -c hooks.* overrides (codexHookPath)",
+  "dist/satellites/gemini-hook.mjs":
+    "dispatched Gemini sessions' GEMINI_CLI_SYSTEM_DEFAULTS_PATH hooks overrides (geminiHookPath)",
   "dist/satellites/resume-guard.mjs": "the terminal resume guard of sessions the daemon launched",
   "dist/satellites/resident-mcp-launcher.mjs": "resident MCP servers the daemon launches",
 };

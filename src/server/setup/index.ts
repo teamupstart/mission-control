@@ -3,7 +3,11 @@ import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
 import { shellCommand } from "../terminal/shell.ts";
 import { scrubCheckEnv } from "../workflows/check-env.ts";
-import { readToken } from "../../shared/harness-runtime.mjs";
+import { join } from "node:path";
+import { ENTERPRISE_PACKAGES_FLAG } from "@shared/enterprise-packages.ts";
+import { readEnterprisePackages } from "./enterprise-packages.ts";
+import { expandPiAgentDir } from "./pi-package.ts";
+import { stateDir, readToken } from "../../shared/harness-runtime.mjs";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { canInstallPiExtension } from "../environment/pi-extension.ts";
 import type { AgentType } from "@shared/types.ts";
@@ -22,10 +26,11 @@ import {
   SETUP_DEPENDENCY_DISPLAY_ORDER,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
-  setupFamilyFlagOn,
+  setupDependencyFlagOn,
   SETUP_FLAG_INPUTS,
   setupReadingFlags,
   TERMINAL_PAIR_INFO,
+  type ActiveSetupDependencyId,
   type SetupChecksView,
   type SetupDependencyId,
   type SetupRowView,
@@ -33,7 +38,8 @@ import {
 } from "@shared/setup-catalog.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
 
-import { acliBin, ghBin } from "../config.ts";
+import { readFactoryApiKey } from "../factory-droid/credentials.ts";
+import { STATE_DIR, acliBin, ghBin } from "../config.ts";
 import { JiraConfigSchema } from "@shared/task-source.ts";
 import { getTaskSourcesConfig } from "../task-sources/config.ts";
 import { firstLine, siteHost } from "../task-sources/jira.ts";
@@ -62,9 +68,7 @@ import { listRepos } from "../repos.ts";
 import { locateExecutable, loginShellVariables } from "../executables/locator.ts";
 import { MIN_NODE_MAJOR, nodePrerequisiteMessage } from "../../../scripts/init-prerequisites.mjs";
 import { servingRuntime } from "../owned-runtime.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
-import { VOICE_REQUIRED_FLAGS } from "@shared/voice.ts";
 import { voiceMicrophoneSetupStatus, voiceModelSetupStatus } from "@shared/voice-models.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { voiceModelManager } from "../voice/models.ts";
@@ -88,12 +92,14 @@ const DEPENDENCY_AGENT: Partial<Record<SetupDependencyId, AgentType>> = {
   "claude-cli": "claude",
   "codex-cli": "codex",
   "pi-cli": "pi",
+  "gemini-cli": "gemini",
 };
 
 const AGENT_EXECUTABLE: Record<AgentType, ExecutableId> = {
   claude: "claude",
   codex: "codex",
   pi: "pi",
+  gemini: "gemini",
 };
 
 async function present(bin: string, deps: SetupDeps, id?: ExecutableId): Promise<SetupStatus> {
@@ -526,55 +532,14 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
   }
 }
 
-function flagLabel(id: FeatureFlagId): string {
-  return FEATURE_FLAGS.find((flag) => flag.id === id)?.label ?? id;
-}
-
-/** "a", "a and b", "a, b and c". */
-function listSentence(parts: readonly string[]): string {
-  if (parts.length <= 1) return parts[0] ?? "";
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-}
-
-/**
- * Whether the flags voice depends on are on. Unsatisfied, the row names which are on and which
- * are off, and its Fix turns on exactly the ones that are off.
- */
-export function voicePreviewsStatus(flagEnabled: (id: FeatureFlagId) => boolean): SetupProbeResult {
-  const on = VOICE_REQUIRED_FLAGS.filter((id) => flagEnabled(id));
-  const off = VOICE_REQUIRED_FLAGS.filter((id) => !flagEnabled(id));
-  const names = (ids: readonly FeatureFlagId[]) => listSentence(ids.map(flagLabel));
-  const verb = (ids: readonly FeatureFlagId[]) => (ids.length === 1 ? "is" : "are");
-  if (off.length === 0) {
-    return { status: { state: "satisfied", evidence: `${names(on)} ${verb(on)} on` } };
-  }
-  const why = on.length > 0
-    ? `${names(on)} ${verb(on)} on. ${names(off)} ${verb(off)} off.`
-    : `${names(off)} ${verb(off)} off.`;
-  // Voice needs three flags, so one, two or all three can be off here.
-  const label = off.length === 1
-    ? `Turn on ${flagLabel(off[0]!)}`
-    : off.length === VOICE_REQUIRED_FLAGS.length
-      ? "Turn on all three"
-      : "Turn on the two that are off";
-  return {
-    status: { state: "needs-setup", why, evidence: null },
-    remedy: {
-      kind: "feature-flags",
-      flags: off,
-      label,
-      note: `Turn on ${names(off)}, as switching ${off.length === 1 ? "it" : "them"} in Settings > Feature flags would.`,
-    },
-  };
-}
-
-export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
+export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "coderabbit-cli": codeRabbitStatus,
   "claude-cli": (deps) => agentStatus("claude-cli", deps),
   "codex-cli": (deps) => agentStatus("codex-cli", deps),
   "pi-cli": (deps) => agentStatus("pi-cli", deps),
+  "gemini-cli": (deps) => agentStatus("gemini-cli", deps),
   tmux: (deps) => terminalStatus("tmux", deps),
   cmux: cmuxStatus,
   herdr: herdrStatus,
@@ -594,7 +559,10 @@ export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
   "acli-cli": (deps) => present(acliBin(), deps, "acli"),
   "acli-auth": acliAuthStatus,
   "coderabbit-auth": codeRabbitAuthStatus,
-  "voice-previews": async (deps) => voicePreviewsStatus(deps.flagEnabled ?? featureEnabled),
+  "factory-droid-cli": (deps) => present("droid", deps, "droid"),
+  "factory-droid-key": async (deps) => (await deps.factoryKeyPresent?.())
+    ? { state: "satisfied", evidence: "Key file present (not validated)" }
+    : { state: "missing" },
   "voice-model": async (deps) => voiceModelSetupStatus((deps.voiceModel ?? (() => voiceModelManager.state()))()),
   "voice-microphone": async (deps) => {
     const reading = (deps.voiceMicrophone ?? (() => voiceStateStore.microphoneReading()))();
@@ -615,7 +583,7 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function runProbe(id: SetupDependencyId, deps: SetupDeps): Promise<SetupProbeResult> {
+async function runProbe(id: ActiveSetupDependencyId, deps: SetupDeps): Promise<SetupProbeResult> {
   try {
     return setupProbeResult(await SETUP_PROBES[id](deps));
   } catch (error) {
@@ -698,6 +666,7 @@ export function defaultSetupDeps(): SetupDeps {
   const environment = defaultEnvironmentDeps();
   return {
     environment,
+    piAgentDir: expandPiAgentDir(process.env.PI_CODING_AGENT_DIR, environment.homeDir),
     mcpTrust: mcpTrustStatus,
     runtime: servingRuntime,
     canInstallPiExtension,
@@ -716,6 +685,7 @@ export function defaultSetupDeps(): SetupDeps {
     backendUnsupported: (id) => binUnsupportedReason(terminalBackendBin(id)),
     herdrServer: () => herdrServerProbe(),
     cmuxControl: () => cmuxControlProbe(),
+    factoryKeyPresent: async () => Boolean(await readFactoryApiKey(STATE_DIR)),
     ghBin,
     processEnv: () => process.env,
     loginShellVariableNames: async (names) => Object.keys(await loginShellVariables(names)),
@@ -776,8 +746,7 @@ function flagsAsOfNow(flagOn: (id: FeatureFlagId) => boolean): (id: FeatureFlagI
 /** One fresh, concurrent snapshot of every setup fact the page renders. */
 export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Promise<SetupChecksView> {
   // The flags are read once, before anything is probed, and that one reading decides which
-  // families are listed, what the `voice-previews` probe reports and the stamp the reading
-  // carries. Read live at each of those, a switch made while the probes run could list no Voice
+  // families are listed and the stamp the reading carries. Read live at each of those, a switch made while the probes run could list no Voice
   // rows under a stamp that says Voice is on, and the dashboard would never read it again.
   const flagEnabled = flagsAsOfNow(deps.flagEnabled ?? featureEnabled);
   const scoped: SetupDeps = { ...deps, flagEnabled };
@@ -787,13 +756,16 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   const targets = deps.terminalTargets();
   const showMacosTerminal = targets.some(({ id }) => id === MACOS_TERMINAL_ID);
   const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled())
-    .filter((id) => setupFamilyFlagOn(SETUP_DEPENDENCY_INFO[id].family, flagEnabled))
+    .filter((id) => setupDependencyFlagOn(id, flagEnabled))
     .filter((id) => id !== MACOS_TERMINAL_ID || showMacosTerminal);
-  const [probed, environment, repositories] = await Promise.all([
+  const [probed, environment, repositories, catalog] = await Promise.all([
     // A fresh object per check: per-check readings shared between rows key on it.
     Promise.all(dependencyIds.map((id) => runProbe(id, scoped))),
     deps.environmentChecks(deps.environment),
     indexedRepositoriesRow(deps),
+    flagEnabled(ENTERPRISE_PACKAGES_FLAG)
+      ? readEnterprisePackages(deps.environment, join(stateDir(), "enterprise-packages.json"), deps.piAgentDir)
+      : undefined,
   ]);
   const probeById = new Map(dependencyIds.map((id, i) => [id, probed[i]!]));
   const usable = targets.find((target) => target.unavailable === null);
@@ -812,7 +784,10 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
       const info = SETUP_DEPENDENCY_INFO[id];
       const probe = probeById.get(id);
       if (probe && info.family === family) {
+        const agent = DEPENDENCY_AGENT[id];
+        const recommendations = agent && catalog?.byHarness[agent];
         rows.push({
+          ...(recommendations && { recommendations }),
           rowId: { source: "dependency", id },
           label: info.label,
           family: info.family,
@@ -833,6 +808,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   if (pruned.changed) deps.writeBannerDismissal(pruned.dismissal);
   return {
     rows,
+    ...(catalog?.error && { packageCatalogError: catalog.error }),
     ...(deps.runtime ? { runtime: deps.runtime() } : {}),
     piCliReady: probeById.get("pi-cli")?.status.state === "satisfied",
     piExtensionInstallAvailable: (deps.canInstallPiExtension?.() ?? false) && environment.find((check) => check.id === "pi-extension")?.ready !== true,

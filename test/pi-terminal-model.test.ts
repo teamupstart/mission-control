@@ -57,6 +57,7 @@ async function terminalArgv(taskId: string, model: string): Promise<string[]> {
   );
   let captured: string[] = [];
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     missionMcpDescriptor: async () => null,
     spawn: async (_label, _short, _cwd, _bin, args) => {
       captured = [...(args ?? [])];

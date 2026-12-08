@@ -12,7 +12,7 @@ import { PlanView } from "./PlanView.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * One agent report in the inbox (`inbox` flag).
+ * One agent report in the inbox.
  *
  * Collapsed to its title, its author's name and its age, so a section of several reads as a
  * list of headings. Opening it shows the body, the link, the answer the report's agent can take
@@ -61,6 +61,8 @@ export function ReportCard({
   onOpenArchive,
   error = null,
   now,
+  onDismiss,
+  mutesNotifyOnly = false,
 }: {
   report: ReportItem;
   open: boolean;
@@ -91,6 +93,16 @@ export function ReportCard({
   error?: string | null;
   /** Injectable so a render test can own the clock. */
   now?: number;
+  /**
+   * Dismiss, under the `inbox-title-bar` preview: remove this report, and every later version that
+   * replaces it, from the inbox without marking it read. Absent draws no Dismiss.
+   */
+  onDismiss?: () => void;
+  /**
+   * Under the `inbox-title-bar` preview a mute silences notifications only, and a muted author's
+   * reports stay listed, so the Mute copy says that instead.
+   */
+  mutesNotifyOnly?: boolean;
 }): React.JSX.Element {
   const author = useReportAuthorIdentity(report.author);
   const name = spokenNameLabel(author);
@@ -157,16 +169,30 @@ export function ReportCard({
                 name={author}
                 label={`Mute ${name}'s reports`}
                 className="btn btn-ghost"
-                tooltip={`Stop notifying you about ${name}'s reports and stop listing them in the inbox. Nothing is marked read, and they stay in its conversation. Unmute in Settings > Reports`}
+                tooltip={mutesNotifyOnly
+                  ? `Stop notifying you about ${name}'s reports. They stay listed in the inbox, nothing is marked read, and they stay in its conversation. Unmute in Settings > Reports`
+                  : `Stop notifying you about ${name}'s reports and stop listing them in the inbox. Nothing is marked read, and they stay in its conversation. Unmute in Settings > Reports`}
                 cardOpen
                 onClick={onMute}
+              />
+            )}
+            {onDismiss && (
+              <InboxActionButton
+                action="dismiss"
+                name={author}
+                ariaLabel={`Dismiss the report ${report.title} from the inbox`}
+                className="btn btn-ghost"
+                tooltip="Remove this report from the inbox for good, with every later version that replaces it. It is not marked read, and it stays in its conversation"
+                onClick={onDismiss}
               />
             )}
           </div>
           {muted && (
             <p className="inbox-line dim agent-report-muted">
-              {name}'s reports are muted, so they raise no notification and are not listed in the
-              inbox. Unmute in Settings &gt; Reports.
+              {mutesNotifyOnly
+                ? `${name}'s reports are muted, so they raise no notification. Unmute in Settings > Reports.`
+                : <>{name}'s reports are muted, so they raise no notification and are not listed in the
+              inbox. Unmute in Settings &gt; Reports.</>}
             </p>
           )}
         </div>
@@ -289,6 +315,7 @@ function ReportAnswer({
                 tooltip="Send this reply to the agent as your message. It marks the report read"
                 disabled={busy || !draft.trim()}
                 cardOpen
+                dialogDefault
                 onDictate={text => run(onReply, text)}
                 dictateDisabled={busy}
                 onClick={() => run(onReply, draft)}

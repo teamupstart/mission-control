@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { residentModelSpendAvailable } from "../src/shared/resident-spend.ts";
+import { launchEffortLevels } from "../src/shared/harness-capabilities.ts";
 import assert from "node:assert/strict";
 import {
   defaultWindowForModel,
@@ -22,6 +24,15 @@ test("Claude catalog leads with current Fable and Opus while preserving older ch
   assert.ok(MODEL_CATALOG.claude.some((choice) => choice.id === "claude-fable-5"));
   assert.equal(opus48, opus5 + 1);
   assert.equal(MODEL_CATALOG.claude[opus48]?.hint, "previous-generation Opus");
+});
+
+test("Sonnet 5.5 is selectable with Claude effort levels, long context and reported spend", () => {
+  const id = "claude-sonnet-5-5";
+  assert.equal(MODEL_CATALOG.claude.find(choice => choice.id === id)?.label, "Sonnet 5.5");
+  assert.equal(modelLabel(id), "Sonnet 5.5");
+  assert.deepEqual(parseContextWindowSize(id), { size: 1_000_000, longContext: true });
+  assert.deepEqual(launchEffortLevels("claude", id), ["low", "medium", "high", "xhigh", "max"]);
+  assert.equal(residentModelSpendAvailable("claude", id), true);
 });
 
 test("Claude deep calls default to Opus 5.5 while cheaper tiers stay unchanged", () => {

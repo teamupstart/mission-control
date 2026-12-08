@@ -17,12 +17,16 @@ import {
   CODEX_TRANSPORT_ENV,
   DEFAULT_CLAUDE_TRANSPORT,
   DEFAULT_CODEX_TRANSPORT,
+  DEFAULT_GEMINI_TRANSPORT,
   DEFAULT_LLM_RUNNER_ID,
+  GEMINI_TRANSPORT_ENV,
   isClaudeTransport,
   isCodexTransport,
+  isGeminiTransport,
   isLlmRunnerId,
+  LLM_RUNNER_IDS,
 } from "@shared/llm.ts";
-import type { ClaudeTransport, CodexTransport, LlmRunnerId } from "@shared/llm.ts";
+import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId } from "@shared/llm.ts";
 import { z } from "zod";
 import {
   ForemanConfigSchema,
@@ -30,6 +34,7 @@ import {
   InspectorFindingsResponseSchema,
   InspectorInspectionSchema,
   TRANSCRIPT_DEFAULT_TAIL_TURNS,
+  WorkflowOperatorAnswersSchema,
 } from "@shared/protocol.ts";
 import type { ForemanHealthSnapshot } from "@shared/foreman-health.ts";
 import type {
@@ -48,6 +53,7 @@ import type {
   SetWorkItemState,
   SpendReportBody,
   SubmitOptions,
+  Wrapup,
   WrapupAsked,
 } from "@shared/protocol.ts";
 import type { PipelineActionResult, PipelineForemanView, PipelineRun } from "@shared/pipeline.ts";
@@ -112,7 +118,13 @@ export interface ForemanLlmSelection {
   runner: LlmRunnerId;
   claudeTransport: ClaudeTransport;
   codexTransport: CodexTransport;
-  backgroundReasoningEffort: boolean;
+  geminiTransport: GeminiTransport;
+  /**
+   * The providers the daemon would run new work on right now. A role whose own or group
+   * provider is missing here is walked past, exactly as the daemon walks past it, so a
+   * preview flag the operator turned off stops this process spawning that provider too.
+   */
+  availableRunners: LlmRunnerId[];
 }
 
 /** Compatibility answer when the daemon predates the transport field or status route. */
@@ -125,6 +137,27 @@ export function foremanClaudeTransportFallback(): ClaudeTransport {
 export function foremanCodexTransportFallback(): CodexTransport {
   const configured = envVar(CODEX_TRANSPORT_ENV)?.trim() ?? "";
   return isCodexTransport(configured) ? configured : DEFAULT_CODEX_TRANSPORT;
+}
+
+/** The same compatibility answer for Gemini. */
+export function foremanGeminiTransportFallback(): GeminiTransport {
+  const configured = envVar(GEMINI_TRANSPORT_ENV)?.trim() ?? "";
+  return isGeminiTransport(configured) ? configured : DEFAULT_GEMINI_TRANSPORT;
+}
+
+/**
+ * Which providers a status body says are available.
+ *
+ * A body with no provider list, or providers with no `available` field, comes from a daemon
+ * older than the flag gate; every provider it names is then available, as it was there.
+ */
+export function availableRunnersFromStatus(runners: unknown): LlmRunnerId[] {
+  if (!Array.isArray(runners)) return [...LLM_RUNNER_IDS];
+  return runners.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const { id, available } = entry as { id?: unknown; available?: unknown };
+    return typeof id === "string" && isLlmRunnerId(id) && available !== false ? [id] : [];
+  });
 }
 
 async function get<T>(path: string): Promise<T> {
@@ -144,6 +177,12 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 const enc = encodeURIComponent;
+
+export class WrapupAnswerError extends Error {
+  constructor(sessionId: string, readonly status: number) {
+    super(`setWrapupAnswer ${sessionId} -> ${status}`);
+  }
+}
 
 // ---- headless spend delivery ----
 //
@@ -969,11 +1008,13 @@ export class ForemanClient implements ForemanActions {
       runner?: { id?: string };
       claudeTransport?: string;
       codexTransport?: string;
-      backgroundReasoningEffort?: boolean;
+      geminiTransport?: string;
+      runners?: unknown;
     }>("/api/llm/status");
     const id = status?.runner?.id;
     const transport = status?.claudeTransport;
     const codex = status?.codexTransport;
+    const gemini = status?.geminiTransport;
     return {
       runner: id && isLlmRunnerId(id) ? id : DEFAULT_LLM_RUNNER_ID,
       claudeTransport: transport && isClaudeTransport(transport)
@@ -984,7 +1025,10 @@ export class ForemanClient implements ForemanActions {
       codexTransport: codex && isCodexTransport(codex)
         ? codex
         : foremanCodexTransportFallback(),
-      backgroundReasoningEffort: status?.backgroundReasoningEffort === true,
+      geminiTransport: gemini && isGeminiTransport(gemini)
+        ? gemini
+        : foremanGeminiTransportFallback(),
+      availableRunners: availableRunnersFromStatus(status?.runners),
     };
   }
 
@@ -1247,6 +1291,12 @@ export class ForemanClient implements ForemanActions {
     return evidence;
   }
 
+  async workflowInputDecisions(id: string) {
+    return WorkflowOperatorAnswersSchema.parse(
+      await get<unknown>(`/api/sessions/${enc(id)}/workflow-input-decisions`),
+    );
+  }
+
   /**
    * The repo standards that apply to the files a diff touched.
    *
@@ -1425,9 +1475,9 @@ export class ForemanClient implements ForemanActions {
    * must land in the same durable field. Anything else and the card would re-offer an
    * instruction the agent already has.
    */
-  async setWrapupAnswer(sessionId: string, answer: string): Promise<void> {
-    const res = await send("PUT", `/api/sessions/${enc(sessionId)}/queue/wrapup`, { answer });
-    if (!res.ok) throw new Error(`setWrapupAnswer ${sessionId} -> ${res.status}`);
+  async setWrapupAnswer(sessionId: string, answer: string, expectedDirectHandoff?: Wrapup["expectedDirectHandoff"]): Promise<void> {
+    const res = await send("PUT", `/api/sessions/${enc(sessionId)}/queue/wrapup`, { answer, expectedDirectHandoff });
+    if (!res.ok) throw new WrapupAnswerError(sessionId, res.status);
   }
 
   /**

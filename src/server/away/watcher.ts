@@ -1,7 +1,7 @@
 import { envVar } from "../config.ts";
 import { unref } from "../util/timers.ts";
 import { detectAlerts, stuckAlert } from "@shared/alerts.ts";
-import type { AlertScope } from "@shared/alerts.ts";
+import type { Alert, AlertScope } from "@shared/alerts.ts";
 import { detectStalls, NO_UNPUSHED } from "@shared/stall.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { UnpushedObserver } from "./unpushed-observer.ts";
@@ -15,33 +15,38 @@ import {
 } from "@shared/away-buffer.ts";
 import type { AwayBuffer } from "@shared/away-buffer.ts";
 import { getAwayConfig, stallThresholds } from "./config.ts";
-import type { ReviewItem, Session, Task } from "@shared/types.ts";
+import type { ReviewItem, ServerEvent, Session, Task } from "@shared/types.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "@shared/workflow.ts";
 import type { EnsembleSummary } from "@shared/ensemble.ts";
 import type { PipelineCommission, PipelineRun } from "@shared/pipeline.ts";
-import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { mutedAuthorKeys, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import { withCurrentReferenceNames } from "@shared/display-name.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 
-// The away watcher: the daemon half of away mode. Diffs the registry snapshot on a
-// timer, runs the stall rules against a real clock, and folds what happened into
-// the away buffer so returning to the desk yields one digest instead of six tabs.
-//
-// A poller rather than an event listener, and that is forced rather than chosen: a
-// stall is defined by the ABSENCE of events, and `sessionEqual` deliberately
-// excludes `lastActivity` from the SSE change comparison so an unchanged-but-alive
-// session doesn't emit every 1.5s. Nothing would ever wake a listener for the case
-// this exists to catch.
-
-/** How often to diff + re-run the stall rules. Cheap: a snapshot read and pure functions. */
+/** How long to collect registry changes before diffing the live scope. */
 const AWAY_POLL_MS = Number(envVar("AWAY_POLL_MS") ?? 5000);
+/** Silence and expired waits can cross a stall threshold without publishing any event. */
+const STALL_CLOCK_MS = 60_000;
+
+const AWAY_INPUT_EVENTS = new Set<ServerEvent["type"]>([
+  "session_upsert", "session_remove",
+  "task_upsert", "task_remove",
+  "review_upsert", "review_remove",
+  "workflow_run_upsert", "workflow_run_remove",
+  "ensemble_upsert", "ensemble_remove",
+  "pipeline_upsert", "pipeline_remove", "pipeline_commission_upsert", "pipeline_commission_remove",
+  "resident_profile_upsert", "resident_profile_remove", "resident_run_upsert", "resident_run_remove",
+  "report_upsert", "report_mutes",
+  "feature_flags", "settings_restored",
+  // A batch routed to the digest while away: folded below as `achievement` alerts.
+  "achievements",
+]);
 
 /** Just the slice of the registry this needs - narrowed so tests can supply a fake. */
 export interface AwaySource {
-  snapshot(): {
+  subscribe(fn: (event: ServerEvent) => void): () => void;
+  awayScopeView(): {
     sessions: Session[];
     tasks: Task[];
     reviews?: ReviewItem[];
@@ -49,13 +54,13 @@ export interface AwaySource {
     ensembleSummaries?: EnsembleSummary[];
     pipelineCommissions?: PipelineCommission[];
     pipelineRuns?: PipelineRun[];
-    /** Live resident runs, which name a resident's alerts while the `inbox` flag is on. */
-    residentRuns?: ResidentRunSummary[];
+    /** Live resident runs, which name a resident's alerts. */
+    residentRuns?: Parameters<typeof withCurrentReferenceNames>[0];
     /** Live resident profiles, whose current reference names those alerts use. */
-    residentProfiles?: ResidentProfile[];
-    /** Agent reports waiting to be read, present while the `inbox` flag is on. */
+    residentProfiles?: Parameters<typeof withCurrentReferenceNames>[1];
+    /** Agent reports waiting to be read. */
     reports?: ReportItem[];
-    /** Muted report authors, present while the `inbox` flag is on. Their reports are not counted. */
+    /** Muted report authors. Their reports are not counted. */
     reportMutes?: ReportMute[];
   };
 }
@@ -96,6 +101,29 @@ export interface AwayDeps {
    * from then on. Until then they live and die with the digest, which is only in memory.
    */
   reportsDigestClaimed?: () => void;
+  /**
+   * Told after a pass whose stalls differ from the last pass's, in which sessions stall, under
+   * which rule, or with which facts (`stallsSignature`). The Inbox figures fold the stalls into
+   * Stuck rows, and no registry event carries a stall, so this is how a new or cleared stall
+   * reaches the tray.
+   */
+  stallsChanged?: () => void;
+  /**
+   * One `achievement` alert per unlock still waiting for the digest, rebuilt from the achievements
+   * store each pass. Folded into the open window only, so the away card's summary counts them;
+   * the return digest reads its achievement lines from the store itself. Because they are read
+   * from the store, a daemon restarted while away folds them into its new window too.
+   */
+  achievementAlerts?: () => Alert[];
+}
+
+/**
+ * What the Inbox figures read from the stalls: which sessions stall, under which rule, and the
+ * fingerprint their dismissal keys on. Not `forMs`, nor `reason`, whose sentence carries the
+ * minutes, so a stall that only ages never re-announces itself.
+ */
+function stallsSignature(stalls: readonly Stall[]): string {
+  return stalls.map((s) => `${s.sessionId}:${s.kind}:${s.fingerprint}:${s.since}`).join("|");
 }
 
 export interface AwayWatcher {
@@ -121,12 +149,12 @@ export interface AwayWatcher {
    * usually beat the tick that closes the buffer and get nothing.
    */
   flush: () => void;
-  /** Run one pass now. The poller calls this on its own timer; tests drive it directly. */
+  /** Run one pass now. Tests use this to drive the watcher directly. */
   tick: () => void;
 }
 
 /** The reports waiting to be read whose authors are not muted: what the digest may count. */
-function listedReports(snap: Pick<ReturnType<AwaySource["snapshot"]>, "reports" | "reportMutes">): ReportItem[] {
+function listedReports(snap: Pick<ReturnType<AwaySource["awayScopeView"]>, "reports" | "reportMutes">): ReportItem[] {
   const muted = mutedAuthorKeys(snap.reportMutes);
   return (snap.reports ?? []).filter((report) => !muted.has(report.author.key));
 }
@@ -137,33 +165,34 @@ export function startAwayWatcher(
   deps: AwayDeps = {},
 ): AwayWatcher {
   let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let changeTimer: ReturnType<typeof setTimeout> | null = null;
+  let clockTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** The previous scope, to diff against. Null until the first tick seeds it. */
   let prev: AlertScope | null = null;
   let stalls: Stall[] = [];
+  /** `stallsSignature` of the last pass's stalls, so only a change is announced. */
+  let stallsSeen = "";
   let buffer: AwayBuffer | null = null;
   /** A closed window waiting to be read as a digest. See takePending. */
   let pending: AwayBuffer | null = null;
   /** The `awaySince` the buffer was opened for, so a NEW away window starts fresh. */
   let bufferedSince: number | null = null;
   /**
-   * The reports waiting to be read right now, or null while the `inbox` flag is off. Read fresh
-   * rather than from the last tick, because closing the window is not on the tick.
+   * The reports waiting to be read right now. Read fresh rather than from the last tick, because
+   * closing the window is not on the tick.
    */
-  const waitingReports = (): ReportItem[] | null =>
-    featureEnabled(INBOX_FLAG) ? listedReports(registry.snapshot()) : null;
+  const waitingReports = (): ReportItem[] => listedReports(registry.awayScopeView());
 
   // Project at both read boundaries, so a flag change between the last tick, leaving Away,
   // and claiming the digest never needs another occurrence (or a still-live session).
   const displayedBuffer = (source: AwayBuffer | null): AwayBuffer | null => {
     if (!source) return null;
-    const variant = !featureEnabled(INBOX_FLAG) ? "withoutInbox" : featureEnabled(VOICE_FLAG) ? "spoken" : "fallback";
+    const variant = featureEnabled(VOICE_FLAG) ? "spoken" : "fallback";
     return { ...source, events: source.events.map((event) =>
       event.sessionTitles ? { ...event, title: event.sessionTitles[variant] } : event) };
   };
 
-  /** When each parked gate was first seen parked - the gate rule's only honest clock. */
   /** Close the open window into `pending`. Idempotent - a second call is a no-op. */
   const closeWindow = (): void => {
     if (buffer === null) return;
@@ -179,15 +208,13 @@ export function startAwayWatcher(
     // window is never counted as away activity. The merge is then pruned, without adding, so the
     // earlier window is brought up to date too.
     const waiting = waitingReports();
-    // With the flag off no report may be named or counted: the digest loses its report events,
-    // keeps every other event, and nothing is marked counted.
-    const closedWithReports = reconcileReports(closed, waiting ?? [], at, true);
-    pending = reconcileReports(pending ? mergeBuffers(pending, closedWithReports) : closedWithReports, waiting ?? [], at, false);
+    const closedWithReports = reconcileReports(closed, waiting, at, true);
+    pending = reconcileReports(pending ? mergeBuffers(pending, closedWithReports) : closedWithReports, waiting, at, false);
     // Closed before anything else can fail: a window left open after being merged into `pending`
     // would be merged again on the next close, doubling every count in the digest.
     buffer = null;
     bufferedSince = null;
-    if (waiting && deps.reportsCountedInDigest) {
+    if (deps.reportsCountedInDigest) {
       const counted = new Set(pending.events.filter((e) => e.kind === "report").map((e) => e.key));
       const ids = waiting.filter((r) => counted.has(`report:${r.id}`)).map((r) => r.id);
       // A failed write (a busy database) loses only the marks, so a counted report may notify
@@ -201,11 +228,11 @@ export function startAwayWatcher(
   };
 
   /** One pass: re-run the stall rules, reconcile the window, fold what changed. */
-  const pass = (): void => {
+  const pass = (closing = false): void => {
     try {
       const cfg = getAwayConfig();
       const t = now();
-      const snap = registry.snapshot();
+      const snap = registry.awayScopeView();
 
       // Read ONCE and share. The stall rules and the alert scope must reason about the same
       // runs: a stall saying a run is parked, beside a scope that never saw it, is the
@@ -228,6 +255,15 @@ export function startAwayWatcher(
       } else {
         stalls = [];
       }
+      const signature = stallsSignature(stalls);
+      if (signature !== stallsSeen) {
+        stallsSeen = signature;
+        try {
+          deps.stallsChanged?.();
+        } catch (err) {
+          console.error("[away] announcing changed stalls failed:", err);
+        }
+      }
 
       const scope: AlertScope = {
         sessions: snap.sessions,
@@ -241,23 +277,19 @@ export function startAwayWatcher(
         ensembleSummaries: snap.ensembleSummaries ?? [],
         pipelineCommissions: snap.pipelineCommissions,
         pipelineRuns: snap.pipelineRuns,
-        // Read each pass, like the browser's gate, so a toggle names the next alert alike on
-        // both sides without a restart.
-        // Call signs and reference names name an agent only while voice is on as well.
+        // Call signs and reference names name an agent only while voice is on, read each pass
+        // like the browser's gate, so a toggle names the next alert alike on both sides
+        // without a restart.
         //
-        // Reports ride the same gate: while away a report's alert is buffered rather than
-        // delivered, and the digest names who posted. `takenAt` lets a report posted and stamped
+        // While away a report's alert is buffered rather than delivered, and the digest names
+        // who posted. `takenAt` lets a report posted and stamped
         // between two reads still count as news (see `AlertScope.takenAt`).
         //
         // A muted author's reports are left out of this scope, so they are never buffered and the
         // digest never counts them; one buffered before the mute leaves at the next reconcile.
-        ...(featureEnabled(INBOX_FLAG)
-          ? {
-              names: withCurrentReferenceNames(snap.residentRuns ?? [], snap.residentProfiles ?? []),
-              spokenNames: featureEnabled(VOICE_FLAG),
-              reports: listedReports(snap),
-            }
-          : {}),
+        names: withCurrentReferenceNames(snap.residentRuns ?? [], snap.residentProfiles ?? []),
+        spokenNames: featureEnabled(VOICE_FLAG),
+        reports: listedReports(snap),
         takenAt: t,
       };
 
@@ -265,13 +297,13 @@ export function startAwayWatcher(
       // dropping it, because the digest that renders it is necessarily read after you
       // are no longer away.
       let opened = false;
-      if (cfg.away && cfg.awaySince != null) {
+      if (!closing && cfg.away && cfg.awaySince != null) {
         if (buffer === null || bufferedSince !== cfg.awaySince) {
           buffer = emptyBuffer(cfg.awaySince);
           bufferedSince = cfg.awaySince;
           opened = true;
         }
-      } else {
+      } else if (!closing) {
         closeWindow();
       }
 
@@ -292,6 +324,17 @@ export function startAwayWatcher(
       if (base && buffer) {
         buffer = foldAlerts(buffer, detectAlerts(base, scope), t);
       }
+      if (buffer && deps.achievementAlerts) {
+        // Only the unlocks not folded yet: each is one occurrence, never a repeat.
+        let unlocks: Alert[] = [];
+        try {
+          unlocks = deps.achievementAlerts();
+        } catch (err) {
+          console.error("[away] reading achievements for the away window failed:", err);
+        }
+        const held = new Set(buffer.events.map((e) => e.key));
+        buffer = foldAlerts(buffer, unlocks.filter((a) => !held.has(a.id)), t);
+      }
 
       // Stalls are the one buffered thing that keeps getting WORSE after it is
       // announced, and the edge-trigger above deliberately announces each one only
@@ -305,28 +348,47 @@ export function startAwayWatcher(
         );
         // Reports read or replaced since they were buffered leave it, so the Away card's
         // preview does not count them. Unannounced ones join only when the window closes.
-        // With the flag off there are none, so the preview stops counting any.
         buffer = reconcileReports(buffer, scope.reports ? [...scope.reports] : [], t, false);
       }
       prev = scope;
     } catch (err) {
-      console.error("[away] poll failed:", err);
+      console.error("[away] detection pass failed:", err);
     }
+  };
+
+  const clearTimers = (): void => {
+    if (changeTimer !== null) clearTimeout(changeTimer);
+    if (clockTimer !== null) clearTimeout(clockTimer);
+    changeTimer = clockTimer = null;
   };
 
   const tick = (): void => {
     if (stopped) return;
+    // A clock pass also sees any changes waiting to be folded, and vice versa.
+    clearTimers();
     pass();
-    if (stopped) return;
-    timer = unref(setTimeout(tick, AWAY_POLL_MS));
+    if (!stopped) clockTimer = unref(setTimeout(tick, STALL_CLOCK_MS));
   };
 
+  const scheduleChange = (): void => {
+    if (!stopped && changeTimer === null) changeTimer = unref(setTimeout(tick, AWAY_POLL_MS));
+  };
+  const unsubscribe = registry.subscribe((event) => {
+    if (AWAY_INPUT_EVENTS.has(event.type) || (event.type === "settings_config_changed" && event.domain === "away")) {
+      scheduleChange();
+    }
+  });
+  const unsubscribeUnpushed = deps.unpushedObserver?.subscribeToChanges?.((runId) => {
+    if (stalls.some((stall) => stall.workflowRunId === runId)) scheduleChange();
+  });
   tick();
 
   return {
     stop: () => {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      unsubscribe();
+      unsubscribeUnpushed?.();
+      clearTimers();
     },
     stalls: () => stalls,
     buffer: () => displayedBuffer(buffer),
@@ -344,7 +406,16 @@ export function startAwayWatcher(
       }
       return displayedBuffer(p);
     },
-    flush: closeWindow,
-    tick: pass,
+    flush: () => {
+      // The setting has already flipped. Fold queued transitions into the open window
+      // before closing it so changes from its final batch reach the digest.
+      if (buffer && changeTimer !== null) {
+        clearTimeout(changeTimer);
+        changeTimer = null;
+        pass(true);
+      }
+      closeWindow();
+    },
+    tick,
   };
 }

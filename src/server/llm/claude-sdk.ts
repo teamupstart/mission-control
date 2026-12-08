@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { claudeInitVersion } from "../harness/claude/envelope.ts";
 import { grantRefusal, type LlmRunOptions } from "@shared/llm.ts";
 import { defaultClaudeSdkOneShotDeps } from "../harness/claude/sdk-deps.ts";
 import type {
@@ -14,16 +15,14 @@ import { claudeProviderFailure, ProviderFailure } from "./provider-failure.ts";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
 
-// One fresh SDK query for one app-owned model call. This is deliberately separate from
-// `harness/claude/sdk.ts`: that adapter owns a long-lived, human-reachable conversation,
-// while this one owns the opposite contract, one prompt with no context before it and no
-// follow-up after it.
+// One SDK query per app-owned call. Human sessions are owned by harness/claude/sdk.ts.
 
 export interface ClaudeSdkOneShotResult {
   /** Model text, or the JSON encoding of provider-validated structured output. */
   text: string;
   /** The result frame retained for the shared Claude spend projection. */
   envelope: Record<string, unknown>;
+  cliVersion?: string;
 }
 
 interface LiveRun {
@@ -65,7 +64,9 @@ function resultFailure(frame: ClaudeSdkMessage): Error {
   const reason = typeof frame.terminal_reason === "string" ? frame.terminal_reason : "";
   const subtype = typeof frame.subtype === "string" ? frame.subtype : "error";
   const message = `Claude Agent SDK ${subtype}${reason ? ` (${reason})` : ""}${errors ? `: ${errors}` : ""}`;
-  return new Error(message);
+  return subtype === "error_max_turns"
+    ? new ProviderFailure(message, null, "turn_limit")
+    : new Error(message);
 }
 
 /**
@@ -189,16 +190,12 @@ export async function runClaudeSdkOneShot(
     // filesystem settings without disabling this payload. The subprocess-boundary test
     // pins that composition so an SDK change cannot silently detach the rules.
     //
-    // The OPTIONS THAT ARE NOT HERE are load-bearing, and this comment is the only thing
-    // saying so. There is no `resume`, no `sessionId`, no `forkSession`: without one of
-    // those, every `query()` mints a new session with an empty context. That is what makes
-    // each run start clean, and it is a correctness property, not a default worth tidying
-    // away.
+    // Every initial query starts with an empty context. The sole continuation is
+    // an oversized citation correction scoped to the frozen review's prior turn.
     //
     // It matters because these reviewers inspect MANY unrelated sessions and submissions.
     // Anything that let one invocation see another's context would grow context across
-    // them and let one review influence the next. A fresh `query()` per call is therefore
-    // part of the result's correctness, not an optimization choice.
+    // them and let one review influence the next. Every review starts its own session.
     //
     // `persistSession: false` is deliberately NOT passed. It would stop these runs writing
     // a transcript at all, which sounds tidy but deletes the only record of what a
@@ -219,6 +216,7 @@ export async function runClaudeSdkOneShot(
         ? prompt
         : oneUserMessage(claudeImageUserMessage(prompt, images)),
       options: {
+        ...(opts.reviewConversation?.resume ? { resume: opts.reviewConversation.resume } : {}),
         tools: grant ? [...grant.tools] : [],
         ...(grant ? { settings: claudeGrantSettings(grant) } : {}),
         settingSources: [],
@@ -253,7 +251,9 @@ export async function runClaudeSdkOneShot(
         //      unconstrained while the tool still Ajv-validates the whole schema.
         // `maxTurns: 2` measured 6/6 and 2/2 only because it never reached step 3.
         //
-        // EVERYTHING ELSE costs one, and that is the shape the old claim was actually true
+        // Direct persona reviews also get three turns: large tool-less reviews have
+        // reached the single-turn limit before returning their verdict (#1966).
+        // Other plain text calls get one turn, and that is the shape the old claim was actually true
         // of: with no grant there is no tool result to wait for, and with no schema there is
         // no enforcement or revalidation to pay for.
         //
@@ -263,7 +263,7 @@ export async function runClaudeSdkOneShot(
         // internal on a surface that has already moved, and this block exists to say which
         // bounds are OURS. Inheriting theirs silently would make the next move invisible
         // from here.
-        ...(grant ? {} : { maxTurns: opts.schema ? 3 : 1 }),
+        ...(grant ? {} : { maxTurns: opts.schema || opts.role === "workflow:persona" ? 3 : 1 }),
         cwd,
         pathToClaudeCodeExecutable: executable,
         // A headless Claude run fires the same machine-installed hooks as an interactive
@@ -292,7 +292,9 @@ export async function runClaudeSdkOneShot(
       },
     });
 
+    let cliVersion: string | undefined;
     for await (const frame of query) {
+      cliVersion ??= claudeInitVersion(frame);
       if (frame.type !== "result") continue;
       if (frame.subtype !== "success" || frame.is_error === true) {
         throw resultFailure(frame);
@@ -300,6 +302,7 @@ export async function runClaudeSdkOneShot(
       return {
         text: resultText(frame, opts.schema !== undefined),
         envelope: frame,
+        cliVersion,
       };
     }
     throw new Error("Claude Agent SDK stream ended without a result");

@@ -1,3 +1,4 @@
+import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
 import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
@@ -20,6 +21,7 @@ import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from 
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthSupports } from "@shared/daemon-protocol.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -132,7 +134,7 @@ async function createReview(
 }
 
 /**
- * How the daemon said a review waits (`async-input`): `call` means long-poll it as always;
+ * How the daemon said a review waits: `call` means long-poll it as always;
  * `message` means the agent hears the answer later as a message, and `receipt` is the tool result.
  * A daemon from an older build says nothing, which is `call`.
  */
@@ -152,6 +154,7 @@ async function postReview(input: {
   decisions?: unknown;
   managedPlan?: unknown;
   snoozable?: boolean;
+  workflowDecisionEligible?: boolean;
   /** This child can hand back a receipt instead of long-polling. `request_input` and `request_plan_decisions` say so. */
   asyncCapable?: boolean;
   meanwhile?: string;
@@ -168,6 +171,7 @@ async function postReview(input: {
     decisions: input.decisions,
     managedPlan: input.managedPlan,
     ...(input.snoozable ? { snoozable: true } : {}),
+    ...(input.workflowDecisionEligible !== undefined ? { workflowDecisionEligible: input.workflowDecisionEligible } : {}),
     ...(input.asyncCapable ? { asyncCapable: true, convertible: true } : {}),
     ...(input.meanwhile ? { meanwhile: input.meanwhile } : {}),
     ...(input.revises ? { revises: input.revises } : {}),
@@ -349,13 +353,24 @@ server.registerTool("list_workflow_runs", {
   }
 });
 
+// Reserve room in the client's stdio buffer for the JSON-RPC envelope and newline.
+const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
+
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
     const res = await http("/mcp/workflows/read", "POST", { runId }, true);
-    return textResult(await res.text(), !res.ok);
+    const text = await res.text();
+    const result = textResult(text, !res.ok);
+    // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
+    if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
+      && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
+    return textResult(JSON.stringify({
+      code: "workflow_run_detail_too_large",
+      error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
+    }), true);
   } catch (error) {
     return textResult(String(error), true);
   }
@@ -434,7 +449,7 @@ server.registerTool(
   "control_session",
   {
     title: "Steer another session on the operator's behalf",
-    description: "Requires an explicit per-session controller grant. Read the target with read_sessions first. Supports messages, interruption, approval/form answers, review decisions, queued input and work queue management, rename, model, effort, permission mode, and blockers: flag_blocker_reply marks a likely answer without clearing the blocker or messaging the session, and clear_blocker clears it. Pass the blocker id from read_sessions as blockerId on both blocker actions so a replaced blocker is refused. complete does what the operator's Complete button does: it records the target's current task as done with your outcome (default \"completed\") and closes the target session; only use it once the target's work is verifiably finished. satisfyDependents releases tasks declared to wait on it without a merge, so set it only when that work is already in place on the default branch. A scout whose report is not archived is refused with the problems; confirmIncompleteScout closes it anyway, so retry with it only when losing that report is acceptable. clear_awaiting ends a session's declared wait on a background process; its awaiting id from read_sessions is required as awaitingId, so a wait declared since is refused, and prefer leaving an in-deadline wait alone, since the session resumes on its own. Never clear a blocker without evidence its resumeWhen condition is met; prefer flag_blocker_reply then message. Review ids must belong to the target. Queue approval requires the item revision returned by read_sessions; reread changed proposals before approving. Permissions and lifecycle checks still apply. Cannot enable control, alter global configuration, reset worktrees or kill sessions other than by complete. An action already accepted may finish after revocation. Check returned delivery state before retrying a message.",
+    description: "Requires an explicit per-session controller grant. Read the target with read_sessions first. Use propose_goal_amendment with the relayed instruction as text and an exact edit (replaces, replacement) to the resolved goal returned by read_sessions to deliver it and request operator confirmation for a change to the target task Goal. A message alone never amends the Goal. Supports messages, interruption, approval/form answers, review decisions, queued input and work queue management, rename, model, effort, permission mode, and blockers: flag_blocker_reply marks a likely answer without clearing the blocker or messaging the session, and clear_blocker clears it. Pass the blocker id from read_sessions as blockerId on both blocker actions so a replaced blocker is refused. complete does what the operator's Complete button does: it records the target's current task as done with your outcome (default \"completed\") and closes the target session; only use it once the target's work is verifiably finished. satisfyDependents releases tasks declared to wait on it without a merge, so set it only when that work is already in place on the default branch. A scout whose report is not archived is refused with the problems; confirmIncompleteScout closes it anyway, so retry with it only when losing that report is acceptable. clear_awaiting ends a session's declared wait on a background process; its awaiting id from read_sessions is required as awaitingId, so a wait declared since is refused, and prefer leaving an in-deadline wait alone, since the session resumes on its own. Never clear a blocker without evidence its resumeWhen condition is met; prefer flag_blocker_reply then message. Review ids must belong to the target. Queue approval requires the item revision returned by read_sessions; reread changed proposals before approving. Permissions and lifecycle checks still apply. Cannot enable control, alter global configuration, reset worktrees or kill sessions other than by complete. An action already accepted may finish after revocation. Check returned delivery state before retrying a message.",
     inputSchema: SessionControlRequestSchema.shape,
   },
   async (args) => {
@@ -502,11 +517,6 @@ server.registerTool(
     const beat = heartbeat(extra);
     try {
       const raised = await http("/mcp/session-control/requests", "POST", { reason }, true, untilCancelledOr(extra.signal, 15_000));
-      if (raised.status === 404) {
-        return textResult("Not asked: session control requests are turned off in Mission Control (Settings > Feature " +
-          "flags). Nothing was shown to the operator. If you need this, ask them with request_input to turn on " +
-          "Control other sessions from this session's toolbar.", true);
-      }
       if (!raised.ok) return textResult(`Not asked: ${await raised.text()}`, true);
       let result = (await raised.json()) as SessionControlRequestResult;
       // Best-effort: the session's status line says what it is waiting on.
@@ -520,11 +530,6 @@ server.registerTool(
         // The daemon no longer recognises this conversation as the one that asked.
         if (res.status === 403) {
           result = { id: result.id, status: "expired", detail: "this conversation changed before the operator answered" };
-          break;
-        }
-        // The preview was switched off between rounds; that withdrew the card as well.
-        if (res.status === 404 && ((await res.clone().json().catch(() => null)) as { feature?: string } | null)?.feature) {
-          result = { id: result.id, status: "expired", detail: "session control requests were turned off in Settings > Feature flags" };
           break;
         }
         if (!res.ok) return textResult(`Could not wait on the request: ${await res.text()}`, true);
@@ -610,7 +615,7 @@ server.registerTool(
   },
   async ({ title, plan, decisions, managedPlan, revises }, extra) => {
     try {
-      // `asyncCapable`: the daemon decides how this form waits (`filed-plan-decisions`). Told
+      // `asyncCapable`: the daemon decides how this form waits. Told
       // `message`, the plan is filed and the receipt is the whole result - nothing long-polls.
       const created = await postReview({ kind: "plan-decisions", title, body: plan, decisions, managedPlan, asyncCapable: true, revises });
       if (created.wait === "message") return textResult(created.receipt);
@@ -851,7 +856,6 @@ server.registerTool("mission_settings", {
 
 // Schedules use the existing daemon service, never local timers or direct database writes.
 const scheduleToolGuidance =
-  "Requires the Recurring missions through MCP preview flag (mcp-schedules). " +
   "Use five-field cron and an explicit IANA time zone; runs must be at least an hour apart. " +
   "A due run files a backlog task, not an immediate agent launch. Foreman's existing gates govern execution. " +
   "Mission Control must be running; missed runs follow missedPolicy on wake or restart. ";
@@ -895,7 +899,7 @@ server.registerTool("preview_schedule", {
 server.registerTool("list_schedules", {
   title: "List recurring missions",
   description: "Read-only: list saved, non-archived recurring missions, including paused missions, task templates, " +
-    "schedule ids, nextRunAt and health. Requires the Recurring missions through MCP preview flag (mcp-schedules). " +
+    "schedule ids, nextRunAt and health. " +
     "Use this to check whether a mission already exists before creating one or retrying an uncertain create.",
   inputSchema: {},
 }, async () => scheduleRequest("/mcp/schedules", "GET"));
@@ -910,6 +914,11 @@ function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
     outcomeUrl: task.outcomeUrl,
     prUrl: task.prUrl,
     repoPrs: task.repoPrs,
+    // Further same-repository pull requests the task's own session opened beside prUrl (a
+    // stack it split its change into). Absent when it opened one per repository.
+    ...(task.stackedPrs ? { stackedPrs: task.stackedPrs } : {}),
+    ...(task.stackOwnershipConflicts ? { stackOwnershipConflicts: task.stackOwnershipConflicts } : {}),
+    ...(task.stackDecisionPrs ? { stackDecisionPrs: task.stackDecisionPrs } : {}),
     outcome: task.outcome,
     error: task.error,
     createdAt: task.createdAt,
@@ -965,6 +974,13 @@ server.registerTool(
     description: "Read-only: get a task's full saved configuration, including intent and plan inputs, by taskId in any status. " +
       "Includes linked sessionId, prUrl, per-repository repoPrs, and shaping {state, sessionId, summary, skills?, afterWork?} " +
       "when task shaping added context to the launch that session received. " +
+      "stackedPrs, when present, lists further same-repository pull requests the task's own session created beside prUrl, " +
+      "each with state, holdsCompletion and awaitingDecision: a merge does not complete the task, close its session or release dependents while any holds. " +
+      "awaitingDecision marks one opened from a branch not built on the task's own branch: whether it belongs to the task is the operator's call, and Mark done resolves it. " +
+      "stackOwnershipConflicts, when present, names a stack base another task also tracks as its own (otherTaskIds): the task waits " +
+      "for an operator's decision, and Mark done resolves it. " +
+      "stackDecisionPrs, when present, lists every still-open pull request of the task's stacks opened from a branch not built on the task's own, prUrl included: " +
+      "whether it belongs to the task is the operator's call until it merges or closes, and Mark done resolves it. " +
       "Uses the same daemon-token access as update_task, without a Control other sessions opt-in. " +
       "Never launches, modifies or reorders work and does not read session-private state. " +
       TASK_REFERENCE_RULE,
@@ -992,7 +1008,7 @@ server.registerTool(
       "model, effort, workflowId, enabled (backlog autopilot), priority, labels, callSign (a short spoken name; null clears it; a resident's task takes none), " +
       "dependencies, planInputs, " +
       "planInputChange ({from, to}, each an exact repoKey, planId, revision and files), and previewOnly. " +
-      "With the Change pinned plan revision preview enabled, planInputChange replaces only that pin and its " +
+      "planInputChange replaces only that pin and its " +
       "superseded originating prerequisites, preserving unrelated dependencies. Do not combine it with " +
       "planInputs or dependencies. previewOnly validates without saving; inspect before and after, then " +
       "repeat with previewOnly false to save. Never choose a newer revision automatically. Supports " +
@@ -1220,7 +1236,7 @@ server.registerTool(
       // filed and the receipt is the whole result - nothing long-polls, so nothing can time out.
       const created = await postReview({
         kind: ask.kind, title: ask.title, body: ask.body, decisions: ask.decisions,
-        snoozable: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
+        snoozable: true, workflowDecisionEligible: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
       });
       if (created.wait === "message") return textResult(created.receipt);
       const review = await waitForResolution(created.id, extra, true);
@@ -1238,7 +1254,7 @@ server.registerTool(
   "list_open_questions",
   {
     title: "List your open questions",
-    description: "List your own outstanding request_input questions, including snoozed questions and questions waiting in a call, and your filed request_plan_decisions forms. Each entry names its kind. Requires async-input. Use for housekeeping, never to poll for answers: answers arrive as messages.",
+    description: "List your own outstanding request_input questions, including snoozed questions and questions waiting in a call, and your filed request_plan_decisions forms. Each entry names its kind. Use for housekeeping, never to poll for answers: answers arrive as messages.",
     inputSchema: {},
   },
   async () => {
@@ -1255,7 +1271,7 @@ server.registerTool(
   "withdraw_question",
   {
     title: "Withdraw your question",
-    description: "Withdraw one of your own open message-mode questions, or a filed request_plan_decisions form, that you no longer need, with a reason - for example because the operator told you the plan's scope changed. Requires async-input. Cannot withdraw another session's ask or one whose tool call waits for an answer. No answer message is sent.",
+    description: "Withdraw one of your own open message-mode questions, or a filed request_plan_decisions form, that you no longer need, with a reason - for example because the operator told you the plan's scope changed. Cannot withdraw another session's ask or one whose tool call waits for an answer. No answer message is sent.",
     inputSchema: { id: z.string().min(1), reason: z.string().trim().min(1).max(2000) },
   },
   async ({ id, reason }) => {
@@ -1270,8 +1286,8 @@ server.registerTool(
 
 /**
  * The when-to-report paragraph for `post_report`, read once as this child starts: the operator's
- * guidance from Settings > Reports, or the default when the daemon does not answer in time, has
- * the `inbox` flag off, or answers anything unexpected. Read once, so a session keeps the
+ * guidance from Settings > Reports, or the default when the daemon does not answer in time or
+ * answers anything unexpected. Read once, so a session keeps the
  * guidance it started with and an edit reaches the sessions started after it.
  */
 async function readPostReportGuidance(): Promise<string> {
@@ -1287,7 +1303,42 @@ async function readPostReportGuidance(): Promise<string> {
 }
 const POST_REPORT_GUIDANCE = await readPostReportGuidance();
 
-// An agent's report for the operator to read (`inbox` flag). Non-blocking, like
+server.registerTool(
+  "spoken_reply",
+  {
+    title: "Identify the final reply to a delivered operator message",
+    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
+    inputSchema: SpokenReplyInputSchema.shape,
+  },
+  async (input, call) => {
+    const deadline = AbortSignal.timeout(16_000);
+    const signal = AbortSignal.any([call.signal, deadline]);
+    let res = await http("/mcp/spoken-reply", "POST", input, true, signal);
+    for (let wait = 100; res.status === 425; wait = Math.min(wait * 2, 1000)) {
+      await res.body?.cancel();
+      await delay(wait, undefined, { signal });
+      res = await http("/mcp/spoken-reply", "POST", input, true, signal);
+    }
+    const body = await res.json();
+    if (!res.ok) return textResult(body?.error ?? "Request unavailable.", true);
+    const decision = SpokenReplyOutcomeSchema.safeParse(body);
+    if (!decision.success) return textResult("Unrecognized spoken reply instruction.", true);
+    switch (decision.data.instruction) {
+      case "work-started": return textResult("Continue the task and report its final reply as usual.");
+      case "ordinary": return textResult("Write your full final answer as usual.");
+      case "exact-prose": {
+        const renewal = { requestId: input.requestId, kind: input.kind, final: true, afterAdditionalInput: true };
+        return textResult("Write your full final answer as usual, using the exact prose you proposed. " +
+          "If another input arrives before you write this final, first call spoken_reply for the original request with " +
+          JSON.stringify(renewal) + " and follow its returned instruction.");
+      }
+      case "append-receipt":
+        return textResult(`After the complete written answer, add a blank line and this final line: ${finalReceiptLine(decision.data.receipt)}`);
+    }
+  },
+);
+
+// An agent's report for the operator to read. Non-blocking, like
 // `respond_to_file_comments`: the daemon stores it and the receipt is the whole result, so the
 // agent carries on. It is not a question and never waits on anyone.
 server.registerTool(
@@ -1319,12 +1370,7 @@ server.registerTool(
     try {
       const res = await http("/mcp/reports", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), ...input },
         false, AbortSignal.timeout(30_000));
-      const body = (await res.json().catch(() => ({}))) as { receipt?: string; error?: string; feature?: string };
-      if (res.status === 404 && body.feature) {
-        return textResult("Not posted: agent reports are turned off in Mission Control (Settings > Feature flags > " +
-          "Reports and inbox upgrades). Nothing was shown to the operator. Say what you would have reported in " +
-          "your reply instead.", true);
-      }
+      const body = (await res.json().catch(() => ({}))) as { receipt?: string; error?: string };
       if (!res.ok || !body.receipt) {
         return textResult(`Not posted (${res.status}): ${body.error ?? "Mission Control refused the report"}`, true);
       }
@@ -1519,14 +1565,7 @@ server.registerTool(
     try {
       // The session's signed credential names the caller; the daemon refuses a body naming another.
       const res = await http("/mcp/awaiting", "POST", { env: ENV, sessionId: SESSION_ID, ...input }, true);
-      const body = (await res.json().catch(() => ({}))) as { created?: boolean; error?: string; feature?: string };
-      if (res.status === 404 && body.feature) {
-        return textResult(
-          "Not recorded: declaring a wait is turned off in Mission Control (Settings > Feature flags). " +
-            "End your turn as you would have; you will still be woken by your background process.",
-          true,
-        );
-      }
+      const body = (await res.json().catch(() => ({}))) as { created?: boolean; error?: string };
       if (!res.ok) {
         return textResult(`Mission Control refused this wait (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       }

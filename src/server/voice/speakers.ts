@@ -53,7 +53,7 @@ export class SpeakerStore {
     const successorKey = `session:${successorId}`;
     if (!read(successorKey)) return;
     const source = ensure(`session:${sourceId}`, this.random, this.now);
-    openDb().prepare("UPDATE voice_speakers SET voice_id = ?, muted_at = COALESCE(?, muted_at) WHERE source_key = ?")
+    openDb().prepare("UPDATE voice_speakers SET voice_id = ?, muted_at = ? WHERE source_key = ?")
       .run(source.voice_id, source.muted_at, successorKey);
   }
 

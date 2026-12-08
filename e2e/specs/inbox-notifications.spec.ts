@@ -16,10 +16,9 @@ import type { Session, Task } from "../../src/shared/types.ts";
  * "<name>'s back: <title>"; when it keeps working, "<name> posted a report: <title>". Clicking the
  * toast opens the inbox at that report - in its row when the Reports section lists it, and on its
  * own under "Opened from a notification" when it does not (reports unlisted, or already read). A
- * replaced report opens the report that replaced it. With the `inbox` flag off at the click, the
- * toast only focuses the window. "Agent reports notify" off silences the toast and leaves the row;
- * "Agent reports are listed in the inbox" off removes the section and the to read figure and
- * leaves the toast. While away nothing interrupts and the digest names who posted.
+ * replaced report opens the report that replaced it. "Agent reports notify" off silences the toast
+ * and leaves the row; "Agent reports are listed in the inbox" off removes the section and the to
+ * read figure and leaves the toast. While away nothing interrupts and the digest names who posted.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. Reports are posted on the MCP
  * tool's own channel, the session's working and stopping arrive through the real hook ingest, the
@@ -148,12 +147,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-async function setInbox(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "inbox", enabled }, "PUT");
-  expect(config.overrides.inbox).toBe(enabled);
-}
-
 /** The session's working and stopping, through the real hook ingest. */
 async function hook(daemon: DaemonHandle, session: Session, event: "PreToolUse" | "Stop"): Promise<void> {
   const res = await fetch(`${daemon.baseURL}/hooks/${event}`, {
@@ -199,11 +192,10 @@ async function postAndStop(daemon: DaemonHandle, session: Session, body: Record<
   return report;
 }
 
-/** Notifications on, the flag on, one idle agent; the page reloaded so the toast stub is in place. */
+/** Notifications on, one idle agent; the page reloaded so the toast stub is in place. */
 async function setup(page: Page, daemon: DaemonHandle, title: string): Promise<Session> {
   await captureToasts(page);
   await api(daemon, "/api/ui/config", { alerts: { notifications: true, sound: false } }, "PUT");
-  await setInbox(daemon, true);
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title, intent: title.toLowerCase(), kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
   });
@@ -230,6 +222,9 @@ async function flipSwitch(page: Page, name: string, to: boolean): Promise<Locato
 const inboxOf = (page: Page) => page.getByRole("dialog", { name: "Attention inbox" });
 const toRead = (page: Page) => page.locator("button.pulse-seg", { hasText: "to read" });
 const band = (inbox: Locator) => inbox.getByRole("region", { name: "Opened from a notification" });
+/** The inbox list's section of report rows. */
+const reportRows = (inbox: Locator) =>
+  inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Reports", exact: true });
 
 test("a report toast says who is back or still working, opens its row, and its switch silences only it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
@@ -286,7 +281,7 @@ test("a report toast says who is back or still working, opens its row, and its s
   expect((await toasts(page)).length).toBe(raised);
   expect(await toastTitles(page)).not.toContain(`${name}'s back: Quiet findings`);
   await toRead(page).click();
-  await expect(inbox.getByRole("region", { name: `Reports from ${name}` }).getByRole("button", { name: quiet.title })).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: new RegExp(quiet.title) })).toBeVisible();
 });
 
 test("with reports unlisted the toast still arrives and opens its report on its own; read and replaced reports open too", async ({ dashboard: page, daemon }) => {
@@ -318,10 +313,11 @@ test("with reports unlisted the toast still arrives and opens its report on its 
   const inbox = inboxOf(page);
   await expect(inbox).toBeVisible();
   const pinned = band(inbox);
-  await expect(pinned.getByRole("heading", { name: "Opened from a notification" })).toBeVisible();
+  await expect(inbox.getByRole("group", { name: "Opened from a notification" }).getByRole("option"))
+    .toHaveAttribute("aria-selected", "true");
   await expect(pinned.getByRole("button", { name: "Two unmaintained packages" })).toHaveAttribute("aria-expanded", "true");
   await expect(pinned.getByText("left-pad and is-odd.")).toBeVisible();
-  await expect(inbox.locator("h4.inbox-section", { hasText: /^Reports$/ })).toHaveCount(0);
+  await expect(reportRows(inbox)).toHaveCount(0);
   await expect(inbox.locator(".modal-head")).not.toContainText("to read");
   await expectContentClearsBorder(inbox);
   await capture(inbox, "03-unlisted-opens-band", page);
@@ -337,8 +333,7 @@ test("with reports unlisted the toast still arrives and opens its report on its 
   await toRead(page).click();
   await expect(inbox).toBeVisible();
   await expect(band(inbox)).toHaveCount(0);
-  await expect(inbox.getByRole("region", { name: `Reports from ${name}` })
-    .getByRole("button", { name: "Two unmaintained packages" })).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: /Two unmaintained packages/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
 
@@ -386,13 +381,6 @@ test("with reports unlisted the toast still arrives and opens its report on its 
   await expect(inbox.getByText("DRAFT-BODY", { exact: false })).toHaveCount(0);
   await capture(inbox, "05-replaced-opens-replacement", page);
   await page.keyboard.press("Escape");
-  await expect(inbox).toBeHidden();
-
-  // The flag off at the click: the toast only focuses the window.
-  await setInbox(daemon, false);
-  await expect(page.locator("button.pulse-seg", { hasText: "to read" })).toHaveCount(0);
-  await clickToast(page, first.id);
-  await page.waitForTimeout(1000);
   await expect(inbox).toBeHidden();
 });
 

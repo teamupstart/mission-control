@@ -183,6 +183,12 @@ function parseCachedVoice(raw: unknown): UiConfig["voice"] {
   return parsed.success ? parsed.data : { ...VOICE_UI_DEFAULTS, indicators: [...VOICE_UI_DEFAULTS.indicators] };
 }
 
+/** Only the boolean entries of a cached record, so a malformed value cannot reach a category. */
+function booleansOf(raw: unknown): Record<string, boolean> {
+  if (typeof raw !== "object" || raw === null) return {};
+  return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+}
+
 function coerce(raw: Partial<UiConfig> | null): UiConfig {
   return {
     layout: parseLayout(raw?.layout),
@@ -213,6 +219,10 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
       notify: { ...UI_CONFIG_DEFAULTS.alerts.notify, ...raw?.alerts?.notify },
       reportsInInbox: raw?.alerts?.reportsInInbox ?? UI_CONFIG_DEFAULTS.alerts.reportsInInbox,
     },
+    // Every category on unless the cache stored an explicit `false`: a cache from before a
+    // category existed reads it on, exactly as the daemon's schema does.
+    inbox: { categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) } },
+    inboxCategoriesSeeded: raw?.inboxCategoriesSeeded === true,
     richText: raw?.richText ?? UI_CONFIG_DEFAULTS.richText,
     keybindingHints: raw?.keybindingHints ?? UI_CONFIG_DEFAULTS.keybindingHints,
     guidedDispatch: raw?.guidedDispatch ?? UI_CONFIG_DEFAULTS.guidedDispatch,
@@ -276,6 +286,9 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     pauseConsoleControls: Array.isArray(raw?.pauseConsoleControls)
       ? raw.pauseConsoleControls.filter((id): id is string => typeof id === "string")
       : [...UI_CONFIG_DEFAULTS.pauseConsoleControls],
+    // Only a stored `false` turns either off: a miss is the shipped default, which is on.
+    achievementsEnabled: raw?.achievementsEnabled !== false,
+    achievementsChime: raw?.achievementsChime !== false,
     // Read through the daemon's own schema, so an unknown placement is the pill and a miss is
     // the shipped status line, exactly as `UiConfigSchema` reads them. `safeParse`, and the
     // defaults for this field alone on a failure: a cached value this build cannot read (a newer

@@ -34,7 +34,9 @@ import {
   renderClaimArgv,
   type RunningClaim,
 } from "./claim.ts";
+import { taskOwnerKey } from "./owners.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "./config.ts";
+import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
 import {
   LegacyTreehouseService,
   type LegacyInventoryItem,
@@ -376,7 +378,21 @@ export class WorktreeOperationsService {
     return getWorktreesConfig();
   }
 
-  setConfig(patch: WorktreesConfigPatch): WorktreesConfig {
+  async setConfig(patch: WorktreesConfigPatch): Promise<WorktreesConfig> {
+    return withWorktreeCleanupLock(() => this.applyConfig(patch));
+  }
+
+  /** The settings tool edits scalar limits in the same turn as authorization. */
+  setLimits(patch: WorktreesConfigPatch): WorktreesConfig {
+    for (const override of Object.values(patch.repositories ?? {})) {
+      if (!override || override.setupArgv !== undefined || override.preservePaths !== undefined || override.claim !== undefined) {
+        throw new Error("Repository setup, preservation, and claim settings require a serialized save.");
+      }
+    }
+    return this.applyConfig(patch);
+  }
+
+  private applyConfig(patch: WorktreesConfigPatch): WorktreesConfig {
     const config = setWorktreesConfig(patch);
     this.tokens.clear();
     this.deps.notifyChanged();
@@ -495,6 +511,7 @@ export class WorktreeOperationsService {
             // measures only the fixed paths it is about to show.
             diskBytes: null,
             quarantineReason: compact(entry.slot.quarantineReason),
+            ...(entry.slot.state === "returning" && entry.slot.returnCleanupIgnored !== null && { returnCleanupPending: true as const }),
             quarantinedAt: entry.slot.quarantinedAt,
             quarantineRecoverable: entry.slot.state === "quarantined"
               ? !orphaned && quarantineAutoRecoverable(entry.slot)
@@ -527,6 +544,7 @@ export class WorktreeOperationsService {
         policy: {
           enabled: pool.policy.enabled,
           maxSlots: pool.policy.maxSlots,
+          ...(pool.policy.preservePaths && { preservePaths: [...pool.policy.preservePaths] }),
           setupArgv: pool.policy.setupArgv ? [...pool.policy.setupArgv] : null,
           claim: pool.policy.claim ?? null,
         },
@@ -666,7 +684,7 @@ export class WorktreeOperationsService {
   }
 
   private taskOwner(task: WorktreeTaskView, position: number): WorktreeOwnerView {
-    return { kind: "task", key: `${task.id}:${position}`, label: task.title };
+    return { kind: "task", key: taskOwnerKey(task.id, position), label: task.title };
   }
 
   private nativeTargets(observed: Observation): NativeTarget[] {

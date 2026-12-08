@@ -31,12 +31,11 @@ import { telemetryOrganizationRecord } from "./organization.ts";
 import {
   deliveryCounts,
   getDestination,
-  getProjectionState,
   journalBacklog,
+  projectionCheckpoint,
   listGaps,
   telemetryTransaction,
   usedBytes,
-  usedBytesForAdmission,
 } from "./store.ts";
 import { registeredProjections } from "./registration.ts";
 import { HEALTH_EVENT } from "@shared/telemetry-sources/health.ts";
@@ -94,8 +93,7 @@ export function telemetryHealth(now = Date.now()): TelemetryHealth {
     for (const projection of registeredProjections()) {
       for (const profile of TELEMETRY_PROFILE_IDS) {
         if (!profileIsCapturing(config, profile)) continue;
-        const state = getProjectionState(d, projection.id, profile);
-        const consumed = state?.consumedSeq ?? 0;
+        const consumed = projectionCheckpoint(d, projection.id, profile);
         slowest = slowest === null ? consumed : Math.min(slowest, consumed);
       }
     }
@@ -225,9 +223,7 @@ export function telemetrySettingsSummary(now = Date.now()): TelemetrySettingsSum
       organizationNotice,
       configRevision: config.revision,
       productEnrollment,
-      // The cached estimate, not a fresh scan: this summary is composed into every
-      // `registry.snapshot()`, and `usedBytes` scans the whole journal on the event loop.
-      usedBytes: usedBytesForAdmission(d, 0),
+      usedBytes: usedBytes(d),
       maxBytes: TELEMETRY_LIMITS.maxTotalBytes,
       gaps: listGaps(d).length,
       profiles,

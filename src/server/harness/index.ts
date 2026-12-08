@@ -1,6 +1,8 @@
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mjs";
+import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
-import { claudeResumeTools, codexResumeTools, piResumeTools } from "./resume-tools.ts";
+import { claudeResumeTools, codexResumeTools, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
@@ -45,6 +47,14 @@ import { piBin } from "./pi/bin.ts";
 import { piControl } from "./pi/control.ts";
 import { discoverConfiguredPiModels } from "./pi/model-catalog.ts";
 import { piSdk } from "./pi/sdk.ts";
+import { geminiTranscript } from "./gemini/transcript.ts";
+import { geminiHooks } from "./gemini/hooks.ts";
+import { geminiDetect } from "./gemini/detect.ts";
+import { geminiBin } from "./gemini/bin.ts";
+import { geminiControl } from "./gemini/control.ts";
+import { geminiTui } from "./gemini/tui.ts";
+import { discoverGeminiModels } from "./gemini/model-catalog.ts";
+import { geminiSdk } from "./gemini/sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
@@ -98,6 +108,24 @@ function claudeResumeModeArgs(mode: PermissionMode | null): string[] {
   return [...spec.launchArgs(mode)];
 }
 
+/**
+ * The four permission modes that map cleanly onto Gemini CLI's `--approval-mode` flag
+ * (`default`, `auto_edit`, `plan`, `yolo`). Any mode outside this allowlist (e.g. a
+ * Claude-only `dontAsk` or a Codex profile) rides as no flag rather than guessing.
+ */
+const GEMINI_MODES: ReadonlySet<PermissionMode> = new Set([
+  "default",
+  "acceptEdits",
+  "plan",
+  "bypassPermissions",
+]);
+
+export function geminiResumeModeArgs(mode: PermissionMode | null): string[] {
+  const spec = HARNESS_CAPABILITIES.gemini.permissionModes;
+  if (!mode || !spec?.launchArgs || !GEMINI_MODES.has(mode)) return [];
+  return [...spec.launchArgs(mode)];
+}
+
 export const HARNESSES: Record<AgentType, Harness> = {
   claude: {
     resumeTools: claudeResumeTools,
@@ -137,6 +165,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: claudeAdvisorEnvironment,
     // Stream-json stdin embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
   },
   // `hooks` was null here, as a statement rather than a gap - "Codex pushes nothing at
   // us". The spike that was supposed to test that claim did, and refuted it: Codex takes
@@ -198,6 +227,8 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: null,
     // App-server JSON-RPC embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    // Carry the full request format in turn one. The startup hook supplies the Plan Mode rule.
+    terminalInputGuidance: async () => ({ turnOneSuffix: `\n\n${operatorInputGuidance()}` }),
   },
   // Pi (`@earendil-works/pi-coding-agent`), the Phase 5 acceptance harness. The mirror image
   // of Codex on this axis: `hooks: null` (pi pushes nothing - its extensions are in-process
@@ -254,6 +285,44 @@ export const HARNESSES: Record<AgentType, Harness> = {
     // In-process embedded. In a terminal, turn one is the positional launch message
     // (`preparePiLaunch`), bounded by the kernel per argument and with the environment.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: launchArgumentTurnOne() },
+    terminalInputGuidance: async (standing) => {
+      const { piExtensionLinkPath } = await import("../environment/pi-extension.ts");
+      return {
+        args: ["--extension", piExtensionLinkPath()],
+        env: {
+          [MISSION_PI_DISPATCH_INSTRUCTIONS_ENV]: standing.mechanism === "pi-append-system-prompt" ? standing.text : "",
+        },
+      };
+    },
+  },
+  gemini: {
+    resumeTools: geminiResumeTools,
+    ...HARNESS_CAPABILITIES.gemini,
+    transcript: geminiTranscript,
+    // Phase 3 wires `usage_ledger` rollout ingestion once single-writer parity is verified.
+    usage: null,
+    hooks: geminiHooks,
+    detect: geminiDetect,
+    bin: geminiBin,
+    models: {
+      shipped: MODEL_CATALOG.gemini,
+      discover: (signal) => discoverGeminiModels(resolveAgentBin("gemini"), { signal }),
+    },
+    tui: geminiTui,
+    control: geminiControl,
+    // `gemini --acp`, the Agent Client Protocol over stdio. A transferred session reopens in a
+    // terminal through `resume` below, with the same session id the driver bound.
+    sdk: geminiSdk,
+    resume: {
+      argv: (agentSessionId, permissionMode) => [
+        "--resume",
+        agentSessionId,
+        ...geminiResumeModeArgs(permissionMode),
+      ],
+    },
+    advisorEnvironment: null,
+    turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
   },
 };
 

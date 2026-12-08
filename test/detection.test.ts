@@ -60,6 +60,15 @@ const SAMPLES: Record<AgentType, DetectionSamples> = {
     ],
     wrapped: ["sh -c pi", "make pi"],
   },
+  gemini: {
+    native: [
+      "gemini",
+      "gemini --approval-mode auto_edit",
+      "/opt/homebrew/bin/gemini",
+      "node /opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js",
+    ],
+    wrapped: ["sh -c gemini", "make gemini"],
+  },
 };
 
 /** Every harness paired with its samples, which is what every table below walks. */

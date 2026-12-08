@@ -47,7 +47,7 @@ test("the real installer rejects the wrong same-version commit and records the e
     assert.equal(git.status, 0, git.stderr);
   }
   const install = (ref: string) => spawnSync(process.execPath, ["scripts/install-app.mjs", "--from-staged", bundle,
-    "--ref", ref, "--apps-dir", apps], { encoding: "utf8", env: { ...process.env, GIT_DIR: join(repo, ".git"), MISSION_HOME: state } });
+    "--ref", ref, "--apps-dir", apps], { encoding: "utf8", env: { ...process.env, GIT_DIR: join(repo, ".git"), MISSION_HOME: state, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
   const refused = install("b".repeat(40));
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /requested source commit/);

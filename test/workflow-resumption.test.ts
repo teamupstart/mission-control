@@ -19,6 +19,7 @@
  */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -31,12 +32,16 @@ import type {
   WorkflowCompletionPolicy,
   WorkflowContextSnapshot,
   WorkflowResumptionPolicy,
+  WorkflowUploadEvidenceLocator,
 } from "../src/shared/workflow.ts";
 import {
+  manualWorkflowTriggerKey,
   workflowRunResumesItself,
   workflowRunWaitsOnOperator,
 } from "../src/shared/workflow.ts";
+import { builtinWorkflowVersionId, NO_MISTAKES_REVIEW_WORKFLOW_SLUG } from "../src/shared/builtin-workflow.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { PNG_IMAGE } from "./helpers/llm-image-fixtures.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -49,6 +54,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 const {
   adoptInspectorPr,
   openDb,
+  upgradeDatabaseToCurrentSchema,
   updateInspectorPr,
   upsertInspectorComment,
 } = await import("../src/server/db.ts");
@@ -58,14 +64,15 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
-const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
-const { stageAgentWorkflowEvidence } = await import("../src/server/workflows/images.ts");
+const { stageAgentWorkflowEvidence, stageUploadedWorkflowEvidenceSync } = await import("../src/server/workflows/images.ts");
+const { saveImageUpload } = await import("../src/server/uploads.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { buildApp } = await import("../src/server/routes.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 // Browser-safe and imported here on purpose: the notice is only correct if the field the
 // DAEMON puts on the detail is the field the browser reads, and asserting the two halves in
 // different files is how they drift.
@@ -209,6 +216,8 @@ interface Harness {
    * moving the work and prove the observer stays put.
    */
   transcript: { anchor: number };
+  /** The check lease the daemon's runtime would report for a blocked run's check node. */
+  checkLease: { live: boolean; attention: string | null };
 }
 
 /**
@@ -244,8 +253,11 @@ function harness(
   /** Run once inside the next repository read. See `readEvidenceProbe` below. */
   const duringProbe: { fn: (() => void) | null } = { fn: null };
   const transcript = { anchor: 0 };
+  const checkLease: Harness["checkLease"] = { live: false, attention: null };
   const manager = new WorkflowManager(registry, store, {
     queueManager: queues,
+    unresolvedCheckLease: () => checkLease.live,
+    checkCleanupAttention: () => checkLease.attention,
     requireSkill: () => ({ ok: true, command: "/mission-pull-request" }),
     ...(resumptionIntervalMs === undefined ? {} : { resumptionIntervalMs }),
     ...(parkedReminderMs === undefined ? {} : { parkedReminderMs }),
@@ -330,6 +342,8 @@ function harness(
     },
   });
   const app = buildApp({
+    authorizeWorkflowDecision: async input => "reviewId" in input
+      && input.requestId === "a2345678-1234-4234-8234-123456789abc",
     registry,
     reviews: new ReviewManager(registry),
     tasks: new TaskManager(registry),
@@ -337,7 +351,9 @@ function harness(
     personas,
     workflows: manager,
   });
-  return { registry, store, manager, app, injected, head, probe, probedArtifacts, transcript, duringProbe };
+  return {
+    registry, store, manager, app, injected, head, probe, probedArtifacts, transcript, duringProbe, checkLease,
+  };
 }
 
 /**
@@ -425,6 +441,210 @@ async function personaFeedbackRun(
   return { ...h, runId, bindingId, agentSessionId, paneId };
 }
 
+test("replaying a superseded failed capture leaves the latest low-space submission blocked and preserves staged and reserved evidence", async t => {
+  const checkout = realpathSync(tempDir("superseded-capture-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("superseded-capture", "v-superseded-capture", "manual", undefined, undefined, checkout);
+  t.after(() => h.manager.stop());
+  const upload = (clientItemId: string): WorkflowUploadEvidenceLocator => ({
+    kind: "upload", uploadId: saveImageUpload(PNG_IMAGE, `${clientItemId}.png`).uploadId,
+    clientItemId, caption: clientItemId, repositoryScope: "repo-01",
+  });
+  const stageImage = (clientItemId: string) => stageUploadedWorkflowEvidenceSync({
+    store: h.store, noteKey: h.agentSessionId,
+    task: { repoRoot: checkout, worktreePath: checkout, baseSha: null, extraRepos: [] },
+    fallbackRoot: checkout, images: [upload(clientItemId)],
+  });
+  const gate = { code: "ENOSPC", error: "Free space on the Mission Control data volume, then retry capture." };
+  for (const round of [2, 3]) {
+    stageImage(`round-${round}-proof`);
+    const now = Date.now();
+    const { submission } = h.store.createRepairSubmission({
+      id: `superseded-capture-${round}`, runId: h.runId, round, triggerSource: "manual",
+      triggerKey: manualWorkflowTriggerKey(h.bindingId, `capture-${round}`),
+      context: {}, evidence: {}, now,
+    });
+    h.store.setSubmissionState(submission.id, "failed", now);
+    h.store.setRunState(h.runId, "blocked", "capture_error", gate, now);
+  }
+  const before = h.store.listSubmissions(h.runId);
+  const current = h.store.latestSubmission(h.runId)!;
+  assert.equal(current.round, 3);
+  assert.equal(current.status, "failed");
+  const replay = await h.manager.resubmit(h.runId, { requestId: "capture-2" });
+  assert.ok(replay.ok && replay.idempotent);
+  assert.equal(replay.value.submission.round, 2);
+  const tray = stageImage("next-round-draft");
+  assert.deepEqual(tray.images.map(image => image.clientItemId), ["next-round-draft"]);
+  const reservations = () => before.map(submission => h.store.listReservedWorkflowEvidence(submission.id));
+  const reserved = reservations();
+  assert.deepEqual(reserved.map(items => items.map(item => item.clientItemId)), [[], ["round-2-proof"], ["round-3-proof"]]);
+
+  const stale = await h.manager.resubmit(h.runId, {
+    requestId: "retry-stale", captureSubmissionId: replay.value.submission.id, evidence: [upload("stale-retry-upload")],
+  });
+  assert.ok(!stale.ok && stale.reason === "conflict");
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  assert.deepEqual(reservations(), reserved);
+  assert.deepEqual(h.store.latestSubmission(h.runId), current);
+  assert.deepEqual(h.store.listSubmissions(h.runId), before);
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.status, "blocked");
+  assert.equal(run.currentPhase, "capture_error");
+  assert.deepEqual(run.gateState, gate);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(e => e.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest cancelled submission on an active binding", async t => {
+  const h = await personaFeedbackRun("cancelled-capture", "v-cancelled-capture", "manual");
+  t.after(() => h.manager.stop());
+  const cancelled = h.manager.cancel(h.runId, "operator");
+  assert.ok(cancelled.ok);
+  assert.equal(cancelled.value.status, "cancelled");
+  assert.equal(h.store.getBinding(h.bindingId)?.state, "active");
+  const submissions = h.store.listSubmissions(h.runId);
+  const latest = submissions.at(-1)!;
+  assert.partialDeepStrictEqual(latest, {
+    status: "cancelled", mode: "full_workflow", triggerSource: "manual",
+    triggerKey: manualWorkflowTriggerKey(h.bindingId, "round-1"),
+  });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-cancelled", captureSubmissionId: latest.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), cancelled.value);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest ENOSPC failure on a paused binding", async t => {
+  const h = await personaFeedbackRun("paused-capture", "v-paused-capture", "manual");
+  t.after(() => h.manager.stop());
+  const { submission } = h.store.createRepairSubmission({
+    id: "paused-capture-2", runId: h.runId, round: 2, triggerSource: "manual",
+    triggerKey: manualWorkflowTriggerKey(h.bindingId, "capture-2"), context: {}, evidence: {}, now: Date.now(),
+  });
+  h.store.setSubmissionState(submission.id, "failed");
+  const blocked = h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  assert.equal(h.store.runSummary(h.runId)?.recovery?.resubmit?.captureSubmissionId, submission.id);
+
+  // Change only the binding so the same submission still meets the low-space retry conditions.
+  const paused = h.store.updateBinding(h.bindingId, { state: "paused" });
+  assert.equal(paused?.state, "paused");
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.partialDeepStrictEqual(submissions.at(-1), { id: submission.id, mode: "full_workflow", status: "failed" });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-paused", captureSubmissionId: submission.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), blocked);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest inspector_only ENOSPC failure on an active binding", async t => {
+  const h = await personaFeedbackRun("inspector-only-capture", "v-inspector-only-capture", "manual");
+  t.after(() => h.manager.stop());
+  const triggerKey = manualWorkflowTriggerKey(h.bindingId, "capture-2");
+  const { submission } = h.store.createRepairSubmission({
+    id: "inspector-only-capture-2", runId: h.runId, round: 2, mode: "inspector_only",
+    triggerSource: "manual", triggerKey, context: {}, evidence: {}, now: Date.now(),
+  });
+  h.store.setSubmissionState(submission.id, "failed");
+  // Keep only the disk error in the gate state so the separate Inspector gate cannot reject this request.
+  const blocked = h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  assert.equal(blocked.triggerSource, "manual");
+  assert.equal(h.store.getBinding(h.bindingId)?.state, "active");
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.partialDeepStrictEqual(submissions.at(-1), {
+    id: submission.id, status: "failed", mode: "inspector_only", triggerSource: "manual", triggerKey,
+  });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-inspector-only", captureSubmissionId: submission.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), blocked);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("a retained request ID replayed on another run conflicts and preserves both submissions", async t => {
+  const checkout = realpathSync(tempDir("cross-run-replay-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("cross-run-replay", "v-cross-run-replay", "manual", undefined, undefined, checkout);
+  t.after(() => h.manager.stop());
+  assert.ok(h.manager.cancel(h.runId, "operator").ok);
+  const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
+  assert.ok(next.ok);
+  const nextRun = next.value.run.id;
+  assert.notEqual(nextRun, h.runId);
+  await waitFor(() => h.store.getRun(nextRun)?.currentPhase === "persona_feedback", "later run did not reach repair");
+  const submissions = () => [h.runId, nextRun].map(id => h.store.listSubmissions(id).map(row => row.id));
+  const before = submissions();
+  assert.deepEqual(before.map(ids => ids.length), [1, 1]);
+  const tray = h.manager.stagedEvidence(h.bindingId);
+  const { uploadId } = saveImageUpload(PNG_IMAGE, "foreign-request.png");
+  const replay = await h.manager.resubmit(nextRun, {
+    requestId: "round-1",
+    evidence: [{ kind: "upload", uploadId, clientItemId: "foreign", caption: "Rejected upload", repositoryScope: "repo-01" }],
+  });
+  assert.ok(!replay.ok);
+  assert.equal(replay.reason, "conflict");
+  assert.equal(replay.message, "This request belongs to another workflow run");
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  const foreign = await h.manager.resubmit(nextRun, { requestId: "retry-foreign", captureSubmissionId: h.store.latestSubmission(h.runId)!.id });
+  assert.ok(!foreign.ok && foreign.reason === "conflict");
+  assert.deepEqual(submissions(), before);
+});
+
+test("an expired manual request ID cannot stage evidence or open a round on a later run", async t => {
+  const checkout = realpathSync(tempDir("manual-round-replay-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("expired-round", "v-expired-round", "manual", undefined, undefined, checkout);
+  t.after(() => h.manager.stop());
+
+  const now = Date.now();
+  assert.ok(h.manager.cancel(h.runId, "operator", now).ok);
+  const retention = h.store.runRetention({
+    mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
+  });
+  // Retention sweeps every eligible run in this worker's database.
+  assert.ok(retention.deletedRunIds.includes(h.runId));
+  const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
+  assert.ok(next.ok);
+  const runId = next.value.run.id;
+  await waitFor(() => h.store.getRun(runId)?.currentPhase === "persona_feedback", "later run did not reach repair");
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_session");
+  const rounds = h.store.listSubmissions(runId).map(submission => submission.id);
+  assert.deepEqual(rounds, [next.value.submission.id]);
+  const tray = h.manager.stagedEvidence(h.bindingId);
+  const { uploadId } = saveImageUpload(PNG_IMAGE, "manual-round.png");
+  const replay = await h.manager.resubmit(runId, {
+    requestId: "round-1", resubmitUnchanged: true,
+    evidence: [{ kind: "upload", uploadId, clientItemId: "round-proof", caption: "Manual round", repositoryScope: "repo-01" }],
+  });
+  assert.ok(!replay.ok);
+  assert.equal(replay.reason, "conflict");
+  assert.match(replay.message, /history has expired/);
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  assert.deepEqual(h.store.listSubmissions(runId).map(submission => submission.id), rounds);
+});
+
 test("auto: a parked persona_feedback round resumes itself once the agent settles", async () => {
   const h = await personaFeedbackRun("auto-persona", "v-auto-persona", "auto");
   assert.equal(h.injected.length, 1);
@@ -458,6 +678,65 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
     true,
   );
   await h.manager.stop();
+});
+
+test("auto: an answer after delivered Persona feedback resumes the unchanged checkout", async t => {
+  const sessionId = "auto-after-operator-answer";
+  const h = await personaFeedbackRun(sessionId, "v-auto-after-operator-answer", "auto");
+  t.after(() => h.manager.stop());
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "persona_feedback");
+  const [initial] = h.store.listSubmissions(h.runId);
+  assert.ok(initial);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1, "the unchanged checkout alone cannot resume");
+
+  const question = "Does hand-back allow a pre-upgrade exception?";
+  const response = "Accept manual recovery for pre-upgrade non-empty remnants. Keep automatic recovery for new leases.";
+  const review = new ReviewManager(h.registry).create(sessionId, "input", question, "", null,
+    { workflowDecisionEligible: true });
+  const resolved = await h.app.request(`/api/reviews/${review.id}/resolve`, {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ action: "answer", by: "human", response,
+      workflowDecisionRequestId: "a2345678-1234-4234-8234-123456789abc" }),
+  });
+  assert.equal(resolved.status, 200);
+  const { resolvedAt } = await resolved.json() as { resolvedAt: number };
+  assert.ok(resolvedAt > h.store.getRun(h.runId)!.intent!.frozenAt);
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  const [, resumed] = h.store.listSubmissions(h.runId);
+  assert.ok(resumed, "the answer should open the next round without a repository change");
+  assert.equal(resumed.triggerSource, "session");
+  assert.equal(resumed.round, initial.round + 1);
+  const before = WorkflowContextSnapshotSchema.parse(initial.context);
+  const after = WorkflowContextSnapshotSchema.parse(resumed.context);
+  assert.deepEqual(after.operatorAnswers, [{ reviewId: review.id, answeredAt: resolvedAt, answer: response, question }]);
+  assert.equal(after.evidence.headSha, before.evidence.headSha);
+  assert.equal(after.evidence.diffFingerprint, before.evidence.diffFingerprint);
+  assert.equal(after.evidence.transcriptAnchor, before.evidence.transcriptAnchor);
+
+  await waitFor(() => h.store.listDeliveries(h.runId).some(delivery =>
+    delivery.submissionId === resumed.id && delivery.state === "delivered"), "second round feedback was not delivered");
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 2, "the same decision history cannot open another round");
+});
+
+test("a parked run pinned to a shipped auto version resumes after its session settles", async t => {
+  const h = await personaFeedbackRun("shipped-auto", "park-for-shipped-version", "manual");
+  t.after(() => h.manager.stop());
+  const shipped = builtinWorkflowVersionId(NO_MISTAKES_REVIEW_WORKFLOW_SLUG, 7);
+  db.prepare("UPDATE workflow_runs SET workflow_version_id=? WHERE id=?").run(shipped, h.runId);
+  db.prepare("UPDATE workflow_bindings SET workflow_version_id=? WHERE id=?").run(shipped, h.bindingId);
+  assert.equal(db.prepare("SELECT 1 FROM workflow_versions WHERE id=?").get(shipped), undefined);
+
+  h.head.sha = "head-2";
+  reportIdle(h, "shipped-auto", h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  const latest = h.store.listSubmissions(h.runId).at(-1)!;
+  assert.equal(latest.round, 2);
+  assert.equal(latest.triggerSource, "session");
 });
 
 test("manual: the identical run still waits for a human", async () => {
@@ -531,18 +810,21 @@ test("the run summary carries the two facts that decide whether anyone is owed a
   await legacy.manager.stop();
 });
 
-test("unchanged evidence leaves the run WAITING, and never blocks or re-captures", async () => {
+test("an unchanged parked run probes its repository without opening the multi-MB submission", async t => {
   const h = await personaFeedbackRun("idle-persona", "v-idle-persona", "auto");
-  let captures = 0;
-  const submissionsBefore = h.store.listSubmissions(h.runId).length;
-  // Count captures by watching for a new submission row; the probe short-circuit means the
-  // capture path must not be entered at all.
+  const parent = h.store.latestSubmission(h.runId)!;
+  const context = parent.context as unknown as WorkflowContextSnapshot;
+  context.evidence.diff = "x".repeat(1_150_000);
+  h.store.updateSubmissionCapture(parent.id, { context: workflowJson(context), evidence: workflowJson(context.evidence) });
   reportIdle(h, "idle-persona", h.agentSessionId, h.paneId);
-  for (let tick = 0; tick < 5; tick++) {
-    await h.manager.sweepResumptions(SETTLED());
-    captures += h.store.listSubmissions(h.runId).length - submissionsBefore;
-  }
-  assert.equal(captures, 0, "an idle session with unchanged work opened a round");
+  const reads = t.mock.method(openDb(), "prepare");
+  for (let tick = 0; tick < 5; tick++) await h.manager.sweepResumptions(SETTLED());
+  const queries = reads.mock.calls.map(call => call.arguments[0])
+    .filter(sql => /^\s*SELECT/i.test(sql) && /FROM workflow_submissions\b/i.test(sql));
+  reads.mock.restore();
+  assert.ok(queries.some(sql => sql.includes("repository_probe_json")));
+  assert.doesNotMatch(queries.join("\n"), /SELECT\s+(?:\w+\.)?\*|context_json|evidence_json/i);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
   const run = h.store.getRun(h.runId)!;
   assert.equal(run.status, "waiting_for_session", "a quiet tick converted waiting into blocked");
   assert.notEqual(run.currentPhase, "unchanged_evidence");
@@ -558,6 +840,31 @@ test("unchanged evidence leaves the run WAITING, and never blocks or re-captures
   await h.manager.sweepResumptions(SETTLED());
   assert.equal(h.store.listSubmissions(h.runId).length, 2);
   await h.manager.stop();
+});
+
+test("upgrading retained submissions restores the same compact repository probe", async t => {
+  const h = await personaFeedbackRun("legacy-probe", "v-legacy-probe", "auto");
+  t.after(() => h.manager.stop());
+  const latest = h.store.latestSubmission(h.runId)!;
+  const expected = h.store.submissionForRepositoryProbe(latest.id);
+  assert.ok(expected?.probeEvidence);
+  const legacy = new DatabaseSync(":memory:");
+  t.after(() => legacy.close());
+  upgradeDatabaseToCurrentSchema(legacy);
+  legacy.exec("DROP INDEX idx_workflow_submission_probe; ALTER TABLE workflow_submissions DROP COLUMN repository_probe_json");
+  const insert = legacy.prepare(`INSERT INTO workflow_submissions(id,run_id,round,mode,trigger_source,trigger_key,
+    evidence_fingerprint,context_json,evidence_json,status,created_at,updated_at)
+    VALUES (?,'r',?,'full_workflow','manual',?,?,?,'{}','failed',1,1)`);
+  insert.run(latest.id, latest.round, "original", latest.evidenceFingerprint, JSON.stringify(latest.context));
+  insert.run("invalid", latest.round + 1, "invalid", "other", "{");
+  upgradeDatabaseToCurrentSchema(legacy);
+  const store = new WorkflowStore(legacy);
+  assert.deepEqual(store.submissionForRepositoryProbe(latest.id), expected);
+  assert.equal(store.submissionForRepositoryProbe("invalid")?.probeEvidence, null);
+  for (const invalid of ["{", JSON.stringify({ ...expected.probeEvidence, publication: { version: 1, localArtifacts: [null] } })]) {
+    legacy.prepare("UPDATE workflow_submissions SET repository_probe_json=? WHERE id=?").run(invalid, latest.id);
+    assert.equal(store.submissionForRepositoryProbe(latest.id)?.probeEvidence, null);
+  }
 });
 
 test("retained raw report changes resume a repair even when Git identity is unchanged", async () => {
@@ -670,6 +977,57 @@ test("a session that is still working, or needs you, is left alone", async () =>
   await h.manager.stop();
 });
 
+test("busy and unavailable parked sessions are checked without hydrating frozen intents", async t => {
+  const h = await personaFeedbackRun("large-parked", "v-large-parked", "auto");
+  t.after(() => h.manager.stop());
+  const { freezeWorkflowRunIntent } = await import("../src/server/workflows/intent-fingerprint.ts");
+  const intent = JSON.stringify(freezeWorkflowRunIntent({
+    ...FIXTURE_RUN_INTENT,
+    decisions: Array.from({ length: 108 }, (_, i) => ({
+      decision: i + "d".repeat(9000), rationale: "r".repeat(9000), source: { kind: "review", id: String(i) },
+    })),
+  }));
+  assert.ok(Buffer.byteLength(intent) > 1_900_000);
+  db.prepare("UPDATE workflow_runs SET intent_json=? WHERE id=?").run(intent, h.runId);
+  const fullReads = t.mock.method(h.store, "getRun");
+  await h.manager.sweepResumptions(SETTLED());
+  assert.deepEqual(withheldReasons(h, h.runId), ["session_busy"]);
+  const sessionLookup = t.mock.method(h.registry, "getSession", () => undefined);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(withheldReasons(h, h.runId).at(-1), "session_unavailable");
+  sessionLookup.mock.restore();
+
+  assert.equal(fullReads.mock.calls.filter(call => call.arguments[0] === h.runId).length, 0);
+});
+
+test("Inspector observations and Away polls leave blocked runs' frozen intents unopened", async t => {
+  const h = await personaFeedbackRun("observed-block", "v-observed-block", "auto");
+  t.after(() => h.manager.stop());
+  const { freezeWorkflowRunIntent } = await import("../src/server/workflows/intent-fingerprint.ts");
+  const intent = JSON.stringify(freezeWorkflowRunIntent({ ...FIXTURE_RUN_INTENT,
+    decisions: Array.from({ length: 108 }, (_, i) => ({
+      decision: i + "d".repeat(9000), rationale: "r".repeat(9000), source: { kind: "review", id: String(i) },
+    })),
+  }));
+  assert.ok(Buffer.byteLength(intent) > 1_900_000);
+  db.prepare("UPDATE workflow_runs SET status='blocked', current_phase='infrastructure_error', intent_json=? WHERE id=?")
+    .run(intent, h.runId);
+  db.exec(`INSERT INTO inspector_prs(key,url,owner,repo,number,source,state,adopted_at,updated_at)
+    VALUES ('obs/test#2','https://github.com/obs/test/pull/2','obs','test',2,'hook','open',1,1)`);
+  const reads = t.mock.method(db, "prepare");
+  const metadata = t.mock.method(h.store, "inspectorGateCandidates");
+  h.registry.inspectionUpdated("obs/test#2", null, "OPEN");
+  assert.equal(metadata.mock.callCount(), 1);
+  const first = h.manager.repeatOffenderSignals();
+  const since = reads.mock.callCount();
+  assert.deepEqual(h.manager.repeatOffenderSignals(), first);
+  const queries = reads.mock.calls.map(call => call.arguments[0]);
+  const runQueries = queries.filter(sql => /FROM workflow_runs\b/i.test(sql));
+  assert.ok(runQueries.length);
+  assert.doesNotMatch(runQueries.join("\n"), /SELECT\s+(?:r\.)?\*|intent_json|run_criteria_json/i);
+  assert.doesNotMatch(queries.slice(since).join("\n"), /gate_state_json|workflow_submissions|workflow_node_attempts/i);
+});
+
 test("a blocked session is not handed the next round until its blocker clears", async () => {
   const h = await personaFeedbackRun("blocked-persona", "v-blocked-persona", "auto");
   h.head.sha = "head-2";
@@ -730,7 +1088,6 @@ test("an outstanding request_input question holds the next round, snoozed or not
   const h = await personaFeedbackRun("asked-persona", "v-asked-persona", "auto");
   h.head.sha = "head-2";
   reportIdle(h, "asked-persona", h.agentSessionId, h.paneId);
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true }).ok, true);
   try {
     const reviews = new ReviewManager(h.registry);
     // A call-mode question the operator snoozed: it turns nothing amber, so only the completion
@@ -748,7 +1105,6 @@ test("an outstanding request_input question holds the next round, snoozed or not
     await h.manager.sweepResumptions(SETTLED());
     assert.equal(h.store.listSubmissions(h.runId).length, 2, "answering the question did not release the round");
   } finally {
-    applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false });
     await h.manager.stop();
   }
 });
@@ -1579,6 +1935,65 @@ test("a grant on a run that does not resume itself leaves it blocked for a human
   await h.manager.stop();
 });
 
+test("a round grant after capture_error is refused with one repair round left", async t => {
+  const h = await personaFeedbackRun("grant-capture-unspent", "v-grant-capture-unspent", "auto",
+    undefined, undefined, "/repo", { maxRepairRounds: 2 });
+  t.after(() => h.manager.stop());
+
+  // Round 2 uses one of the two permitted repairs.
+  const now = Date.now();
+  const { submission } = h.store.createRepairSubmission({
+    id: "unspent-capture-2", runId: h.runId, round: 2, triggerSource: "session",
+    triggerKey: `resume:${h.runId}:${h.store.latestSubmission(h.runId)!.evidenceFingerprint}`,
+    context: {}, evidence: {}, now,
+  });
+  h.store.setSubmissionState(submission.id, "failed", now);
+  h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" }, now);
+
+  const summary = h.store.runSummary(h.runId)!;
+  assert.equal(summary.round, 2);
+  assert.equal(summary.maxRepairRounds, 2);
+  assert.ok(summary.recovery);
+  assert.equal(summary.recovery.operations.includes("grant-rounds"), false);
+  assert.equal(summary.recovery.resubmit?.captureSubmissionId, submission.id);
+
+  const grant = h.manager.grantRepairRounds(h.runId, { requestId: "grant-before-limit", rounds: 1 });
+  assert.equal(grant.ok, false);
+  assert.equal(grant.reason, "run_not_waiting");
+  assert.equal(h.store.getRun(h.runId)!.maxRepairRounds, summary.maxRepairRounds);
+});
+
+for (const overLimit of [true, false]) {
+  test(`a round grant after capture_error permits one explicit resubmission (${overLimit ? "round_limit" : "direct grant"})`, async () => {
+    const name = overLimit ? "grant-capture-limit" : "grant-capture-direct";
+    const h = await spentPersonaRun(name, `v-${name}`, "auto");
+    h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+    if (overLimit) h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+    assert.equal(h.store.runSummary(h.runId)?.recovery?.primary, "grant-rounds");
+    const granted = h.manager.grantRepairRounds(h.runId, { requestId: "grant-capture", rounds: 1 });
+    assert.ok(granted.ok);
+    assert.equal(granted.value.status, "blocked");
+    assert.equal(granted.value.maxRepairRounds, 2);
+    const retry = { requestId: "after-freeing-space", evidence: [] };
+    const captureEvents = () => h.store.listEvents(h.runId).filter(event => event.kind === "submission_captured");
+    const before = captureEvents();
+    const fresh = await h.manager.resubmit(h.runId, retry);
+    assert.ok(fresh.ok);
+    assert.equal(fresh.value.submission.round, 3);
+    const captured = captureEvents();
+    assert.equal(captured.length, before.length + 1);
+    assert.partialDeepStrictEqual(captured.at(-1)?.payload, { submissionId: fresh.value.submission.id });
+    const ids = h.store.listSubmissions(h.runId).map(submission => submission.id);
+    assert.equal(ids.length, 3);
+    const replay = await h.manager.resubmit(h.runId, retry);
+    assert.ok(replay.ok && replay.idempotent);
+    assert.equal(replay.value.submission.id, fresh.value.submission.id);
+    assert.deepEqual(h.store.listSubmissions(h.runId).map(submission => submission.id), ids);
+    assert.deepEqual(captureEvents(), captured);
+    await h.manager.stop();
+  });
+}
+
 /**
  * A run blocked by a build that never recorded its parked phase must not be guessed at.
  *
@@ -1876,6 +2291,74 @@ test("a manual round refuses work that has not moved, and spends nothing", async
   assert.equal(confirmed.ok, true, "the confirmed round was refused");
   assert.equal(h.store.latestSubmission(h.runId)?.round, 2);
   await h.manager.stop();
+});
+
+/**
+ * A run blocked because a check's worktree could not be handed back never asked for a repair:
+ * the check passed and its result was withheld. Resubmitting the same repository is the whole
+ * recovery, and refusing it as unchanged left the operator a manual trigger as the only route.
+ */
+test("a resubmission of a run blocked on check cleanup is accepted for an unchanged repository", async () => {
+  const h = await personaFeedbackRun("cleanup-unchanged", "v-cleanup-unchanged", "auto");
+  h.store.setRunState(h.runId, "blocked", "check_cleanup_unresolved", {
+    nodeId: "persona",
+    attempts: 1,
+    error: "the worktree could not be handed back (timed out after 30 s), and the lease is kept",
+  });
+
+  const accepted = await h.manager.resubmit(h.runId, { requestId: "cleanup-1", evidence: [] });
+  assert.equal(accepted.ok, true, accepted.ok === false ? accepted.message : "");
+  assert.equal(h.store.latestSubmission(h.runId)?.round, 2);
+  assert.equal(
+    h.store.listEvents(h.runId).some((event) => event.kind === "resubmit_refused_unchanged_repository"),
+    false,
+    "the unchanged-repository refusal still fired for a withheld check",
+  );
+  assert.notEqual(h.store.getRun(h.runId)?.currentPhase, "unchanged_repository");
+  // Capture finished on the byte-identical repository, and the round went on to review it
+  // rather than stopping at the capture-time unchanged guard.
+  const [first, second] = h.store.listSubmissions(h.runId);
+  assert.equal(second?.round, 2);
+  assert.ok(first?.repositoryFingerprint, "round 1 stored no repository fingerprint");
+  assert.equal(second?.repositoryFingerprint, first?.repositoryFingerprint);
+  assert.deepEqual(
+    h.store.listAttempts(second!.id).filter((a) => a.nodeId === "persona").map((a) => a.state),
+    ["completed"],
+    "round 2 never reached its persona review",
+  );
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "persona_feedback");
+  await h.manager.stop();
+});
+
+/**
+ * The resubmission above is the recovery only once the blocked check's tree is accounted for.
+ * While its lease is still live, a fresh round would lease a second tree beside the first,
+ * so the button refuses with what is still pending and opens no round.
+ */
+test("a resubmission waits while the blocked check's worktree lease is still live", async () => {
+  const h = await personaFeedbackRun("cleanup-live", "v-cleanup-live", "auto");
+  h.store.setRunState(h.runId, "blocked", "check_cleanup_unresolved", {
+    nodeId: "persona",
+    attempts: 1,
+    error: "the worktree could not be handed back (timed out after 30 s), and the lease is kept",
+  });
+  h.checkLease.live = true;
+
+  const pending = await h.manager.resubmit(h.runId, { requestId: "cleanup-live-1", evidence: [] });
+  assert.equal(pending.ok, false);
+  assert.equal(pending.ok === false && pending.reason, "conflict");
+  assert.match(pending.ok === false ? pending.message : "", /still being cleaned up/);
+
+  h.checkLease.attention = "operator action needed: move /tmp/check-1 out of the way.";
+  const needsYou = await h.manager.resubmit(h.runId, { requestId: "cleanup-live-2", evidence: [] });
+  assert.match(needsYou.ok === false ? needsYou.message : "", /needs you first\. operator action needed: move/);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1, "a round opened beside a live check lease");
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "check_cleanup_unresolved");
+
+  h.checkLease.live = false;
+  const accepted = await h.manager.resubmit(h.runId, { requestId: "cleanup-live-3", evidence: [] });
+  assert.equal(accepted.ok, true, accepted.ok === false ? accepted.message : "");
+  assert.equal(h.store.latestSubmission(h.runId)?.round, 2);
 });
 
 /**
@@ -2816,12 +3299,12 @@ test("a failed metadata read while recording a failure is logged and does not ab
   const h = await personaFeedbackRun("meta-read-fails", "v-meta-read-fails", "auto");
   h.head.sha = "head-2";
   reportIdle(h, "meta-read-fails", h.agentSessionId, h.paneId);
-  const original = h.store.latestSubmission.bind(h.store);
+  const original = h.store.latestSubmissionIdentity.bind(h.store);
   let failReads = false;
-  h.store.latestSubmission = ((runId: string) => {
+  h.store.latestSubmissionIdentity = ((runId: string) => {
     if (failReads && runId === h.runId) throw new Error("database is locked");
     return original(runId);
-  }) as typeof h.store.latestSubmission;
+  }) as typeof h.store.latestSubmissionIdentity;
   // The attempt has already read its submission; reads fail from inside the attempt onward.
   h.duringProbe.fn = () => {
     failReads = true;
@@ -2829,7 +3312,7 @@ test("a failed metadata read while recording a failure is logged and does not ab
   };
   const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
   failReads = false;
-  delete (h.store as { latestSubmission?: unknown }).latestSubmission;
+  delete (h.store as { latestSubmissionIdentity?: unknown }).latestSubmissionIdentity;
   h.duringProbe.fn = null;
   assert.ok(lines.some((line) => line.includes(`event=resumption_failure_unattributed run=${h.runId}`)
     && line.includes('message="database is locked"')), lines.join("\n"));
@@ -2914,9 +3397,19 @@ test("a publication that fails after the block commits is retried without blocki
   assert.ok(lines.some((line) => line.includes(`event=resumption_blocked run=${h.runId}`)), "the block was not logged");
   assert.ok(lines.some((line) => line.includes(`event=resumption_publish_failed run=${h.runId}`)
     && line.includes('message="summary read failed"')), lines.join("\n"));
-  // The next sweep publishes the blocked run again, and writes no second block.
+  // The queued publication is now the only reason to revisit this run.
+  assert.ok(![...h.store.resumptionCandidatePages()].flatMap(page => page.candidates).some(run => run.id === h.runId));
+  const updates: string[] = [];
+  const unsubscribe = h.registry.subscribe(event => {
+    if (event.type === "workflow_run_upsert" && event.run.id === h.runId) updates.push(event.run.status);
+  });
   failing = false;
-  await h.manager.sweepResumptions(SETTLED());
+  try {
+    await h.manager.sweepResumptions(SETTLED());
+    assert.deepEqual(updates, ["blocked"]);
+  } finally {
+    unsubscribe();
+  }
   assert.ok(published.includes(h.runId), "the failed publication was not retried");
   assert.equal(h.store.listEvents(h.runId).filter((event) => event.kind === "resumption_blocked").length, 1);
   delete (h.manager as unknown as { publishRun?: unknown }).publishRun;

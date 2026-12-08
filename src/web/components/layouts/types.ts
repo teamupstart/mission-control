@@ -1,3 +1,4 @@
+import type { SessionAsks } from "@shared/inbox/index.ts";
 import type { IdleRailSections } from "../../lib/idle-rail-sections.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -46,6 +47,7 @@ export interface SessionViewProps {
   idleRailSections?: IdleRailSections;
   /** Driverless startup rows. Board-only, inert, and excluded from every session total. */
   restoringSessions?: RestoringSession[];
+  managedHistory?: React.ReactNode;
   /**
    * Every known task, unfiltered. Lookups only: resolving a drop's title, and the
    * dependency/ordering reads (`nextUpTaskId`, `backlogIndex`) that are wrong unless
@@ -124,8 +126,18 @@ export interface SessionViewProps {
    * opens the resident's conversation through `onOpenResident`.
    */
   residentVisitors?: ReadonlySet<string>;
+  /**
+   * The asks each session holds (`inboxFigures`' per-session shares), under the `inbox-title-bar`
+   * preview only: the Board's Needs you header draws one dot per ask its sessions hold. Absent,
+   * the header is what it was.
+   */
+  askShares?: ReadonlyMap<string, SessionAsks> | null;
   onOpenResident?: (sessionId: string) => void;
-  onOpenReviews: (id: string) => void;
+  /**
+   * Answer a session's asks: its review modal, or under the `inbox-title-bar` preview the Inbox
+   * opened on that session, on the question `reviewId` names when an Answer passes one.
+   */
+  onOpenReviews: (id: string, reviewId?: string) => void;
   /** One-shot request to reveal a session's integrated Diff tab, optionally at one fix. */
   diffTabRequest: { sessionId: string; commit: string | null; nonce: number } | null;
   onOpenFiles: (id: string) => void;
@@ -236,7 +248,7 @@ export interface SessionViewProps {
    */
   reviews: ReviewItem[];
   /**
-   * The agent reports this window has been told about (`inbox` flag; empty while it is off), the
+   * The agent reports this window has been told about, the
    * live half of a conversation's report entries (`useSessionReports`).
    */
   reports?: ReportItem[];
@@ -350,9 +362,8 @@ export interface SessionViewProps {
    */
   awaitingIds?: ReadonlySet<string>;
   /**
-   * Idle stalls by session (`stalledSessions`, `idle-stalled`), computed once by App so the views
-   * draw the Stalled section in the order the arrow keys walk. Absent or empty means the flag is
-   * off or nothing is stalled.
+   * Idle stalls by session (`stalledSessions`), computed once by App so the views draw the
+   * Stalled section in the order the arrow keys walk. Absent or empty means nothing is stalled.
    */
   stalledById?: ReadonlyMap<string, Stall>;
   /** Dismiss one Stalled card's stall: the card returns to free or held until its facts change. */

@@ -62,11 +62,22 @@ test("create uses parseBody, returns 201, preserves Markdown, and includes effec
   assert.equal(persona.guidanceMarkdown, guidanceMarkdown);
   assert.equal(persona.revision, 1);
   assert.equal(persona.execution.runner.id, "claude");
-  assert.equal(persona.execution.model.id, "claude-sonnet-5");
+  assert.equal(persona.execution.model.id, "claude-sonnet-5-5");
 
   const read = await request(`/api/personas/${persona.id}`);
   assert.equal(read.status, 200);
   assert.equal(((await read.json()) as { guidanceMarkdown: string }).guidanceMarkdown, guidanceMarkdown);
+});
+
+test("Persona defaults publish the shipped model for each runner", async () => {
+  const { request } = fixture();
+  const response = await request("/api/personas/defaults");
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).models, {
+    claude: { id: "claude-sonnet-5-5", source: "default" },
+    codex: { id: "gpt-6.2-sol", source: "default" },
+    gemini: { id: "gemini-2.5-flash", source: "default" },
+  });
 });
 
 test("Persona defaults expose the daemon-resolved environment model", async () => {
@@ -204,7 +215,7 @@ test("built-in Personas are served, refuse edits and archives, and reserve their
   assert.ok(builtin, "a fresh install serves the shipped Personas with no import");
   assert.equal(listed.filter((persona) => persona.builtin).length, BUILTIN_PERSONAS.length);
   // Served like any other Persona, including the resolved provider and model a run would use.
-  assert.equal(builtin.execution.model.id, "claude-sonnet-5");
+  assert.equal(builtin.execution.model.id, "claude-sonnet-5-5");
   assert.equal((await request(`/api/personas/${builtin.id}`)).status, 200);
 
   const edit = await request(`/api/personas/${builtin.id}`, {

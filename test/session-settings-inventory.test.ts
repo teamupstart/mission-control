@@ -42,7 +42,6 @@ test("the final inventory assigns each searchable Settings control, including ge
   assert.ok(!settingsControls(FEATURE_FLAGS_DEFAULTS).some(control => control.category === "conductor"));
   assert.equal(assignments.get("skin")?.disposition, "Read/write");
   assert.equal(assignments.get("session-settings-access")?.disposition, "Protected");
-  assert.equal(assignments.get("feature-flag-session-settings-mcp")?.disposition, "Protected");
 });
 
 const neverWrite = (): never => assert.fail("inventory reads must never mutate owners");
@@ -76,7 +75,7 @@ const dispositions = {
   away: { away: "Live presence", awaySince: "Derived timestamp" },
   inspector: { localReview: "Operator preference in Inspector settings while the preview is enabled" },
   skills: { defaultSkillEnabled: "Inherited catalog seed", generation: "Derived watermark", generationAt: "Derived timestamp" },
-  ui: { announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", trustStaged: "Operator staging" },
+  ui: { announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", inboxCategoriesSeeded: "Migration marker", trustStaged: "Operator staging" },
   residents: { skillSources: "Controls instructions loaded by future residents", mcpServers: "Controls executable programs and environment" },
 } as const;
 
@@ -123,6 +122,8 @@ test("the live owner catalog and explicit dispositions cover every indexed contr
         : catalog.some(setting => setting.key === key || setting.key.startsWith(`${key}.`))), `Missing coverage for ${key}`);
     }
   }
+  assert.equal(catalog.find(setting => setting.key === "worktrees.preservePaths")?.access, "protected");
+  assert.equal(catalog.find(setting => setting.key === "featureFlags.pooled-ignored-sweep")?.access, "protected");
   const editableLeaves = [
     ...Object.keys(SHAPING_CONFIG_DEFAULTS.limits).map(id => `shaping.limits.${id}`),
     ...Object.keys(VOICE_CONFIG_DEFAULTS.cancelWindow).map(id => `voice.cancelWindow.${id}`),

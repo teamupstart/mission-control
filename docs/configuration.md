@@ -27,13 +27,13 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_DISPATCH_HOOK_READY_MS` | `20000` | terminal-runtime dispatch: how long to wait for the exact discovered session's first hook when that launch can produce one. Hook silence falls back to the settle above if the session is still live; an observed exit ends the wait immediately. The wait is skipped for hookless harnesses such as Pi and when a particular Codex launch could not install its [hook bridge](sessions.md#precise-status-for-codex-hooks-that-ride-on-the-dispatch) |
 | `MISSION_TASK_TITLE_MODEL` | `claude-haiku-4-5` | [dispatch](dispatch-and-backlog.md#dispatch-an-agent): the model that names a task whose Title was left blank. **Settings → Models → Task title** wins where it is set, then this, then the shipped default |
 | `MISSION_WORKFLOW_CONTEXT_MODEL` | provider's cheap model | [Workflows](workflows.md#workflows-and-personas): compacts one Preview submission's preserved raw evidence, with one fresh 45-second attempt after an unparsable reply and deterministic fallback on failure. **Settings → Models → Workflow context** wins where it is set, then this, then the selected provider's cheap default |
-| `MISSION_WORKFLOW_PERSONA_MODEL` | provider's balanced model | [Personas](workflows.md#workflows-and-personas): runs a fresh, tool-less Persona review. A Persona's own model override wins, then this variable, then the selected provider's balanced default |
+| `MISSION_WORKFLOW_PERSONA_MODEL` | `claude-sonnet-5-5` (Claude), `gpt-6.2-sol` (Codex) | Model for workflow Persona reviews. See [Persona routing](workflows.md#persona-routing) for precedence. |
 | `MISSION_WORKFLOW_PERSONA_TIMEOUT_MS` | `600000` | [Personas](workflows.md#workflows-and-personas): hard cap on one Persona call. Sized with the `MISSION_INSPECTOR_TIMEOUT_MS` of the time (600000, before reviews moved to `xhigh` effort) rather than with the 120s default below, because a Persona reads the same shape of evidence - a diff and a transcript window - and the cost of the budget being too small is paid three times: a timeout is an infrastructure failure, and the engine retries one twice more before failing the submission. Counted in awake time: a host sleep does not spend it ([host sleep](workflows.md#automatic-recovery-before-review)) |
 | `MISSION_ENSEMBLE_COMPARISON_MODEL` | provider's cheap model | [Ensembles](ensembles.md#multi-agent-ensembles): the model behind every ensemble evaluation - the Best-of-N comparison, the Consensus divergence pass, and each Panel-vote judge's ballot. An explicit evaluator or judge model wins, then a judging Persona's model override; otherwise **Settings → Models → Ensemble evaluation**, then this variable, then the provider's cheap default |
 | `OPENAI_API_KEY` | unset | [Voice addressing](voice.md#faster-routing): with the `voice` preview on and **Decision model** on Automatic, this key alone switches OpenAI Decisions on for [ambiguous spoken requests](security.md#voice-routing). Read as spelled, not through the `MISSION_` prefixes. A key saved in **Settings → Voice** overrides it on that machine; **Off** there stops it |
 | `TYPESAFE_API_KEY` | unset | [Voice addressing](voice.md#faster-routing): the same for Jev. On Automatic, a saved key of either provider and `OPENAI_API_KEY` come first |
 | `MISSION_TASK_TITLE_TIMEOUT_MS` | `15000` | dispatch: hard cap on one titling attempt - a timeout isn't retried, so a missing or slow `claude` costs this once and the first-line title stands. Sized above Haiku's measured 7-8s; a successful call returns as soon as the model does, so lowering it only buys a faster failure |
-| `MISSION_LLM_RUNNER` | `claude` | [Models](models.md): which provider does the app's own offline work when nothing nearer has chosen - the background jobs, each of Foreman's four roles, and the GitHub Inspector's review. **Settings → Models → Provider** loses to this where it is set, and the panel says so. A job, a Foreman role, or the Inspector that names its own provider outranks it; Foreman's roles have one further rung between them, its **All roles** value. An id this build does not have falls back to the default rather than failing, and the panel names what it dropped |
+| `MISSION_LLM_RUNNER` | `claude` | [Models](models.md): which provider does the app's own offline work when nothing nearer has chosen - the background jobs, each of Foreman's four roles, and the GitHub Inspector's review. A provider chosen under **Settings → Models → Default provider** outranks this; left on *Default*, that control follows this variable and says so. A job, a Foreman role, or the Inspector that names its own provider outranks it; Foreman's roles have one further rung between them, its **All roles** value. An id this build does not have falls back to the default rather than failing, and the panel names what it dropped. `gemini` is accepted while the `gemini-integration` preview flag is on; while it is off a stored or environment `gemini` is treated the same way, kept as written and reported, and the next rung down runs instead |
 | `MISSION_CLAUDE_TRANSPORT` | `sdk` | Claude's headless wire protocol: `sdk` uses one fresh Agent SDK `query()` with deterministic setting sources and AbortController cancellation; `print` uses `claude -p`. Tool-less calls keep every tool disabled; GitHub Inspector reviews and replies keep their existing `Read,Grep,Glob` grant and provider-enforced deny rules. The stored `llm.claudeTransport` choice wins where set, then this environment fallback, then `sdk`. The daemon resolves that ladder and shares the result with the separate Foreman worker over `/api/llm/status`, so Foreman's review, queue verify, backlog planner, and Tier 1 triage calls follow the same choice without opening the database. Pin `print` to diagnose an SDK compatibility problem or temporarily roll back the transport while preserving every caller above it |
 | `MISSION_SKILLS_DIR` | app's `skills/` | [skills](skills-and-settings.md#skills-every-session-mixed-reload-behavior) catalog dir (the symlinks' target) |
 | `MISSION_FOREMAN_INSTRUCTIONS` | app's `personas/FOREMAN.md` | the seed for [Foreman's standing instructions](foreman.md#its-standing-instructions-foremanmd). Only the DEFAULT - once saved through the API the stored value wins, and this is what a reset restores |
@@ -41,6 +41,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_GH_BIN` | `gh` | the GitHub CLI used by every GitHub subprocess, including [public product issue reporting](sessions.md#review-channel-mcp), task sources, pull-request polling, and GitHub Inspector. Mission Control passes fixed arguments directly and stores no GitHub credential; authentication remains in the CLI selected here. Product-report screenshots require version 2.99.0 or newer; text-only product reports remain available on older versions |
 | `MISSION_JIRA_BIN` | `jira` | the [Jira CLI](dispatch-and-backlog.md#jira) used by every `jira` subprocess: a Jira task source's sweep, and the comment, remote link and transition its [write-back](dispatch-and-backlog.md#jira) sends. Mission Control passes fixed arguments and stores no Jira credential; the CLI keeps its own. Point it at a wrapper script to change how it is invoked - and note that this is the seam the browser suite redirects at a fake, because a write-back **moves an issue** on somebody's board and an unfaked binary on a machine that ran `jira init` would do it for real |
 | `MISSION_ACLI_BIN` | `acli` | the [Atlassian CLI](dispatch-and-backlog.md#jira) used by acli Jira sources for auth status, sweeps, preflight and linked reads. Uses acli's own OAuth login; no Jira environment variables or stored Mission Control credential. Read per call, empty means unset. The browser suite redirects this seam at a recording fake |
+| `MISSION_DROID_BIN` | unset | executable override for the [Factory Droid readiness preview](feature-flags.md#factory-droid-readiness-preview). Without an override, Mission Control checks `~/.local/bin/droid` before searching PATH. `FLEET_DROID_BIN` and `HARNESS_DROID_BIN` are compatibility fallbacks |
 | `MISSION_PROFILES_BIN` | `/usr/bin/profiles` | macOS's configuration-profile tool. Mission Control runs only `profiles status -type enrollment`, read-only and bounded, to recognize a Mac its [organization manages](observability.md#organization-defaults). Never run on other platforms |
 | `MISSION_ORGANIZATION` | unset | Diagnostic override for [organization defaults](observability.md#organization-defaults). `none` turns organization detection off. An organization id (`upstart`) forces that organization, bypassing detection, but only together with a loopback `MISSION_ORGANIZATION_ENDPOINT`. Otherwise the force is ignored and logged. Not a Settings control |
 | `MISSION_ORGANIZATION_ENDPOINT` | unset | The collector a forced `MISSION_ORGANIZATION` sends to, replacing the organization's own endpoint. Must be an `http(s)` URL on this machine, so a forced organization can never reach a real gateway |
@@ -60,6 +61,8 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_SCOUT_RECONCILE_MS` | `60000` | [Archives](archives.md): how often the daemon rescans `$MISSION_HOME/archives`, and the legacy `$MISSION_HOME/scouts`, for new, changed, or removed bundles. The scan is the AUTHORITY - a filesystem watcher runs beside it as a latency hint, and watchers drop events on exactly the synchronised directories foreign bundles arrive through. Each pass is jittered by up to 20% so several daemons, or a daemon and a sync tool, do not settle into lockstep. An unchanged bundle costs one `stat`, so the steady-state cost is proportional to the number of archives rather than their size. `0` (or any non-positive value) turns recurring reconciliation off, leaving only the bootstrap pass and the watcher; an unparseable value falls back to the default |
 | `MISSION_RESIDENT_LAUNCH_WAIT_MS` | `120000` | [Residents](residents.md): how long a resident launch request waits for its session to start before answering "still starting". Dispatch asks to be answered once the launch is accepted, meaning its task exists, and closes then; that wait has its own bound and is not shortened by this value. The launch carries on either way, and the dock keeps its request id and replays it until the launch settles, so a lower value never creates a second resident. Non-negative integers only; anything else uses the default |
 | `MISSION_SKILLS_SETTLE_MS` | `10000` | skills: how long a session must sit idle before the daemon types `/reload-skills` into it |
+| `MISSION_SNOOZE_SWEEP_MS` | `15000` | How often the daemon's snooze sweep brings back snoozed questions and, under the `inbox-title-bar` preview, [snoozed Stuck rows](attention-and-alerts.md#inbox-categories-preview) whose time has passed. It also sweeps once at startup. Positive whole numbers of milliseconds only; anything else uses the default. Read once at launch. Exists so browser specs can wait out an automatic expiry |
+| `MISSION_ATTENTION_SNOOZE_DELAY_MS` | unset | When set to a positive whole number of milliseconds, the length of every Stuck **Remind me later** preset under the `inbox-title-bar` preview, in place of the preset's own. Question snoozes are unaffected. Read once at launch and never from a request. Exists so browser specs can snooze for seconds rather than minutes |
 | `MISSION_RETRO_SCAN_MS` | `10000` | [Repository memory](repository-memory.md#when-the-dashboard-offers-one): how often to look for a human turn beyond a live session's opening brief, which is half of whether the dashboard offers that session a retro. Far cheaper than the interval suggests: a session that has already flipped is never read again, and one whose transcript has not grown costs a single `stat`. `0` switches transcript scanning off entirely - the other half of the condition, resolved GitHub Inspector findings, comes out of a ledger query that runs anyway and keeps working |
 | `CLAUDE_SKILLS_DIR` | `~/.claude/skills` | skills: where Claude's symlinks are written; set, it wins outright. Overridable so tests never touch your real one - though setting `MISSION_HOME` is the better isolation, because it covers every harness at once and so covers the ones added later. Left unset, a daemon on an explicit `MISSION_HOME` writes to `<MISSION_HOME>/claude-skills` instead - it doesn't own the machine's shared dir, and reconciling that dir against an isolated daemon's own Skills selection could change the real install's links. Under the `node --test` runner a reconcile pass over any of the three real directories below is **refused outright**, whatever the config says: pinning one variable and forgetting the others is how `npm run test` came to silently uninstall the machine's live Codex and Pi skills on every run |
 | `CODEX_SKILLS_DIR` | `~/.agents/skills` | the same override for Codex's skills directory; on an explicit `MISSION_HOME` it falls back to `<MISSION_HOME>/codex-skills`, for the same reason. Point both at one path and the reconciler still walks it once |
@@ -74,12 +77,16 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_CODEX_BIN` | `codex` | Codex CLI path override - both for dispatched agents and for every headless `codex exec` the app runs when Codex is the selected [provider](models.md) |
 | `MISSION_CODEX_TRANSPORT` | `exec` | Codex's headless wire protocol, the mirror of `MISSION_CLAUDE_TRANSPORT`: `exec` spawns `codex exec` and decodes its `--json` stream by hand; `sdk` drives the same binary through `@openai/codex-sdk` and reads typed thread events instead. The stored `llm.codexTransport` choice wins where set, then this environment fallback, then `exec`. **This is a parsing choice, not a faster path.** The SDK spawns the same executable, so both transports pay the identical model round trip - measured on `gpt-5.6-luna`, a title call is 4.5-7.7s wall of which only ~0.3-0.6s is the process. Pinning `sdk` buys typed events and a supported cancellation path; it does not buy latency, and it must not be chosen to fix a slow dispatch. The SDK is always pinned to the same binary `MISSION_CODEX_BIN` names, because installing it drops a second, differently versioned `codex` into `node_modules` and an unpinned SDK would silently run that one instead. Tool grants and image attachments are refused on `sdk` rather than dropped |
 | `MISSION_CODEX_TIMEOUT_MS` | `120000` | hard cap on a single headless `codex exec`, the mirror of `MISSION_CLAUDE_TIMEOUT_MS`. A caller that sets its own budget (the GitHub Inspector, the Goal refiner, the dispatch titler) passes it instead |
+| `MISSION_GEMINI_TIMEOUT_MS` | `120000` | hard cap on a single headless `gemini -p` or Gen AI SDK call when Gemini is the selected [provider](models.md), the mirror of `MISSION_CODEX_TIMEOUT_MS`. A caller that sets its own budget (the GitHub Inspector, the Goal refiner, the dispatch titler) passes it instead |
 | `MISSION_PI_EXTENSION` | `dist/pi-integration/extension.js` | Pi integration build target and daemon artifact probe override; use `extension.js` beside its MCP bridge and manifest. Building does not install; Setup copies and verifies an app-owned generation |
 | `MISSION_PI_BIN` | `pi` | Pi (`@earendil-works/pi-coding-agent`) CLI path override for dispatched agents. Pi is a discovered/dispatched harness, not one of the app's own headless model providers |
+| `MISSION_GEMINI_BIN` | `gemini` | Google Gemini CLI (`@google/gemini-cli`) path override for dispatched terminal agents, embedded (`gemini --acp`) sessions, Setup diagnostics, and live model discovery when the `gemini-integration` preview flag is enabled, and for every headless `gemini -p` the app runs when Gemini is the selected [provider](models.md) |
+| `MISSION_GEMINI_TRANSPORT` | `headless` | How the app's own offline calls reach Gemini when Gemini is the selected [provider](models.md) and the `gemini-integration` preview flag is on. `headless` spawns `gemini -p --output-format json` with the prompt on stdin, in a dedicated empty working directory, under a system settings file that keeps the administrator's own system settings and defaults, switches every built-in tool and every hook off, loads no extensions and admits no MCP server (an unreadable or malformed system settings file refuses the run rather than dropping that policy); it bills through whatever the Gemini CLI is signed in as. `sdk` calls `@google/genai` in-process instead: it needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), or Vertex AI through `GOOGLE_GENAI_USE_VERTEXAI` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, in the daemon's own environment, and in return validates structured replies against their schema and accepts image evidence, which `headless` refuses. A reply cut off at the output token limit fails the call after its spend is recorded. Mission Control never prompts for, stores, logs, or backs up a Google API key or OAuth token. The stored `llm.geminiTransport` choice (Settings → Models → Gemini transport) wins where set, then this environment fallback, then `headless`. Neither transport can bound a tool grant, so the GitHub Inspector reviews the supplied diff without repository tools on Gemini, and a repository-reading Persona or the Local Inspector refuses to run on it |
+| `MISSION_GEMINI_HOOK` | app's `dist/satellites/gemini-hook.mjs` | path to the bundled Gemini CLI hook bridge wired via launch-scoped `GEMINI_CLI_SYSTEM_DEFAULTS_PATH`. If the path does not exist, hook wiring is skipped and the terminal session still launches uninstrumented |
 | `MISSION_CODEX_HOOK` | app's `dist/satellites/codex-hook.mjs` | path to the bundled [Codex hook bridge](sessions.md#precise-status-for-codex-hooks-that-ride-on-the-dispatch) the dispatcher points a Codex launch at. If the path doesn't exist the hook overrides are dropped entirely and the session runs uninstrumented rather than failing to launch |
 | `WEZTERM_BIN` | auto | wezterm CLI path override |
 | `GHOSTTY_BIN` | `/Applications/Ghostty.app/Contents/MacOS/ghostty` | [Ghostty](sessions.md#which-terminal-you-use-is-declared-not-assumed) path override, for a non-standard install location. It answers *is Ghostty installed* and is never executed - the app drives the GUI through AppleScript, not this binary. There is deliberately no bare `ghostty` on `PATH` fallback: on Linux that binary is normally present and this integration cannot work there at all, so it would report "installed" on the one platform where every call must fail |
-| `MISSION_MACOS_TERMINAL_BIN` | `/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal` | Overrides Terminal.app detection for the macOS Terminal preview. Mission Control controls the app by its AppleScript bundle ID |
+| `MISSION_MACOS_TERMINAL_BIN` | `/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal` | Overrides Terminal.app detection for the [macOS Terminal](harnesses-and-terminals.md#macos-terminal) target. Mission Control controls the app by its AppleScript bundle ID |
 | `ITERM_BIN` | `/Applications/iTerm.app/Contents/MacOS/iTerm2` | [iTerm2](sessions.md#iterm2-automation-and-permission-recovery) app-bundle binary override for a non-standard installation. Availability reads only this path. Mission Control never runs it for discovery or actions; it controls an already-running iTerm2 through AppleScript, and passive checks do not launch the app |
 | `CMUX_BIN` | auto | cmux CLI path override. The default looks inside the app bundle (`/Applications/cmux.app/Contents/Resources/bin/cmux`) before PATH, because the cask does not symlink it |
 | `HERDR_BIN` | `herdr` | [Herdr](harnesses-and-terminals.md#herdr) CLI path override. Initial support requires stable Herdr 0.8.2 or newer on protocol 20 or newer, controls only the default local server, and is allowlisted to macOS and Linux |
@@ -97,15 +104,15 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `FOREMAN_BACKLOG_STORE_BACKOFF_MS` | `15000` | Backlog autopilot: first wait after the daemon refuses to store a plan, doubling per consecutive failure up to 10 min - a broken route can't cost a model call per tick, and after three it schedules one task at a time rather than stopping |
 | `FOREMAN_QUEUE_SETTLE_MS` | `10000` | how long a session must sit idle before its work counts as settled - shared by the work queue's verify step, the PR follow-up, and the backlog autopilot's "is this agent free?" test |
 | `MISSION_GOAL_MODEL` | `claude-haiku-4-5` | [Goal](sessions.md#goal): the model that reconciles each instruction with the durable objective. **Settings → Models → Goal** wins where it is set, then this, then the shipped default |
-| `MISSION_AWAY_POLL_MS` | `5000` | [Away mode](attention-and-alerts.md#away-mode): how often the daemon re-checks for stuck sessions |
+| `MISSION_AWAY_POLL_MS` | `5000` | Time in milliseconds to batch [Away mode](attention-and-alerts.md#away-mode) input changes. The daemon checks time-based stall thresholds after one quiet minute. |
 | `MISSION_AWAY_DIGEST_MODEL` | `claude-haiku-4-5` | [Away mode](attention-and-alerts.md#away-mode): the model that writes the return digest's narrative. **Settings → Models → Away digest** wins where it is set, then this, then the shipped default |
 | `MISSION_AWAY_DIGEST_TIMEOUT_MS` | `20000` | Away mode: hard cap on the digest call; on a timeout the deterministic rollup stands alone |
 | `CLAUDE_SETTINGS_PATH` | `~/.claude/settings.json` | which settings file the hook / statusLine / [cost telemetry](sessions.md#cost-telemetry) installers edit. Overridable so tests never touch your real one |
 
-**`WORK_UNIT_ID` is set, never read.** Mission Control does not take it as a setting. With the
-`work-unit-id` preview on when an agent starts, Mission Control sets it in that agent's
-environment to the task's [work unit](work-units.md#the-launch-environment) id, so MCP config
-that references it sends the `x-work-unit-id` header. A value in the daemon's own environment, or
+**`WORK_UNIT_ID` is set, never read.** Mission Control does not take it as a setting. When an
+agent starts, Mission Control sets it in that agent's environment to the task's
+[work unit](work-units.md#the-launch-environment) id, so MCP config that references it sends the
+`x-work-unit-id` header. A value in the daemon's own environment, or
 in the shell of the terminal server a pane runs in, is removed from every process Mission
 Control starts: an agent carries only its own launch's value, or none.
 
@@ -249,6 +256,12 @@ for the operator to fix.
 > repo: `npm run install-service` (the launchd label becomes `com.mission-control.daemon`;
 > the installer unloads the old one for you) and, if you use the review channel,
 > re-adding the MCP server under its new name (`claude mcp add -s user mission-control …`).
+
+## Enterprise package catalog
+
+The daemon reads `enterprise-packages.json` in `MISSION_HOME` for the
+[Enterprise package recommendations preview](enterprise-packages.md). The file replaces the
+bundled recommendations for Claude Code, Codex and Pi. **Re-check** applies edits immediately.
 
 ## Task shaping references
 
@@ -420,7 +433,7 @@ Electron's installer as the repair instead of manufacturing a payload.
 
 The same lease and pool policy are visible under **Settings > Worktrees**. The panel can set
 default and per-repository native enablement, maximum capacity, and an operator-authored setup
-argv for newly created slots. Capacity reductions are future-only until a separately previewed
+argv for new slots and for slots whose setup output the ignored file sweep archived. Capacity reductions are future-only until a separately previewed
 safe Prune or right-size operation runs. See [Worktree settings and operations](worktrees-and-checks.md#settings--worktrees).
 
 The `make` wrappers for the build and verification commands - `make build`, `make test`,
@@ -545,36 +558,42 @@ and [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/c
 ### Task worktree retention
 
 **Settings > Worktrees > Task worktree retention** stores `worktrees.taskRetentionDays` in the
-daemon-owned configuration. It defaults to **30 days** and accepts whole days from **7 to 90**,
-when the seven-day feature flag is off and report-only mode is unset. Invalid writes are rejected, out-of-range numeric stored
-values are clamped, and missing or nonnumeric stored values use 30. The observation cadence is
-independent of `MISSION_WORKTREE_SWEEP_MS`.
+daemon-owned configuration. It defaults to **7 days** and accepts whole days from **7 to 90**.
+Invalid writes are rejected, out-of-range numeric stored values are clamped, and missing or
+nonnumeric stored values use 7. The daemon adopts changes without a restart and recomputes
+deadlines on successful observation. The observation cadence is independent of
+`MISSION_WORKTREE_SWEEP_MS`.
 
-Turn on **Seven-day worktree cleanup** in **Settings > Feature flags** to enforce seven-day
-retention. Switching it off restores the stored Worktrees window. The daemon adopts changes
-without a restart and recomputes deadlines on successful observation.
-`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` still takes precedence for a read-only trial.
-If the daemon previously used `MISSION_WORKTREE_CLEANUP_PREVIEW=enforce`, enable the flag to
-continue using seven days.
-
-**Reclaim orphaned task worktrees** in **Settings > Feature flags** adds two classes to the same
-retention clock: disposable task checkouts Git no longer recognizes, and tasks whose terminal
-home is proved absent. Report-only mode evaluates both classes whether or not that flag is on,
-records what it would do as the retention blocker, and never archives, fetches or deletes.
-See [orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts).
-
-**Return worktree pool slots automatically** in **Settings > Feature flags** changes what the
-window means for a finished task's native pool slots: they can return before it ends, and local
-files no longer hold them past it. See
+The same retention clock also covers disposable task checkouts Git no longer recognizes and tasks
+whose terminal home is proved absent. See
+[orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts). For a finished task's
+native pool slots, the window works differently: they can return before it ends, and local files
+no longer hold them past it. See
 [Pool slots of finished tasks](worktrees-and-checks.md#pool-slots-of-finished-tasks).
+
+`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` selects a read-only trial: retention evaluates
+every class, records what it would do as the retention blocker, and never archives, fetches,
+resets or deletes. Any other nonempty value except `enforce` also selects report-only. `enforce`,
+or no value, is the normal behavior.
 
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 
+### Recovery diff retention
+
+**Settings > Worktrees > Recovery diffs** stores `worktrees.recoveryDiffRetentionDays` in the
+daemon-owned configuration. It controls how long a managed session's
+[recovery diff](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions) stays
+restorable. It defaults to **14 days** and accepts whole days from **1 to 365**. The dashboard and
+`mission_settings` share its validation, persistence and access policy, the same as task worktree
+retention. Invalid writes are rejected without a change. A damaged stored value reads as 14. A
+change applies to recovery diffs saved afterwards: each saved diff keeps the expiry it was given.
+The panel shows the setting while the `managed-session-completion` preview is on.
+
 ## Agent environment
 
-Enable **Agent environment** in Settings > Feature flags. In Settings > Harnesses, find **Agent environment** below
-the per-harness model and effort controls. Enter a name and select **Add variable**. Each addition
+In Settings > Harnesses, find **Agent environment** below the per-harness model and effort
+controls. Enter a name and select **Add variable**. Each addition
 is saved immediately. Select **Delete** beside a name to remove it from future launches. For example, a repository can reference `MY_TOKEN` in a
 Claude MCP header or as a Codex `bearer_token_env_var`.
 
@@ -591,17 +610,26 @@ reserved because Mission Control selects the Codex profile for each session.
 If another Settings tab saves a different list first, the older tab reloads the saved names
 and shows a conflict message. You can then edit the current list.
 
-The preview adds selected variables to the usual launch environment. Terminal launches
+Agent environment adds selected variables to the usual launch environment. Terminal launches
 transfer them through a private one-use Unix socket. The pane must present the random ticket
 delivered with its launch command. An invalid ticket leaves the handoff available to the pane.
 The terminal backend and processes that can inspect its launch command are trusted. A pane has two minutes to collect its
 environment. If the handoff expires, the pane reports the failure and you can start a new
 launch. Resuming an unmanaged terminal conversation skips the lookup. Embedded Pi receives
 the variables in its shell tool environment. Residents continue to use profile secrets.
-Disabling the preview stops future lookups and retains the saved list.
 
 ## Voice listener backend
 
 Set `MISSION_VOICE_BACKEND` to `auto`, `fluidaudio` or `sherpa-onnx` to override
 the stored voice backend for the daemon process. The development launcher also
 accepts `--backend`. See [Voice addressing](voice.md) for model setup and file input.
+
+## Storage ledger preview
+
+With the storage ledger preview enabled, `MISSION_STORAGE_PACE_DIVISOR` divides the unit-walk rests, leased-checkout rotation tick, per-unit intervals, file-change quiet and deadline timers, and storage-limit warning clearance period. The daemon reads this positive integer at startup. It defaults to 1. The full-check schedule, volume and directory inventory checks, five-second watcher reports, persistence and publish timers, and five-minute unit walk timeout keep their usual timing.
+
+With the storage ledger preview enabled, `MISSION_STORAGE_WATCH=off` selects
+timed rotation. The default enables recursive file-change tracking on macOS.
+`MISSION_STORAGE_WATCH=on` explicitly enables it on another platform, including
+for small test fixtures. On Linux Node implements recursive watching by
+traversing directories.

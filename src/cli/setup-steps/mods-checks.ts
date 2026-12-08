@@ -201,7 +201,10 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
   return checks;
 }
 
-/** The Foreman service that runs while the app is closed. Optional, so its absence is a `warn`. */
+/**
+ * The Foreman service that runs while the app is closed. Optional, so its absence is a `warn`. This reports
+ * that the LaunchAgent is installed (its plist exists), not that launchd has it loaded or running.
+ */
 export function checkForemanLaunchAgent(deps: SetupDeps): DoctorCheck {
   const plist = join(deps.home, "Library", "LaunchAgents", FOREMAN_LAUNCH_AGENT_LABEL + ".plist");
   return existsSync(plist)

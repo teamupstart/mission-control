@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import {
   canonicalSettingsBackupJson,
   inspectSettingsBackupValue,
@@ -25,7 +26,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-settings-backups-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { deleteAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { emptyWorkflowCommandView, normalizePersonaName, normalizeSessionActionName, normalizeWorkflowName, WORKFLOW_CHECK_SLOTS } =
   await import("../src/shared/workflow.ts");
@@ -37,6 +38,9 @@ const { createSettingsBackupEnvelope, settingsBackupDigest, settingsBackupFileTe
 const { SettingsBackupService } = await import("../src/server/settings-backups/service.ts");
 const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
 const { SETTINGS_BACKUPS_DIR } = await import("../src/server/config.ts");
+const { applyFeatureFlagIntent, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
+const { getWorktreesConfig, resolveWorktreePolicy, setWorktreesConfig } = await import("../src/server/worktrees/config.ts");
+const { WorktreesConfigSchema } = await import("../src/shared/protocol.ts");
 
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
@@ -144,6 +148,33 @@ function makeSnapshot(
   return createSettingsBackupEnvelope(body);
 }
 
+test("settings backup capture includes the Factory preview preference but not its credential file", (t) => {
+  const keyPath = join(process.env.HARNESS_HOME!, "FACTORY_API_KEY");
+  const fixtureKey = "factory-backup-fixture-not-a-credential";
+  t.after(() => {
+    rmSync(keyPath, { force: true });
+    db.prepare("DELETE FROM app_config WHERE key = ?").run(APP_CONFIG_ENTRIES.featureFlags.key);
+    reloadFeatureFlags();
+  });
+  reloadFeatureFlags();
+
+  for (const enabled of [false, true]) {
+    applyFeatureFlagIntent({ kind: "flag", id: "factory-droid-preview", enabled });
+    const withoutKey = settingsBackupFileText(makeSnapshot());
+    writeFileSync(keyPath, fixtureKey, { mode: 0o600 });
+    const snapshot = makeSnapshot();
+    assert.deepEqual(snapshot.domains.find(({ domain }) => domain === "feature-flags")?.payload, {
+      enableAll: false,
+      overrides: { "factory-droid-preview": enabled },
+    });
+    const backup = settingsBackupFileText(snapshot);
+    assert.equal(backup, withoutKey);
+    assert.ok(!backup.includes("FACTORY_API_KEY"));
+    assert.ok(!backup.includes(fixtureKey));
+    rmSync(keyPath);
+  }
+});
+
 test("canonical JSON and digest parsing are deterministic and fail closed", () => {
   assert.equal(
     canonicalSettingsBackupJson({ b: 2, a: { d: 4, c: 3 } }),
@@ -243,6 +274,29 @@ test("daily capture includes archived operator catalogs and excludes built-ins a
   const preserved = await service.ensureDailySnapshot("2026-08-24");
   assert.equal(preserved.status, "produced_by_newer_build");
   assert.equal(JSON.parse(readFileSync(join(root, `${first.snapshot.id}.json`), "utf8")).formatVersion, 2);
+});
+
+test("restoring older worktree settings restores them as saved, including a retired review marker", async () => {
+  const legacy = "/legacy/.git";
+  const changed = "/changed/.git";
+  // A backup taken before the setup review was retired can carry its marker and a merged list.
+  const mergedPaths = Array.from({ length: 70 }, (_, i) => `tools-${i}`);
+  setAppConfig(APP_CONFIG_ENTRIES.worktrees, WorktreesConfigSchema.parse({ repositories: {
+    [legacy]: { setupArgv: ["terraform", "init"], preservePaths: mergedPaths, setupPreservationPending: true },
+    [changed]: { setupArgv: ["old-setup"], preservePaths: [".old-tools"] },
+  } }));
+  const snapshot = makeSnapshot();
+  const store = new SettingsBackupStore(join(home, "worktree-restore"));
+  store.write(snapshot);
+  deleteAppConfig(APP_CONFIG_ENTRIES.worktrees);
+  setWorktreesConfig({ repositories: { [changed]: { setupArgv: ["new-setup"], preservePaths: [".new-tools"] } } });
+  const service = new SettingsBackupService(workflowStore, store);
+  const result = await service.restore(snapshot.id, snapshot.digest);
+  assert.equal(result.status, "restored");
+  assert.deepEqual(getWorktreesConfig().repositories[changed], { setupArgv: ["old-setup"], preservePaths: [".old-tools"] });
+  const restored = resolveWorktreePolicy(legacy);
+  assert.deepEqual(restored.preservePaths, mergedPaths);
+  assert.equal("setupPreservationPending" in restored, false);
 });
 
 test("the store writes owner-only files, diagnoses symlinks and bounds reads", () => {

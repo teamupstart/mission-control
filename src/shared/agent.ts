@@ -44,6 +44,8 @@ export const AGENT_IDENTITY: Record<AgentType, AgentIdentity> = {
   // Pi (`@earendil-works/pi-coding-agent`). Its own blue, distinct from Claude's terracotta,
   // Codex's green and Foreman's purple - a fourth register that reads as neither of them.
   pi: { label: "Pi", speaker: "pi", accent: "#4d7cfe" },
+  // Google Gemini CLI (`@google/gemini-cli`). Cyan-teal, distinct from Claude, Codex, Pi, and Foreman.
+  gemini: { label: "Gemini CLI", speaker: "gemini", accent: "#06b6d4" },
 };
 
 /**

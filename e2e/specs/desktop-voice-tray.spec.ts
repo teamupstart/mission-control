@@ -1,10 +1,11 @@
 import { join, resolve } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { buildSync } from "esbuild";
 import { _electron, type ElectronApplication, type JSHandle } from "playwright";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { say, enableVoice } from "../fixtures/voice.ts";
+import { say, sayAccepted, enableVoice } from "../fixtures/voice.ts";
 import { captureCard, setupCards } from "../fixtures/voice-cards.ts";
 import { consoleScreenLocked } from "../fixtures/native-update-progress.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
@@ -19,6 +20,131 @@ async function capturePopover(win: JSHandle<Electron.BrowserWindow>, name: strin
   const png = await win.evaluate(async win => (await win.webContents.capturePage()).toPNG().toString("base64"));
   writeFileSync(join(dir, name + ".png"), Buffer.from(png, "base64"));
 }
+
+async function launchCountsTray(daemon: DaemonHandle, legacyDaemon = false) {
+  assertElectronGuiLaunchAllowed();
+  const entry = join(daemon.home, "tray-counts.cjs");
+  const state = join(daemon.home, "tray-state.json");
+  buildSync({ stdin: { resolveDir: resolve("."), loader: "ts", contents: `
+    import { app, Tray } from "electron";
+    import { renameSync, writeFileSync } from "node:fs";
+    import { EventSource } from "eventsource";
+    import { createTray, destroyTray } from "./src/main/tray.ts";
+    import { REPORT_COUNTS_EVENT } from "./src/shared/daemon-protocol.ts";
+    const state = ${JSON.stringify(state)};
+    const legacyDaemon = ${legacyDaemon};
+    const requests = [];
+    const menuAfterCountUpdates = [];
+    let summary;
+    let backlog;
+    let menuInstallations = 0;
+    function publish() {
+      writeFileSync(state + ".tmp", JSON.stringify({ requests, summary, backlog, menuInstallations, menuAfterCountUpdates }));
+      renameSync(state + ".tmp", state);
+    }
+    const addListener = EventSource.prototype.addEventListener;
+    EventSource.prototype.addEventListener = function(type, listener, options) {
+      if (type !== REPORT_COUNTS_EVENT) return addListener.call(this, type, listener, options);
+      return addListener.call(this, type, event => {
+        listener(event);
+        const counts = JSON.parse(event.data);
+        backlog = counts.backlog;
+        // Keep the real daemon's idle update as the baseline, then change one
+        // displayed field at a time through the tray's production listener.
+        if (counts.idle === 1 && counts.working === 0 && counts.needsYou === 0 && menuAfterCountUpdates.length === 0) {
+          menuAfterCountUpdates.push(summary);
+          listener({ data: JSON.stringify({ ...counts, needsYou: 1 }) });
+          menuAfterCountUpdates.push(summary);
+          listener({ data: JSON.stringify({ ...counts, needsYou: 1, working: 1 }) });
+          menuAfterCountUpdates.push(summary);
+        }
+        publish();
+      }, options);
+    };
+    const fetchFromDaemon = globalThis.fetch;
+    globalThis.fetch = (url, options) => {
+      const path = new URL(url).pathname;
+      requests.push(path);
+      publish();
+      if (legacyDaemon) {
+        if (path === "/events") {
+          return Promise.resolve(new Response('data: {"type":"snapshot"}\\n\\n', {
+            headers: { "content-type": "text/event-stream" },
+          }));
+        }
+        if (path === "/api/report/counts") return Promise.resolve(new Response(null, { status: 404 }));
+        if (path === "/api/health") return Promise.resolve(Response.json({ service: "mission-control" }));
+      }
+      return fetchFromDaemon(url, options);
+    };
+    const setMenu = Tray.prototype.setContextMenu;
+    Tray.prototype.setContextMenu = function(next) {
+      setMenu.call(this, next);
+      menuInstallations++;
+      summary = next?.items[1]?.label;
+      publish();
+    };
+    app.whenReady().then(() => {
+      createTray(${JSON.stringify(resolve("build/trayTemplate.png"))}, ${JSON.stringify(resolve("build"))}, {});
+      app.on("before-quit", destroyTray);
+    });
+  ` }, bundle: true, platform: "node", format: "cjs", external: ["electron"], outfile: entry });
+  const app = await _electron.launch({ args: [entry, "--user-data-dir=" + join(daemon.home, "chromium")],
+    env: { ...process.env, MISSION_HOME: daemon.home, MISSION_PORT: new URL(daemon.baseURL).port } });
+  const readTray = (): {
+    requests: string[];
+    summary?: string;
+    backlog?: number;
+    menuInstallations: number;
+    menuAfterCountUpdates: string[];
+  } => {
+    try { return JSON.parse(readFileSync(state, "utf8")); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return { requests: [], menuInstallations: 0, menuAfterCountUpdates: [] };
+    }
+  };
+  return { app, readTray };
+}
+
+test("the native tray follows session counts with Voice off and without report polling", async ({ daemon }) => {
+  const { app, readTray } = await launchCountsTray(daemon);
+  try {
+    await expect.poll(() => readTray().summary).toBe("0 need you · 0 working · 0 idle");
+    await expect.poll(() => readTray().backlog).toBe(0);
+    const initialMenuInstallations = readTray().menuInstallations;
+    const saved = await fetch(daemon.baseURL + "/api/tasks", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repoRoot: daemon.repo, intent: "Later tray work", backlog: true }),
+    });
+    expect(saved.ok).toBe(true);
+    // The fixture records receipt after the tray handler returns.
+    await expect.poll(() => readTray().backlog).toBe(1);
+    expect(readTray().menuInstallations).toBe(initialMenuInstallations);
+    const dispatched = await fetch(daemon.baseURL + "/api/tasks", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        repoRoot: daemon.repo, title: "Tray summary", intent: "Check the tray",
+        kind: "chat", agent: "claude", runtime: "sdk", workflowId: null,
+      }),
+    });
+    expect(dispatched.ok).toBe(true);
+    await expect.poll(() => readTray().menuAfterCountUpdates, { timeout: 20_000 }).toEqual([
+      "0 need you · 0 working · 1 idle",
+      "1 need you · 0 working · 1 idle",
+      "1 need you · 1 working · 1 idle",
+    ]);
+    expect(readTray().requests).toEqual(["/events"]);
+  } finally { await app.close(); }
+});
+
+test("the native tray reports unavailable counts for an older daemon", async ({ daemon }) => {
+  const { app, readTray } = await launchCountsTray(daemon, true);
+  try {
+    await expect.poll(() => readTray().summary).toBe("Session counts unavailable · Update daemon");
+    expect(readTray().requests).toEqual(["/events", "/api/report/counts", "/api/health"]);
+  } finally { await app.close(); }
+});
 
 test("the voice tray reports a daemon restart and restores the standard click when Voice is disabled", async ({ daemon }) => {
   assertElectronGuiLaunchAllowed();
@@ -68,22 +194,42 @@ test("the voice tray reports a daemon restart and restores the standard click wh
 
 // Select the actual MenuItem on the tray's next refresh so the production click
 // callback opens history through the shell and dashboard.
-async function selectRecentlyHeard(app: ElectronApplication) {
-  await app.evaluate(({ Tray }) => new Promise<void>((done, reject) => {
+type FixtureTrayGlobal = { fixtureTray?: Electron.Tray };
+
+// The tray menu is rebuilt only when its counts or its voice status change, so waiting for the
+// next rebuild can outlast the listener's hello. Keep the instance from the first rebuild that
+// follows, and open its menu directly from then on.
+async function captureTray(app: ElectronApplication) {
+  await app.evaluate(({ Tray }) => {
+    const fixture = globalThis as FixtureTrayGlobal;
+    if (fixture.fixtureTray) return;
     const setMenu = Tray.prototype.setContextMenu;
     Tray.prototype.setContextMenu = function(menu) {
-      setMenu.call(this, menu);
-      if (menu !== null) return;
+      fixture.fixtureTray = this;
       Tray.prototype.setContextMenu = setMenu;
-      const popUp = this.popUpContextMenu;
-      this.popUpContextMenu = nativeMenu => {
-        const item = nativeMenu?.items.find(row => row.label === "Recently Heard");
-        if (!item?.enabled) { reject(new Error("Recently Heard is unavailable")); return; }
-        item.click();
-        done();
-      };
-      try { this.emit("right-click"); } finally { this.popUpContextMenu = popUp; }
+      setMenu.call(this, menu);
     };
+  });
+}
+
+async function trayCaptured(app: ElectronApplication) {
+  return app.evaluate(() => !!(globalThis as FixtureTrayGlobal).fixtureTray);
+}
+
+async function selectRecentlyHeard(app: ElectronApplication) {
+  await captureTray(app);
+  await expect.poll(() => trayCaptured(app), { message: "the tray menu has not been rebuilt since launch" }).toBe(true);
+  await app.evaluate(() => new Promise<void>((done, reject) => {
+    const tray = (globalThis as FixtureTrayGlobal).fixtureTray!;
+    const popUp = tray.popUpContextMenu;
+    tray.popUpContextMenu = nativeMenu => {
+      const item = nativeMenu?.items.find(row => row.label === "Recently Heard");
+      if (!item?.enabled) { reject(new Error("Recently Heard is unavailable")); return; }
+      item.click();
+      done();
+    };
+    try { tray.emit("right-click"); } finally { tray.popUpContextMenu = popUp; }
+    reject(new Error("The tray did not open its menu: no voice presentation"));
   }));
 }
 
@@ -160,7 +306,9 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect.poll(() => app.windows().some(win => win.url().endsWith("#/voice/popover"))).toBe(true);
     const popover = app.windows().find(win => win.url().endsWith("#/voice/popover"))!;
     const words = "check the release notes";
-    expect((await say(daemon, "Steve, " + words)).ok).toBe(true);
+    // Armed before the first hello: going from not listening to listening rebuilds the menu.
+    await captureTray(app);
+    await sayAccepted(daemon, "Steve, " + words);
     const card = popover.getByRole("status");
     await expect(card).toContainText(words);
     const nativePopover = await app.browserWindow(popover);
@@ -179,7 +327,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect(popover.getByRole("button", { name: "Cancel" })).toBeHidden();
     await expect(dashboard.locator(".voice-card")).toHaveCount(0);
     await expect(history.locator("header")).toContainText("Listening");
-    await expect(history.locator("footer")).toContainText("In memory only. Cleared on quit. Audio is never stored.");
+    await expect(history.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
     for (const property of ["width", "border-radius"]) {
       await expect(history).toHaveCSS(property, await design.evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), property));
     }
@@ -210,11 +358,35 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect.poll(() => restored.isClosed()).toBe(true);
     const opened = app.waitForEvent("window");
     await selectRecentlyHeard(app);
-    const reopened = (await opened).getByRole("region", { name: "Recently heard" });
+    const reopenedWindow = await opened;
+    const reopened = reopenedWindow.getByRole("region", { name: "Recently heard" });
     await expect(reopened.getByRole("listitem")).toContainText(words);
     await expect(reopened.getByRole("listitem")).toContainText("Cancelled");
-    await reopened.getByRole("button", { name: "Clear" }).click();
+    const clear = reopened.getByRole("button", { name: "Clear" });
+    await clear.click();
     await expect(reopened).toContainText("Nothing heard yet.");
-    await expect(reopened.getByRole("button", { name: "Clear" })).toBeDisabled();
+    await expect(clear).toBeDisabled();
+
+    // After a daemon restart the live list is empty while the heard log still holds what was said.
+    // The history reads the daemon's answer as a restarted one gives it: no live entries, the saved
+    // rows counted. Clear stays available for the saved text, and deletes it. The dashboard renders
+    // the popover's content, so its reads leave from the dashboard window.
+    await dashboard.route(url => url.pathname === "/api/voice/heard" && !url.search, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      const read = await route.fetch();
+      await route.fulfill({ response: read, json: { ...await read.json() as object, entries: [] } });
+    });
+    await sayAccepted(daemon, "Kept in the heard log");
+    await expect(reopened.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
+    await expect(clear).toBeEnabled();
+    await expect(reopened).toContainText("Nothing heard yet.");
+    await capturePopover(await app.browserWindow(reopenedWindow), "tray-history-clear-with-saved-text");
+    const deletion = dashboard.waitForResponse(response => new URL(response.url()).pathname === "/api/voice/heard"
+      && response.request().method() === "DELETE");
+    await clear.click();
+    expect((await deletion).status()).toBe(204);
+    await expect(clear).toBeDisabled();
+    const heard = await (await reopenedWindow.request.get(daemon.baseURL + "/api/voice/heard")).json() as { log: { stored: number } };
+    expect(heard.log.stored).toBe(0);
   } finally { await app.close(); }
 });

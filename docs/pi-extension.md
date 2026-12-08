@@ -5,6 +5,10 @@ Mission Control-owned installation is unhealthy, the same page offers **Repair P
 Desktop installation needs no clone, npm, tsx, terminal, package manager, or network download.
 Start a fresh Pi session after installation or repair so it loads the current extension.
 
+Pi's optional OpenTelemetry package is a separate installation, explained under
+**Settings > Setup > Agent CLIs > Pi** with the enterprise package preview enabled. See [Pi telemetry setup](pi-telemetry.md)
+for CodeArtifact authentication, capture defaults and the read-only installation check.
+
 `npm run build` produces a deployable `dist/pi-integration/` directory containing
 `extension.js`, `mcp-server.mjs`, and `manifest.json`. Building installs nothing.
 Concurrent builds serialize artifact publication using a process-identity lock beside the
@@ -92,7 +96,7 @@ repair anything; only explicit install/repair and enabled startup publish.
 
 The destination resolver is shared with skills: `PI_EXTENSIONS_DIR` first, then `pi-extensions`
 under an explicit `MISSION_HOME` (including supported legacy aliases), then Pi's default home.
-For a custom `PI_CODING_AGENT_DIR`, set `PI_EXTENSIONS_DIR` to that home's `extensions` directory.
+For a custom `PI_CODING_AGENT_DIR`, set `PI_EXTENSIONS_DIR` to that home's `extensions` directory if Pi sessions started outside Mission Control should discover the integration. Mission Control terminal dispatch passes its verified extension link explicitly.
 An isolated daemon never reconciles a real machine's Pi directory against its own empty intent.
 Hook teardown removes only owned links without changing intent; plain hook installation never
 enables Pi integration.

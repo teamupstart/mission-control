@@ -1,7 +1,6 @@
 import { InboxReplyBoxesContext } from "../../lib/inbox-reply-boxes.ts";
 import { SessionControlToggle } from "../SessionControlToggle.tsx";
 import { SpeakerToggle } from "../SpeakerToggle.tsx";
-import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { BadgePauseHalf, PausedBand, PauseToolbarButton } from "../PauseControls.tsx";
 import { usePauseConsoleControls } from "../../lib/pause-controls.ts";
 import { featureVisit } from "../../lib/experience.ts";
@@ -9,7 +8,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { ForemanEpisode, Session, SessionGoal } from "@shared/types.ts";
 import { foremanAllowlisted } from "@shared/foreman.ts";
 import { activePaneDialog, sessionWorkspaceRoot } from "@shared/session.ts";
-import { canMessage } from "@shared/pane.ts";
+import { canMessage, composerUnavailableSentence } from "@shared/pane.ts";
 import { pipelineRunKey, pipelineRunKeyOf } from "@shared/pipeline.ts";
 import { taskHasRepository, taskPillParts } from "@shared/task.ts";
 import { shortenCwd, uptime, relativeTime } from "../../lib/format.ts";
@@ -72,10 +71,9 @@ import {
 } from "../session-bits.tsx";
 import { canRenameSession } from "../../lib/format.ts";
 import { api } from "../../lib/api.ts";
-import { useComposerFocusRequest } from "../../lib/composer-focus.ts";
+import { useComposerFocusRequest, type ComposerFocusReport } from "../../lib/composer-focus.ts";
 import { useTimelineReviews } from "../../lib/timelineReviews.ts";
 import { useSessionReports } from "../../lib/sessionReports.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import { foremanNoteCompanionsOpenAsk, visibleForemanEpisodes } from "../../lib/foreman-review.ts";
 import {
   ensembleSummaryFor,
@@ -226,7 +224,7 @@ export function ConsoleDetail({
   view: SessionViewProps;
   session: Session;
   /**
-   * The idle stall this session sits under Idle's Stalled rule for (`idle-stalled`), or null. The
+   * The idle stall this session sits under Idle's Stalled rule for, or null. The
    * view passes it only for a session its ordering drew in that section, as it does for the card,
    * so the detail offers the same facts and fixes the Board card does.
    */
@@ -298,9 +296,8 @@ export function ConsoleDetail({
   const episodes = useEpisodes(session.id, session.note?.updatedAt ?? 0);
   const [intent, setIntent] = useIntent(session.id, intentRefreshStamp(session.goal), drawerOpen);
   const timelineReviews = useTimelineReviews(session.id, view.reviews);
-  // Agent reports this session posted, every version, where each was posted (`inbox` flag).
-  const environmentOn = useFeatureFlag("agent-environment");
-  const reportsOn = useFeatureFlag(INBOX_FLAG) && view.reportControls !== undefined;
+  // Agent reports this session posted, every version, where each was posted.
+  const reportsOn = view.reportControls !== undefined;
   const sessionReports = useSessionReports(session.id, view.reports ?? [], reportsOn);
   const noteCompanionsOpenAsk = foremanNoteCompanionsOpenAsk({
     dialog: activePaneDialog(session),
@@ -313,7 +310,8 @@ export function ConsoleDetail({
   });
   // Set when the send shortcut arrives on another tab: the reply box exists, it's just
   // not mounted yet, so the focus has to wait for the conversation to come back.
-  const focusPending = useRef(false);
+  // A focus waiting for the Conversation tab to mount, with the voice focus's report if it has one.
+  const focusPending = useRef<false | { report?: ComposerFocusReport }>(false);
 
   // App owns shortcut routing across layouts. A request aimed at this mounted detail
   // reveals the same Files tab its tab button does; the nonce makes repeated presses
@@ -382,9 +380,9 @@ export function ConsoleDetail({
    * now" means going there - not opening a second, lesser send box in the footer, which
    * would take the place of the whole action row on its way past.
    */
-  function focusReply(): boolean {
-    if (transcriptRef.current?.focusReply()) return true;
-    focusPending.current = true;
+  function focusReply(report?: ComposerFocusReport): boolean {
+    if (transcriptRef.current?.focusReply(report)) return true;
+    focusPending.current = { report };
     setTab("conversation");
     return true;
   }
@@ -448,8 +446,10 @@ export function ConsoleDetail({
 
   useEffect(() => {
     if (tab !== "conversation" || !focusPending.current) return;
+    const { report } = focusPending.current;
     focusPending.current = false;
-    transcriptRef.current?.focusReply();
+    // The Conversation tab draws a sentence, not a box, for a session a pipeline drives.
+    if (!transcriptRef.current?.focusReply(report)) report?.({ result: "box-unavailable", reason: composerUnavailableSentence("pipeline") });
   }, [tab]);
 
   useComposerFocusRequest(session.id, focusReply);
@@ -836,12 +836,12 @@ export function ConsoleDetail({
       </dl>
       )}
 
-      {environmentOn && !!session.missingEnvironment?.length && (
+      {!!session.missingEnvironment?.length && (
         <p className="settings-error" role="status">
           Missing agent environment variables at launch: {session.missingEnvironment.join(", ")}
         </p>
       )}
-      {environmentOn && !!session.unreadEnvironment?.length && (
+      {!!session.unreadEnvironment?.length && (
         <p className="settings-error" role="status">
           Could not read your login shell at launch to resolve {session.unreadEnvironment.join(", ")}.
         </p>
@@ -979,7 +979,7 @@ export function ConsoleDetail({
               <StalledBand
                 session={session}
                 stall={stall}
-                onMessage={focusReply}
+                onMessage={() => focusReply()}
                 onOpenQueue={() => setTab("queue")}
                 onComplete={() => view.onComplete(session.id)}
                 onOpenRun={view.onOpenWorkflowRun}
@@ -1009,7 +1009,7 @@ export function ConsoleDetail({
               reviewHistory={{ loaded: timelineReviews.loaded, failed: timelineReviews.failed, lineage: timelineReviews.lineage }}
               reports={sessionReports}
               reportControls={reportsOn ? view.reportControls : undefined}
-              onAnswerQuestion={() => view.onOpenReviews(session.id)}
+              onAnswerQuestion={(reviewId) => view.onOpenReviews(session.id, reviewId)}
               onReplyBox={setHasReply}
               onOpenFile={(href, probe) => view.onOpenFile(session.id, href, probe)}
               onCommentInFiles={view.onCommentInFiles
@@ -1142,7 +1142,7 @@ export function ConsoleDetail({
             session={session}
             hasReply={hasReply || inboxReplyBox}
             onToggleQueue={() => setTab((t) => (t === "queue" ? "conversation" : "queue"))}
-            onFocusReply={focusReply}
+            onFocusReply={() => focusReply()}
             registerActions={view.registerActions}
             onReset={() => view.onReset(session.id)}
             onComplete={() => view.onComplete(session.id)}

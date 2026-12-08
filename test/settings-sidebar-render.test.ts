@@ -1,3 +1,4 @@
+import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -21,7 +22,14 @@ import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
  * Every preview on, so a category behind a flag is proved reachable like any other. The flag-off
  * rail is pinned by its own tests below.
  */
-const FLAGS_ON: FeatureFlagsConfig = { enableAll: true, overrides: {} };
+// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one is
+// swept like any other.
+const FLAGS_ON: FeatureFlagsConfig = {
+  enableAll: true,
+  overrides: Object.fromEntries(
+    (FEATURE_FLAGS as readonly { id: string; optIn?: boolean }[]).filter((flag) => flag.optIn).map((flag) => [flag.id, true]),
+  ),
+};
 const FLAGS_OFF: FeatureFlagsConfig = { enableAll: false, overrides: {} };
 const VISIBLE_SETTINGS_CATEGORIES = visibleSettingsCategories(FLAGS_ON);
 
@@ -188,16 +196,8 @@ test("with its flag on, Task shaping is a Sessions category whose panel renders"
 });
 
 // Reports follows the `inbox` preview flag, exactly as Task shaping follows its own.
-test("with the inbox flag off, Reports is not drawn and naming it renders Display", () => {
-  const html = render("reports", { settingsStatus: status(), flags: FLAGS_OFF });
-  assert.doesNotMatch(railMarkup(html), />Reports</, "no rail row");
-  assert.doesNotMatch(html, /aria-label="Reports"/, "no panel");
-  assert.match(html, LAYOUT_ONLY, "the default panel instead");
-  assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "reports"));
-});
-
-test("with the inbox flag on, Reports is a Sessions category with the guidance and the muted agents", () => {
-  const flags = { enableAll: false, overrides: { inbox: true } };
+test("Reports is a Sessions category with the guidance and the muted agents", () => {
+  const flags = FLAGS_OFF;
   const html = render("reports", {
     settingsStatus: status(),
     flags,

@@ -2,10 +2,15 @@ import { OpenCardsSchema, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, 
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
 import { verifySupervisorReport, VOICE_SUPERVISOR_PROOF_HEADER } from "./supervisor-auth.ts";
-import { askAloudPossible, askSentence, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { askAloudPossible, askSentence, focusLinePossible, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { spokenNameLabel } from "@shared/voice-names.ts";
+import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
+import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { VoiceUtteranceSchema, type VoiceCard } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
+import { VoiceHeardLog } from "./heard-log.ts";
+import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
 import { defaultVoiceDecider, type VoiceDecider } from "./decide.ts";
 import { decisionKeyAvailability, decisionKeyRevisions, removeDecisionKey, saveDecisionKey, savedDecisionKeys } from "./decision-key.ts";
 import {
@@ -22,6 +27,7 @@ import { endedOnShutdown } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
+  heardCaptureMode,
   VOICE_FLAG,
   VOICE_BACKENDS,
   VOICE_CAPTURE_LOCK_HEADER, VOICE_CAPTURE_PID_HEADER,
@@ -66,10 +72,6 @@ function speechCaptureKey(owner: string | undefined, revision: string | undefine
   return JSON.stringify([owner, revision, onsetUs]);
 }
 
-function withinReleasedHold(timeUs: number, release: { pressedAtUs: number; at: number }): boolean {
-  return timeUs >= release.pressedAtUs && timeUs < release.at * 1000;
-}
-
 function writeExpired(value?: string): boolean {
   if (value === undefined) return false;
   const expiry = Number(value);
@@ -92,7 +94,7 @@ const limitBody = bodyLimit({
   onError: (c) => c.json({ error: "request_too_large", reason: "The request body is too large." }, 413),
 });
 
-function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string): Promise<void> {
+function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string, owner?: string): Promise<void> {
   return new Promise((resolve) => {
     const finish = () => {
       unsubscribe();
@@ -101,7 +103,8 @@ function waitForDirective(store: VoiceStateStore, revision: string, signal: Abor
       resolve();
     };
     const unsubscribe = store.onChange((state) => {
-      if (store.directiveFor(instance, state).revision !== revision) finish();
+      const next = store.directiveFor(instance, state);
+      if (next.revision !== revision || (owner && store.pendingOnsetCheck(owner, next.localHold?.grant))) finish();
     });
     const timeout = setTimeout(finish, 25_000);
     signal.addEventListener("abort", finish, { once: true });
@@ -438,7 +441,10 @@ export function registerVoiceRoutes(
     const instance = c.req.header(VOICE_INSTANCE_HEADER);
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
-    if (c.req.query("revision") === current.revision) await waitForDirective(store, current.revision, signal, instance);
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    if (c.req.query("revision") === current.revision && !store.pendingOnsetCheck(owner, current.localHold?.grant)) {
+      await waitForDirective(store, current.revision, signal, instance, owner);
+    }
     await next();
   }, drainGate, (c) => {
     const state = store.state();
@@ -460,13 +466,28 @@ export function registerVoiceRoutes(
       if (served === "exited") return c.json({ error: "listener_exited", capture: false, speak: null }, 409);
       if (served === false) return c.json({ error: "capture_process_unverified", capture: false, speak: null }, 409);
     }
+    if (!c.req.raw.signal.aborted) {
+      const check = store.pendingOnsetCheck(c.req.header(VOICE_LISTENER_ID_HEADER), next.localHold?.grant, true);
+      if (check) {
+        c.header("x-voice-onset-check", check.id);
+        c.header("x-voice-onset-deadline-us", String(check.deadlineUs));
+      }
+    }
     return c.json(next);
+  });
+  app.post("/voice/listener/onset-check", gate, limitBody, async c => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, z.object({ id: z.uuid(), reported: z.boolean() }).strict(), { strict: true });
+    if (!parsed.ok) return parsed.res;
+    return c.json({ accepted: store.acknowledgeOnsetCheck(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data.id, parsed.data.reported) });
   });
   app.post("/voice/listener/transcript", gate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    const parsed = await parseBody(c, TranscriptSampleSchema, { strict: true });
+    const parsed = await parseBody(c, z.union([TranscriptSampleSchema, z.object({ phase: z.literal("closed") }).strict()]), { strict: true });
     if (!parsed.ok) return parsed.res;
-    return c.json({ accepted: store.reportTranscript(c.req.header(VOICE_LISTENER_ID_HEADER), c.req.query("revision"), parsed.data) });
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const revision = c.req.query("revision");
+    return c.json({ accepted: parsed.data.phase === "closed" ? store.closeDirectPreview(owner, revision) : store.reportTranscript(owner, revision, parsed.data) });
   });
   app.post("/voice/listener/hello", gate, limitBody, async (c) => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
@@ -498,6 +519,8 @@ export function registerVoiceUtteranceRoutes(
   questions?: VoiceQuestions,
 ): VoiceRouter {
   const gate = requireFeature(VOICE_FLAG);
+  // The confirmation line spoken last, so the next voice focus says a different one.
+  let lastFocusLine: number | null = null;
   const router = new VoiceRouter(() => voiceStateStore.routingState(), () => getVoiceConfig().cancelWindow, deliverer, publish, decider,
     () => voiceStateStore.hostNowUs(), questions, {
       resolving() { voiceStateStore.warmForAsk(); },
@@ -507,7 +530,25 @@ export function registerVoiceUtteranceRoutes(
         if (sentence) voiceStateStore.speech.open("ask", sentence, card.id);
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
-    }, open => voiceStateStore.setCancelWindowOpen(open));
+      focused(target, background) {
+        if (!featureEnabled(VOICE_FLAG) || !focusLinePossible(getVoiceConfig(), voiceStateStore.state(), voiceStateStore.callDetected())) return;
+        const name = spokenNameLabel(target);
+        if (background) {
+          voiceStateStore.speech.open("confirmation", focusBackgroundLine(name), null);
+          return;
+        }
+        const { line, index } = focusConfirmationLine(name, lastFocusLine);
+        lastFocusLine = index;
+        voiceStateStore.speech.open("confirmation", line, null);
+      },
+    }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+  // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.
+  const heardLog = new VoiceHeardLog({
+    enabled: () => getVoiceConfig().heardLog,
+    roster: () => voiceStateStore.routingState().roster,
+    mode: () => heardCaptureMode(voiceStateStore.routingState().mode),
+  });
+  router.heard.log = heardLog;
   app.post("/api/voice/form-submit/:id/refuse", gate, limitBody, async c => {
     const parsed = await parseBody(c, z.object({ missing: z.int().positive() }).strict());
     if (!parsed.ok) return parsed.res;
@@ -522,6 +563,16 @@ export function registerVoiceUtteranceRoutes(
     const parsed = await parseBody(c, z.object({ invoked: z.boolean() }).strict());
     if (!parsed.ok) return parsed.res;
     const ok = router.completeInbox(c.req.param("id"), parsed.data.invoked);
+    return c.json({ ok }, ok ? 200 : 409);
+  });
+  app.post("/api/voice/focus-requests/:id/claim", gate, c => {
+    const ok = router.claimFocus(c.req.param("id"));
+    return c.json({ ok }, ok ? 200 : 409);
+  });
+  app.post("/api/voice/focus-requests/:id/complete", gate, limitBody, async c => {
+    const parsed = await parseBody(c, z.object({ result: z.enum(VOICE_FOCUS_RESULTS), reason: z.string().max(512).optional() }).strict());
+    if (!parsed.ok) return parsed.res;
+    const ok = router.completeFocus(c.req.param("id"), parsed.data.result, parsed.data.reason);
     return c.json({ ok }, ok ? 200 : 409);
   });
   app.put("/api/voice/open-cards", gate, limitBody, async c => {
@@ -580,13 +631,9 @@ export function registerVoiceUtteranceRoutes(
     const revision = c.req.query("revision");
     const key = speechCaptureKey(owner, revision, parsed.data.speechStartUs);
     const { phase, speechStartUs } = parsed.data;
-    const authorized = () => {
-      if (!voiceStateStore.ownsCapture(owner) || !featureEnabled(VOICE_FLAG)) return false;
-      const directive = voiceStateStore.directive();
-      if (directive.capture && voiceStateStore.resolveCaptureRevision(revision, directive) === directive.revision) return true;
-      const release = (phase === "start" || phase === "capture-limit") && revision && voiceStateStore.releasedCapture(revision);
-      return !!release && withinReleasedHold(speechStartUs, release);
-    };
+    const capture = () => voiceStateStore.ownsCapture(owner) && featureEnabled(VOICE_FLAG)
+      ? voiceStateStore.speechCapture(revision, speechStartUs, phase === "start" || phase === "capture-limit") : undefined;
+    const authorized = () => capture() !== undefined;
     if (phase === "capture-limit") {
       const accepted = authorized();
       if (accepted) router.captureLimit(key);
@@ -600,12 +647,11 @@ export function registerVoiceUtteranceRoutes(
     }
     if (phase === "finish") router.speechFinished(key);
     else {
-      if (!authorized()) return c.json({ accepted: false });
+      const kind = capture();
+      if (!kind) return c.json({ accepted: false });
       // Reserve a possible spoken cancel at receipt, before the focus round trip. A held capture
       // reports its transcript only after key-up, so its reservation lasts the whole hold.
-      const held = voiceStateStore.state().mode === "push-to-talk" ||
-        (revision !== undefined && voiceStateStore.releasedCapture(revision) !== undefined);
-      router.speechStarted(key, parsed.data.speechStartUs, { held });
+      router.speechStarted(key, speechStartUs, { held: kind !== "current", direct: kind === "direct" });
       // Sherpa reports quiet and audio in order through its transcript endpoint.
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });
@@ -626,60 +672,60 @@ export function registerVoiceUtteranceRoutes(
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
     if (!voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
     const submitted = c.req.query("revision");
-    const state = voiceStateStore.state();
-    let directive = voiceStateStore.directive(state);
-    const revision = voiceStateStore.resolveCaptureRevision(submitted, directive);
-    const conflict = voiceStateStore.speech.captureConflict(parsed.data.capturedAt, voiceStateStore.captureGrantTime(revision));
-    if (conflict === "stale") return c.json({ accepted: false });
-    if (conflict === "while-speaking") {
-      const { id, capturedAt, text } = parsed.data;
-      router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
-        pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
-      return c.json({ accepted: false });
-    }
-    if (state.mode === "push-to-talk" && directive.capture && revision === directive.revision) {
-      // The physical key may already be up. Sending to the router here would make
-      // delivery irreversible before the shell has confirmed the audio boundary.
-      await waitForDirective(voiceStateStore, revision, c.req.raw.signal);
-      const disabled = disabledFeatureResponse(c, VOICE_FLAG);
-      if (disabled) return disabled;
-      if (c.req.raw.signal.aborted || !voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
-      directive = voiceStateStore.directive();
-      if (directive.revision === revision) {
-        c.header(VOICE_HELD_REVISION_HEADER, revision);
-        return c.json({ accepted: false });
-      }
-    }
-    const release = revision ? voiceStateStore.releasedCapture(revision) : undefined;
-    const heldBeforeRelease = release !== undefined && revision === release.revision;
+    const releaseHeader = c.req.header("x-voice-local-release-us");
+    const releaseUs = releaseHeader === undefined ? undefined : Number(releaseHeader);
     const startHeader = c.req.header(VOICE_CAPTURE_START_HEADER);
     const startUs = startHeader ? Number(startHeader) : undefined;
-    if (startUs !== undefined && (!Number.isSafeInteger(startUs) || startUs < 0)) return c.json({ accepted: false });
     const endHeader = c.req.header(VOICE_CAPTURE_END_HEADER);
     const end = endHeader ? Number(endHeader) : NaN;
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
-    const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader);
-    if (onsetUs !== undefined && (!onsetHeader?.trim() || !Number.isSafeInteger(onsetUs) || startUs === undefined ||
-        onsetUs < startUs || !Number.isSafeInteger(end) || onsetUs >= end * 1000)) return c.json({ accepted: false });
-    if (heldBeforeRelease) {
-      if (startUs === undefined || !withinReleasedHold(startUs, release) ||
-          !Number.isSafeInteger(end) || end > release.at || startUs >= end * 1000) {
-        c.header(VOICE_RELEASE_REVISION_HEADER, release.revision);
-        c.header(VOICE_RELEASE_TIME_HEADER, String(release.at));
-        return c.json({ accepted: false });
-      }
+    const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
+    const classify = (revision: string | undefined) =>
+      voiceStateStore.classifyUtterance(revision, releaseUs, parsed.data.capturedAt, { startUs, onsetUs, endMs: end }, parsed.data.id);
+    let disposition = classify(submitted);
+    if (disposition.kind === "held") {
+      await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
+      const disabled = disabledFeatureResponse(c, VOICE_FLAG);
+      if (disabled) return disabled;
+      if (c.req.raw.signal.aborted || !voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
+      disposition = classify(disposition.revision);
     }
-    if (!heldBeforeRelease && !(directive.capture && revision === directive.revision)) return c.json({ accepted: false });
+    if (disposition.kind === "held") c.header(VOICE_HELD_REVISION_HEADER, disposition.revision);
+    if (disposition.kind === "cutoff") {
+      c.header(VOICE_RELEASE_REVISION_HEADER, disposition.release.revision);
+      c.header(VOICE_RELEASE_TIME_HEADER, String(disposition.release.at));
+    }
+    if (disposition.kind === "while-speaking") {
+      const { id, capturedAt, text } = parsed.data;
+      router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
+        pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
+    }
+    if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });
+    const release = disposition.kind === "released" ? disposition.release : undefined;
+    const heldBeforeRelease = release !== undefined;
     if (!heldBeforeRelease && onsetUs !== undefined) {
       voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text: parsed.data.text, final: true });
     }
     // Match the revision the listener used for this segment's onset, even after a timing edit.
     const captureKey = onsetUs === undefined ? undefined : speechCaptureKey(owner, submitted, onsetUs);
+    const allowRetry = disposition.kind === "released" ? disposition.allowRetry : undefined;
+    const signal = c.req.raw.signal;
     try {
-      const dictation = await router.resolveDictation();
+      if (signal.aborted) {
+        allowRetry?.();
+        return c.json({ accepted: false });
+      }
+      // A timed-out upload can retry while this request is still waiting for focus.
+      if (allowRetry) signal.addEventListener("abort", allowRetry, { once: true });
+      const dictation = await router.resolveDictation().finally(() => {
+        if (allowRetry) signal.removeEventListener("abort", allowRetry);
+      });
       const disabled = disabledFeatureResponse(c, VOICE_FLAG);
       if (disabled) return disabled;
-      if (c.req.raw.signal.aborted || !voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
+      if (signal.aborted || !voiceStateStore.ownsCapture(owner)) {
+        allowRetry?.();
+        return c.json({ accepted: false });
+      }
       if (dictation === false) {
         c.header(VOICE_FOCUS_UNCONFIRMED_HEADER, "1");
         return c.json({ accepted: false });
@@ -688,17 +734,36 @@ export function registerVoiceUtteranceRoutes(
       const authorized = heldBeforeRelease ? voiceStateStore.releasedCapture(release.revision)?.at === release.at
         : current.capture && voiceStateStore.resolveCaptureRevision(submitted, current) === current.revision;
       if (!authorized) return c.json({ accepted: false });
-      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, startHostUs: startUs, speechStartHostUs: onsetUs, captureKey, dictation: dictation ?? null }) });
+      // A local hold is speech captured under a verified direct push-to-talk grant and released by its key.
+      const localHold = heldBeforeRelease && releaseUs !== undefined;
+      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, localHold, startHostUs: startUs, speechStartHostUs: onsetUs,
+        captureKey, dictation: dictation ?? null, onCapacity: allowRetry }) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
     }
   });
+  // Recently heard, and the heard log behind it. `since`, `before`/`beforeId`, `ids` and `limit` ask
+  // for a page of the log as well, paged over the log alone. Ambient speech: the same gate as every
+  // voice route, never cached.
   app.get("/api/voice/heard", gate, (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json({ entries: router.heard.list() });
+    const raw = c.req.query();
+    const entries = router.heard.list();
+    if (!heardLogQueryRequested(raw)) return c.json({ entries, log: heardLog.status() });
+    const { since, before, beforeId, ids, limit } = raw;
+    const query = HeardLogQuerySchema.safeParse({ since, before, beforeId, ids, limit });
+    if (!query.success) return c.json({ error: query.error.issues[0]?.message ?? "Invalid heard log query." }, 400);
+    return c.json({ entries, log: heardLog.list(query.data) });
   });
+  // Clear in Recently heard deletes what it shows: the in-memory list and the stored log.
   app.delete("/api/voice/heard", gate, (c) => {
     router.clearHistory();
+    heardLog.clear();
+    return c.body(null, 204);
+  });
+  // Clear log in Settings > Voice deletes the stored log only.
+  app.delete("/api/voice/heard/log", gate, (c) => {
+    heardLog.clear();
     return c.body(null, 204);
   });
   app.post("/api/voice/cards/:id/cancel", gate, (c) => {

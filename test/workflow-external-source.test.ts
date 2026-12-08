@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
-import type { WorkflowBinding, WorkflowCaptureExpectation } from "../src/shared/workflow.ts";
+import type { WorkflowBinding, WorkflowCaptureExpectation, WorkflowJson } from "../src/shared/workflow.ts";
+import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
+import { WorkflowContextSnapshotSchema } from "../src/shared/protocol.ts";
 import type { WorkflowRawCaptureRead } from "../src/server/workflows/context.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -210,6 +212,63 @@ test("repeated and concurrent claims resolve to one binding, one run, and one fi
   assert.equal(workflows.store.getRun(submitted.value.run.id)?.status, "completed");
   await workflows.stop();
 });
+
+for (const [phase, entry] of [
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE, "source"],
+  ["persona_feedback", "source"],
+  ["persona_feedback", "manual"],
+] as const) {
+  test(`refreshing an external result in ${phase} via ${entry} reviews its original clean commit`, async () => {
+    const fixture = `decision-pin-${phase}-${entry}`;
+    seedVersion(fixture);
+    const registry = new Registry();
+    registry.applyDiscovery([discovered(fixture)]);
+    const state = { headSha: OTHER_HEAD, dirty: false, reads: 0 };
+    const manager = new WorkflowManager(registry, new PersonaManager(registry).store, {
+      readContextRaw: capture(state), boundaryChanged: async () => false,
+      compactContext: async raw => fallbackWorkflowContext(raw, null),
+    });
+    try {
+      const source = { kind: "ensemble" as const, sourceId: fixture, resultId: "member-1" };
+      const bound = manager.ensureExternalBinding({ source, workflowVersionId: `v-${fixture}`, sessionId: fixture });
+      assert.ok(bound.ok);
+      const { binding, claim } = bound.value;
+      const now = Date.now() - 1;
+      const original = await capture({ ...state, headSha: EXPECTED_HEAD })(registry, binding);
+      const { run, submission } = manager.store.createInitialSubmission(
+        { id: `${fixture}-run`, binding, intent: FIXTURE_RUN_INTENT, triggerSource: source.kind,
+          triggerKey: claim.sourceKey, now, externalExpectation: expectation },
+        { id: `${fixture}-submission`, triggerSource: source.kind, triggerKey: claim.sourceKey,
+          context: original.context as unknown as WorkflowJson, evidence: {}, now },
+      );
+      manager.store.setSubmissionState(submission.id, "waiting_for_session");
+      manager.store.setRunState(run.id, "waiting_for_session", phase, phase === "persona_feedback" ? null
+        : { submissionId: submission.id, error: "Decision changed" });
+      const recorded = manager.recordOperatorDecision(run.id, {
+        requestId: "f2345678-1234-4234-8234-123456789abc", decision: "Keep verification on the original commit.",
+      });
+      assert.ok(recorded.ok);
+      const view = manager.run(run.id);
+      assert.equal(view.kind, "found");
+      assert.equal(view.detail.summary.recovery?.primary, "resubmit");
+      const wrong = entry === "manual"
+        ? await manager.resubmit(run.id, { requestId: "refresh-after-feedback" })
+        : await manager.submitExternal(binding.id, { source, expectation });
+      assert.ok(!wrong.ok);
+      assert.equal(wrong.reason, "artifact_mismatch");
+      state.headSha = EXPECTED_HEAD;
+      const fresh = await manager.submitExternal(binding.id, { source, expectation });
+      assert.ok(fresh.ok);
+      assert.equal(fresh.value.submission.round, 2);
+      assert.equal(fresh.value.run.id, run.id);
+      const context = WorkflowContextSnapshotSchema.parse(fresh.value.submission.context);
+      assert.equal(context.evidence.headSha, EXPECTED_HEAD);
+      assert.deepEqual(context.operatorAnswers, [recorded.value]);
+    } finally {
+      await manager.stop();
+    }
+  });
+}
 
 test("an Ensemble hand-off puts its binding on the fleet stream", async () => {
   // What is at stake: this is a THIRD door onto arming a session, beside dispatch and the bind
@@ -501,7 +560,7 @@ test("a restart between every durable step resumes the same run rather than star
   await afterActivation.stop();
 });
 
-test("the pinned artifact cannot be swapped by a later call under the same result id", async () => {
+test("the external result keeps its commit pin and an expired reservation refuses evidence before staging", async () => {
   seedVersion("pin");
   const registry = new Registry();
   registry.applyDiscovery([discovered("pin-session")]);
@@ -553,6 +612,42 @@ test("the pinned artifact cannot be swapped by a later call under the same resul
     expectation: { expectedHeadSha: OTHER_HEAD, requireCleanWorktree: true },
   });
   assert.equal(afterCompletion.ok, false);
+  const completedAt = workflows.store.getRun(run.id)!.completedAt!;
+  const sweep = () => workflows.store.runRetention({
+    mode: "age-only", completedRunsBefore: completedAt, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now: Date.now(),
+  });
+  const db = openDb();
+  db.exec(`CREATE TEMP TRIGGER fail_history_expiry BEFORE DELETE ON workflow_runs
+    BEGIN SELECT RAISE(ABORT, 'fixture: deletion interrupted'); END`);
+  try {
+    assert.ok(sweep().failedRunCount > 0);
+    assert.equal(workflows.store.expiredSubmissionReceipt(bound.value.claim.sourceKey), undefined);
+    const stillRetained = await workflows.submitExternal(bindingId, { source, expectation });
+    assert.ok(stillRetained.ok && stillRetained.idempotent);
+  } finally { db.exec("DROP TRIGGER fail_history_expiry"); }
+  const swept = sweep();
+  assert.ok(swept.deletedRunIds.includes(run.id));
+  const triggerKey = bound.value.claim.sourceKey;
+  const reservation = workflows.store.reserveInitialSubmission(
+    { id: "replayed-run", binding: bound.value.binding, intent: FIXTURE_RUN_INTENT,
+      triggerSource: source.kind, triggerKey, now: completedAt, externalExpectation: expectation },
+    { id: "replayed-submission", triggerSource: source.kind, triggerKey, context: {}, evidence: {}, now: completedAt },
+    () => assert.fail("An expired request must be refused before staging evidence"),
+  );
+  assert.deepEqual(reservation, { expired: true, expectedHeadSha: EXPECTED_HEAD });
+  assert.deepEqual(counts(bindingId), { runs: 0, submissions: 0, claims: 1 });
+  const expired = await workflows.submitExternal(bindingId, { source, expectation });
+  assert.equal(expired.ok, false);
+  if (!expired.ok) assert.match(expired.message, /expired/);
+  const swappedAfterExpiry = await workflows.submitExternal(bindingId, {
+    source, expectation: { expectedHeadSha: OTHER_HEAD, requireCleanWorktree: true },
+  });
+  assert.equal(swappedAfterExpiry.ok, false);
+  if (!swappedAfterExpiry.ok) assert.match(swappedAfterExpiry.message, /already pinned a different commit/);
+  assert.deepEqual(counts(bindingId), { runs: 0, submissions: 0, claims: 1 });
+  assert.equal(workflows.store.expiredSubmissionReceipt(bound.value.claim.sourceKey)?.expectedHeadSha, EXPECTED_HEAD);
+  workflows.store.resetForNoteKey(bound.value.binding.noteKey);
+  assert.equal(workflows.store.expiredSubmissionReceipt(bound.value.claim.sourceKey), undefined);
   await workflows.stop();
 });
 

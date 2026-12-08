@@ -1,118 +1,49 @@
 import { DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
-// The ask channel's text and tool names, with no dependency on state or configuration.
-//
-// Split from `ask-channel.ts` so the Claude SDK driver can render the channel without
-// importing `mission-mcp.ts`, whose module scope resolves the state directory - loading it
-// from the driver froze that path before test files could point it at their own home.
-// Everything here is a pure function of the registered server's name.
+import { PLAN_DECISIONS_TOOL } from "./plans/tools.ts";
 
-/** The built-in the ask channel replaces. */
+// Keep this module independent of state and configuration so harness drivers can import it
+// before the daemon selects its state home.
 export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
+export const OPERATOR_INPUT_TOOLS = ["request_input", PLAN_DECISIONS_TOOL] as const;
 
-/** A Mission MCP tool's fully-qualified name, as Claude namespaces it under `serverName`. */
-export function askChannelToolName(serverName: string, tool: string): string {
+function askChannelToolName(serverName: string, tool: string): string {
   return `mcp__${serverName}__${tool}`;
 }
 
-/**
- * The system-prompt appendix that sends the agent to our tool instead of the built-in.
- *
- * Written the way arm B's failure demands: it is not enough to name the replacement, the
- * prompt has to close the escape hatch the agent actually took. "Never ask as prose and
- * stop" is the sentence doing the work - without it the model reaches for the most natural
- * fallback (typing the question into its final answer) and the turn ends with nobody
- * looking at the terminal it typed into.
- *
- * It also states WHY, because a rule with a reason survives paraphrase and summarisation
- * into a long context better than a bare prohibition, and because the reason is true and
- * checkable: the human really is watching a dashboard rather than the child's screen.
- *
- * Passed INLINE as one argv element, which was measured before it was chosen rather than
- * assumed: 1260 bytes of this shape arrived byte-identical through `tmux new-session`,
- * including `$HOME`, `a*b` globs, double and single quotes, backticks, `$(cmd)`, semicolons,
- * pipes, ampersands and newlines. That is the same finding recorded on `spawnDetachedSession`
- * - tmux >= 3.3 uses the trailing arguments as the argv directly and does not reshell them.
- *
- * The accepted tradeoff: a dispatched agent's `ps` line now carries this prompt. That is
- * fine. It is a static instruction with no secrets in it, and the alternative - a file and
- * `--append-system-prompt-file` - buys that cosmetic tidiness with an UNDOCUMENTED flag,
- * a second file to keep in sync, and a capability probe that has to guess from `--help`
- * prose whether the flag exists. It guessed wrong: `claude --help` prints the two variants
- * folded together as `--append-system-prompt[-file]`, so the literal never appears and the
- * probe disabled the channel on every dispatch. `--append-system-prompt <text>` is listed
- * plainly in the option table, so there is nothing left to probe for.
- */
+/** Shared Mission Control guidance, using the tool names exposed by the launch harness. */
+export function operatorInputGuidance(toolName: (tool: string) => string = (tool) => tool): string {
+  const [ask, plan] = OPERATOR_INPUT_TOOLS.map(toolName);
+  const blocker = toolName("report_blocker");
+  return `## Requesting operator input
+
+Whenever you need an answer, clarification, or decision from the operator, use Mission Control's \`${ask}\` MCP tool. For selectable decisions on a plan or approval of a plan, use \`${plan}\` so the operator can review the plan and its choices together.
+
+For \`${ask}\`, use \`options\` for discrete choices. ${DECISION_CONTEXT_RULE} For plan forms, put the background in the plan and give each decision its own options with tradeoffs and a recommendation.
+
+Send requests through the attention inbox. Never ask as ordinary prose or through a built-in question tool. If the Mission Control tool is unavailable, report that limitation.
+
+If \`${ask}\` returns a receipt, the answer will arrive later as a message. Continue work that does not depend on the answer. If nothing else remains, say what is waiting and end your turn. If \`${plan}\` returns a receipt, do only read-only preparation, then end your turn and wait for the answer before acting on the plan. A receipt or dismissal grants no approval.
+
+Outside routine local command waits, use \`${blocker}\` when waiting on someone or something other than the operator. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
+
+## Waiting for local commands
+
+For a long-running local command, prefer a completion notification or a wait that returns when the command exits. If you need to poll, do independent work first. Schedule the first check near the expected finish, using a longer wait or interruptible sleep if the harness supports it. If the command is still running, back off between checks within the tool's limits. Check sooner if the command needs input or an error needs attention.`;
+}
+
 export function askChannelRedirect(serverName: string): string {
-  const ask = askChannelToolName(serverName, "request_input");
-  const blocker = askChannelToolName(serverName, "report_blocker");
-  return `## Asking your human a question
-
-You are running inside Mission Control. Your human operator watches a dashboard, NOT this
-terminal. Nobody is reading your screen.
-
-The built-in \`${ASK_USER_QUESTION_TOOL}\` tool is unavailable in this session. When you need a
-decision, a clarification, or a choice from your human, call the MCP tool
-\`${ask}\`. It puts the question on their dashboard. Its result either carries their
-answer, or says the question is filed and the answer will arrive later as a message in this
-conversation; then keep working on what does not depend on it, and if nothing else remains,
-say what is waiting on the answer and end your turn.
-
-Pass discrete choices as \`options\` so they arrive as real controls the human can click:
-
-    ${ask}(
-      question: "Which linter should this repo use?",
-      context: "The repo has no linter. CI runs Prettier only, and the team asked for type-aware rules.",
-      options: [
-        { label: "biome", detail: "lint + format in one fast binary; no type-aware rules" },
-        { label: "eslint", detail: "type-aware rules and the widest plugin ecosystem; slower, more config", recommended: true },
-      ],
-    )
-
-Omit \`options\` only when the answer is genuinely open-ended prose.
-
-${DECISION_CONTEXT_RULE} A decision asked without its context and tradeoffs makes your
-human rebuild what you already know before they can answer it.
-
-NEVER ask a question as ordinary prose and end your turn. A prose question reaches nobody:
-the turn simply ends and your human never learns you were stuck. If a question is worth
-asking, it is worth calling the tool for. If you would rather proceed on a reasonable
-assumption than ask, that is fine - say which assumption you made and keep going. What is
-not fine is stopping to ask where no one can hear you.
-
-If you are waiting on someone or something other than your human operator, call the MCP
-tool \`${blocker}\` instead; for a decision the operator can make, call
-\`${ask}\`.
-Ask your question where its owner will see it first (for example Commonroom), then report
-the blocker with a link to that question, and end your turn.`;
+  return operatorInputGuidance((tool) => askChannelToolName(serverName, tool));
 }
 
 /**
- * The ask channel as Agent SDK query options - the embedded runtime's half of the same rule.
- *
- * A task Mission Control runs asks its human through `request_input`, whichever runtime it
- * runs on. The SDK could draw Claude's own `AskUserQuestion` as a dashboard card, but that
- * card is a driver request rather than an input review: it is not in the review queue, it
- * has no Chat-about-it path, and it is answered differently from every other question a task
- * asks. One channel for every task is the point.
- *
- * The same all-or-nothing contract as the terminal argv, in the SDK's own spellings:
- * `allowedTools` pre-approves `request_input` (it adds an auto-approve rule and does not
- * narrow the toolset), `disallowedTools` removes the built-in, and `redirect` is the text the
- * caller composes into `systemPrompt.append`. Null when the launch registers no Mission MCP
- * server, because removing the built-in with nothing to replace it leaves the agent asking
- * into the void (arm B in `ask-channel.ts`).
+ * Remove Claude's built-in question tool only when the same launch supplies the Mission
+ * Control replacement. The allowed tools are additions to the permission rules.
  */
-export interface SdkAskChannel {
-  allowedTools: string[];
-  disallowedTools: string[];
-  redirect: string;
-}
-
-export function sdkAskChannel(missionMcpServerName: string | null): SdkAskChannel | null {
-  if (!missionMcpServerName) return null;
+export function sdkAskChannel(serverName: string | null) {
+  if (!serverName) return null;
   return {
-    allowedTools: [askChannelToolName(missionMcpServerName, "request_input")],
+    allowedTools: OPERATOR_INPUT_TOOLS.map((tool) => askChannelToolName(serverName, tool)),
     disallowedTools: [ASK_USER_QUESTION_TOOL],
-    redirect: askChannelRedirect(missionMcpServerName),
+    redirect: askChannelRedirect(serverName),
   };
 }

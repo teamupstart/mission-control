@@ -356,7 +356,8 @@ test("a dry run of a registered repository-files gatherer returns the entries, s
   assert.deepEqual(run.summary.shapers.map((entry) => [entry.id, entry.outcome, entry.origin, entry.entries]), [["repo-files", "ok", "registered", 1]]);
   assert.equal(run.summary.shapers[0]!.reason, 'Skipped include 2 "MISSING.md" (missing).');
   assert.deepEqual(run.entries.map((entry) => [entry.id, entry.title, entry.body]), [["AGENTS.md", "AGENTS.md", "# Agents\nRun the tests first.\n"]]);
-  assert.match(run.section, /### Repository files: AGENTS\.md\n# Agents\nRun the tests first\.\n$/);
+  // The entry keeps the file's closing newline; the section drops it, so Claude's parser keeps it whole.
+  assert.match(run.section, /### Repository files: AGENTS\.md\n# Agents\nRun the tests first\.$/);
   assert.doesNotMatch(run.section, /never read|A billing service|django/, "the summary and facts go to selectors, never into the section");
 
   // The summary and facts reach a selector that runs after it, in a launch.
@@ -917,9 +918,9 @@ test("turning the flag on emits the config to open windows, a write emits once, 
     assert.deepEqual(written.shapers.map((entry) => entry.id), ["live"]);
     assert.equal(written.overrides.live, false);
     // Another flag's change restates nothing.
-    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-active-hours", enabled: true }).ok, true);
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-card-names", enabled: true }).ok, true);
     assert.equal(frames.length, before + 1, "an unrelated flag sends no shaping frame");
-    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-active-hours", enabled: false }).ok, true);
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-card-names", enabled: false }).ok, true);
     setFlag(false);
     assert.deepEqual(frames.at(-1), { type: "shaping_config", config: null });
     assert.equal("shaping" in registry.snapshot(), false);

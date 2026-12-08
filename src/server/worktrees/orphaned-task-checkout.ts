@@ -3,10 +3,8 @@ import { createReadStream } from "node:fs";
 import { lstat, mkdir, mkdtemp, opendir, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { ORPHANED_WORKTREE_RECLAIM_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { TaskRepoRef } from "@shared/task-repos.ts";
 import { envVar } from "../config.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run, type RunResult } from "../util/exec.ts";
 import { removeTree } from "../util/remove-tree.ts";
@@ -48,21 +46,19 @@ const GIT_OUTPUT_LIMIT = 64 * 1024 * 1024;
 const FILE_READ_LIMIT = 1024 * 1024 * 1024;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** Read on every call so a flag switched off in Settings applies to the next decision. */
+/** Read on every call so a changed daemon environment applies to the next decision. */
 export function worktreeCleanupReportOnly(value = envVar("WORKTREE_CLEANUP_PREVIEW")): boolean {
   return Boolean(value && value !== "enforce");
 }
 
 /**
- * Whether orphaned checkouts and provably absent terminal homes are evaluated, and whether
- * they may be removed. `report-only` evaluates them with read-only evidence whatever the flag
- * says, which is what lets an operator preview the class before switching it on.
+ * Whether orphaned checkouts and provably absent terminal homes may be removed, or only
+ * evaluated with read-only evidence (`report-only`).
  */
-export type OrphanReclaimMode = "off" | "report-only" | "enforce";
+export type OrphanReclaimMode = "report-only" | "enforce";
 
 export function orphanedWorktreeReclaimMode(): OrphanReclaimMode {
-  if (worktreeCleanupReportOnly()) return "report-only";
-  return featureEnabled(ORPHANED_WORKTREE_RECLAIM_FLAG_ID) ? "enforce" : "off";
+  return worktreeCleanupReportOnly() ? "report-only" : "enforce";
 }
 
 /** What a checkout is, as far as this class is concerned. */
@@ -739,7 +735,9 @@ export async function removeOrphanedTaskCheckout(
   try {
     await lstat(aside);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "removed";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return "removed";
+    }
   }
   return restore("orphaned checkout removal could not be verified");
 }

@@ -1,4 +1,18 @@
+import type { TelemetryDeliveryState } from "@shared/telemetry.ts";
+import { installJournalBacklog } from "./journal-backlog.ts";
 import type { DatabaseSync } from "node:sqlite";
+
+export function prObservationBytesSql(prefix = ""): string {
+  return `LENGTH(${prefix}task_id) + LENGTH(${prefix}pr_key) + LENGTH(${prefix}pr_url)
+      + LENGTH(${prefix}repo_key) + LENGTH(${prefix}repo_role) + LENGTH(${prefix}task_kind)
+      + LENGTH(${prefix}context_json) + LENGTH(COALESCE(${prefix}session_id,'')) + 24`;
+}
+
+// Both delivery indexes persist this predicate. Rebuild them in the migration that changes it.
+export const UNDELIVERED_STATES = ["pending", "retry", "leased"] as const satisfies readonly TelemetryDeliveryState[];
+export const UNDELIVERED_STATES_SQL = `('${UNDELIVERED_STATES.join("','")}')`;
+
+export const TERMINAL_STATES_SQL = "('accepted','rejected','expired')";
 
 /**
  * The telemetry facility's tables, on the daemon database's own upgrade path.
@@ -92,6 +106,14 @@ export function createTelemetryTables(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_telemetry_journal_occurred
       ON telemetry_journal(occurred_at);
+    CREATE INDEX IF NOT EXISTS telemetry_journal_payload_seq ON telemetry_journal(seq, observed_at)
+      WHERE payload_pruned_at IS NULL;
+    CREATE INDEX IF NOT EXISTS telemetry_journal_payload_age ON telemetry_journal(observed_at)
+      WHERE payload_pruned_at IS NULL;
+    CREATE INDEX IF NOT EXISTS telemetry_journal_row_age ON telemetry_journal(observed_at)
+      WHERE payload_pruned_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS telemetry_journal_context ON telemetry_journal(context_id);
+    CREATE INDEX IF NOT EXISTS telemetry_journal_resource ON telemetry_journal(resource_id);
 
     -- Durable dedupe, deliberately its own table rather than a unique index on the journal.
     --
@@ -155,6 +177,8 @@ export function createTelemetryTables(d: DatabaseSync): void {
       PRIMARY KEY (profile, policy_epoch, resource_id, instrument, dimensions_key)
     );
 
+    CREATE INDEX IF NOT EXISTS telemetry_series_resource ON telemetry_series(resource_id);
+
     -- Immutable export payloads. A retry re-sends THIS row; it never re-aggregates and never
     -- restamps, which is what keeps an ambiguous acknowledgement from double counting.
     CREATE TABLE IF NOT EXISTS telemetry_batches (
@@ -191,6 +215,8 @@ export function createTelemetryTables(d: DatabaseSync): void {
       last_error       TEXT,
       updated_at       INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_telemetry_delivery_pending ON telemetry_delivery(profile, state)
+      WHERE state IN ${UNDELIVERED_STATES_SQL};
     CREATE INDEX IF NOT EXISTS idx_telemetry_delivery_ready
       ON telemetry_delivery(profile, signal, state, next_attempt_at);
 
@@ -304,6 +330,25 @@ export function createTelemetryTables(d: DatabaseSync): void {
  * created here, after the column exists, never in the CREATE above.
  */
 export function migrateTelemetry(d: DatabaseSync): void {
+  d.exec("SAVEPOINT telemetry_schema");
+  try {
+    migrateTelemetryColumns(d);
+    installTelemetryByteTotal(d);
+    installDeliveryTotals(d);
+    // batch_created_at tracks payload presence, including batches with zero bytes.
+    d.exec(`CREATE INDEX IF NOT EXISTS telemetry_terminal_payload_age ON telemetry_delivery(updated_at)
+              WHERE state IN ${TERMINAL_STATES_SQL} AND batch_created_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS telemetry_terminal_row_age ON telemetry_delivery(updated_at)
+              WHERE state IN ${TERMINAL_STATES_SQL} AND batch_created_at IS NULL`);
+    installJournalBacklog(d);
+    d.exec("RELEASE telemetry_schema");
+  } catch (error) {
+    d.exec("ROLLBACK TO telemetry_schema; RELEASE telemetry_schema");
+    throw error;
+  }
+}
+
+function migrateTelemetryColumns(d: DatabaseSync): void {
   addTelemetryColumn(d, "telemetry_series", "exported_value", "REAL");
   addTelemetryColumn(d, "telemetry_series", "exported_histogram_json", "TEXT");
   addTelemetryColumn(d, "telemetry_series", "exported_end", "INTEGER");
@@ -339,6 +384,87 @@ export function migrateTelemetry(d: DatabaseSync): void {
   addTelemetryColumn(d, "telemetry_series", "deferred_at", "INTEGER");
   d.exec(`CREATE INDEX IF NOT EXISTS idx_telemetry_series_live
     ON telemetry_series(profile, policy_epoch, last_activity)`);
+}
+
+// A delivery can outlive its payload. Keep counting that delivery while removing
+// its bytes and age, just as the original left join did. All changes, including
+// retention and rollback, go through the same writer transaction.
+function installDeliveryTotals(d: DatabaseSync): void {
+  if (d.prepare("SELECT 1 FROM sqlite_schema WHERE name='telemetry_delivery_totals'").get()) return;
+  const add = (row: "OLD" | "NEW", sign: number) => `
+    INSERT INTO telemetry_delivery_totals(profile,state,deliveries,bytes)
+      VALUES (${row}.profile,${row}.state,${sign},${sign}*COALESCE(${row}.batch_bytes,0))
+      ON CONFLICT(profile,state) DO UPDATE SET
+        deliveries=deliveries+excluded.deliveries, bytes=bytes+excluded.bytes;`;
+  const copyBatch = `UPDATE telemetry_delivery SET (batch_bytes,batch_created_at) =
+    (SELECT bytes,created_at FROM telemetry_batches WHERE id=NEW.batch_id) WHERE batch_id=NEW.batch_id;`;
+  d.exec(`
+    ALTER TABLE telemetry_delivery ADD COLUMN batch_bytes INTEGER;
+    ALTER TABLE telemetry_delivery ADD COLUMN batch_created_at INTEGER;
+    UPDATE telemetry_delivery SET (batch_bytes,batch_created_at) =
+      (SELECT bytes,created_at FROM telemetry_batches WHERE id=telemetry_delivery.batch_id);
+    CREATE INDEX telemetry_delivery_oldest ON telemetry_delivery(profile,batch_created_at)
+      WHERE state IN ${UNDELIVERED_STATES_SQL} AND batch_created_at IS NOT NULL;
+    CREATE TABLE telemetry_delivery_totals (
+      profile TEXT NOT NULL, state TEXT NOT NULL, deliveries INTEGER NOT NULL, bytes INTEGER NOT NULL,
+      PRIMARY KEY(profile,state)
+    ) WITHOUT ROWID;
+    INSERT INTO telemetry_delivery_totals
+      SELECT profile,state,COUNT(*),SUM(COALESCE(batch_bytes,0)) FROM telemetry_delivery GROUP BY profile,state;
+
+    CREATE TRIGGER telemetry_delivery_total_insert AFTER INSERT ON telemetry_delivery BEGIN
+      ${add("NEW", 1)} ${copyBatch} END;
+    CREATE TRIGGER telemetry_delivery_total_delete AFTER DELETE ON telemetry_delivery BEGIN
+      ${add("OLD", -1)} END;
+    CREATE TRIGGER telemetry_delivery_total_update AFTER UPDATE OF profile,state,batch_bytes ON telemetry_delivery
+      WHEN NEW.profile<>OLD.profile OR NEW.state<>OLD.state OR NEW.batch_bytes IS NOT OLD.batch_bytes
+      BEGIN ${add("OLD", -1)} ${add("NEW", 1)} END;
+    CREATE TRIGGER telemetry_delivery_move AFTER UPDATE OF batch_id ON telemetry_delivery
+      WHEN NEW.batch_id<>OLD.batch_id BEGIN ${copyBatch} END;
+
+    CREATE TRIGGER telemetry_batch_delivery_insert AFTER INSERT ON telemetry_batches BEGIN
+      UPDATE telemetry_delivery SET batch_bytes=NEW.bytes,batch_created_at=NEW.created_at WHERE batch_id=NEW.id;
+    END;
+    CREATE TRIGGER telemetry_batch_delivery_delete AFTER DELETE ON telemetry_batches BEGIN
+      UPDATE telemetry_delivery SET batch_bytes=NULL,batch_created_at=NULL WHERE batch_id=OLD.id;
+    END;
+    CREATE TRIGGER telemetry_batch_delivery_update AFTER UPDATE OF id,bytes,created_at ON telemetry_batches BEGIN
+      UPDATE telemetry_delivery SET batch_bytes=NULL,batch_created_at=NULL WHERE batch_id=OLD.id AND OLD.id<>NEW.id;
+      UPDATE telemetry_delivery SET batch_bytes=NEW.bytes,batch_created_at=NEW.created_at WHERE batch_id=NEW.id;
+    END;
+  `);
+}
+
+// Each expression is the logical budget charge for one row. The same formula seeds
+// existing installations and maintains the total in the transaction that changed a row.
+function installTelemetryByteTotal(d: DatabaseSync): void {
+  if (d.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='telemetry_byte_total'").get()) return;
+  const charges: Record<string, (prefix: string) => string> = {
+    journal: p => `CASE WHEN ${p}payload_pruned_at IS NULL THEN ${p}bytes ELSE 0 END`,
+    batches: p => `${p}bytes`,
+    projection_state: p => `LENGTH(CAST(${p}state_json AS BLOB))`,
+    source_state: p => `${p}bytes`,
+    task_outcome_state: p => `LENGTH(${p}task_id) + LENGTH(${p}interval_id) + 24`,
+    pr_observations: prObservationBytesSql,
+    delivery: p => `LENGTH(COALESCE(${p}last_error,'')) + 96`,
+    series: p => `LENGTH(${p}dimensions_json) + LENGTH(COALESCE(${p}exported_histogram_json,'')) + 96`,
+    source_identities: p => `LENGTH(${p}source_kind) + LENGTH(${p}source_id) + LENGTH(${p}event_id) + 24`,
+    contexts: p => `LENGTH(${p}attributes_json)`,
+    resources: p => `LENGTH(${p}attributes_json)`,
+    export_hours: p => `LENGTH(${p}profile) + LENGTH(${p}series_digest) + 16`,
+  };
+  d.exec("CREATE TABLE telemetry_byte_total (bytes INTEGER NOT NULL)");
+  d.exec("INSERT INTO telemetry_byte_total VALUES (0)");
+  for (const [suffix, charge] of Object.entries(charges)) {
+    const table = `telemetry_${suffix}`;
+    d.exec(`UPDATE telemetry_byte_total SET bytes = bytes + (SELECT COALESCE(SUM(${charge("")}),0) FROM ${table})`);
+    const added = `(${charge("NEW.")})`;
+    const removed = `(${charge("OLD.")})`;
+    for (const [event, delta] of Object.entries({ insert: added, update: `${added} - ${removed}`, delete: `-${removed}` })) {
+      d.exec(`CREATE TRIGGER ${table}_bytes_${event} AFTER ${event} ON ${table}
+        BEGIN UPDATE telemetry_byte_total SET bytes = bytes + ${delta}; END`);
+    }
+  }
 }
 
 /** The idempotent column add the migrations above use. Mirrors `db.ts`'s private helper. */

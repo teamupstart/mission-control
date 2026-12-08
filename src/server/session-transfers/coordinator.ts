@@ -1,3 +1,4 @@
+import { adoptManagedTransfer, managedTransferRefusal } from "../managed-episodes.ts";
 import { speakerStore } from "../voice/speakers.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { Session, Task, ReviewItem } from "@shared/types.ts";
@@ -5,7 +6,7 @@ import { taskKindTerminalHandoffRefusal } from "@shared/task.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { terminalResourceIds } from "@shared/pane.ts";
 import { sessionTransferUnresolved, SESSION_TRANSFER_STATES } from "@shared/session-transfer.ts";
-import { getTask, inTransaction, openDb, upsertTask, sessionWorkEpisodeFor, taskWorkEpisodeForTask } from "../db.ts";
+import { getTask, inTransaction, openDb, rebindQueuedOperatorTurns, upsertTask, sessionWorkEpisodeFor, taskWorkEpisodeForTask } from "../db.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
@@ -165,6 +166,8 @@ export class SessionTransferCoordinator {
     if (!reservation) return { ok: false, error: "Automatic cleanup currently owns this checkout" };
     if (this.registry.sessionResetInProgress(source.id)) return { ok: false, error: "This session is being reset" };
     const task = this.registry.listTasks().find((t) => t.sessionId === source.id && isActiveTask(t.status)) ?? null;
+    const managedRefusal = managedTransferRefusal(source.id, task?.id ?? null);
+    if (managedRefusal) return {ok: false, error: managedRefusal};
     if (task && (transferForTask(task.id) || this.options.taskBlocked?.(task.id))) return { ok: false, error: "This task already has an ownership operation in progress" };
     // The kind of the task this conversation belongs to, active or not: a resident whose agent
     // went away has a settled task with no session pointer, and its embedded row still names it.
@@ -188,6 +191,8 @@ export class SessionTransferCoordinator {
     let transfer: SessionTransfer;
     try {
       transfer = inTransaction(() => {
+        const refusal = managedTransferRefusal(source.id, task?.id ?? null);
+        if (refusal) throw new Error(refusal);
         const current = this.registry.getSession(source.id);
         if (!current || current.agentSessionId !== source.agentSessionId || current.cwd !== source.cwd
           || this.registry.sessionResetInProgress(source.id)
@@ -417,20 +422,25 @@ export class SessionTransferCoordinator {
           this.registry.workEpisodeForSession(live.id);
           let persisted: { task: Task; displaced: string[] } | null = null;
           let requests: ReviewItem[] = [];
-          const adopted = inTransaction(() => {
+          const {adopted, dependents} = inTransaction(() => {
             const latest = getSessionTransfer(id)!;
             const changed = this.ownershipChanged(latest);
             if (latest.revision !== transfer!.revision || changed) throw new Error(changed ?? "Transfer changed");
-            if (latest.taskId) persisted = this.registry.persistRuntimeTransferTask(getTask(latest.taskId)!, live, home);
+            const prior = latest.taskId ? taskWorkEpisodeForTask(latest.taskId) : null;
+            const dependents = adoptManagedTransfer(latest, live);
+            if (latest.taskId) persisted = this.registry.persistRuntimeTransferTask(getTask(latest.taskId)!, live, home, prior);
             this.store.transferRuntimeBindings(latest.noteKey, latest.sourceSessionId, live.id, latest.facts.bindings);
             requests = this.options.reviews?.persistRuntimeTransfer?.(latest.sourceSessionId, live.id) ?? [];
+            rebindQueuedOperatorTurns(latest.noteKey, latest.sourceSessionId, live.id);
             speakerStore.adoptSession(latest.sourceSessionId, live.id);
-            return updateSessionTransfer(latest, { state: "adopted", successorSessionId: live.id,
+            const adopted = updateSessionTransfer(latest, { state: "adopted", successorSessionId: live.id,
               reason: "Conversation, task and pinned workflows continued in terminal",
               facts: { ...latest.facts, home, canEnd: false } });
+            return {adopted, dependents};
           });
           this.options.reviews?.publishRuntimeTransfer?.(requests);
           this.options.workflows?.publishRuntimeTransfer(adopted.facts.bindings.map((b) => b.id));
+          for (const change of dependents) this.registry.publishPersistedTask(change.updated, change.displaced);
           if (persisted) {
             const { task, displaced } = persisted as { task: Task; displaced: string[] };
             this.registry.publishRuntimeTransferTask(task, displaced);

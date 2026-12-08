@@ -1,3 +1,4 @@
+import type { TranscriptSource } from "../util/file-tail.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import type { HookIngest } from "@shared/protocol.ts";
 import type { HookSubagentSignal } from "./hook-subagents.ts";
@@ -258,9 +259,9 @@ export interface TranscriptPage {
  * remainder of the file into memory - so a walk that silently stopped short would archive
  * an incomplete record of what a session was told.
  */
-export interface TranscriptForwardPage {
-  /** Turns in chronological order; empty when this page crossed no complete turn. */
-  messages: TranscriptMessage[];
+export interface TranscriptForwardPage<T = TranscriptMessage> {
+  /** Parsed records in chronological order. */
+  messages: T[];
   /** Byte offset the page began at. Equals the requested anchor, clamped to the file. */
   start: number;
   /**
@@ -284,8 +285,25 @@ export interface TranscriptForwardPage {
   /** A complete native record exceeded the parse budget and its contents were not inspected. */
   skippedRecord?: true;
   /** A cooperative reader stopped at its parse budget. Resume to locate the newline or verified partial EOF. */
-  finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage>;
+  finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage<T>>;
 }
+
+/** Native records that can prove ownership of a written final. Lifecycle and parent links
+ * are retained even when they have no representation in the dashboard. A user record with
+ * confirmsUptake proves that input was read even when it joined an already-running turn. */
+export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
+  | { kind: "start"; turnId: string }
+  | { kind: "end"; turnId: string }
+  | { kind: "abort" }
+  | { kind: "complete"; turnId: string; text: string }
+  | { kind: "link"; id: string; parentId: string | null }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean }
+);
+export type EmitReplyRecord = (record: NativeReplyRecord) => void;
+export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {
+  records: NativeReplyRecord[];
+  finishOversizedRecord?(signal: AbortSignal): Promise<ReplyEvidencePage>;
+};
 
 /** A live stream's opening history: turns, where to resume, and where to page back from. */
 export interface TranscriptInitialRead extends TranscriptStreamRead {
@@ -314,9 +332,9 @@ export interface TranscriptMessages {
   /**
    * The opening `headTurns` (so the goal the user set is always present) plus the most
    * recent `tailTurns`. A small file comes back whole; a large one comes back head+tail
-   * with the middle elided (`truncated`).
+   * with the middle elided (`truncated`). An optional byte offset fixes the end of both reads.
    */
-  window(path: string, headTurns?: number, tailTurns?: number): TranscriptWindow;
+  window(path: TranscriptSource, headTurns?: number, tailTurns?: number, through?: number): TranscriptWindow;
   /** Turns appended after a byte offset - how the work queue scopes a window to one item. */
   since(path: string, offset: number, maxBytes?: number): TranscriptSince;
   /**
@@ -344,7 +362,7 @@ export interface TranscriptMessages {
    *
    * Returns an empty page with `atStart` when `before` is already the top of the file.
    */
-  before(path: string, before: number, wantTurns?: number): TranscriptPage;
+  before(path: TranscriptSource, before: number, wantTurns?: number): TranscriptPage;
   /**
    * The turns immediately AFTER a byte offset - `before` run the other way, and the only
    * bounded read that can reach EVERY turn past an anchor.
@@ -363,7 +381,10 @@ export interface TranscriptMessages {
    * an I/O failure then throws, including on an empty file. The cooperative mode also
    * returns a continuation when locating the end of one record would exceed the page budget.
    */
-  after(path: string, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  after(path: TranscriptSource, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
+   * oversized line from a verified partial EOF in the same file. */
+  replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
   /** Complete turns from `pos` to the captured EOF (default: current EOF). Throws if unreadable. */
   appended(path: string, pos: number, through?: number): TranscriptStreamRead;
   /**
@@ -728,6 +749,8 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
+  /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
+  runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
   clientMessageIds?: true;
   /**
@@ -739,7 +762,7 @@ export interface SdkSpec {
    */
   // A driver may yield at a startup question before native binding. It must retain the
   // intent, accept answers/stop, and report any subsequent startup failure through exited.
-  launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle>;
+  launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession>;
   /**
    * Whether a session this driver runs can SURFACE the asks a human or Foreman must answer.
    *
@@ -881,7 +904,14 @@ export interface ResidentMcpLaunch {
   privateDir: string;
 }
 
+/** Identifies every child authorized by one supervisor launch, including replacements. */
+export interface SdkChildOwner {
+  driverInstance: string;
+  record(pid: number): () => void;
+}
+
 export interface SdkLaunchOptions {
+  childOwner?: SdkChildOwner;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
@@ -991,6 +1021,14 @@ export interface SdkTurn {
   images?: readonly SdkImage[];
 }
 
+/** The native turn accepted at launch. A driver awaiting a startup answer settles this
+ * after seeding, or with null if startup ends without accepting a turn. */
+export type LaunchedSdkSession = SdkSessionHandle & SdkLaunchReceipt;
+
+export interface SdkLaunchReceipt {
+  readonly acceptedPromptFingerprint: string | null | Promise<string | null>;
+}
+
 /**
  * A live embedded session: the supervisor's ONLY view of it.
  *
@@ -1007,6 +1045,8 @@ export interface SdkSessionHandle {
    * Missing/null is unknown, never absence. This is not a signal or eviction target.
    */
   readonly recoveryProcessId?: number | null;
+  /** Positive termination of the owned runtime. An ended event stream alone cannot supply this proof. */
+  readonly runtimeClosed?: Promise<void>;
   /** Structured lifecycle. The supervisor pumps this until it ends. */
   events: AsyncIterable<SdkEvent>;
   /**
@@ -1431,6 +1471,9 @@ interface HarnessDaemonSlots {
    * shared capability declares `advisor`.
    */
   advisorEnvironment: (() => import("@shared/protocol.ts").AdvisorEnvironment) | null;
+  /** Guidance carried by terminal dispatch, alongside the launch's standing instructions. */
+  terminalInputGuidance: ((standing: import("@shared/standing-instructions.ts").StandingInstructionsDelivery) =>
+    Promise<{ turnOneSuffix?: string; args?: string[]; env?: Record<string, string> }>) | null;
   /**
    * How a dispatched session's turn one reaches it on each runtime, with that path's byte
    * ceiling: null where the path has none. Task shaping budgets its section against it, so a

@@ -2,6 +2,7 @@ import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { deferred } from "./helpers/deferred.ts";
 
 /**
  * What is at stake: this is where a human's confirmed choice becomes destructive - a loser worktree
@@ -92,8 +93,8 @@ test("live expiry keeps an admitted finalization owned through result settlement
   const finalize = new FakeFinalize();
   const { store, gateway, engine } = harness(finalize);
   const runId = await driveToDecision(store, gateway, engine);
-  const verified = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const verified = deferred();
+  const release = deferred();
   const verify = finalize.verifyArtifact.bind(finalize);
   t.mock.method(finalize, "verifyArtifact", async (input: Parameters<typeof verify>[0]) => {
     verified.resolve();

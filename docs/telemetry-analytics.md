@@ -78,7 +78,11 @@ context because a packet may combine several reviewers.
   On this base those are workflow and persona. Reserved features without facts emit
   `observed=0, complete=0`; Phase 5 can supply callers independently. Operations are distinct
   IDs; an operation that failed then succeeded counts once in `operations` and in both
-  outcome subsets. `affected_installation` is 0/1, not a unique-person count.
+  outcome subsets. `affected_installation` is 0/1, not a unique-person count. Distinct
+  installations that launched a task per UTC day are not an analytical view: cohort gauges are
+  snapshots at one end time, not a daily series. The dashboards count them from the `tasks` view's
+  start facts on their source counters, as described in
+  [Installations that launched a task](observability-dashboards.md#installations-that-launched-a-task).
 - **First use:** `first_observed_at` for features retains the first accepted successful use in
   this consent epoch, even after its supporting detailed facts expire. It is not first-ever
   use. Zero means no qualifying observation. For other views it is the first qualifying

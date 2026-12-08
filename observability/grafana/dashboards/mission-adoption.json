@@ -8,7 +8,7 @@
     "mission-control",
     "product-telemetry"
   ],
-  "timezone": "browser",
+  "timezone": "utc",
   "refresh": "30s",
   "time": {
     "from": "now-14d",
@@ -159,7 +159,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Installations are consent epochs, not people. First observed success is not first-ever use. PR eligibility is unavailable: verified positives are shown without a fabricated PR-production denominator.\n\n**Environment and installation apply everywhere.** Axis/slice controls affect only their labelled cohort panels, including coverage. Other panels use only environment and installation. Cohorts show the 7-day start window ending 7 days before the selected end time. Activity panels show last observed cumulative streams in the selected time range. Missing, stale (>2h) or partial snapshots are absent, never zero. An explicit 0 is an observed zero; Incomplete means coverage gaps.\n\n[Signal and query contract](https://github.com/teamupstart/mission-control/blob/main/docs/telemetry-analytics.md)"
+        "content": "Installations are consent epochs, not people. First observed success is not first-ever use. PR eligibility is unavailable: verified positives are shown without a fabricated PR-production denominator. Task launches count distinct installations per UTC day or selected range, from source counters rather than a cohort, so they follow the time picker; this dashboard shows UTC.\n\n**Environment and installation apply everywhere.** Axis/slice controls affect only their labelled cohort panels, including coverage. Other panels use only environment and installation. Cohorts show the 7-day start window ending 7 days before the selected end time. Activity panels show last observed cumulative streams in the selected time range. Missing, stale (>2h) or partial snapshots are absent, never zero. An explicit 0 is an observed zero; Incomplete means coverage gaps.\n\n[Signal and query contract](https://github.com/teamupstart/mission-control/blob/main/docs/telemetry-analytics.md)"
       }
     },
     {
@@ -268,8 +268,8 @@
     },
     {
       "id": 4,
-      "title": "Repeat-use installations",
-      "description": "Exact features snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
+      "title": "Installations that launched a task",
+      "description": "Distinct observed installations with at least one task launch in the selected time range. A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -278,6 +278,124 @@
       "gridPos": {
         "x": 16,
         "y": 7,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mission-prometheus"
+          },
+          "expr": "(count(max by (service_instance_id) (((last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[$__range]) - last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[30d] offset $__range) > 0) or (last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[$__range]) unless last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[30d] offset $__range))) or ((last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[$__range]) - last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[30d] offset $__range) > 0) or (last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[$__range]) unless last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[30d] offset $__range))))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",profile=\"user\"}[$__range])))))",
+          "instant": true,
+          "format": "time_series",
+          "legendFormat": "Installations that launched a task"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "No installation reported",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Installations that launched a task, per UTC day",
+      "description": "Distinct observed installations with at least one task launch in each UTC day, today included so far; the time picker selects the days. A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only. A launch is dated by its exported point, the latest launch in that projection pass.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mission-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 7
+      },
+      "interval": "1d",
+      "maxDataPoints": 1000,
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mission-prometheus"
+          },
+          "expr": "last_over_time((count(max by (service_instance_id) (((last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[1d] offset 1ms) - last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[30d] offset 1d1ms) > 0) or (last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[1d] offset 1ms) unless last_over_time(mission_dispatches_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",outcome=\"launched\"}[30d] offset 1d1ms))) or ((last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[1d] offset 1ms) - last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[30d] offset 1d1ms) > 0) or (last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[1d] offset 1ms) unless last_over_time(mission_sessions_started_total{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",origin=\"dispatch\"}[30d] offset 1d1ms))))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"$environment\",service_instance_id=~\"$installation\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "instant": false,
+          "range": true,
+          "interval": "1d",
+          "format": "time_series",
+          "legendFormat": "Installations that launched a task"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "No installation reported",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "barAlignment": 1,
+            "barWidthFactor": 0.9,
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "Repeat-use installations",
+      "description": "Exact features snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mission-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
         "w": 8,
         "h": 7
       },
@@ -319,7 +437,7 @@
       }
     },
     {
-      "id": 5,
+      "id": 7,
       "title": "Repeat-use rate",
       "description": "Observed repeated / repeat_eligible; identical coherent producers and filters on both sides. Incomplete is not complete; consult coverage. No eligible denominator is not zero.",
       "type": "stat",
@@ -328,8 +446,8 @@
         "uid": "mission-prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 14,
+        "x": 8,
+        "y": 21,
         "w": 8,
         "h": 7
       },
@@ -371,7 +489,7 @@
       }
     },
     {
-      "id": 6,
+      "id": 8,
       "title": "First observed success",
       "description": "Exact features snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -380,8 +498,8 @@
         "uid": "mission-prometheus"
       },
       "gridPos": {
-        "x": 8,
-        "y": 14,
+        "x": 16,
+        "y": 21,
         "w": 8,
         "h": 7
       },
@@ -423,7 +541,7 @@
       }
     },
     {
-      "id": 7,
+      "id": 9,
       "title": "Successful use by feature",
       "description": "Independent feature marginal view; environment and installation only. No cross-product or join to other cohort filters.",
       "type": "table",
@@ -433,7 +551,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 21,
+        "y": 28,
         "w": 24,
         "h": 7
       },
@@ -479,7 +597,7 @@
       }
     },
     {
-      "id": 8,
+      "id": 10,
       "title": "Actions by feature and outcome (cumulative)",
       "description": "Last observed cumulative stream totals in the selected range, not events occurring in this range and not a distinct cohort census. Environment and installation only. Streams can reset with consent or resource changes.",
       "type": "table",
@@ -489,7 +607,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 35,
         "w": 24,
         "h": 7
       },
@@ -535,7 +653,7 @@
       }
     },
     {
-      "id": 9,
+      "id": 11,
       "title": "Dispatch funnel by task kind (cumulative)",
       "description": "Last observed cumulative stream totals in the selected range, not events occurring in this range and not a distinct cohort census. Environment and installation only. Streams can reset with consent or resource changes.",
       "type": "table",
@@ -545,7 +663,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 42,
         "w": 24,
         "h": 7
       },
@@ -591,7 +709,7 @@
       }
     },
     {
-      "id": 10,
+      "id": 12,
       "title": "Eligible tasks",
       "description": "Exact tasks snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Uses only tasks axis/slice controls.",
       "type": "stat",
@@ -601,7 +719,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 42,
+        "y": 49,
         "w": 8,
         "h": 7
       },
@@ -643,7 +761,7 @@
       }
     },
     {
-      "id": 11,
+      "id": 13,
       "title": "Completed tasks",
       "description": "Exact tasks snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Uses only tasks axis/slice controls.",
       "type": "stat",
@@ -653,7 +771,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 42,
+        "y": 49,
         "w": 8,
         "h": 7
       },
@@ -695,7 +813,7 @@
       }
     },
     {
-      "id": 12,
+      "id": 14,
       "title": "Tasks with verified new PR",
       "description": "Exact tasks snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Uses only tasks axis/slice controls.",
       "type": "stat",
@@ -705,7 +823,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 42,
+        "y": 49,
         "w": 8,
         "h": 7
       },
@@ -747,7 +865,7 @@
       }
     },
     {
-      "id": 13,
+      "id": 15,
       "title": "Tasks with unknown PR visibility",
       "description": "Exact tasks snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Uses only tasks axis/slice controls.",
       "type": "stat",
@@ -757,7 +875,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 49,
+        "y": 56,
         "w": 8,
         "h": 7
       },
@@ -799,7 +917,7 @@
       }
     },
     {
-      "id": 14,
+      "id": 16,
       "title": "Verified merged PRs",
       "description": "Exact prs snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -809,7 +927,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 49,
+        "y": 56,
         "w": 8,
         "h": 7
       },
@@ -851,7 +969,7 @@
       }
     },
     {
-      "id": 15,
+      "id": 17,
       "title": "Late observed merges",
       "description": "Exact prs snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -861,7 +979,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 49,
+        "y": 56,
         "w": 8,
         "h": 7
       },
@@ -903,7 +1021,7 @@
       }
     },
     {
-      "id": 16,
+      "id": 18,
       "title": "tasks: observation coverage",
       "description": "Exact tasks snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Uses only tasks axis/slice controls.",
       "type": "stat",
@@ -913,7 +1031,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 63,
         "w": 8,
         "h": 7
       },
@@ -970,7 +1088,7 @@
       }
     },
     {
-      "id": 17,
+      "id": 19,
       "title": "tasks: snapshot age",
       "description": "Exact tasks snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Uses only tasks axis/slice controls.",
       "type": "stat",
@@ -980,7 +1098,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 56,
+        "y": 63,
         "w": 8,
         "h": 7
       },
@@ -1022,7 +1140,7 @@
       }
     },
     {
-      "id": 18,
+      "id": 20,
       "title": "prs: observation coverage",
       "description": "Exact prs snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -1032,7 +1150,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 56,
+        "y": 63,
         "w": 8,
         "h": 7
       },
@@ -1089,7 +1207,7 @@
       }
     },
     {
-      "id": 19,
+      "id": 21,
       "title": "prs: snapshot age",
       "description": "Exact prs snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -1099,7 +1217,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 63,
+        "y": 70,
         "w": 8,
         "h": 7
       },
@@ -1141,7 +1259,7 @@
       }
     },
     {
-      "id": 20,
+      "id": 22,
       "title": "Observation coverage",
       "description": "Exact features snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -1151,7 +1269,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 63,
+        "y": 70,
         "w": 8,
         "h": 7
       },
@@ -1208,7 +1326,7 @@
       }
     },
     {
-      "id": 21,
+      "id": 23,
       "title": "Snapshot age",
       "description": "Exact features snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -1218,7 +1336,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 63,
+        "y": 70,
         "w": 8,
         "h": 7
       },
@@ -1260,7 +1378,7 @@
       }
     },
     {
-      "id": 22,
+      "id": 24,
       "title": "Coherent producers",
       "description": "Exact features snapshot at the selected end time. Starts in [T-14d,T-7d); outcomes through start+7d. Observed counts include incomplete coverage. Environment and installation scope only.",
       "type": "stat",
@@ -1270,7 +1388,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 70,
+        "y": 77,
         "w": 8,
         "h": 7
       },
@@ -1312,7 +1430,7 @@
       }
     },
     {
-      "id": 23,
+      "id": 25,
       "title": "Producers seen in 30 days",
       "description": "Environment and installation only. Previously seen producers, not a configured inventory. With the cohort axis set to all, compare with coherent producers to expose stale or partial installations. A narrower cohort slice can also reduce the coherent count; never-seen producers cannot be counted.",
       "type": "stat",
@@ -1322,7 +1440,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 70,
+        "y": 77,
         "w": 8,
         "h": 7
       },
@@ -1374,7 +1492,7 @@
       "description": "Safe workflow, review, session and error context. Trace sampling never changes metric denominators. Environment, installation and time only. Trace attributes support persona, revision, stage and model inspection.",
       "gridPos": {
         "x": 0,
-        "y": 77,
+        "y": 84,
         "w": 24,
         "h": 10
       },

@@ -41,7 +41,7 @@ export function cohortRatio(view: AnalyticalView, numerator: string, denominator
 }
 export interface PanelSpec {
   title: string; description: string; expr: string; unit: string; source: string[];
-  kind?: 'stat' | 'table'; legend?: string; expected?: number; empty?: string;
+  kind?: 'stat' | 'table' | 'timeseries'; legend?: string; expected?: number; empty?: string;
   coverage?: boolean; filter?: AnalyticalView;
 }
 const exact = (view: AnalyticalView, field: string, title: string, expected?: number, unit = 'short'): PanelSpec => ({
@@ -76,16 +76,81 @@ const slice = (view: AnalyticalView, field: string, axis: string, title: string,
   expr: `sum by (slice) (${cohortValue(view, field, `${scope},${base},slice_by="${axis}"`)})`,
   description: `Independent ${axis} marginal view; environment and installation only. No cross-product or join to other cohort filters.`,
 });
+/**
+ * A task launch is a `tasks` view start fact: a launched dispatch, or the session the dispatcher
+ * started (`origin="dispatch"` is exactly the `observed_start` session). Every export shape,
+ * including `datadog-lean`, keeps both counters and these labels.
+ */
+export const TASK_LAUNCH_SOURCES = [
+  { instrument: 'mission.dispatches', label: 'outcome', value: 'launched' },
+  { instrument: 'mission.sessions.started', label: 'origin', value: 'dispatch' },
+] as const;
+const REPORTING = 'mission.telemetry.health.observed_at';
+// `range` ending `end` before evaluation. With integer-millisecond samples, `[1d] offset 1ms`
+// is exactly [t-1d, t): a point at 00:00:00.000 belongs to the day it starts.
+const rangeOf = (range: string, end: string) => end ? `[${range}] offset ${end}` : `[${range}]`;
+function launchedInstallations(range: string, end: string): string {
+  const series = TASK_LAUNCH_SOURCES.map(({ instrument, label, value }) => {
+    const selector = `${metricName(instrument)}{${scope},${label}="${value}"}`;
+    const inside = `last_over_time(${selector}${rangeOf(range, end)})`;
+    const before = `last_over_time(${selector}[30d] offset ${range}${end})`;
+    // Grew in the window, or first appeared in it. Not increase(): it drops a new stream's first launch.
+    return `((${inside} - ${before} > 0) or (${inside} unless ${before}))`;
+  });
+  const reporting = `last_over_time(${metricName(REPORTING)}{${scope},profile="user"}${rangeOf(range, end)})`;
+  // Zero only when some installation reported in the window; no report at all stays absent.
+  return `(count(max by (service_instance_id) (${series.join(' or ')})) or (0 * count(max by (service_instance_id) (${reporting}))))`;
+}
+const launchDefinition = 'A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only.';
+export const launchedInRange: PanelSpec = {
+  title: 'Installations that launched a task', unit: 'short', kind: 'stat',
+  source: [...TASK_LAUNCH_SOURCES.map((s) => s.instrument), REPORTING],
+  expr: launchedInstallations('$__range', ''), empty: 'No installation reported',
+  description: `Distinct observed installations with at least one task launch in the selected time range. ${launchDefinition}`,
+};
+export const launchedPerDay: PanelSpec = {
+  title: 'Installations that launched a task, per UTC day', unit: 'short', kind: 'timeseries', legend: 'Installations that launched a task',
+  source: launchedInRange.source,
+  // The epoch-aligned subquery picks the UTC day containing each point, whatever step alignment
+  // the viewer's timezone gives Grafana's range query. Today is the day so far.
+  expr: `last_over_time(${launchedInstallations('1d', '1ms')}[1d:1d] offset -1d)`, empty: 'No installation reported',
+  description: `Distinct observed installations with at least one task launch in each UTC day, today included so far; the time picker selects the days. ${launchDefinition} A launch is dated by its exported point, the latest launch in that projection pass.`,
+};
+/**
+ * Datadog widgets for the Adoption group of the Mission Control Datadog dashboard, which counts
+ * installations by their health heartbeat. Same launch sources; validated against `datadog-lean`.
+ */
+export const DATADOG_FILTER = 'service:mission-control,$env,$version,!env:test,!env:local,!env:development';
+export function datadogTaskLaunchWidgets() {
+  const queries = (rollup: string, aggregator?: 'sum') => TASK_LAUNCH_SOURCES.map(({ instrument, label, value }, i) => ({
+    data_source: 'metrics', name: `q${i + 1}`, ...(aggregator ? { aggregator } : {}),
+    query: `sum:${instrument}{${DATADOG_FILTER},${label}:${value}} by {service.instance.id}.as_count()${rollup}`,
+  }));
+  // An installation counts when either source counted at least one launch in the bucket.
+  const formula = `count_nonzero(${TASK_LAUNCH_SOURCES.map((_, i) => `default_zero(q${i + 1})`).join(' + ')})`;
+  const note = 'An installation counts once it launches at least one task in the bucket: a launched dispatch or a session the dispatcher started, the same facts as the repository\'s `tasks` view. Each installation is one distinct `service.instance.id`, an opted-in installation rather than a person. Days are UTC.';
+  const total = (period: string, unit: 'day' | 'week', value: number) => ({ type: 'query_value', title: `Installations launching a task, last ${period}`,
+    autoscale: true, precision: 0, time: { type: 'live', unit, value },
+    requests: [{ response_format: 'scalar', queries: queries('', 'sum'), formulas: [{ formula }] }] });
+  return [
+    { type: 'note', content: note, background_color: 'white', font_size: '14', has_padding: true, show_tick: false, text_align: 'left', vertical_align: 'top' },
+    total('1 day', 'day', 1), total('7 days', 'day', 7), total('28 days', 'week', 4),
+    { type: 'timeseries', title: 'Installations launching a task per UTC day', show_legend: true, legend_layout: 'auto', legend_columns: ['value', 'sum'],
+      requests: [{ response_format: 'timeseries', display_type: 'bars', queries: queries(".rollup(sum, daily, 12am, 'UTC')"),
+        formulas: [{ formula, alias: 'installations launching a task' }], style: { palette: 'datadog16' } }] },
+  ].map((definition) => ({ definition }));
+}
 const health = (field: string, title: string, unit = 'short'): PanelSpec => ({
   title, unit, source: [`mission.telemetry.health.${field}`],
   expr: `sum by (profile) (last_over_time(${metricName(`mission.telemetry.health.${field}`)}{${scope},profile="user"}[2m]))`,
   description: 'User destination health before its last drain. Absent after two minutes means no recent export, never a healthy zero. Other profile health stays private to that destination.', kind: 'table',
 });
-export const dashboardSpecs: Array<{ uid: string; title: string; view: AnalyticalView; note: string; panels: PanelSpec[] }> = [
-  { uid: 'mission-adoption', title: 'Adoption and first value', view: 'features',
-    note: 'Installations are consent epochs, not people. First observed success is not first-ever use. PR eligibility is unavailable: verified positives are shown without a fabricated PR-production denominator.', panels: [
+export const dashboardSpecs: Array<{ uid: string; title: string; view: AnalyticalView; note: string; panels: PanelSpec[]; timezone?: 'utc' }> = [
+  { uid: 'mission-adoption', title: 'Adoption and first value', view: 'features', timezone: 'utc',
+    note: 'Installations are consent epochs, not people. First observed success is not first-ever use. PR eligibility is unavailable: verified positives are shown without a fabricated PR-production denominator. Task launches count distinct installations per UTC day or selected range, from source counters rather than a cohort, so they follow the time picker; this dashboard shows UTC.', panels: [
       exact('features', 'first_period', 'Active observed installations: first period'),
       exact('features', 'second_period', 'Active observed installations: second period'),
+      launchedInRange, launchedPerDay,
       exact('features', 'repeated', 'Repeat-use installations'), ratio('features', 'repeated', 'repeat_eligible', 'Repeat-use rate'),
       { ...exact('features', 'first_observed_at', 'First observed success', undefined, 'dateTimeAsIso'), expr: `min(${cohortValue('features', 'first_observed_at')} > 0) * 1000`, empty: 'No observed success' },
       slice('features', 'successful_operations', 'feature', 'Successful use by feature'),
@@ -203,8 +268,8 @@ export function allPanels(spec: typeof dashboardSpecs[number]): PanelSpec[] {
 export function makeDashboard(spec: typeof dashboardSpecs[number]) {
   let x = 0, y = 7;
   const panels = allPanels(spec).map((p, i) => {
-    // Tables need room for their dimension columns and value without horizontal scrolling.
-    const w = p.kind === 'table' ? 24 : 8;
+    // Tables and time series need room for their columns or days without horizontal scrolling.
+    const w = p.kind === 'table' || p.kind === 'timeseries' ? 24 : 8;
     if (x + w > 24) { x = 0; y += 7; }
     const gridPos = { x, y, w, h: 7 };
     x += w;
@@ -212,17 +277,23 @@ export function makeDashboard(spec: typeof dashboardSpecs[number]) {
     return { id: i + 2, title: p.title, description: p.description,
     type: p.kind ?? 'stat', datasource: prom,
     gridPos,
-    targets: [{ refId: 'A', datasource: prom, expr: p.expr, instant: true, format: p.kind === 'table' ? 'table' : 'time_series', legendFormat: p.legend ?? p.title }],
+    // A time series evaluates one point per day; every other panel is an instant at the end time.
+    ...(p.kind === 'timeseries' ? { interval: '1d', maxDataPoints: 1000 } : {}),
+    targets: [{ refId: 'A', datasource: prom, expr: p.expr, ...(p.kind === 'timeseries' ? { instant: false, range: true, interval: '1d' } : { instant: true }),
+      format: p.kind === 'table' ? 'table' : 'time_series', legendFormat: p.legend ?? p.title }],
     fieldConfig: { defaults: { unit: p.unit, decimals: p.unit === 'short' ? 0 : 2,
-      noValue: p.empty ?? 'Absent / stale / partial', color: { mode: 'fixed', fixedColor: 'text' },
+      noValue: p.empty ?? 'Absent / stale / partial', color: { mode: 'fixed', fixedColor: p.kind === 'timeseries' ? 'blue' : 'text' },
+      ...(p.kind === 'timeseries' ? { min: 0, custom: { drawStyle: 'bars', barAlignment: 1, barWidthFactor: 0.9, fillOpacity: 80, lineWidth: 1, showPoints: 'never', spanNulls: false } } : {}),
       ...(p.coverage ? { mappings: [{ type: 'value', options: { '0': { text: 'Incomplete', color: 'orange' }, '1': { text: 'Complete', color: 'green' } } }] } : {}) }, overrides: [] },
     ...(p.kind === 'table' ? { transformations: [{ id: 'organize', options: { excludeByName: { Time: true, __name__: true } } }] } : {}),
-    options: p.kind === 'table' ? { showHeader: true, cellHeight: 'sm' } : { reduceOptions: { calcs: ['lastNotNull'], fields: '', values: false }, textMode: 'value', graphMode: 'none' },
+    options: p.kind === 'table' ? { showHeader: true, cellHeight: 'sm' }
+      : p.kind === 'timeseries' ? { legend: { showLegend: true, displayMode: 'list', placement: 'bottom' }, tooltip: { mode: 'single', sort: 'none' } }
+      : { reduceOptions: { calcs: ['lastNotNull'], fields: '', values: false }, textMode: 'value', graphMode: 'none' },
   }; });
   const traceFilter = spec.uid === 'mission-personas' ? ' && name = "mission.workflow.review.finished"' : spec.uid === 'mission-reliability' ? ' && name = "mission.error.occurrence"' : '';
   const traceY = y + (x ? 7 : 0);
   return { uid: spec.uid, title: `Mission Control: ${spec.title}`, schemaVersion: 39, version: 1,
-    editable: false, tags: ['mission-control', 'product-telemetry'], timezone: 'browser', refresh: '30s',
+    editable: false, tags: ['mission-control', 'product-telemetry'], timezone: spec.timezone ?? 'browser', refresh: '30s',
     time: { from: 'now-14d', to: 'now' }, templating: { list: dashboardVariables(spec) },
     links: dashboardSpecs.map((d) => ({ title: d.title, type: 'link', url: `/d/${d.uid}`, includeVars: true, keepTime: true })),
     panels: [{ id: 1, type: 'text', title: 'Scope and interpretation', gridPos: { x: 0, y: 0, w: 24, h: 7 },

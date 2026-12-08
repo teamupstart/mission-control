@@ -1,0 +1,164 @@
+[
+  {
+    "definition": {
+      "type": "note",
+      "content": "An installation counts once it launches at least one task in the bucket: a launched dispatch or a session the dispatcher started, the same facts as the repository's `tasks` view. Each installation is one distinct `service.instance.id`, an opted-in installation rather than a person. Days are UTC.",
+      "background_color": "white",
+      "font_size": "14",
+      "has_padding": true,
+      "show_tick": false,
+      "text_align": "left",
+      "vertical_align": "top"
+    }
+  },
+  {
+    "definition": {
+      "type": "query_value",
+      "title": "Installations launching a task, last 1 day",
+      "autoscale": true,
+      "precision": 0,
+      "time": {
+        "type": "live",
+        "unit": "day",
+        "value": 1
+      },
+      "requests": [
+        {
+          "response_format": "scalar",
+          "queries": [
+            {
+              "data_source": "metrics",
+              "name": "q1",
+              "aggregator": "sum",
+              "query": "sum:mission.dispatches{service:mission-control,$env,$version,!env:test,!env:local,!env:development,outcome:launched} by {service.instance.id}.as_count()"
+            },
+            {
+              "data_source": "metrics",
+              "name": "q2",
+              "aggregator": "sum",
+              "query": "sum:mission.sessions.started{service:mission-control,$env,$version,!env:test,!env:local,!env:development,origin:dispatch} by {service.instance.id}.as_count()"
+            }
+          ],
+          "formulas": [
+            {
+              "formula": "count_nonzero(default_zero(q1) + default_zero(q2))"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "definition": {
+      "type": "query_value",
+      "title": "Installations launching a task, last 7 days",
+      "autoscale": true,
+      "precision": 0,
+      "time": {
+        "type": "live",
+        "unit": "day",
+        "value": 7
+      },
+      "requests": [
+        {
+          "response_format": "scalar",
+          "queries": [
+            {
+              "data_source": "metrics",
+              "name": "q1",
+              "aggregator": "sum",
+              "query": "sum:mission.dispatches{service:mission-control,$env,$version,!env:test,!env:local,!env:development,outcome:launched} by {service.instance.id}.as_count()"
+            },
+            {
+              "data_source": "metrics",
+              "name": "q2",
+              "aggregator": "sum",
+              "query": "sum:mission.sessions.started{service:mission-control,$env,$version,!env:test,!env:local,!env:development,origin:dispatch} by {service.instance.id}.as_count()"
+            }
+          ],
+          "formulas": [
+            {
+              "formula": "count_nonzero(default_zero(q1) + default_zero(q2))"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "definition": {
+      "type": "query_value",
+      "title": "Installations launching a task, last 28 days",
+      "autoscale": true,
+      "precision": 0,
+      "time": {
+        "type": "live",
+        "unit": "week",
+        "value": 4
+      },
+      "requests": [
+        {
+          "response_format": "scalar",
+          "queries": [
+            {
+              "data_source": "metrics",
+              "name": "q1",
+              "aggregator": "sum",
+              "query": "sum:mission.dispatches{service:mission-control,$env,$version,!env:test,!env:local,!env:development,outcome:launched} by {service.instance.id}.as_count()"
+            },
+            {
+              "data_source": "metrics",
+              "name": "q2",
+              "aggregator": "sum",
+              "query": "sum:mission.sessions.started{service:mission-control,$env,$version,!env:test,!env:local,!env:development,origin:dispatch} by {service.instance.id}.as_count()"
+            }
+          ],
+          "formulas": [
+            {
+              "formula": "count_nonzero(default_zero(q1) + default_zero(q2))"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "definition": {
+      "type": "timeseries",
+      "title": "Installations launching a task per UTC day",
+      "show_legend": true,
+      "legend_layout": "auto",
+      "legend_columns": [
+        "value",
+        "sum"
+      ],
+      "requests": [
+        {
+          "response_format": "timeseries",
+          "display_type": "bars",
+          "queries": [
+            {
+              "data_source": "metrics",
+              "name": "q1",
+              "query": "sum:mission.dispatches{service:mission-control,$env,$version,!env:test,!env:local,!env:development,outcome:launched} by {service.instance.id}.as_count().rollup(sum, daily, 12am, 'UTC')"
+            },
+            {
+              "data_source": "metrics",
+              "name": "q2",
+              "query": "sum:mission.sessions.started{service:mission-control,$env,$version,!env:test,!env:local,!env:development,origin:dispatch} by {service.instance.id}.as_count().rollup(sum, daily, 12am, 'UTC')"
+            }
+          ],
+          "formulas": [
+            {
+              "formula": "count_nonzero(default_zero(q1) + default_zero(q2))",
+              "alias": "installations launching a task"
+            }
+          ],
+          "style": {
+            "palette": "datadog16"
+          }
+        }
+      ]
+    }
+  }
+]

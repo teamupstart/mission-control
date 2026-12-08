@@ -144,22 +144,9 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
   const service = WorkflowRepositoryArtifactService.forRoot(store, root, storage);
   service.setActiveRequestLookup(lookup);
   t.after(async () => {
-    await Promise.all(Array.from(service["releasingLeases"].values(), lease => lease.work));
-    // A detached-directory removal can still be changing modes under the root, and a restart test
-    // may leave one pending for good. Wait a bounded moment, then make the tree writable before rm.
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([Promise.allSettled(service["removals"].values()),
-      new Promise(resolve => { timer = setTimeout(resolve, 5_000); timer.unref(); })]);
-    clearTimeout(timer);
-    for (let attempt = 1; ; attempt++) {
-      try { execFileSync("chmod", ["-R", "u+rwX", temp], { stdio: "ignore" }); } catch { /* entries can vanish mid-walk */ }
-      try {
-        rmSync(temp, { recursive: true, force: true });
-        return;
-      } catch (error) {
-        if (attempt === 3 || (error as NodeJS.ErrnoException).code !== "EACCES") throw error;
-      }
-    }
+    // Background cleanup writes this root and the shared database; let it finish before the next fixture.
+    await service.settled();
+    rmSync(temp, { recursive: true, force: true });
   });
   const write = (name: string, value: string | Buffer) => writeFileSync(join(checkout, name), value);
   function submission() {
@@ -618,8 +605,35 @@ test("transient verification I/O errors preserve ready claims and both submissio
     assert.equal((await f.service.verify(snapshot, signal)).digest, first.digest);
     await f.service.release(snapshot.submissionId);
   }
-  // The last release schedules deletion. Keep this fixture's root until that worker finishes.
-  await t.waitFor(() => assert.deepEqual(f.service.artifacts(), []), { timeout: 15_000 });
+  // The last release schedules deletion in the background.
+  await f.service.settled();
+  assert.deepEqual(f.service.artifacts(), []);
+});
+
+test("settled waits for a released digest's scheduled cleanup to finish on disk", async (t) => {
+  const f = fixture(t);
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const published = join(f.root, "digests", snapshot.digest);
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const restore = interceptRemovalIO(t, { async unlinkEntryAt(...args) {
+    stalled.resolve();
+    await resume.promise;
+    return io.unlinkEntryAt(...args);
+  } });
+  try {
+    await f.service.release(snapshot.submissionId);
+    let done = false;
+    const settled = f.service.settled().then(() => { done = true; });
+    await stalled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(done, false);
+    resume.resolve();
+    await settled;
+  } finally { resume.resolve(); restore(); }
+  assert.deepEqual(f.service.artifacts(), []);
+  assert.equal(existsSync(published), false);
+  assert.deepEqual(readdirSync(join(f.root, "digests")), []);
 });
 
 test("oversized tracked, untracked and denied worktree files fail capture before any payload read", async (t) => {
@@ -4813,6 +4827,42 @@ test("digest deletion keeps cleanup ownership until the parent sync succeeds on 
   assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
   assert.deepEqual(f.service.artifacts(), []);
   assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(snapshot.submissionId), undefined);
+});
+
+test("a republished candidate that reuses a removed reservation's inode number still rolls back", async (t) => {
+  const f = fixture(t);
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  await f.service.release(snapshot.submissionId);
+  const parent = join(f.root, "digests"), path = join(parent, snapshot.digest);
+  const ticket = f.db.prepare("SELECT id, directory_removed FROM workflow_repository_digest_removals WHERE digest=?");
+  const restore = await interceptDigestSync(t, realpathSync(parent), () => {
+    if ((ticket.get(snapshot.digest) as { directory_removed?: number } | undefined)?.directory_removed) {
+      throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
+    }
+  });
+  try {
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    await f.service.settled();
+  } finally { restore(); }
+  const removed = ticket.get(snapshot.digest) as { id: string; directory_removed: number };
+  assert.equal(removed.directory_removed, 1);
+  const candidate = await f.prepare();
+  const io = nativePlanFiles();
+  const resume = interceptRemovalIO(t, { renamePlanEntry(...args) {
+    io.renamePlanEntry(...args);
+    if (args[1] === "artifact" && args[2] === snapshot.digest) throw new Error("Interrupted after publication");
+  } });
+  try {
+    await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
+  } finally { resume(); }
+  // Stand in for the filesystem recycling the removed directory's inode number for the candidate.
+  const recycled = lstatSync(path, { bigint: true });
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, inode=? WHERE id=?")
+    .run(String(recycled.dev), String(recycled.ino), removed.id);
+  await f.discardAndWait(candidate);
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(f.service.artifacts(), []);
 });
 
 test("capture discards stale candidates on retry and on boundary exceptions", async () => {

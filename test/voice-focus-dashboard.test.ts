@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { currentFocusActions, runVoiceFocus, voiceFocusAfter, voiceFocusBefore, voiceFocusKeepsPhrase, type VoiceFocusActions, type VoiceFocusAppActions,
+import { currentFocusActions, runVoiceFocus, voiceFocusQueue, voiceFocusAfter, voiceFocusBefore, voiceFocusKeepsPhrase, type VoiceFocusActions, type VoiceFocusAppActions,
   type VoiceFocusEvent, type VoiceFocusOutcome } from "../src/web/lib/voice-focus.ts";
 import { requestComposerFocus, takeComposerFocus } from "../src/web/lib/composer-focus.ts";
 import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence } from "../src/shared/pane.ts";
@@ -162,15 +162,31 @@ test("a newer request for the window waits until the older one's phrase is settl
   first.actions.typeBack = d => order.push("first typed " + d.text);
   const second = fake();
   second.actions.receipt = async (_id, stage) => { if (stage === "claim") order.push("second claimed"); return true; };
-  let queue = Promise.resolve();
-  for (const [request, actions] of [[event({ dictation: phrase }), first.actions], [event({ requestId: "r2" }), second.actions]] as const) {
-    queue = queue.then(() => runVoiceFocus(request, actions)).then(() => undefined);
-  }
+  // The production queue the hook runs each window's requests through.
+  const actionsFor = new Map([["r1", first.actions], ["r2", second.actions]]);
+  const queue = voiceFocusQueue(request => runVoiceFocus(request, actionsFor.get(request.requestId)!));
+  void queue.push(event({ dictation: phrase }));
+  const done = queue.push(event({ requestId: "r2" }));
   await new Promise(resolve => setTimeout(resolve, 5));
   assert.deepEqual(order, []);
   release();
-  await queue;
+  await done;
   assert.deepEqual(order, ["first typed Focus Luna.", "second claimed"]);
+});
+
+test("the queue keeps going past a request that throws, and runs nothing once stopped", async t => {
+  t.mock.method(console, "warn", () => {});
+  const ran: string[] = [];
+  const queue = voiceFocusQueue(async request => {
+    ran.push(request.requestId);
+    if (request.requestId === "bad") throw new Error("boom");
+  });
+  void queue.push(event({ requestId: "bad" }));
+  await queue.push(event({ requestId: "next" }));
+  assert.deepEqual(ran, ["bad", "next"]);
+  queue.stop();
+  await queue.push(event({ requestId: "late" }));
+  assert.deepEqual(ran, ["bad", "next"], "a window that left voice runs nothing more");
 });
 
 test("a composer focus request carries its report to the view that takes it", () => {

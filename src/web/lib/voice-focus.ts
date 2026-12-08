@@ -132,6 +132,25 @@ async function postFocusReceipt(id: string, stage: "claim" | "complete", outcome
   }
 }
 
+/**
+ * One window's focus requests, run one at a time in arrival order: a newer request waits until the
+ * older one has settled its phrase, so a replaced request's words still reach their field. A request
+ * that throws does not stop the ones after it. After `stop` (the window left voice), nothing runs.
+ */
+export function voiceFocusQueue(run: (event: VoiceFocusEvent) => Promise<unknown>): { push(event: VoiceFocusEvent): Promise<void>; stop(): void } {
+  let queue = Promise.resolve();
+  let stopped = false;
+  return {
+    push(event) {
+      queue = queue.then(() => stopped ? undefined : run(event)).then(() => undefined, () => {
+        console.warn("voice_focus_session", event.requestId, "failed");
+      });
+      return queue;
+    },
+    stop() { stopped = true; },
+  };
+}
+
 /** The steps App supplies: what the dashboard knows and does. */
 export type VoiceFocusAppActions = Pick<VoiceFocusActions, "overlayOpen" | "session" | "navigateToFleet" | "open" | "reveal">;
 
@@ -184,8 +203,6 @@ export function useVoiceFocusRequests(windowId: string | undefined,
   actionsRef.current = actions;
   useEffect(() => {
     if (!windowId) return;
-    let queue = Promise.resolve();
-    let stopped = false;
     const dictation = (phrase: NonNullable<VoiceFocusEvent["dictation"]>) =>
       ({ type: "voice_dictation" as const, windowId, target: phrase.target, text: phrase.text, capture: phrase.capture, interim: false });
     const run = (event: VoiceFocusEvent) => runVoiceFocus(event, {
@@ -203,16 +220,15 @@ export function useVoiceFocusRequests(windowId: string | undefined,
         });
       }),
     });
+    const queue = voiceFocusQueue(run);
     const receive = (event: Event) => {
       const message = (event as CustomEvent<VoiceFocusEvent>).detail;
       if (message.windowId !== windowId) return;
-      queue = queue.then(() => stopped ? undefined : run(message)).then(() => undefined, () => {
-        console.warn("voice_focus_session", message.requestId, "failed");
-      });
+      void queue.push(message);
     };
     window.addEventListener("voice-focus-session", receive);
     return () => {
-      stopped = true;
+      queue.stop();
       window.removeEventListener("voice-focus-session", receive);
     };
   }, [windowId]);

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { run } from "../src/server/util/exec.ts";
-import { worktreeReturnBlocker } from "../src/server/git/worktree-return-safety.ts";
+import { worktreeReturnBlocker, type IgnoredReturnInventory } from "../src/server/git/worktree-return-safety.ts";
 import { tempDir } from "./temp-root.mjs";
 
 function fixture(t: TestContext) {
@@ -209,9 +209,9 @@ test("disposable preflight reports only ignored entries and still requires clean
   git("commit", "-m", "ignore cache");
   mkdirSync(join(path, "cache"));
   writeFileSync(join(path, "cache", "local work"), "keep this");
-  const captures: (readonly string[])[] = [];
-  const options = { expectedBranch: "main", captureIgnored: (entries: readonly string[]) => {
-    captures.push(entries);
+  const captures: IgnoredReturnInventory[] = [];
+  const options = { expectedBranch: "main", captureIgnored: (inventory: IgnoredReturnInventory) => {
+    captures.push(inventory);
     return null;
   } };
   assert.equal(await worktreeReturnBlocker(path, options), "checkout has unpublished commits");
@@ -221,7 +221,7 @@ test("disposable preflight reports only ignored entries and still requires clean
   assert.deepEqual(captures, []);
   rmSync(join(path, "untracked"));
   assert.equal(await worktreeReturnBlocker(path, options), null);
-  assert.deepEqual(captures, [["cache"]]);
+  assert.deepEqual(captures.map(({ roots }) => roots), [["cache"]]);
   assert.match(await worktreeReturnBlocker(path, { expectedBranch: "main" }) ?? "", /ignored work/);
 });
 

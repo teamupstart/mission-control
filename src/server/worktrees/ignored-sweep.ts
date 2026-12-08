@@ -6,6 +6,7 @@ import { removeTree } from "../util/remove-tree.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 import { pathContains } from "./occupancy.ts";
 import { STATE_DIR } from "../config.ts";
+import { readFailureClass } from "../git/worktree-activity.ts";
 
 const conventions: ReadonlyArray<[string, string[]]> = [
   ["package.json", ["node_modules"]], ["Package.swift", [".build"]],
@@ -230,9 +231,11 @@ export async function preserveDisposableIgnored(
       await rename(source, dest);
     }
     return null;
-  } catch {
+  } catch (error) {
     // A partial sweep leaves the moved entries in evidence and everything else in the checkout.
-    return "ignored checkout files could not be preserved";
+    const reason = readFailureClass(error);
+    return reason === "unknown" ? "ignored checkout files could not be preserved"
+      : `ignored checkout files could not be preserved (${reason})`;
   }
 }
 

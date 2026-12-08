@@ -197,6 +197,7 @@ import { checkoutSetDigest, defaultWorktreeActivityDeps, readFailureClass, taskA
 import {
   worktreeRegistrationBlocker,
   worktreeReturnBlocker,
+  type IgnoredReturnInventory,
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
@@ -7978,7 +7979,7 @@ export class TaskManager {
         // neither does any other provider.
         const backstop = Boolean(request.claimIsCurrent) && !request.early &&
           nativeLeaseAutoReturnEnabled() && holdsOnlyNativeLeases(before);
-        const ignoredByPath = new Map<string, readonly string[]>();
+        const ignoredByPath = new Map<string, IgnoredReturnInventory>();
         const preflight = await activityUnchanged(before);
         if (preflight) return preflight;
         if (request.claimIsCurrent) {
@@ -7986,8 +7987,8 @@ export class TaskManager {
           if (blocked) return { kind: "validation-unknown", detail: blocked };
           for (const path of paths) {
             const captureIgnored = !request.early && ignoredSweepMode() === "enforce"
-              ? (entries: readonly string[]) => {
-                if (entries.length) ignoredByPath.set(path, entries);
+              ? (inventory: IgnoredReturnInventory) => {
+                if (inventory.roots.length) ignoredByPath.set(path, inventory);
                 return null;
               }
               : undefined;
@@ -8038,12 +8039,12 @@ export class TaskManager {
 
         // The aggregate probe covers the whole task before any provider runs. Per-checkout
         // probes let the provider recheck activity even after a sibling has already returned.
-        const beforeReturn = request.claimIsCurrent ? async (path: string, beforeIgnoredSweep = false): Promise<string | null> => {
+        const guardReturn = async (path: string, expected?: IgnoredReturnInventory): Promise<string | null> => {
           const refusal = checkOwner();
           if (refusal) return (blocked = refusal);
-          const expected = beforeIgnoredSweep ? ignoredByPath.get(path) : undefined;
-          const captureIgnored = expected && ignoredSweepMode() === "enforce" ? (entries: readonly string[]) =>
-            entries.length === expected.length && entries.every((entry, i) => entry === expected[i])
+          const captureIgnored = expected && ignoredSweepMode() === "enforce" ? (inventory: IgnoredReturnInventory) =>
+            inventory.fileListDigest === expected.fileListDigest && inventory.roots.length === expected.roots.length &&
+              inventory.roots.every((entry, i) => entry === expected.roots[i])
               ? null : "checkout ignored work changed during cleanup" : undefined;
           const safety = await this.backgroundWorktreeSafety(current, path, true, { final: true, preservedLocalWork: backstop, captureIgnored });
           if (safety) return (blocked = safety);
@@ -8068,15 +8069,22 @@ export class TaskManager {
           const finalBlocker = checkOwner();
           if (finalBlocker) blocked = finalBlocker;
           return finalBlocker;
-        } : undefined;
-        const preserveIgnored: TeardownExtensions["preserveIgnored"] = new Map([...ignoredByPath].map(([path, entries]) => [path, async () => {
-          const refusal = await preserveDisposableIgnored(path, entries, () => checkOwner() ??
-            (ignoredSweepMode() === "enforce" ? null : "ignored file sweep is off"));
-          if (refusal) {
-            blocked = refusal;
-            throw new Error(refusal);
-          }
-        }]));
+        };
+        const ignoredSweep: TeardownExtensions["ignoredSweep"] = (path) => {
+          const inventory = ignoredByPath.get(path);
+          if (!inventory) return undefined;
+          return {
+            guard: () => guardReturn(path, inventory),
+            preserve: async () => {
+              const refusal = await preserveDisposableIgnored(path, inventory.roots, () => checkOwner() ??
+                (ignoredSweepMode() === "enforce" ? null : "ignored file sweep is off"));
+              if (refusal) {
+                blocked = refusal;
+                throw new Error(refusal);
+              }
+            },
+          };
+        };
 
         // Past the last guard, and only now. `autoCompleted` is a one-way in-memory drop that
         // makes an inferred completion irreversible, and doing it above would mean an attempt
@@ -8087,9 +8095,9 @@ export class TaskManager {
           // that to let an operator's dispatch acquire ahead of maintenance, which is the
           // ordering that keeps a large stale fleet from standing in front of live work.
           const teardown = this.startupDeps.teardown ?? this.teardownWorktree;
-          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
+          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, request.claimIsCurrent ? (path) => guardReturn(path) : undefined,
             request.claimIsCurrent
-              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder, preserveIgnored }
+              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder, ignoredSweep }
               : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);

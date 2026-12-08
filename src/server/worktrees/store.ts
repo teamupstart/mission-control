@@ -90,7 +90,7 @@ export function quarantineRecoverable(category: string | null): boolean {
 }
 
 /** Historical Go scans stored a state quarantine with this exact diagnostic prefix. */
-export function legacyGoQuarantine(slot: WorktreeSlotRow): boolean {
+export function legacyGoQuarantine(slot: Pick<WorktreeSlotRow, "path" | "quarantineCategory" | "quarantineReason">): boolean {
   if (slot.quarantineCategory !== "state" && slot.quarantineCategory !== null) return false;
   const prefix = `Pool contamination in ${slot.path}: `;
   const reason = slot.quarantineReason;
@@ -99,14 +99,15 @@ export function legacyGoQuarantine(slot: WorktreeSlotRow): boolean {
 
 /**
  * Whether reconciliation could ever return this quarantined slot to `available` on its own: a
- * recoverable category AND no active lease identity at all, which `recoverQuarantined` also
- * requires. A slot quarantined while it held a lease - a leased slot whose owner lookup did not
+ * recoverable category or eligible legacy Go quarantine, with no active lease identity.
+ * The recovery transition requires the same. A slot quarantined while it held a lease - a leased slot whose owner lookup did not
  * answer, or a legacy reservation stranded by an unanswered recheck - keeps that lease until
  * its owner returns it or an operator destroys it, so it is never promised a recovery.
  */
 export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
-  "quarantineCategory" | "activeLeaseId" | "activeOwnerKind" | "activeOwnerKey">): boolean {
-  return quarantineRecoverable(slot.quarantineCategory) &&
+  "path" | "quarantineReason" | "quarantineCategory" | "activeLeaseId" | "activeOwnerKind" | "activeOwnerKey">,
+  allowLegacyGo = false): boolean {
+  return (quarantineRecoverable(slot.quarantineCategory) || (allowLegacyGo && legacyGoQuarantine(slot))) &&
     slot.activeLeaseId === null && slot.activeOwnerKind === null && slot.activeOwnerKey === null;
 }
 

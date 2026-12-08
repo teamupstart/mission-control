@@ -631,8 +631,22 @@ test("inventory promises recovery only to an observation quarantine that holds n
   assert.equal(slots.find((slot) => slot.id === idle.slotId)?.quarantineRecoverable, true);
 });
 
+test("inventory reports legacy Go recovery only while the sweep is enforcing", async (t) => {
+  const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
+  const { manager, slot } = await releasedSlot("mission-quarantine-inventory-go-");
+  const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go"`;
+  const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+  const operations = recoveryOperations(manager);
+  const recoverable = async () => (await operations.inventory()).repositories.flatMap((pool) => pool.slots)
+    .find((entry) => entry.id === slot.id)?.quarantineRecoverable;
+  assert.equal(await recoverable(), true);
+  assert.equal(quarantineAutoRecoverable({ ...quarantined, activeOwnerKey: "held" }, true), false);
+  setSweep(false);
+  assert.equal(await recoverable(), false);
+});
+
 test("a partial lease identity is enough to withhold the recovery promise", () => {
-  const base = { quarantineCategory: "observation", activeLeaseId: null, activeOwnerKind: null, activeOwnerKey: null };
+  const base = { path: "/checkout", quarantineReason: null, quarantineCategory: "observation", activeLeaseId: null, activeOwnerKind: null, activeOwnerKey: null };
   assert.equal(quarantineAutoRecoverable(base), true);
   for (const field of ["activeLeaseId", "activeOwnerKind", "activeOwnerKey"] as const) {
     assert.equal(quarantineAutoRecoverable({ ...base, [field]: "dangling" }), false, field);

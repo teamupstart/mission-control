@@ -14,6 +14,7 @@ import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 const home = tempDir("mission-task-return-");
 process.env.MISSION_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
+const { preserveDisposableIgnored } = await import("../src/server/worktrees/ignored-sweep.ts");
 const { disposableWorktreeCensus } = await import("../src/server/worktrees/disposable-census.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -432,6 +433,41 @@ test("disposable retention holds the checkout when the evidence directory is ind
   assert.equal(w.row()?.lastError, "ignored checkout files could not be preserved");
   assert.equal(readFileSync(join(w.path, "notes"), "utf8"), "keep these notes");
   assert.deepEqual(readdirSync(redirect), []);
+});
+
+test("ignored preservation reports a safe errno when a source disappears", async (t) => {
+  const w = world(t);
+  assert.equal(await preserveDisposableIgnored(w.path, ["missing-notes"], () => null),
+    "ignored checkout files could not be preserved (ENOENT)");
+  assert.ok(existsSync(w.path));
+});
+
+for (const nested of [false, true]) test(`disposable retention holds new children under an ignored ${nested ? "nested repository" : "directory"}`, async (t) => {
+  let inProvider = false;
+  const w = world(t, { deps: {
+    occupancy: async (paths) => {
+      if (inProvider) writeFileSync(join(w.path, "cache", "new"), "late local work");
+      return new Map(paths.map((path) => [path, { status: "known", occupants: [] }]));
+    },
+    teardown: async (...args) => {
+      inProvider = true;
+      await teardownWorktree(...args);
+    },
+  } });
+  writeFileSync(join(w.path, ".gitignore"), "cache/\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore cache");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  mkdirSync(join(w.path, "cache"));
+  if (nested) gitIn(join(w.path, "cache"), "init", "-q");
+  writeFileSync(join(w.path, "cache", "old"), "existing local work");
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { failed: 1 });
+  assert.equal(w.row()?.lastError, "checkout ignored work changed during cleanup");
+  assert.equal(readFileSync(join(w.path, "cache", "new"), "utf8"), "late local work");
+  assert.equal(readFileSync(join(w.path, "cache", "old"), "utf8"), "existing local work");
+  assert.equal(existsSync(join(home, "worktree-ignored-evidence", w.task.id)), false);
 });
 
 test("disposable retention rechecks for ignored files after preservation", async (t) => {

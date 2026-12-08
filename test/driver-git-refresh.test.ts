@@ -274,3 +274,23 @@ test("a timed-out checkout keeps its branch and cannot stall or duplicate reads 
   assert.equal(reg.getSession("sdk:one")?.gitBranch, "recovered");
   assert.equal(slowReads, 2);
 });
+
+test("a rejected checkout read warns, preserves its branch and retries on the next sweep", async (t) => {
+  const reg = new Registry();
+  sdkSession(reg, { gitBranch: "known" });
+  reg.registerSdkSession({ id: "sdk:healthy", agent: "claude", cwd: "/wt/healthy", name: "healthy", gitBranch: null });
+  const warnings = t.mock.method(console, "warn", () => {});
+  const error = new Error("checkout unavailable");
+
+  await refreshDriverGit(reg, async cwd => {
+    if (cwd === "/wt/pooled") throw error;
+    return { branch: "healthy" };
+  });
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.deepEqual(warnings.mock.calls[0]?.arguments, ["[poller] Git branch read failed for /wt/pooled", error]);
+  assert.equal(reg.getSession("sdk:one")?.gitBranch, "known");
+  assert.equal(reg.getSession("sdk:healthy")?.gitBranch, "healthy");
+
+  await refreshDriverGit(reg, async () => ({ branch: "recovered" }));
+  assert.equal(reg.getSession("sdk:one")?.gitBranch, "recovered");
+});

@@ -608,7 +608,11 @@ class GeminiSdkSession implements SdkSessionHandle {
 
   /** Start the next queued turn, or settle idle when there is none. */
   private drain(): void {
-    if (this.turn || this.clearing || this.stopped) return;
+    // `ended` as well as `stopped`: when the stream fails, the running turn's rejection settles
+    // BEFORE `pump` marks the driver stopped, and a queued message started then would fail at
+    // once and be reported finished though Gemini CLI never received it. It leaves with the
+    // session's `exited` instead.
+    if (this.turn || this.clearing || this.stopped || this.client.ended) return;
     const next = this.queue.shift();
     if (!next) {
       this.publish("idle");

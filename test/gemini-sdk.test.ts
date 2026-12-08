@@ -758,6 +758,20 @@ test("a clear that fails after the running turn ended still runs what was queued
   assert.deepEqual(queued.prompt, [{ type: "text", text: "second" }]);
 });
 
+test("a message queued when the stream fails is never reported complete", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events, drained } = await launch(server);
+  assert.equal(await handle.send({ text: "running" }), "started");
+  assert.equal(await handle.send({ text: "queued" }), "queued");
+  server.break(new Error("Gemini CLI sent one message longer than 64 MiB, which is more than this daemon can hold as a single string."));
+  await drained;
+  assert.equal(server.calls("session/prompt").length, 1, "Gemini CLI never received the queued message");
+  // Only the running turn ends; the queued one leaves with the session, not as finished work.
+  assert.equal(kinds(events, "turn_done").length, 1);
+  assert.equal(events.at(-1)!.kind, "exited");
+});
+
 test("a stream that fails on a frame closes the child before it reports the exit", async () => {
   const server = new FakeAcp(replies());
   const { events, drained } = await launch(server);

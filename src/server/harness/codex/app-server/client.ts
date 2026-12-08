@@ -88,6 +88,14 @@ export class AppServerClient {
 
   get runtimeClosed(): Promise<void> | undefined { return this.transport.runtimeClosed; }
 
+  /**
+   * True once the frame stream has ended, set BEFORE the waiters it strands are rejected, so a
+   * rejection handler can tell "the connection is gone" from "the server refused this call".
+   */
+  get ended(): boolean {
+    return this.closed;
+  }
+
   get pid(): number | null {
     return this.transport.pid;
   }

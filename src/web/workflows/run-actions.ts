@@ -15,6 +15,7 @@ import {
   gateWaitSentence,
   inspectorGateSentence,
   orderedSubmissions,
+  sessionActionRedeliveryOffered,
   spentInspectorGateCondition,
 } from "./run-model.ts";
 import type { WorkflowConfirmRequest } from "./WorkflowConfirmModal.tsx";
@@ -402,6 +403,19 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
   }
 
   if (primary === "retry") {
+    // A refused action packet: nothing was typed, so Retry sends that same instruction once.
+    if (sessionActionRedeliveryOffered(detail)) {
+      return {
+        id: "retry",
+        kind: "retry",
+        label: "Send the action again",
+        tooltip: "The action's instruction was refused before it reached the session, so nothing"
+          + " was typed - send it once more without spending a repair round",
+        path: runPath(detail, "retry"),
+        body: {},
+        confirm: null,
+      };
+    }
     // The daemon offers `retry` for a session action blocked only because its session was
     // away, too. Nothing failed there, so it must not read as a provider call.
     if (detail.run.currentPhase === "session_action_blocked") {
@@ -615,8 +629,9 @@ function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMo
 const NO_MOVE_SENTENCES: Record<string, RunNoMoveReason> = {
   session_disappeared: {
     cause: "The session this run was reviewing is gone,",
-    consequence: "so it cannot take another round. Cancelling clears it from your queue; its"
-      + " evidence and verdicts stay in history.",
+    consequence: "so it cannot take another round here. To resume it, open Bind workflow on a live"
+      + " session in the same checkout and choose Reattach only; the run then offers its next round."
+      + " Cancelling clears it from your queue; its evidence and verdicts stay in history.",
   },
   /*
    * Reached only when something ELSE also refuses - an inactive binding, an external

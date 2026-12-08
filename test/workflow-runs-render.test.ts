@@ -1814,9 +1814,10 @@ test("a blocked run whose binding was orphaned says why in prose, with no dead s
   const header = headerOf(html);
   assert.match(
     header,
-    /<p class="wf-run-why"><b>The session this run was reviewing is gone,<\/b> so it cannot take another round\./,
+    /<p class="wf-run-why"><b>The session this run was reviewing is gone,<\/b> so it cannot take another round here\./,
   );
-  // And it names what IS available, which is the one thing the old tooltip never did.
+  // And it names both ways out: reattaching resumes the run, cancelling clears it.
+  assert.match(header, /To resume it, open Bind workflow on a live session in the same checkout and choose Reattach only; the run then offers its next round\./);
   assert.match(header, /Cancelling clears it from your queue/);
   assert.doesNotMatch(header, /btn-primary/);
   assert.doesNotMatch(header, /Preview fresh evidence/);

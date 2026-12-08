@@ -2584,6 +2584,10 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         return yoursPosture("This action stopped because its session was away. It is checked again"
           + " on its own when the session is running, or check it again now. No repair round was spent.");
       }
+      if (sessionActionRedeliveryOffered(detail)) {
+        return yoursPosture("This action's instruction was refused before it reached the session, so"
+          + " nothing was typed. Send it again to deliver it once. No repair round is spent.");
+      }
       return yoursPosture("This review is stopped and will not restart on its own."
         + " The path forward is yours to pick.");
     }
@@ -2948,6 +2952,12 @@ export function actionBlockSentence(code: SessionActionBlockCode, recheckOffered
     ? "The bound session was away before the turn finished. It is checked again when the session"
       + " is running, without spending a repair round."
     : ACTION_BLOCK_SENTENCES[code];
+}
+
+/** The daemon's `retry` re-sends a refused session action packet rather than re-checking one. */
+export function sessionActionRedeliveryOffered(detail: WorkflowRunDetail): boolean {
+  return detail.run.status === "blocked" && detail.summary.recovery?.redeliversSessionAction === true
+    && detail.summary.recovery.operations.includes("retry");
 }
 
 /**
@@ -4056,7 +4066,9 @@ export function runRemedy(
     return {
       kind: "retry",
       label: "Retry",
-      tooltip: run.phase === "session_action_blocked"
+      tooltip: recovery.redeliversSessionAction
+        ? "Send the refused session action again - nothing was typed, so no repair round is spent"
+        : run.phase === "session_action_blocked"
         ? "Check the session action again now that its session is back - no repair round is spent"
         : "Run the failed provider call again from where it stopped",
       path: runPath("retry"),

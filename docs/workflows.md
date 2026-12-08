@@ -769,8 +769,22 @@ than briefly missed, ends it sooner: a terminal session left out of discovery fo
 its eight-second exit linger, or a session that ends for good, is evicted, and eviction orphans
 its binding. The run is blocked straight away (**session gone**), and the action then blocks as
 `session_lost` because the binding no longer names its session. Neither the automatic re-check
-nor **Check the action again** applies there, because both need an active binding. Reattach the
-workflow to a live session or cancel the run.
+nor **Check the action again** applies there, because both need an active binding. To resume
+the run, open **Bind workflow** on a live session in the same checkout, with the same agent, and
+choose **Reattach only**. The run then waits at `reattached_resubmit_required` and offers its next
+round. Otherwise cancel it. The run page and the resubmit refusal both name this way out. A
+step the session already did by hand, such as opening the pull request, is seen by that next
+round's evidence and its Pull Request action, so it is not lost.
+
+An instruction the session positively **refused** was never typed: its driver or pane turned the
+write away. The action blocks as `delivery_refused`, and a restart never sends it again on its
+own, because nobody re-authorized the write. The run's next move is **Send the action again**,
+offered through `retry`. The Deliveries tab's **Retry** does the same. Both re-arm the same packet,
+return the action to waiting and send the packet once, spending no repair round. They are offered
+while the binding still names the session and conversation the packet was addressed to. A write
+that may have landed is **Delivery uncertain** instead, and is never offered this way. A refusal
+caused by the daemon itself stopping is not a refusal at all; see
+[Live repair delivery](#live-repair-delivery-and-foreman-completion).
 
 The re-check follows the binding, not the conversation. When the session the binding names is
 running again in the same conversation, Mission Control checks the action again by itself. So
@@ -3023,6 +3037,14 @@ pre-write refusal can be retried explicitly; a lost or possibly-landed write bec
 **Delivery uncertain** and is never sent again automatically. Inspect the pane, then either
 mark it delivered or type the required confirmation to discard it and create a new repair
 round.
+
+A write that the daemon's own shutdown cuts off is neither. From the moment the daemon starts
+to stop, no packet begins a write. A send already in flight that the stopping driver then
+turns away goes back to **Prepared**, with a `delivery_interrupted` event, instead of being
+recorded as refused. The next daemon's startup recovery offers that prepared packet once,
+through the same consent gates, so a run interrupted mid-delivery resumes without operator
+action. A write that may have landed before the process exited still becomes **Delivery
+uncertain** and waits for you.
 
 A completed review can continue to own the author's CI turns on the primary checkout. When
 the confirmed Pull Request action includes CI follow-through, a pending check observation

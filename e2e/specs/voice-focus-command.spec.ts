@@ -19,7 +19,7 @@ import {
 } from "../../test/fixtures/voice-focus-corpus.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
-// "focus Steve": open that agent's conversation and put the caret at the end of its message box,
+// "focus Steve" ("switch to Steve", "swap to Steve"): open that agent's conversation and put the caret at the end of its message box,
 // from anywhere in the dashboard, sending nothing (docs/voice.md, "Focus a session by voice").
 
 const reply = (page: Page) => page.getByPlaceholder(/^Reply to this session/);
@@ -219,6 +219,83 @@ test("a focus works from another field and keeps its words; a dialog keeps the p
   }
 });
 
+test("switch to and swap to focus as focus does, from a field too; anything else after them is routed as before", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  const listener = await beListener(daemon);
+  try {
+    const mango = await runningAgent(page, daemon, "Mango");
+    const luna = await runningAgent(page, daemon, "Luna");
+    await runningAgent(page, daemon, "Steve");
+    const stevie = await runningAgent(page, daemon, "Stevie");
+    const before = await messageCounts(page, daemon, mango, luna, stevie);
+
+    await test.step("Hey, switch to Mango. with no field focused", async () => {
+      await page.locator("body").click({ position: { x: 1, y: 1 } });
+      await sayAccepted(daemon, "Hey, switch to Mango.");
+      await expect(detailTitle(page)).toContainText(mango.task!.title);
+      await expect(reply(page)).toBeFocused();
+      await expect(page.locator(".voice-card")).toHaveCount(0);
+      await expect.poll(async () => (await heard(page, daemon))[0]?.detail).toBe("Focused Mango");
+      expect((await heard(page, daemon))[0]).toMatchObject({ rule: "focus", prefix: "Hey, ", matchedName: "Mango", outcome: "control" });
+    });
+
+    await test.step("um, swap two Luna, thank you: the to as the recognizer writes it, and closing words", async () => {
+      await page.locator("body").click({ position: { x: 1, y: 1 } });
+      await sayAccepted(daemon, "um, swap two Luna, thank you");
+      await expect(detailTitle(page)).toContainText(luna.task!.title);
+      await expect(reply(page)).toBeFocused();
+      await expect.poll(async () => (await heard(page, daemon))[0]?.detail).toBe("Focused Luna");
+    });
+
+    const search = page.getByRole("textbox", { name: "Filter sessions and resident cards" });
+    await test.step("from the fleet filter: the preview stops at the verb, and the phrase never reaches the field", async () => {
+      await focusFilter(page);
+      const speech = await startSpeech(daemon);
+      for (const preview of ["Okay,", "Okay, switch", "Okay, switch to", "Okay, switch to Mango"]) {
+        expect((await (await speech.preview(preview)).json()).accepted).toBe(true);
+      }
+      await expect(search).toHaveValue("Okay,");
+      expect((await (await speech.finish("Okay, switch to Mango.")).json()).accepted).toBe(true);
+      await expect(detailTitle(page)).toContainText(mango.task!.title);
+      await expect(reply(page)).toBeFocused();
+      await expect(search).toHaveValue("");
+    });
+
+    await test.step("switch to followed by something that is not a name is dictated, with no notice", async () => {
+      await focusFilter(page);
+      await sayAccepted(daemon, "switch to the main branch");
+      await expect(search).toHaveValue("switch to the main branch");
+      // Dictation, as before: no focus entry for it in Recently heard.
+      expect((await heard(page, daemon)).filter(entry => entry.text === "switch to the main branch" && entry.rule.startsWith("focus"))).toEqual([]);
+      await expect(page.locator(".voice-card").filter({ hasText: "Not focused" })).toHaveCount(0);
+      await focusFilter(page);
+    });
+
+    await test.step("a name in doubt asks on Focus which?, and a spoken pick focuses it", async () => {
+      await page.locator("body").click({ position: { x: 1, y: 1 } });
+      await sayAccepted(daemon, "swap to Steven");
+      const card = page.locator(".voice-card").filter({ hasText: "Focus which?" });
+      await expect(card).toBeVisible();
+      await expect(card.locator(".vc-roster")).toHaveCount(2);
+      await sayAccepted(daemon, "Stevie");
+      await expect(detailTitle(page)).toContainText(stevie.task!.title);
+      await expect(reply(page)).toBeFocused();
+      await expect(card).toBeHidden();
+    });
+
+    await test.step("Recently heard records each as a focus command and marks the name", async () => {
+      await openVoiceTab(page, "Recently heard", daemon.baseURL);
+      const row = page.getByRole("region", { name: "Recently heard" }).getByRole("row").filter({ hasText: "Hey, switch to Mango." });
+      await expect(row).toContainText("focus command");
+      await expect(row.locator("mark")).toHaveText("Mango");
+      await captureCard(row, "switch-to-recently-heard");
+    });
+    await noMessagesSent(page, daemon, before);
+  } finally {
+    listener.stop();
+  }
+});
+
 test("a name in doubt asks on Focus which? and a spoken pick focuses it", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   const listener = await beListener(daemon);
@@ -310,13 +387,20 @@ test("both focus settings appear in Settings > Voice and are found by settings s
   const forward = page.getByRole("checkbox", { name: "Bring Mission Control forward" });
   await expect(forward).not.toBeChecked();
   await expect(page.locator('[data-anchor="voice/focus-bring-forward"]')).toContainText("Off: the conversation is prepared and a notice says to switch.");
+  await expect(page.locator('[data-anchor="voice/focus-bring-forward"]')).toContainText("When you say “focus”, “switch to” or “swap to” and a name");
+  await captureCard(page.locator('[data-anchor="voice/focus-bring-forward"]'), "focus-bring-forward-setting");
   await openVoiceTab(page, "Spoken replies");
   const spoken = page.getByRole("checkbox", { name: "Say who you focused" });
   await expect(spoken).toBeChecked();
   await spoken.uncheck();
   await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/voice/config")).json()).config.focusSpoken).toBe(false);
   await captureCard(page.locator('[data-anchor="voice/focus-spoken"]'), "focus-spoken-setting");
+  await expect(page.locator('[data-anchor="voice/focus-spoken"]')).toContainText("After “focus”, “switch to” or “swap to” and a name opens a conversation");
   await page.keyboard.press("Meta+k");
+  // The new verbs find both settings.
+  await page.getByRole("combobox", { name: "Search everything" }).fill("swap to");
+  await expect(page.getByRole("option", { name: /^Bring Mission Control forward, setting/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Say who you focused, setting/ })).toBeVisible();
   await page.getByRole("combobox", { name: "Search everything" }).fill("Bring Mission Control forward");
   await page.getByRole("option", { name: /^Bring Mission Control forward, setting/ }).click();
   await expect(page.getByRole("tablist", { name: "Voice settings" }).getByRole("tab", { name: "Names & routing", exact: true })).toHaveAttribute("aria-selected", "true");

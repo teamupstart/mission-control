@@ -5,9 +5,9 @@ import { relayedAt, spokenWords, VOICE_ADDRESS_WINDOW_WORDS } from "./voice-rout
 
 /**
  * Verb-first voice commands: speech that starts (after up to four lead words) with a command verb
- * and names an agent after it, such as "focus Steve". The router reads this registry once, at the
- * top of routing, before the opening-name rule and the address window. Everything that does not
- * have a command's shape falls through to today's routing unchanged.
+ * and names an agent after it, such as "focus Steve" or "switch to Steve". The router reads this
+ * registry once, at the top of routing, before the opening-name rule and the address window.
+ * Everything that does not have a command's shape falls through to today's routing unchanged.
  *
  * Each entry's `couldStart` reads only the words heard so far, for the live-preview hold; `parse`
  * reads the final phrase against the roster the capture was authorized against.
@@ -24,6 +24,22 @@ export const VOICE_FOCUS_NAME_WORDS = 4;
 const COURTESY = [["thank", "you"], ["please"], ["thanks"], ["now"]] as const;
 /** At most a four-word name and "thank you" after the verb. */
 const FOCUS_TAIL_WORDS = VOICE_FOCUS_NAME_WORDS + 2;
+
+/** How speech-to-text writes the "to" of "switch to": "switch two Steve", "swap 2 Steve". */
+const TO_FORMS = ["to", "two", "too", "2"] as const;
+
+/**
+ * The focus command's verbs, by first word, and the word that may or must follow it as part of the
+ * verb. "focus" takes an optional "on". "switch" and "swap" need "to", and are ordinary speech
+ * ("switch to the main branch"), so with them a name nobody answers to is not the command and falls
+ * through to ordinary routing. An exact, sound-alike or near-miss name works as it does after "focus".
+ */
+interface FocusVerb { word: string; next: readonly string[]; nextRequired: boolean; namesOnly: boolean }
+const FOCUS_VERBS: readonly FocusVerb[] = [
+  { word: "focus", next: ["on"], nextRequired: false, namesOnly: false },
+  { word: "switch", next: TO_FORMS, nextRequired: true, namesOnly: true },
+  { word: "swap", next: TO_FORMS, nextRequired: true, namesOnly: true },
+];
 
 export type VoiceFocusMatch =
   | { kind: "exact" | "phonetic"; target: SpokenName }
@@ -48,11 +64,22 @@ function located(text: string): Located[] {
   return spokenWords(text).map((w) => ({ ...w, normalized: heardForm(w.word) }));
 }
 
-/** The verb's word position and how many words it takes ("focus" or "focus on"), within the window. */
-function verbAt(words: readonly Located[]): { at: number; length: 1 | 2 } | null {
-  const at = words.findIndex((w) => w.normalized === "focus");
-  if (at < 0 || at >= VOICE_ADDRESS_WINDOW_WORDS) return null;
-  return { at, length: words[at + 1]?.normalized === "on" ? 2 : 1 };
+interface VerbAt { at: number; length: 1 | 2; verb: FocusVerb }
+
+/**
+ * The first verb within the window, its word position and how many words it takes ("focus",
+ * "focus on", "switch to"). A "switch" or "swap" without its "to" is not the verb, and the search
+ * goes on past it. `pending`: the words so far end with a verb word whose "to" may still come.
+ */
+function verbAt(words: readonly Located[], pending = false): VerbAt | null {
+  for (let at = 0; at < Math.min(words.length, VOICE_ADDRESS_WINDOW_WORDS); at++) {
+    const verb = FOCUS_VERBS.find((candidate) => candidate.word === words[at]!.normalized);
+    if (!verb) continue;
+    const next = words[at + 1]?.normalized;
+    if (next !== undefined && verb.next.includes(next)) return { at, length: 2, verb };
+    if (!verb.nextRequired || (pending && next === undefined)) return { at, length: 1, verb };
+  }
+  return null;
 }
 
 /** Whether only spacing, and at most one comma, separates two words: "Focus, Steve". */
@@ -107,11 +134,11 @@ function leadNamesAnAgent(text: string, words: readonly Located[], roster: reado
 }
 
 function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusParse | null {
-  // A call sign spelled like the verb addresses its agent, as a call sign spelled like the separator does.
-  if (roster.some((target) => heardForm(target.name) === "focus")) return null;
   const words = located(text);
   const verb = verbAt(words);
   if (!verb) return null;
+  // A call sign spelled like the verb addresses its agent, as a call sign spelled like the separator does.
+  if (roster.some((target) => heardForm(target.name) === verb.verb.word)) return null;
   const verbWord = words[verb.at]!;
   // "Tell Luna to focus Steve" relays speech: it is not the command.
   if (relayedAt(text, verbWord.index)) return null;
@@ -147,6 +174,8 @@ function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusPars
       if (!/^\s+$/u.test(text.slice(endOf(name[i]!), name[i + 1]!.index))) return null;
     }
   }
+  // "switch to the main branch" is ordinary speech: a name nobody answers to is not the command.
+  if (verb.verb.namesOnly && match.kind === "none") return null;
   const nameText = text.slice(name[0]!.index, endOf(name.at(-1)!));
   return {
     command: "focus",
@@ -163,12 +192,13 @@ function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusPars
  * While the words so far could still become a focus command: the verb is within the first five
  * words, and no more words follow it than a four-word name and "thank you". A dictated phrase that
  * starts like the command therefore shows its later words a pass late, or only at the final.
+ * A last word "switch" or "swap" holds too, since its "to" may be the next word heard.
  */
 function couldStartFocus(text: string): boolean {
   const words = located(text);
-  const verb = verbAt(words);
+  const verb = verbAt(words, true);
   if (!verb) return false;
-  // "on" right after the verb is part of it. Before the next word arrives it could be either.
+  // "on" or "to" right after the verb is part of it. Before the next word arrives "on" could be either.
   const tail = words.length - verb.at - verb.length;
   return tail <= FOCUS_TAIL_WORDS;
 }
@@ -225,9 +255,10 @@ export const VOICE_FOCUS_RESULTS = ["focused", "background", "dialog-open", "sta
 export type VoiceFocusResult = (typeof VOICE_FOCUS_RESULTS)[number];
 
 /**
- * Where the spoken name starts in a focus command's text: the first word after "focus" or
- * "focus on", read with the grammar's own verb rule. Null when the text has no verb in the window.
- * Recently heard uses it to mark the name, so the UI never re-derives the grammar.
+ * Where the spoken name starts in a focus command's text: the first word after "focus",
+ * "focus on", "switch to" or "swap to", read with the grammar's own verb rule. Null when the text
+ * has no verb in the window. Recently heard uses it to mark the name, so the UI never re-derives
+ * the grammar.
  */
 export function voiceFocusNameOffset(text: string): number | null {
   const words = located(text);

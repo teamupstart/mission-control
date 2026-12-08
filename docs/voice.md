@@ -19,8 +19,9 @@ later recognition for that phrase preserves your edit, including after you retur
 Once a field has claimed
 a phrase, leaving the field keeps that phrase out of session routing. Start a new phrase outside
 an editor to address a session. Names and commands such as “cancel” are ordinary draft text while editing.
-The one exception is a [focus command](#focus-a-session-by-voice) such as “focus Steve”: it still
-moves the caret from inside any field, and its words are typed only when it cannot move it.
+The one exception is a [focus command](#focus-a-session-by-voice) such as “focus Steve” or
+“switch to Steve”: it still moves the caret from inside any field, and its words are typed only
+when it cannot move it.
 
 The daemon accepts text captures from a token-authenticated listener. It resolves spoken names,
 settles ambiguous sentences with a model, holds each message for the configured cancel window,
@@ -117,8 +118,9 @@ after the separator cancels the message just before it, never an older pending o
 before it opened no message, as in “Steve, check the build, bagel, then report status, bagel,
 cancel”, Recently heard records “nothing to cancel” and Steve's message stays pending. If the word is also a call sign, a
 capture that starts with it addresses that agent, and the word still separates everywhere else.
-“focus” is not a reserved word: a separator spelled “focus” splits first, so a
-[focus command](#focus-a-session-by-voice) cannot be said in Always-on until the separator is changed.
+“focus”, “switch” and “swap” are not reserved words: a separator spelled like one of them splits
+first, so a [focus command](#focus-a-session-by-voice) with that verb cannot be said in Always-on
+until the separator is changed.
 
 The daemon applies the separator to the final transcript, so it works with every listener
 backend and the live transcript and dictation previews show what was said, separator included.
@@ -2461,6 +2463,9 @@ What this run did not establish:
 - The sets are small: 26 and 30 cases that should focus. A miss rate measured on them is rough.
 - Whether the first-word correction caused “Steve 2.” in the live run. The “Carol” rewrite was seen
   only in a separate decode of the same clip.
+- “switch to” and “swap to”. They were added after this run, and the corpus says “focus” only. The
+  grammar unit test replays every corpus case that focuses or asks with each new verb and each form
+  of “to”, but no audio of them has been decoded.
 
 ### Ask aloud
 
@@ -2826,34 +2831,48 @@ action is unavailable. “Steve, stop” keeps its immediate interrupt behavior.
 
 ### Focus a session by voice
 
-Say “focus” and a name to open that agent's conversation and put the caret at the end of its
-message box: “focus Steve”, “um, focus potato”, “we need to focus Luna”. The next thing you type or
-dictate lands in that draft. The command sends nothing and never clears or replaces a draft. It
-needs only the `voice` preview flag.
+Say “focus”, “switch to” or “swap to” and a name to open that agent's conversation and put the
+caret at the end of its message box: “focus Steve”, “um, focus potato”, “we need to focus Luna”,
+“hey, switch to Mango”, “swap to Luna, please”. The next thing you type or dictate lands in that
+draft. The command sends nothing and never clears or replaces a draft. It needs only the `voice`
+preview flag. “switch to” and “swap to” are there because a recognizer mishears “focus” more often,
+depending on the speaker's accent.
 
 The grammar is `[lead] verb [","] name [courtesy] [end]`:
 
 - **Lead**: up to four words before the verb, so the verb is within the first five words, as the
-  address window counts them. A relay word in the verb's own phrase (“Tell Luna to focus Steve”)
-  means it is not the command, and so does a roster name among the lead words (“Steve, focus on the
-  build” stays a message to Steve). The lead words are dropped and shown in Recently heard as
-  “dropped: Um,”.
-- **Verb**: exactly “focus” or “focus on”. A misheard spelling such as “folks” or “focused” is not
-  the verb.
+  address window counts them. A relay word in the verb's own phrase (“Tell Luna to focus Steve”,
+  “Tell Luna to switch to Steve”) means it is not the command, and so does a roster name among the
+  lead words (“Steve, focus on the build” and “Steve, switch to the other branch” stay messages to
+  Steve). The lead words are dropped and shown in Recently heard as “dropped: Um,”.
+- **Verb**: exactly “focus”, “focus on”, “switch to” or “swap to”. Speech-to-text often writes the
+  “to” as “two”, “too” or “2”, so “switch two Steve” and “swap 2 Steve” are the verb too. The two
+  words of a verb are separated by spaces only: “Switch. To Steve.” is not the command. A “switch”
+  or “swap” with no “to” after it is not the verb (“switch Steve”). A misheard spelling such as
+  “folks” or “focused” is not the verb.
 - **Name**: the rest, at most four words, matched whole against the [roster](#who-can-be-addressed):
   a session's call sign, a resident's reference name or else its profile name. A name followed by
   more words (“focus Steve on the build”, “focus Steve, check the build”) is not the command and
   keeps today's routing.
 - **Courtesy**: a closing “please”, “thanks”, “thank you” or “now”.
 
-A roster name spelled “focus” addresses that agent as today, and the command is not read.
+“switch to” and “swap to” are ordinary speech (“switch to the main branch”), so after them a name
+nobody answers to is not the command: it gets no notice and no Recently heard focus row, and is
+routed or dictated exactly as before. An exact name, a sound-alike or a one-edit near miss works
+after them as it does after “focus”: with Kit on the roster, “swap to it” asks **Focus which?** as
+“focus on it” does. After “focus” a name nobody answers to keeps the outcomes in the table below.
+
+A roster name spelled like a verb word (“Focus”, “Switch” or “Swap”) addresses that agent as today,
+and that verb is not read: with a call sign Switch, “Switch to Steve” is a message to Switch. The
+other verbs still work.
 
 | Heard | Outcome |
 | --- | --- |
 | An exact name, or a name several agents share with one running owner | Focus |
 | One sound-alike (“focus Steven” with only Steve on the roster) | Focus, “by sound” in Recently heard |
 | A one-edit near miss (“focus Luka” for Luna), or a name several agents share | **Focus which?** card, nothing sent |
-| A name nobody answers to | Push-to-talk: a notice. Always-on: a notice only for one uncommon word after nothing but fillers and openers (“focus Orion”); “Focus on it.” and “We should focus on testing.” are Recently heard rows |
+| A name nobody answers to, after “focus” | Push-to-talk: a notice. Always-on: a notice only for one uncommon word after nothing but fillers and openers (“focus Orion”); “Focus on it.” and “We should focus on testing.” are Recently heard rows |
+| A name nobody answers to, after “switch to” or “swap to” | Not the command: routed or dictated as before |
 
 No model is ever asked. A focus has no cancel window and no chime. When it succeeds in the window
 you are looking at, no card appears: the moved view is the confirmation. Otherwise a notice says why:
@@ -2882,7 +2901,9 @@ Mission Control never takes focus from another app unless **Bring Mission Contro
 **The dictation exception.** The command works with the caret in any field: a message box, a
 search, a settings or rename field. While a phrase spoken in a field could still be the command
 (the verb within the first five words and at most six words after it), its live preview stops at
-the verb, so a dictated phrase that starts with “focus” shows its later words a pass late. The
+the verb, so a dictated phrase that starts with “focus” shows its later words a pass late. A phrase
+whose latest word is “switch” or “swap” is held too, since “to” may come next; once another word
+follows instead, the preview resumes. The
 final phrase is held back from the field only when a focus request goes to that field's window.
 Every other outcome (an unknown name, an agent that is not running, **Focus which?**) types the
 whole phrase into the field as dictation would have. When the window moves, the preview it showed
@@ -2904,14 +2925,17 @@ while it plays, as every spoken line does.
 routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies**.
 
 **The macOS listener.** Its first-word roster correction never replaces the verb, alone or as part of
-a longer name, so “focus Steve” is never rewritten into an address. It still corrects a misheard
+a longer name, so “focus Steve” is never rewritten into an address. The same holds for “switch” or
+“swap” followed by “to”, “two”, “too” or “2”; without one of those, “switch” is an ordinary word and
+is corrected as before. It still corrects a misheard
 name that opens an ordinary message that contains the verb: “Luka, focus on the failing test.”
 becomes “Luna, …”. A word before the verb can still be rewritten into a name; see
 [Focus command measurements](#focus-command-measurements). The Linux listener has no first-word
 correction.
 
 **Recently heard.** A focus is recorded under the rule `focus` (“focus command”) and an ask under
-`focus-unsure` (“focus: which agent?”). Both names are permanent.
+`focus-unsure` (“focus: which agent?”), whichever verb was said. Both names are permanent. The name
+after “switch to” or “swap to” is marked as it is after “focus”.
 
 **Requests.** The daemon sends the chosen window `voice_focus_session`
 ([event stream](event-stream.md#voice)); the window calls

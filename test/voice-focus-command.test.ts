@@ -182,3 +182,95 @@ test("Recently heard marks the name after the verb, for a focus and for a focus 
   assert.equal(voiceFocusNameOffset("We need to focus on Luna."), 20);
   assert.equal(voiceFocusNameOffset("I can't focus."), null);
 });
+
+// "switch to" and "swap to": the same command, said with verbs a recognizer mishears less often.
+const SWITCH_VERBS = ["switch to", "swap to", "Switch two", "swap too", "switch 2"];
+const withMango = [...roster, agent("Mango")];
+
+test("switch to and swap to do whatever focus does with a name, in every to form", () => {
+  // Every corpus case that focuses or asks does the same after each new verb. A notice or a row
+  // after "focus" is not the command after the new verbs: only a name makes them the command.
+  for (const verb of SWITCH_VERBS) {
+    for (const held of [false, true]) {
+      const wrong = FOCUS_CORPUS_CASES.filter(item => /\bfocus\b/iu.test(item.text)).flatMap(item => {
+        const text = item.text.replace(/\bfocus(?:\s+on)?\b/iu, verb);
+        const focus = held ? item.held ?? item.gold : item.gold;
+        const expected = focus === "notice" || focus === "row" ? "none" : focus;
+        const got = outcome(text, held);
+        return got === expected ? [] : [`${item.id} ${text}: ${got}, expected ${expected}`];
+      });
+      assert.deepEqual(wrong, [], `${verb}${held ? ", push-to-talk" : ""}`);
+    }
+  }
+});
+
+test("switch to keeps the call sign, sound-alikes, near misses, the ask, the lead words and the closing words", () => {
+  for (const verb of ["switch to", "swap to"]) {
+    assert.equal(outcome(`${verb} Mango`, false, withMango), "focus:Mango", verb);
+    assert.equal(outcome(`Hey, ${verb} Mango.`, false, withMango), "focus:Mango");
+    assert.equal(outcome(`um, ${verb} Mango`, false, withMango), "focus:Mango");
+    assert.equal(outcome(`${verb} Mango, please.`, false, withMango), "focus:Mango");
+    assert.equal(outcome(`${verb} Mango, thank you`, false, withMango), "focus:Mango");
+    assert.equal(outcome(`${verb} Release Captain thanks`, false), "focus:Release Captain");
+    assert.equal(outcome(`${verb}, Sage.`, false), "focus:Sage", "a comma after the verb");
+    assert.equal(outcome(`${verb} Steven`, false), "ask:Steve/Stevie");
+    assert.equal(parseVoiceVerbCommand(`${verb} Steven`, roster.filter(entry => entry.name !== "Stevie"))!.match.kind, "phonetic");
+    assert.equal(outcome(`${verb} Luka`, false), "ask:Luna", "a one-edit near miss asks");
+    const twins = [...roster, agent("Steve", { key: "task:Steve-2", sessionId: "s:Steve-2" })];
+    assert.equal(outcome(`${verb} Steve`, false, twins), "ask:Steve/Steve");
+  }
+  const hey = parseVoiceVerbCommand("Hey, switch to Mango.", withMango)!;
+  assert.deepEqual([hey.command, hey.prefix, hey.leadOnlyFillers, hey.nameText], ["focus", "Hey, ", true, "Mango"]);
+  assert.equal(parseVoiceVerbCommand("We need to swap to Luna.", roster)!.prefix, "We need to ");
+});
+
+test("switch to and swap to are ordinary speech: every guard holds, and a non-name falls through to routing", () => {
+  const none = (text: string, names = withMango) => assert.equal(parseVoiceVerbCommand(text, names), null, text);
+  // Relayed speech and a message to an agent.
+  none("Tell Luna to switch to Steve.");
+  none("ask them to swap to Mango");
+  none("Steve, switch to the other branch.");
+  none("Release Captain, swap to Mango.");
+  // A name nobody answers to, or a name with more words after it.
+  for (const text of ["switch to the main branch", "Let's swap to yarn.", "switch to Orion", "Swap to it.", "switch two that",
+    "switch to Steve on the build", "switch to Steve's branch", "swap to Steve, check the build", "switch to", "switch to."]) none(text);
+  for (const held of [false, true]) assert.equal(outcome("switch to Orion", held), "none", "never a notice");
+  // A near miss asks after every verb, as it does after "focus", even when the word heard is an everyday word.
+  for (const text of ["Focus on it.", "Swap to it.", "switch two it"]) assert.equal(outcome(text, false, [...roster, agent("Kit")]), "ask:Kit", text);
+  // The verb needs its "to", plainly spaced, within the first five words.
+  for (const text of ["switch Steve", "swap Mango", "Switch. To Steve.", "switch, to Steve", "one two three four five switch to Steve"]) none(text);
+  assert.equal(outcome("one two three four switch to Steve", false), "focus:Steve");
+  assert.equal(outcome("switch the build, focus Steve", false), "focus:Steve", "a switch without its to is a lead word, as before");
+});
+
+test("a roster name spelled like a new verb word keeps addressing its agent; the other verbs still work", () => {
+  for (const word of ["Switch", "Swap"]) {
+    const named = [...roster, agent(word)];
+    assert.equal(parseVoiceVerbCommand(`${word} to Steve`, named), null, word);
+    assert.equal(parseVoiceVerbCommand(`${word}, to Steve`, named), null, word);
+    assert.equal(parseVoiceVerbCommand(`${word}, check the build`, named), null, word);
+    assert.equal(outcome("focus Steve", false, named), "focus:Steve", word);
+  }
+  const focusNamed = [...roster, agent("Focus")];
+  assert.equal(parseVoiceVerbCommand("Focus, switch to Steve", focusNamed), null, "a message to Focus");
+  assert.equal(outcome("switch to Steve", false, focusNamed), "focus:Steve");
+  assert.equal(outcome("swap to Luna", false, [...roster, agent("Switch")]), "focus:Luna");
+});
+
+test("couldStart holds switch and swap, and their to forms, through a four-word name and thank you", () => {
+  const could = voiceVerbCommandCouldStart;
+  for (const text of ["switch", "Um, switch", "swap", "switch to", "Hey, swap two", "switch 2", "switch too Release",
+    "switch to one two three four thank you", "we need to swap to Steve"]) assert.equal(could(text), true, text);
+  for (const text of ["switch the", "switch the build to main", "swap it", "switch to one two three four thank you seven",
+    "one two three four five switch"]) assert.equal(could(text), false, text);
+});
+
+test("Recently heard marks the name after switch to and swap to", () => {
+  assert.equal(voiceFocusNameOffset("Hey, switch to Mango."), 15);
+  assert.equal(voiceFocusNameOffset("swap 2 Steve"), 7);
+  assert.equal(voiceFocusNameOffset("switch the build"), null);
+  const html = renderToStaticMarkup(createElement("table", null, createElement("tbody", null,
+    createElement(HeardRow, { roster: [], now: 0, entry: { id: "x", time: 0, text: "Um, swap two Steve.", outcome: "control", rule: "focus",
+      matchedName: "Steve", pauseMs: null, detail: "Focused Steve", prefix: "Um, " } }))));
+  assert.equal(/<mark[^>]*>([^<]*)<\/mark>/u.exec(html)?.[1], "Steve");
+});

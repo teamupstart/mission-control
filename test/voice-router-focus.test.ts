@@ -304,3 +304,48 @@ test("a focus heard in a field goes to that field's window even while another da
   assert.equal(h.events.at(-1)!.windowId, "w1");
   assert.deepEqual(h.events.at(-1)!.dictation, { capture: "cap-1", target: "field-1", text: "Focus Luna." });
 });
+
+test("switch to and swap to focus as focus does; a non-name after them routes and dictates as before", async () => {
+  const h = harness();
+  const { key } = await h.say("Hey, switch to Steve, please.");
+  assert.equal(h.events.length, 1);
+  assert.equal(h.events[0]!.sessionId, "s:Steve");
+  assert.deepEqual([h.entry(key).rule, h.entry(key).prefix, h.entry(key).matchedName], ["focus", "Hey, ", "Steve"]);
+  h.router.claimFocus(h.events[0]!.requestId);
+  h.router.completeFocus(h.events[0]!.requestId, "focused");
+  assert.equal(h.entry(key).detail, "Focused Steve");
+  await h.say("um, swap two Steven");
+  assert.equal(h.cards.at(-1)!.reason, "focus-unsure");
+
+  // Not a name: today's routing, with no notice and no focus entry, in Always-on and in a hold.
+  const other = harness();
+  const branch = await other.say("switch to the main branch");
+  const orion = await other.say("swap to Orion", { heldBeforeRelease: true, localHold: true });
+  assert.equal(other.events.length, 0);
+  assert.notEqual(other.entry(branch.key)?.rule, "focus");
+  assert.notEqual(other.entry(orion.key)?.rule, "focus");
+  assert.equal(other.cards.some(card => card.reason === "focus-notice"), false);
+
+  // In a field, a focus carries its phrase; anything else after the verb is typed as dictation.
+  const field = harness();
+  field.focus("w1", "field-1");
+  await field.say("Switch to Luna.", inField);
+  assert.deepEqual(field.dictated, []);
+  assert.equal(field.events[0]!.dictation?.text, "Switch to Luna.");
+  const typed = harness();
+  typed.focus("w1", "field-1");
+  await typed.say("switch to the main branch", inField);
+  await typed.say("Steve, switch to the other branch.", inField);
+  assert.deepEqual(typed.dictated.map(d => d.text), ["switch to the main branch", "Steve, switch to the other branch."]);
+  assert.equal(typed.events.length, 0);
+});
+
+test("the live preview of a phrase that could still be switch to or swap to is not typed", async () => {
+  const h = harness();
+  h.focus("w1", "field-1");
+  h.router.speechStarted("cap-1", voiceHostTimeUs());
+  const previews = ["Um,", "Um, switch", "Um, switch to", "Um, switch to Luna", "switch the", "swap two Steve", "switch the build to main"];
+  for (const preview of previews) assert.equal(await h.router.probeDictationCapture("cap-1", () => true, preview), true);
+  assert.deepEqual(h.dictated.map(d => d.text), ["Um,", "switch the", "switch the build to main"]);
+  h.router.speechFinished("cap-1");
+});

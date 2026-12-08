@@ -67,19 +67,34 @@ function located(text: string): Located[] {
 interface VerbAt { at: number; length: 1 | 2; verb: FocusVerb }
 
 /**
- * The first verb within the window, its word position and how many words it takes ("focus",
- * "focus on", "switch to"). A "switch" or "swap" without its "to" is not the verb, and the search
- * goes on past it. `pending`: the words so far end with a verb word whose "to" may still come.
+ * The verbs within the window, in order, each with its word position and how many words it takes
+ * ("focus", "focus on", "switch to"). A "switch" or "swap" without its "to" is not a verb. The list
+ * ends at the first "focus": the grammar never reads past it, as before the other verbs existed.
+ * A "switch to" that is not the command leaves the next verb to be tried, so "switch to main,
+ * focus Steve" still focuses Steve. `pending`: the words so far end with a verb word whose "to"
+ * may still come.
  */
-function verbAt(words: readonly Located[], pending = false): VerbAt | null {
+function verbsAt(words: readonly Located[], pending = false): VerbAt[] {
+  const verbs: VerbAt[] = [];
   for (let at = 0; at < Math.min(words.length, VOICE_ADDRESS_WINDOW_WORDS); at++) {
     const verb = FOCUS_VERBS.find((candidate) => candidate.word === words[at]!.normalized);
     if (!verb) continue;
     const next = words[at + 1]?.normalized;
-    if (next !== undefined && verb.next.includes(next)) return { at, length: 2, verb };
-    if (!verb.nextRequired || (pending && next === undefined)) return { at, length: 1, verb };
+    if (next !== undefined && verb.next.includes(next)) verbs.push({ at, length: 2, verb });
+    else if (!verb.nextRequired || (pending && next === undefined)) verbs.push({ at, length: 1, verb });
+    else continue;
+    if (!verb.namesOnly) break;
   }
-  return null;
+  return verbs;
+}
+
+/**
+ * The verb a parse of `text` reads, without a roster: the first one, unless it is a "switch to"
+ * or "swap to" with another verb after it, which a name nobody answers to would hand on to.
+ */
+function verbAt(words: readonly Located[]): VerbAt | null {
+  const verbs = verbsAt(words);
+  return verbs.find((verb, i) => !verb.verb.namesOnly || i === verbs.length - 1) ?? null;
 }
 
 /** Whether only spacing, and at most one comma, separates two words: "Focus, Steve". */
@@ -135,8 +150,15 @@ function leadNamesAnAgent(text: string, words: readonly Located[], roster: reado
 
 function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusParse | null {
   const words = located(text);
-  const verb = verbAt(words);
-  if (!verb) return null;
+  for (const verb of verbsAt(words)) {
+    const parsed = parseFocusAt(text, words, verb, roster);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+/** The command read from one verb candidate, or null when it is not the command there. */
+function parseFocusAt(text: string, words: readonly Located[], verb: VerbAt, roster: readonly SpokenName[]): VoiceFocusParse | null {
   // A call sign spelled like the verb addresses its agent, as a call sign spelled like the separator does.
   if (roster.some((target) => heardForm(target.name) === verb.verb.word)) return null;
   const verbWord = words[verb.at]!;
@@ -196,11 +218,8 @@ function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusPars
  */
 function couldStartFocus(text: string): boolean {
   const words = located(text);
-  const verb = verbAt(words, true);
-  if (!verb) return false;
   // "on" or "to" right after the verb is part of it. Before the next word arrives "on" could be either.
-  const tail = words.length - verb.at - verb.length;
-  return tail <= FOCUS_TAIL_WORDS;
+  return verbsAt(words, true).some((verb) => words.length - verb.at - verb.length <= FOCUS_TAIL_WORDS);
 }
 
 export const VOICE_FOCUS_COMMAND: VoiceVerbCommand<VoiceFocusParse> = {

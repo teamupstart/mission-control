@@ -2858,9 +2858,11 @@ The grammar is `[lead] verb [","] name [courtesy] [end]`:
 
 “switch to” and “swap to” are ordinary speech (“switch to the main branch”), so after them a name
 nobody answers to is not the command: it gets no notice and no Recently heard focus row, and is
-routed or dictated exactly as before. An exact name, a sound-alike or a one-edit near miss works
-after them as it does after “focus”: with Kit on the roster, “swap to it” asks **Focus which?** as
-“focus on it” does. After “focus” a name nobody answers to keeps the outcomes in the table below.
+routed or dictated exactly as before. A later verb in the first five words is still read, as it was
+when those words were only lead words: “switch to main, focus Steve” focuses Steve. An exact name,
+a sound-alike or a one-edit near miss works after them as it does after “focus”: with Kit on the
+roster, “swap to it” asks **Focus which?** as “focus on it” does. After “focus” a name nobody
+answers to keeps the outcomes in the table below.
 
 A roster name spelled like a verb word (“Focus”, “Switch” or “Swap”) addresses that agent as today,
 and that verb is not read: with a call sign Switch, “Switch to Steve” is a message to Switch. The

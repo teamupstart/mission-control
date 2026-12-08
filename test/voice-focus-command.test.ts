@@ -274,3 +274,21 @@ test("Recently heard marks the name after switch to and swap to", () => {
       matchedName: "Steve", pauseMs: null, detail: "Focused Steve", prefix: "Um, " } }))));
   assert.equal(/<mark[^>]*>([^<]*)<\/mark>/u.exec(html)?.[1], "Steve");
 });
+
+test("a switch to that is not the command hands on to a later verb, as lead words did before", () => {
+  // Before switch to was a verb, "switch to main," were lead words before "focus".
+  assert.equal(outcome("switch to main, focus Steve", false), "focus:Steve");
+  assert.equal(parseVoiceVerbCommand("switch to main, focus Steve", roster)!.prefix, "switch to main, ");
+  assert.equal(outcome("swap to Orion, switch to Luna", false), "focus:Luna");
+  // A switch to that is the command wins; the guards still apply to the later verb.
+  assert.equal(outcome("switch to Steve", false), "focus:Steve");
+  assert.equal(parseVoiceVerbCommand("switch to Luna, focus Steve", roster), null, "Luna in the lead addresses Luna");
+  assert.equal(parseVoiceVerbCommand("switch to main, ask focus Steve", roster), null, "a relay word in the later verb's phrase");
+  assert.equal(parseVoiceVerbCommand("one two switch to main, focus Steve", roster), null, "the later verb is still read only within the window");
+  // A "focus" that is not the command still ends the search, as before.
+  assert.equal(parseVoiceVerbCommand("focus Steve on it, switch to Luna", roster), null);
+  // Recently heard marks the name after the verb that was read, and the preview hold covers the later verb.
+  assert.equal(voiceFocusNameOffset("switch to main, focus Steve"), 22);
+  assert.equal(voiceVerbCommandCouldStart("switch to main, focus"), true);
+  assert.equal(voiceVerbCommandCouldStart("focus one two three four thank you, switch"), false, "nothing after a focus is read");
+});

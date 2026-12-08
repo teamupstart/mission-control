@@ -571,8 +571,10 @@ class GeminiSdkSession implements SdkSessionHandle {
           const failure = classifyGeminiFailure(err);
           if (!active.accepted && !queued && failure.kind !== "capacity" && this.turn === active) {
             this.turn = null;
-            this.publish("idle");
             rejectAccepted(new Error(failureSentence(failure), { cause: err }));
+            // A message sent while this one was still unaccepted was acknowledged as `queued`;
+            // it runs now, or the session settles idle.
+            this.drain();
             return;
           }
           active.accept();

@@ -511,6 +511,28 @@ test("a direct send Gemini refuses before working on it rejects and owes no turn
   assert.equal(kinds(events, "turn_done").length, 0);
 });
 
+test("a message queued behind a direct send that then fails still runs, and the card takes more", async () => {
+  let server!: FakeAcp;
+  let prompts = 0;
+  // The first two prompts stay silent; the third shows work, so the closing send is accepted.
+  const acceptThird = acceptAndHold(() => server);
+  server = new FakeAcp(replies({ "session/prompt": (p: Record<string, unknown>) => (++prompts === 3 ? acceptThird(p) : HOLD) }));
+  const { handle, events } = await launch(server);
+  // Gemini has shown nothing yet, so the first send is still unaccepted when the second arrives.
+  const first = handle.send({ text: "first" });
+  await until(() => server.prompts.length === 1, "the first prompt");
+  assert.equal(await handle.send({ text: "second" }), "queued");
+
+  server.answer(server.prompts.shift()!, new Fail(-32603, "Internal error", { details: "boom" }));
+  await assert.rejects(first, /Gemini CLI: boom/);
+  await until(() => server.calls("session/prompt").length === 2, "the queued turn to start");
+  assert.deepEqual((server.calls("session/prompt")[1]!.params as { prompt: unknown }).prompt, [{ type: "text", text: "second" }]);
+
+  server.finishPrompt();
+  await until(() => kinds(events, "turn_done").length === 1, "the queued turn's turn_done");
+  assert.equal(await handle.sendIfIdle({ text: "now idle" }), "started");
+});
+
 test("a capacity failure is accepted and ends as a capacity turn_done for the retry backstop", async () => {
   const server = new FakeAcp(replies({ "session/prompt": new Fail(429, "Rate limit exceeded. Try again later.") }));
   const { handle, events } = await launch(server);

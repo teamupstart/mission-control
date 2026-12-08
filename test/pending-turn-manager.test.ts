@@ -292,9 +292,9 @@ test("a direct terminal turn can finish before paste returns", async (t) => {
 test("a confirmed direct paste refusal removes only its own hold", async (t) => {
   const name = "direct-inject-refused";
   const f = await directTimedTerminal(t, name);
-  const refuse = async (_text: string, beforePaste?: () => void) => {
+  const refuse = async (_text: string, beforePaste?: () => void): Promise<PasteResult> => {
     beforePaste?.();
-    return { ok: false, outcomeUnknown: false, error: "pane refused the write" } as const;
+    return { ok: false, outcomeUnknown: false, submitted: false, error: "pane refused the write" };
   };
   assert.equal((await f.inject(refuse)).pasted, false);
   assert.equal(f.manager.hasInFlightTerminalWork(), false);

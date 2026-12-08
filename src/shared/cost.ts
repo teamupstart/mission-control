@@ -108,7 +108,9 @@ export const COST_UNSUPPORTED: Record<AgentType, string | null> = {
   // pipeline to feed the ledger), so a pi card shows the same neutral absence a session
   // shows before telemetry arrives.
   pi: null,
-  gemini: "Gemini CLI usage accounting is not enabled in this build yet.",
+  // `geminiUsage` reads every request's tokens from the chat file and prices them against
+  // Google's Standard API rates (`gemini-pricing.ts`); an unpriced model is recorded unpriced.
+  gemini: null,
 };
 
 /** How long each rate-limit window runs, which is what makes a runway projectable. */

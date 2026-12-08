@@ -19,6 +19,8 @@ import { RESIDENT_AGENTS, type ResidentAgent } from "@shared/residents.ts";
 import { isWorkUnitHeaderReference } from "@shared/work-unit.ts";
 import type { ResidentMcpOptions } from "../harness/types.ts";
 import { operatorCodexHome } from "../harness/codex/resident-home.ts";
+import { geminiUserSettingsPath } from "../harness/gemini/settings-path.ts";
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { ResidentMcpServerError, type ResidentMcpSnapshotTransport } from "./mcp-store.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 
@@ -561,12 +563,119 @@ export async function readCodexGlobalMcp(now = Date.now()): Promise<GlobalMcpRea
   }
 }
 
+// ---- Gemini CLI: user-scope `mcpServers` in `~/.gemini/settings.json` ----
+
+const GEMINI_STDIO_FIELDS = new Set(["command", "args", "env", "description"]);
+const GEMINI_HTTP_FIELDS = new Set(["url", "httpUrl", "type", "headers", "description"]);
+/** Gemini CLI expands `$VAR` and `${VAR}` in its settings from its own environment. */
+const GEMINI_REFERENCE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/;
+
+/**
+ * Why a Gemini value cannot be snapshotted, or null. A reference reads the daemon's environment,
+ * which the resident's agent inherits as well, so the server would not be private to its own
+ * process - the rule `expand` applies to Claude Code's references.
+ */
+function geminiReferenceProblem(value: string): string | null {
+  const match = GEMINI_REFERENCE.exec(value);
+  if (!match) return null;
+  return `it reads ${match[1] ?? match[2]} from the environment, which the resident's agent inherits too; define it as a custom server with a secret instead`;
+}
+
+/**
+ * Parse one Gemini CLI server entry into a snapshot definition, or the reason it cannot be.
+ *
+ * Conservative by field: a server that filters its tools (`includeTools`, `excludeTools`), signs
+ * in through Google (`authProviderType`, `oauth`), runs in its own directory (`cwd`) or skips
+ * approvals (`trust`) does something a pinned copy would silently stop doing, so it is listed
+ * as unavailable with that field named rather than carried without it.
+ */
+export function parseGeminiServer(name: string, entry: unknown): GlobalMcpDefinition {
+  const badName = residentMcpGlobalNameProblem(name);
+  if (badName) return unreadable(name, "stdio", badName);
+  if (!PLAIN(entry)) return unreadable(name, "stdio", "its configuration is not an object");
+  const remote = entry.httpUrl !== undefined || entry.url !== undefined;
+  const type: "stdio" | "http" | "sse" = !remote ? "stdio" : entry.httpUrl !== undefined || entry.type === "http" ? "http" : "sse";
+  if (entry.type !== undefined && entry.type !== "http" && entry.type !== "sse") {
+    return unreadable(name, type, `its transport ${String(entry.type)} cannot be started by a resident`);
+  }
+  const allowed = type === "stdio" ? GEMINI_STDIO_FIELDS : GEMINI_HTTP_FIELDS;
+  const unknownField = Object.keys(entry).find((key) => !allowed.has(key));
+  const secrets = new Map<string, string>();
+  let problem: string | null = unknownField ? `it uses ${unknownField}, which residents cannot carry` : null;
+  let transport: ResidentMcpSnapshotTransport;
+  let harnessLogin = false;
+  if (type === "stdio") {
+    if (typeof entry.command !== "string" || !entry.command) return unreadable(name, "stdio", "it has no command");
+    const args = entry.args === undefined ? [] : strings(entry.args);
+    const envTable = entry.env === undefined ? {} : stringMap(entry.env);
+    if (!args) return unreadable(name, "stdio", "its args are not a list of strings");
+    if (!envTable) return unreadable(name, "stdio", "its env is not a table of strings");
+    for (const value of [entry.command, ...args, ...Object.values(envTable)]) problem ??= geminiReferenceProblem(value);
+    for (const [key, value] of Object.entries(envTable)) secrets.set(residentMcpSecretField("env", key), value);
+    const found = credentialFormArgs(args);
+    if (found) problem ??= credentialArgumentProblem(found);
+    transport = { type: "stdio", command: entry.command, args, env: {}, secretEnv: Object.keys(envTable), cwd: null };
+  } else {
+    const raw = entry.httpUrl ?? entry.url;
+    if (entry.httpUrl !== undefined && entry.url !== undefined) return unreadable(name, type, "it sets both url and httpUrl");
+    if (typeof raw !== "string" || !raw) return unreadable(name, type, "it has no URL");
+    const headerTable = entry.headers === undefined ? {} : stringMap(entry.headers);
+    if (!headerTable) return unreadable(name, type, "its headers are not a table of strings");
+    for (const value of [raw, ...Object.values(headerTable)]) problem ??= geminiReferenceProblem(value);
+    const headers: Record<string, string> = { ...headerTable };
+    const split = splitUrl(raw, headers, secrets);
+    if (typeof split === "string") return unreadable(name, type, split);
+    for (const [key, value] of Object.entries(headers)) secrets.set(residentMcpSecretField("header", key), value);
+    if (Object.keys(headers).length > 0 || split.secretQuery.length > 0) problem ??= plaintextCredentialProblem(new URL(split.url));
+    // As for Claude Code: a server with nothing private may be one Gemini CLI signed in to itself
+    // (`~/.gemini/mcp-oauth-tokens.json`, keyed by the server's name), so it is handed to the
+    // harness under its own name and URL rather than through the launcher.
+    const written = new URL(raw);
+    harnessLogin = Object.keys(headers).length === 0
+      && split.secretQuery.length === 0
+      && written.hash === ""
+      && plaintextCredentialProblem(written) === null
+      && !credentialShapedPath(written);
+    transport = { type, url: harnessLogin ? raw : split.url, headers: {}, secretHeaders: Object.keys(headers), secretQuery: split.secretQuery };
+  }
+  return {
+    summary: summaryOf(name, transport, true, problem),
+    transport: problem ? null : transport,
+    secrets: problem ? new Map() : secrets,
+    options: {},
+    harnessLogin: !problem && harnessLogin,
+  };
+}
+
+/** Gemini CLI's user-scope servers. A missing file means none; the file may hold comments. */
+export function readGeminiGlobalMcp(path = geminiUserSettingsPath(), now = Date.now()): GlobalMcpRead {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { agent: "gemini", servers: [], problem: null, readAt: now };
+    return { agent: "gemini", servers: [], problem: `could not read ${path}`, readAt: now };
+  }
+  const errors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0) return { agent: "gemini", servers: [], problem: `${path} is not valid JSON`, readAt: now };
+  const table = PLAIN(parsed) ? parsed.mcpServers : undefined;
+  if (table === undefined) return { agent: "gemini", servers: [], problem: null, readAt: now };
+  if (!PLAIN(table)) return { agent: "gemini", servers: [], problem: `mcpServers in ${path} is not an object`, readAt: now };
+  const servers = Object.entries(table)
+    .filter(([name]) => name !== RESIDENT_MCP_RESERVED_NAME)
+    .map(([name, entry]) => parseGeminiServer(name, entry));
+  return { agent: "gemini", servers, problem: null, readAt: now };
+}
+
 /** The production readers. */
 export const readGlobalMcp: GlobalMcpReader = async (agent) => {
   // oxlint-disable-next-line repository/agent-comparison -- This adapter reads the selected native MCP catalog.
   if (agent === "claude") return readClaudeGlobalMcp();
   // oxlint-disable-next-line repository/agent-comparison -- This adapter reads the selected native MCP catalog.
   if (agent === "codex") return readCodexGlobalMcp();
+  // oxlint-disable-next-line repository/agent-comparison -- This adapter reads the selected native MCP catalog.
+  if (agent === "gemini") return readGeminiGlobalMcp();
   // A harness without a reader here has no global servers to offer; never another harness's.
   return { agent, servers: [], problem: null, readAt: Date.now() };
 };

@@ -130,7 +130,7 @@ test("a refusal is reported only after every harness has been asked", async () =
   const result = await runRetro(dead("claude"), d);
 
   assert.equal(result.kind, "refused");
-  assert.deepEqual(asked, ["claude", "codex", "pi"], "the session's own harness first");
+  assert.deepEqual(asked, ["claude", "codex", "pi", "gemini"], "the session's own harness first");
   assert.equal(d.filed.length, 0);
 });
 

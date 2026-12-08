@@ -32,6 +32,7 @@ process.env.CLAUDE_SKILLS_DIR = claudeSkills;
 process.env.CLAUDE_SETTINGS_PATH = claudeSettings;
 process.env.CODEX_SKILLS_DIR = join(home, "codex-skills");
 process.env.PI_SKILLS_DIR = join(home, "pi-skills");
+process.env.GEMINI_SKILLS_DIR = join(home, "gemini-skills");
 let handleRequest: (request: Request) => Response | Promise<Response> = () => new Response(null, { status: 503 });
 const server = serve({ hostname: "127.0.0.1", port: 0, fetch: request => handleRequest(request) });
 await new Promise<void>(resolve => server.listening ? resolve() : server.once("listening", resolve));

@@ -163,7 +163,7 @@ test("ScheduleEditor reflects Gemini flag on agent and inherited effort pickers 
   assert.match(savedHtml, /<option value="gemini" selected="">Gemini CLI<\/option>/);
 });
 
-test("EnsembleDispatch Roster excludes MCP-unsupported Gemini from fresh choices while retaining saved rows", () => {
+test("EnsembleDispatch Roster offers MCP-capable Gemini only while its flag is on, retaining saved rows", () => {
   const renderEnsemble = (enabled: boolean, savedAgent: "gemini" | null) => {
     const draft = freshEnsembleDraft();
     const members = structuredClone(getConfigPath(draft.config, "members")) as Record<string, unknown>[];
@@ -194,9 +194,9 @@ test("EnsembleDispatch Roster excludes MCP-unsupported Gemini from fresh choices
   const freshOff = selectMarkup(renderEnsemble(false, null), "Candidate 1 agent");
   assert.doesNotMatch(freshOff, /value="gemini"/);
 
-  // Fresh row with flag on: Gemini still excluded in Phase 1 because its MCP capability is null.
+  // Fresh row with flag on: Phase 3 gave Gemini a Mission MCP launch, so it is a candidate.
   const freshOn = selectMarkup(renderEnsemble(true, null), "Candidate 1 agent");
-  assert.doesNotMatch(freshOn, /value="gemini"/);
+  assert.match(freshOn, /<option value="gemini">Gemini CLI<\/option>/);
   assert.match(freshOn, /value="claude"/);
   assert.match(freshOn, /value="codex"/);
 

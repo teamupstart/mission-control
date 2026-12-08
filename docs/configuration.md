@@ -66,6 +66,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_RETRO_SCAN_MS` | `10000` | [Repository memory](repository-memory.md#when-the-dashboard-offers-one): how often to look for a human turn beyond a live session's opening brief, which is half of whether the dashboard offers that session a retro. Far cheaper than the interval suggests: a session that has already flipped is never read again, and one whose transcript has not grown costs a single `stat`. `0` switches transcript scanning off entirely - the other half of the condition, resolved GitHub Inspector findings, comes out of a ledger query that runs anyway and keeps working |
 | `CLAUDE_SKILLS_DIR` | `~/.claude/skills` | skills: where Claude's symlinks are written; set, it wins outright. Overridable so tests never touch your real one - though setting `MISSION_HOME` is the better isolation, because it covers every harness at once and so covers the ones added later. Left unset, a daemon on an explicit `MISSION_HOME` writes to `<MISSION_HOME>/claude-skills` instead - it doesn't own the machine's shared dir, and reconciling that dir against an isolated daemon's own Skills selection could change the real install's links. Under the `node --test` runner a reconcile pass over any of the three real directories below is **refused outright**, whatever the config says: pinning one variable and forgetting the others is how `npm run test` came to silently uninstall the machine's live Codex and Pi skills on every run |
 | `CODEX_SKILLS_DIR` | `~/.agents/skills` | the same override for Codex's skills directory; on an explicit `MISSION_HOME` it falls back to `<MISSION_HOME>/codex-skills`, for the same reason. Point both at one path and the reconciler still walks it once |
+| `GEMINI_SKILLS_DIR` | `~/.gemini/skills` | the same override for Gemini CLI's skills directory; on an explicit `MISSION_HOME` it falls back to `<MISSION_HOME>/gemini-skills`. Reconciled only while the `gemini-integration` preview flag is on; turning the flag off removes Mission Control's links from it |
 | `PI_SKILLS_DIR` | `~/.pi/agent/skills` | the same override for Pi's skills directory; on an explicit `MISSION_HOME` it falls back to `<MISSION_HOME>/pi-skills`. Pi loads SKILL.md skills from the same standard as Claude and Codex, so the reconciler links the catalog into this dir too. Identity-bound Pi sessions dispatched by Mission Control receive `/reload` when idle; operator-started Pi sessions need a launch or restart |
 | `MISSION_CLAUDE_BIN` | `claude` | Claude CLI path override - for dispatched agents and every headless Claude call, whether its wire transport is `claude -p` or Agent SDK `query()` (Foreman's review and Tier 1 router, the [Goal](sessions.md#goal) refiner, the untitled-[dispatch](dispatch-and-backlog.md#dispatch-an-agent) titler, the [GitHub Inspector](inspector-and-shipping.md#inspector-automated-pr-review)'s review and reply) |
 | `MISSION_CLAUDE_TIMEOUT_MS` | `120000` | default hard cap on a single headless Claude call through either transport; callers that set their own budget (the Tier 1 router, the Goal refiner, the dispatch titler, the GitHub Inspector - see `MISSION_INSPECTOR_TIMEOUT_MS`) pass it instead |
@@ -538,6 +539,13 @@ Codex**. Each row reads the current user settings; viewing Setup never changes t
 - Codex sets `default_tools_approval_mode = "approve"` in the existing
   `[mcp_servers.mission-control]` table in `~/.codex/config.toml`, honoring `CODEX_HOME`.
   It requires an installed server registration and preserves per-tool overrides.
+- Gemini CLI, while the `gemini-integration` preview flag is on, sets `trust: true` on the
+  existing `mcpServers.mission-control` entry in `~/.gemini/settings.json` (honoring
+  `GEMINI_CLI_HOME`). **Install Claude integrations** registers that entry with
+  `gemini mcp add` when the flag is on and the `gemini` CLI is installed; trust never creates
+  it. A trusted server's tools run without Gemini's approval prompt, so this row matters for
+  sessions you start yourself: Mission Control's own Gemini sessions, on either runtime,
+  receive the server at launch and do not use this entry.
 
 These are server-specific defaults, including for auto mode. They do not change sandboxing,
 global approval policies, other MCP servers or explicit restrictions. Managed and project

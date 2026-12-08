@@ -251,7 +251,12 @@ export function residentGuardrail(run: ResidentRun, at: number): string | null {
   }
   if (settings.spendCapUsd !== null) {
     const sessions = openDb().prepare("SELECT id, agent_session_id FROM sdk_sessions WHERE task_id = ?").all(run.taskId) as Array<{ id: string; agent_session_id: string | null }>;
-    const spend = sessionSpendSince([...new Set(sessions.flatMap((s) => [s.id, ...(s.agent_session_id ? [s.agent_session_id] : [])]))], at - RESIDENT_DAY_MS);
+    const spend = sessionSpendSince(
+      [...new Set(sessions.flatMap((s) => [s.id, ...(s.agent_session_id ? [s.agent_session_id] : [])]))],
+      at - RESIDENT_DAY_MS,
+      // Every conversation the run's sessions held, including those a compaction replaced.
+      sessions.map((s) => s.id),
+    );
     if (spend.costUsd === null) return "Spend cannot be measured. Resume when the unpriced usage leaves the 24-hour window.";
     if (spend.costUsd >= settings.spendCapUsd) {
       let remaining = spend.costUsd;

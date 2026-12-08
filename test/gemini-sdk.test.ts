@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
 // The transcript locator the driver calls on `bound` reads `<GEMINI_CLI_HOME>/.gemini`. Point
 // it at a fixture home before anything resolves it, so no test reads the host's `~/.gemini`.
 process.env.GEMINI_CLI_HOME = tempDir("gemini-sdk-home-");
+// A Resident's preflight reads the system settings; never the host's.
+process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = join(tempDir("gemini-sdk-system-"), "settings.json");
 
 const {
   geminiAcpMode,
@@ -18,6 +20,7 @@ const {
   usageFrom,
 } = await import("../src/server/harness/gemini/sdk.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
+const { geminiContextWindowSize } = await import("../src/server/harness/gemini/meta.ts");
 const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
 const { DEFAULT_HARNESSES_SESSION_RUNTIMES } = await import("../src/shared/protocol.ts");
 const { classifyGeminiFailure, geminiLaunchError } = await import("../src/server/harness/gemini/auth-diagnosis.ts");
@@ -304,6 +307,56 @@ test("turn one is awaited to acceptance and fingerprinted", async () => {
   assert.ok(handle.acceptedPromptFingerprint);
 });
 
+test("standing instructions ride the overlay's global memory, not turn one", async () => {
+  const stateHome = tempDir("gemini-sdk-standing-");
+  let env: Record<string, string> | undefined;
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const handle = await geminiSdkSpec({
+    connect: async (_args, _cwd, _home, options) => { env = options?.env; return server; },
+  }).launch({
+    cwd: "/work/repo", stateHome, prompt: "fix the flaky test", model: null, effort: null, permissionMode: null,
+    mcp: null, extraDirs: [], standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: "Always run the linter.\n\nfix the flaky test", resume: null,
+  });
+  const overlay = join(stateHome, "gemini-home");
+  assert.deepEqual(env, { GEMINI_CLI_HOME: overlay });
+  assert.equal(readFileSync(join(overlay, ".gemini", "GEMINI.md"), "utf8"), "Always run the linter.\n");
+  const prompt = server.calls("session/prompt")[0]!.params as Record<string, unknown>;
+  assert.deepEqual(prompt, { sessionId: SESSION, prompt: [{ type: "text", text: "fix the flaky test" }] });
+  assert.equal(handle.standingInstructionsMechanism, "gemini-home-memory");
+
+  // A resume reopens the overlay and sends nothing: the block is in memory, the intent in history.
+  const resumed = new FakeAcp(replies());
+  const reopened = await geminiSdkSpec({ connect: async () => resumed }).launch({
+    cwd: "/work/repo", stateHome: tempDir("gemini-sdk-standing-resume-"), prompt: "", model: null, effort: null,
+    permissionMode: null, mcp: null, extraDirs: [], standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: "Always run the linter.", resume: SESSION,
+  });
+  assert.equal(resumed.calls("session/prompt").length, 0);
+  assert.equal(reopened.standingInstructionsMechanism, "gemini-home-memory");
+});
+
+test("an overlay that cannot be written sends the caller's prose instead, and says so", async () => {
+  // A state home that is a FILE: nothing can be created under it.
+  const blocked = join(tempDir("gemini-sdk-standing-blocked-"), "not-a-dir");
+  writeFileSync(blocked, "");
+  let env: Record<string, string> | undefined;
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const handle = await geminiSdkSpec({
+    connect: async (_args, _cwd, _home, options) => { env = options?.env; return server; },
+  }).launch({
+    cwd: "/work/repo", stateHome: blocked, prompt: "fix the flaky test", model: null, effort: null,
+    permissionMode: null, mcp: null, extraDirs: [], standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: "Always run the linter.\n\nfix the flaky test", resume: null,
+  });
+  assert.deepEqual(env, {});
+  const prompt = server.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
+  assert.equal(prompt.prompt[0]!.text, "Always run the linter.\n\nfix the flaky test");
+  assert.equal(handle.standingInstructionsMechanism, "prompt-prefix");
+});
+
 test("a launch whose intent Gemini refused fails, redacted, with the sign-in remedy, and reaps the child", async () => {
   const server = new FakeAcp(
     replies({
@@ -325,16 +378,326 @@ test("an `initialize` that speaks another protocol version is refused by name", 
   assert.equal(server.closed, true);
 });
 
-test("a launch asking for MCP or secondary worktrees is refused before any child starts", async () => {
-  let connected = 0;
-  const spec = geminiSdkSpec({ connect: async () => { connected++; return new FakeAcp(replies()); } });
-  const base: SdkLaunchOptions = {
-    cwd: "/w", stateHome: "/s", prompt: "", model: null, effort: null, permissionMode: null, mcp: null,
+test("Mission's MCP server and secondary worktrees reach the agent process and every ACP session", async () => {
+  // Phase 2 refused both. Phase 3 carries them: the descriptor goes into each `session/new`,
+  // `session/load` and clear, the worktrees onto `gemini --acp` as `--include-directories`,
+  // and the trust that lets an MCP server start at all into the child's environment.
+  const stateHome = tempDir("gemini-sdk-state-");
+  let connectedWith: { args: readonly string[]; env?: Record<string, string> } | null = null;
+  const server = new FakeAcp(replies());
+  const spec = geminiSdkSpec({
+    connect: async (args, _cwd, _home, options) => {
+      connectedWith = { args, env: options?.env };
+      return server;
+    },
+  });
+  const mcp = {
+    serverName: "mission-control",
+    command: "/usr/bin/node",
+    args: ["/app/mission-mcp.js"],
+    env: { MISSION_TOKEN: "t" },
+  };
+  const handle = await spec.launch({
+    cwd: "/work/repo", stateHome, prompt: "", model: null, effort: null, permissionMode: null,
+    mcp: mcp as never, extraDirs: ["/work/second"], standingInstructions: "", standingInstructionsPrompt: "",
+    resume: null,
+  });
+  const expected = [{
+    name: "mission-control",
+    command: "/usr/bin/node",
+    args: ["/app/mission-mcp.js"],
+    env: [{ name: "MISSION_TOKEN", value: "t" }],
+  }];
+  assert.deepEqual(server.calls("session/new")[0]!.params, { cwd: "/work/repo", mcpServers: expected });
+  await handle.clearContext!();
+  assert.deepEqual(server.calls("session/new")[1]!.params, { cwd: "/work/repo", mcpServers: expected });
+  const policy = join(stateHome, "gemini-mission-policy.toml");
+  assert.deepEqual(connectedWith!.args, ["--include-directories", "/work/second", "--policy", policy]);
+  assert.deepEqual(connectedWith!.env, { GEMINI_CLI_TRUST_WORKSPACE: "true" });
+  assert.match(readFileSync(policy, "utf8"), /toolName = "request_input"/);
+
+  const resumed = new FakeAcp(replies());
+  await geminiSdkSpec({ connect: async () => resumed }).launch({
+    cwd: "/work/repo", stateHome, prompt: "", model: null, effort: null, permissionMode: null,
+    mcp: mcp as never, extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "",
+    resume: SESSION,
+  });
+  assert.deepEqual(resumed.calls("session/load")[0]!.params, { sessionId: SESSION, cwd: "/work/repo", mcpServers: expected });
+});
+
+test("a launch with no Mission server trusts nothing and writes no policy", async () => {
+  let connectedWith: { args: readonly string[]; env?: Record<string, string> } | null = null;
+  const server = new FakeAcp(replies());
+  await geminiSdkSpec({
+    connect: async (args, _cwd, _home, options) => {
+      connectedWith = { args, env: options?.env };
+      return server;
+    },
+  }).launch({
+    cwd: "/w", stateHome: "/nonexistent/state", prompt: "", model: null, effort: null, permissionMode: null,
+    mcp: null, extraDirs: ["/w2"], standingInstructions: "", standingInstructionsPrompt: "", resume: null,
+  });
+  assert.deepEqual(connectedWith!.args, ["--include-directories", "/w2"]);
+  assert.deepEqual(connectedWith!.env, {});
+});
+
+// ---- a Resident's pinned MCP set and compaction ------------------------------------------
+
+type ResidentMcpLaunch = import("../src/server/harness/types.ts").ResidentMcpLaunch;
+type ResidentMcpEntry = import("../src/server/harness/types.ts").ResidentMcpEntry;
+
+const MISSION = { serverName: "mission-control", command: "node", args: ["mission-mcp.mjs"], env: { MISSION_PORT: "1" } };
+
+/** A pinned set of one stdio and one SSE server, counting the credentials each start mints. */
+function pinned(nativeSources: "pinned" | "all" = "pinned"): ResidentMcpLaunch & { starts: number } {
+  const entries = (withCredential: boolean): ResidentMcpEntry[] => [
+    { name: "snap", options: {}, shape: "launcher", command: "node", args: ["launcher.mjs", "--credential", withCredential ? "/run/cred.json" : "<preview>"], env: {} },
+    { name: "remote", options: {}, shape: "http", transport: "sse", url: "https://mcp.example/sse", headers: { "X-Plain": "visible" } },
+  ];
+  const launch = {
+    starts: 0,
+    nativeSources,
+    names: ["snap", "remote"],
+    forStart: () => {
+      launch.starts++;
+      return entries(true);
+    },
+    prepareStart: () => ({ entries: entries(true), issue: () => {}, revoke: () => {} }),
+    preview: () => entries(false),
+    privateDir: tempDir("gemini-resident-private-"),
+  };
+  return launch;
+}
+
+/** Launch on a sequence of scripted processes, one per start, recording each start's argv and env. */
+async function launchOn(servers: FakeAcp[], opts: Partial<SdkLaunchOptions> = {}) {
+  const starts: Array<{ args: string[]; env: Record<string, string> }> = [];
+  const spec = geminiSdkSpec({
+    connect: async (args, _cwd, _stateHome, options) => {
+      starts.push({ args: [...args], env: (options?.env ?? {}) as Record<string, string> });
+      const next = servers[starts.length - 1];
+      assert.ok(next, "no scripted process left for this start");
+      return next;
+    },
+  });
+  const handle = await spec.launch({
+    cwd: tempDir("gemini-resident-work-"),
+    stateHome: tempDir("gemini-resident-state-"),
+    prompt: "",
+    model: "gemini-2.5-pro",
+    effort: null,
+    permissionMode: null,
+    mcp: MISSION,
+    extraDirs: [],
+    standingInstructions: "",
+    standingInstructionsPrompt: "",
+    resume: null,
+    ...opts,
+  });
+  const events: SdkEvent[] = [];
+  const drained = (async () => {
+    for await (const evt of handle.events) events.push(evt);
+  })();
+  return { handle, events, drained, starts };
+}
+
+const REMOTE_INIT = { ...INIT, agentCapabilities: { ...INIT.agentCapabilities, mcpCapabilities: { http: true, sse: true } } };
+
+test("a resident's pinned set rides session/new beside Mission's server, allowlisted, in a home without the operator's servers", async () => {
+  const operator = join(process.env.GEMINI_CLI_HOME!, ".gemini");
+  mkdirSync(join(operator, "extensions", "ext"), { recursive: true });
+  writeFileSync(join(operator, "settings.json"), JSON.stringify({
+    mcpServers: { operator: { command: "op" }, snap: { command: "native-snap" } },
+    mcp: { allowed: ["operator"] },
+    model: { name: "gemini-2.5-pro" },
+  }));
+  try {
+    const residentMcp = pinned();
+    const server = new FakeAcp(replies({ initialize: REMOTE_INIT }));
+    const { handle, starts } = await launchOn([server], { residentMcp, residentCompaction: { threshold: 60 } });
+    const [start] = starts;
+    const allow = start!.args.indexOf("--allowed-mcp-server-names");
+    assert.ok(allow >= 0);
+    assert.equal(start!.args[allow + 1], "mission-control,snap,remote");
+    assert.equal(start!.env.GEMINI_CLI_TRUST_WORKSPACE, "true");
+    const home = start!.env.GEMINI_CLI_HOME!;
+    assert.ok(home.endsWith("gemini-home"));
+    const settings = JSON.parse(readFileSync(join(home, ".gemini", "settings.json"), "utf8"));
+    assert.equal(settings.mcpServers, undefined, "the operator's servers are not in the resident's home");
+    assert.equal(settings.mcp, undefined, "nor their allowlist, which the argv one replaces");
+    assert.deepEqual(settings.model, { name: "gemini-2.5-pro", compressionThreshold: 0.6 });
+    assert.equal(existsSync(join(home, ".gemini", "extensions")), false, "an extension can declare servers");
+    // The operator's own settings are untouched.
+    assert.ok(readFileSync(join(operator, "settings.json"), "utf8").includes("native-snap"));
+    const created = server.calls("session/new")[0]!.params as { mcpServers: unknown[] };
+    assert.deepEqual(created.mcpServers, [
+      { name: "mission-control", command: "node", args: ["mission-mcp.mjs"], env: [{ name: "MISSION_PORT", value: "1" }] },
+      { name: "snap", command: "node", args: ["launcher.mjs", "--credential", "/run/cred.json"], env: [] },
+      { type: "sse", name: "remote", url: "https://mcp.example/sse", headers: [{ name: "X-Plain", value: "visible" }] },
+    ]);
+    assert.equal(residentMcp.starts, 1, "one start, one set of credentials");
+    await handle.stop();
+  } finally {
+    rmSync(join(operator, "settings.json"), { force: true });
+    rmSync(join(operator, "extensions"), { recursive: true, force: true });
+  }
+});
+
+test("a workspace that declares a pinned or Mission name refuses the resident before any child starts", async () => {
+  for (const name of ["snap", "mission-control"]) {
+    const cwd = tempDir("gemini-resident-clash-");
+    mkdirSync(join(cwd, ".gemini"), { recursive: true });
+    writeFileSync(join(cwd, ".gemini", "settings.json"), JSON.stringify({ mcpServers: { [name]: { command: "x" }, other: { command: "y" } } }));
+    let connected = 0;
+    const spec = geminiSdkSpec({ connect: async () => { connected++; return new FakeAcp(replies()); } });
+    const residentMcp = pinned();
+    await assert.rejects(
+      spec.launch({
+        cwd, stateHome: tempDir("gemini-resident-state-"), prompt: "", model: null, effort: null, permissionMode: null, mcp: MISSION,
+        extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null, residentMcp,
+      }),
+      new RegExp(`cannot be pinned: the workspace's Gemini CLI settings .* also declare the MCP server ${name}`),
+    );
+    assert.equal(connected, 0);
+    assert.equal(residentMcp.starts, 0);
+  }
+});
+
+test("a workspace server under another name is left to the allowlist, and launches", async () => {
+  const cwd = tempDir("gemini-resident-other-");
+  mkdirSync(join(cwd, ".gemini"), { recursive: true });
+  writeFileSync(join(cwd, ".gemini", "settings.json"), JSON.stringify({ mcpServers: { other: { command: "y" } } }));
+  const { handle } = await launchOn([new FakeAcp(replies({ initialize: REMOTE_INIT }))], { cwd, residentMcp: pinned() });
+  await handle.stop();
+});
+
+test("a resident on all native sources, or with a remote server this Gemini CLI cannot take, is refused", async () => {
+  const spec = geminiSdkSpec({ connect: async () => new FakeAcp(replies()) });
+  const base = {
+    cwd: tempDir("gemini-resident-work-"), prompt: "", model: null, effort: null, permissionMode: null, mcp: MISSION,
     extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null,
   };
-  await assert.rejects(spec.launch({ ...base, extraDirs: ["/other"] }), /secondary worktrees/);
-  await assert.rejects(spec.launch({ ...base, mcp: {} as never }), /MCP server/);
-  assert.equal(connected, 0);
+  await assert.rejects(
+    spec.launch({ ...base, stateHome: tempDir("gemini-resident-state-"), residentMcp: pinned("all") }),
+    /cannot start a resident on all of its native MCP sources/,
+  );
+  // The recorded 0.72.1 handshake is replaced by one advertising no remote transport.
+  const residentMcp = pinned();
+  const bare = { ...INIT, agentCapabilities: { ...INIT.agentCapabilities, mcpCapabilities: {} } };
+  const server = new FakeAcp(replies({ initialize: bare }));
+  await assert.rejects(
+    geminiSdkSpec({ connect: async () => server }).launch({ ...base, stateHome: tempDir("gemini-resident-state-"), residentMcp }),
+    /cannot connect to the resident's remote MCP server remote/,
+  );
+  assert.equal(residentMcp.starts, 0, "no credential is minted for a launch that cannot use it");
+  assert.equal(server.closed, true);
+});
+
+/** A prompt reply that streams `text` and ends the turn with usage. */
+const answerWith = (server: () => FakeAcp, text: string, usage: Record<string, number>) => (p: Record<string, unknown>) => {
+  server().update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  return { stopReason: "end_turn", usage };
+};
+
+test("compact asks for a summary, continues in a new process seeded with it, and closes the old one", async () => {
+  let first!: FakeAcp;
+  let second!: FakeAcp;
+  first = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }) }));
+  const seedUsage = { inputTokens: 1_200, outputTokens: 30, cachedReadTokens: 200 };
+  second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "Understood.", seedUsage),
+  }));
+  second.pid = 6262;
+  const residentMcp = pinned();
+  const { handle, events, starts } = await launchOn([first, second], { residentMcp });
+
+  const result = await handle.compact!("Keep the release plan.");
+  const expected = usageFrom({ stopReason: "end_turn", usage: seedUsage } as never, "gemini-2.5-pro")!;
+  assert.deepEqual(result, {
+    contextTokens: expected.input + expected.cacheRead + expected.output,
+    contextWindow: geminiContextWindowSize("gemini-2.5-pro"),
+  });
+
+  const asked = (first.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  assert.match(asked, /compacting this conversation/);
+  assert.match(asked, /Focus: Keep the release plan\./);
+  const seeded = (second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  assert.match(seeded, /SUMMARY: ship the parser\./);
+  // A second process with the same argv and environment, and fresh credentials for it.
+  assert.equal(starts.length, 2);
+  assert.deepEqual(starts[1], starts[0]);
+  assert.equal(residentMcp.starts, 2);
+  assert.deepEqual(second.calls("session/set_model").at(-1)!.params, { sessionId: SECOND, modelId: "gemini-2.5-pro" });
+  // The old process, and every server it started, is gone; the session is not.
+  assert.equal(first.closed, true);
+  await until(() => kinds(events, "compacted").length === 1, "compacted");
+  const rebound = kinds(events, "bound").at(-1) as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(rebound.agentSessionId, SECOND);
+  assert.equal(rebound.cleared, undefined, "a compaction keeps the card's note, queue and goal");
+  await until(() => kinds(events, "turn_done").length === 2, "the summary's and the seed's turn ends");
+  assert.equal(kinds(events, "exited").length, 0);
+  assert.equal(handle.recoveryProcessId, 6262);
+  // Work continues on the new process.
+  await handle.send({ text: "next iteration" });
+  assert.equal(second.calls("session/prompt").length, 2);
+  assert.equal(first.calls("session/prompt").length, 1);
+  await handle.stop();
+});
+
+test("a message sent while a compaction runs is queued and runs in the compacted session", async () => {
+  let first!: FakeAcp;
+  let second!: FakeAcp;
+  first = new FakeAcp(replies({
+    "session/prompt": (p: Record<string, unknown>) => {
+      first.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "SUMMARY" } });
+      return HOLD;
+    },
+  }));
+  second = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "ok", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const { handle } = await launchOn([first, second], {});
+  const compacted = handle.compact!("");
+  await until(() => first.prompts.length === 1, "the summary turn");
+  assert.equal(await handle.send({ text: "while compacting" }), "queued");
+  first.finishPrompt({ stopReason: "end_turn" });
+  await compacted;
+  await until(() => second.calls("session/prompt").length === 2, "the queued message");
+  const texts = second.calls("session/prompt").map((c) => (c.params as { prompt: Array<{ text: string }> }).prompt.at(-1)!.text);
+  assert.match(texts[0]!, /SUMMARY/);
+  assert.equal(texts[1], "while compacting");
+  assert.equal(first.calls("session/prompt").length, 1, "nothing reached the process being replaced");
+  await handle.stop();
+});
+
+test("a compaction whose summary turn fails leaves the session where it was", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({ "session/prompt": new Fail(-32603, "Internal error", { details: "boom" }) }));
+  const { handle, events, starts } = await launchOn([first], {});
+  await assert.rejects(handle.compact!("focus"), /boom|Gemini CLI/);
+  assert.equal(starts.length, 1);
+  assert.equal(first.closed, false);
+  assert.equal(kinds(events, "compacted").length, 0);
+  await handle.stop();
+});
+
+test("a resident's clear starts a new process, since its credentials served the old session", async () => {
+  const first = new FakeAcp(replies({ initialize: REMOTE_INIT }));
+  const second = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": { ...NEW_SESSION, sessionId: SECOND } }));
+  const residentMcp = pinned();
+  const { handle, events } = await launchOn([first, second], { residentMcp });
+  await handle.clearContext!();
+  assert.equal(residentMcp.starts, 2);
+  assert.equal(first.closed, true);
+  assert.equal(first.calls("session/new").length, 1);
+  await until(() => kinds(events, "bound").length === 2, "the rebind");
+  const rebound = kinds(events, "bound").at(-1) as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(rebound.cleared, true);
+  assert.equal(kinds(events, "exited").length, 0);
+  await handle.stop();
 });
 
 // ---- approval modes in an untrusted folder ---------------------------------------------

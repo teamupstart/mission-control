@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseJson } from "jsonc-parser";
-import { CLAUDE_MCP_ALLOW, CODEX_MCP_NOT_REGISTERED, CODEX_MCP_UNUSABLE, MCP_TRUST_COLLECTION_MAX, enableMcpTrust, hasMcpTrust, mcpTrustPath, mcpTrustStatus, withMcpTrust } from "../src/server/setup/mcp-trust.ts";
+import { CLAUDE_MCP_ALLOW, CODEX_MCP_NOT_REGISTERED, CODEX_MCP_UNUSABLE, GEMINI_MCP_NOT_REGISTERED, GEMINI_MCP_UNUSABLE, MCP_TRUST_COLLECTION_MAX, enableMcpTrust, hasMcpTrust, mcpTrustPath, mcpTrustStatus, withMcpTrust } from "../src/server/setup/mcp-trust.ts";
 
 import { withProcessEnv } from "./helpers/process-env.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -256,4 +256,65 @@ test("Claude repair creates an absent settings file and reports Ready", async (t
     assert.equal(existsSync(join(root, "other-config")), false);
     assert.equal(existsSync(join(root, ".claude")), false);
   });
+});
+
+const gemini = '{\n  // keep this\n  "general": {"vimMode": true},\n  "mcpServers": {\n    "mission-control": {"command": "node", "args": ["server.mjs"]},\n    "other": {"httpUrl": "https://example.invalid"}\n  }\n}\n';
+
+test("Gemini trust sets the entry's own trust flag and keeps every other byte", () => {
+  const result = withMcpTrust("gemini", gemini);
+  assert.ok(result.includes("// keep this"));
+  const expected = parseJson(gemini);
+  expected.mcpServers["mission-control"].trust = true;
+  assert.deepEqual(parseJson(result), expected);
+  assert.equal(hasMcpTrust("gemini", gemini), false);
+  assert.equal(hasMcpTrust("gemini", result), true);
+  assert.equal(withMcpTrust("gemini", result), result, "idempotent");
+  // Another server's trust is not ours.
+  assert.equal(hasMcpTrust("gemini", '{"mcpServers":{"other":{"command":"x","trust":true}}}'), false);
+});
+
+test("Gemini trust names the integration install when the server is not registered, and never invents it", (t) => {
+  const home = tempDir("mcp-trust-gemini-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const path = join(home, "settings.json");
+  for (const input of ["", '{"mcpServers":{"other":{"command":"x"}}}']) {
+    writeFileSync(path, input);
+    const status = mcpTrustStatus("gemini", path);
+    assert.equal(status.state === "needs-setup" && status.why, GEMINI_MCP_NOT_REGISTERED, input);
+    assert.deepEqual(enableMcpTrust("gemini", path), {
+      ok: false, outcomeUnknown: false, error: GEMINI_MCP_NOT_REGISTERED, prerequisite: "mission-integrations",
+    });
+    assert.equal(readFileSync(path, "utf8"), input);
+  }
+  const unusable = '{"mcpServers":{"mission-control":{"args":["x"]}}}';
+  writeFileSync(path, unusable);
+  assert.equal((s => s.state === "needs-setup" && s.why)(mcpTrustStatus("gemini", path)), GEMINI_MCP_UNUSABLE);
+  assert.deepEqual(enableMcpTrust("gemini", path), { ok: false, outcomeUnknown: false, error: GEMINI_MCP_UNUSABLE });
+  assert.equal(readFileSync(path, "utf8"), unusable);
+  writeFileSync(path, '{"mcpServers": 3}');
+  assert.equal(mcpTrustStatus("gemini", path).state, "unknown");
+});
+
+test("Gemini trust publishes once, keeps a recovery copy, then reads Ready", (t) => {
+  const home = tempDir("mcp-trust-gemini-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const path = join(home, "gemini");
+  writeFileSync(path, gemini);
+  assert.equal(mcpTrustStatus("gemini", path).state, "needs-setup");
+  assert.equal(enableMcpTrust("gemini", path).ok, true);
+  assert.equal(mcpTrustStatus("gemini", path).state, "satisfied");
+  const recovery = readdirSync(home).find((name) => name.startsWith("gemini.mission-migration-"))!;
+  const attempt = readdirSync(join(home, recovery))[0]!;
+  assert.equal(readFileSync(join(home, recovery, attempt, "original"), "utf8"), gemini);
+  const before = readdirSync(home);
+  assert.equal(enableMcpTrust("gemini", path).ok, true);
+  assert.deepEqual(readdirSync(home), before);
+});
+
+test("Gemini trust reads the settings file under GEMINI_CLI_HOME", () => {
+  const home = tempDir("mcp-trust-gemini-home-");
+  withProcessEnv({ GEMINI_CLI_HOME: home }, () => {
+    assert.equal(mcpTrustPath("gemini"), join(home, ".gemini", "settings.json"));
+  });
+  rmSync(home, { recursive: true, force: true });
 });

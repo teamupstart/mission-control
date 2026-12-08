@@ -1,0 +1,201 @@
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
+
+// A launch's private `GEMINI_CLI_HOME`: the channel that carries the operator's standing
+// instructions to a dispatched Gemini CLI out of band, beside every `GEMINI.md` it already loads,
+// and, for a terminal launch, the channel that carries Mission's MCP server to that launch alone.
+//
+// Gemini CLI 0.72.1 has no ACP field for system text: `session/new` takes `cwd` and `mcpServers`
+// only. `GEMINI_SYSTEM_MD` replaces the base prompt with a file, which would freeze a prompt that
+// Gemini computes per approval mode and model. What Gemini does read from the home is its global
+// memory file, `<GEMINI_CLI_HOME>/.gemini/GEMINI.md`, into the system instruction of every
+// request. So the overlay is the operator's `.gemini` with one file changed: every entry is
+// linked back to the operator's own (credentials, chats, skills, extensions, trusted folders,
+// settings), and the global memory file is the operator's text followed by the standing block.
+//
+// Measured against `@google/gemini-cli@0.72.1` with the model endpoint pointed at a loopback stub
+// (`GOOGLE_GEMINI_BASE_URL`), so no request left the machine: under an overlay the request
+// carried the repository's `GEMINI.md`, the operator's global memory and the standing block, and
+// the chat was written under the operator's own `~/.gemini/tmp`, where the transcript reader and
+// the usage poller look for it. A repository's `GEMINI.md` is read from the workspace, never
+// from the home, so the overlay cannot change or hide one.
+//
+// A terminal launch has no `session/new` to pass servers in, and a launch-scoped system defaults
+// file is skipped unless root owns its directory. So for a terminal launch the overlay's
+// `settings.json` is a COPY of the operator's with Mission's server written under its name,
+// replacing a same-name machine registration for this launch only. Measured on 0.72.1 with
+// `scripts/probe-gemini-harness.ts --phase3` (`terminal.launchOverlaySettings`): the server
+// starts under `--skip-trust` and receives the explicit environment it is declared with.
+//
+// A Resident with a pinned MCP set (`HARNESS_CAPABILITIES.gemini.mcpSelection`) gets an overlay
+// whose `settings.json` copy has NO MCP configuration (`mcpServers` and `mcp` removed) and no
+// `extensions` link, since an extension can declare servers. Its pinned set then arrives in ACP
+// `session/new` alone, `--allowed-mcp-server-names` keeps any other layer's servers from
+// starting, and `resident-mcp.ts` refuses a launch where another layer declares an allowed name.
+// The same copy carries the native compaction backstop, `model.compressionThreshold`.
+//
+// What does not flow back: a file Gemini replaces by renaming a new one over it (its project
+// registry, its own settings edits) lands in the overlay and is discarded with it. Chats are
+// found by their `.project_root` marker, not by that registry, so none goes missing.
+
+/** The overlay's directory inside a launch's disposable state home. */
+export const GEMINI_HOME_OVERLAY_DIR = "gemini-home";
+
+/** Gemini CLI's global memory file name when the settings name none. */
+const DEFAULT_CONTEXT_FILE = "GEMINI.md";
+
+/** The operator's Gemini CLI home, as Gemini CLI resolves it: `GEMINI_CLI_HOME`, else the home. */
+export function operatorGeminiHome(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.GEMINI_CLI_HOME?.trim();
+  return configured ? configured.replace(/^~(?=$|[/\\])/, homedir()) : homedir();
+}
+
+/** The first `context.fileName` the operator's settings name, which is the global memory file. */
+function globalContextFile(settingsPath: string): string {
+  let text: string;
+  try {
+    text = readFileSync(settingsPath, "utf8");
+  } catch {
+    return DEFAULT_CONTEXT_FILE;
+  }
+  const value: unknown = parseJsonc(text, [], { allowTrailingComma: true });
+  const context = value && typeof value === "object" && !Array.isArray(value)
+    ? (value as { context?: unknown }).context
+    : undefined;
+  const fileName = context && typeof context === "object" ? (context as { fileName?: unknown }).fileName : undefined;
+  const first = Array.isArray(fileName) ? fileName[0] : fileName;
+  // A bare file name only: anything else is not a name Gemini reads from the home directory.
+  return typeof first === "string" && first.length > 0 && !/[/\\]/.test(first) ? first : DEFAULT_CONTEXT_FILE;
+}
+
+/**
+ * Point `path` at the operator's `target`. A state home outlives one launch (a resume reuses
+ * it), and the previous launch may have generated this file instead, so a stale generated file
+ * or a link elsewhere is replaced. A link already pointing at the target is kept.
+ */
+function link(target: string, path: string): void {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() && readlinkSync(path) === target) return;
+    if (stat.isDirectory() && !stat.isSymbolicLink()) return;
+    rmSync(path, { force: true });
+  } catch {
+    // Absent: link it below.
+  }
+  symlinkSync(target, path);
+}
+
+/**
+ * Write a generated file in place of whatever is there. Never THROUGH it: a previous launch from
+ * the same state home may have left a link to the operator's own file at this path, and writing
+ * through that link would overwrite the operator's configuration.
+ */
+function writeGenerated(path: string, content: string): void {
+  rmSync(path, { force: true });
+  writeFileSync(path, content, { mode: 0o600, flag: "wx" });
+}
+
+/** An MCP server as Gemini CLI's `settings.json` declares one. */
+export interface GeminiSettingsMcpServer {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/** The operator's settings as an object, or an error naming why it cannot be copied. */
+function readOperatorSettings(path: string): Record<string, unknown> {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return {};
+  }
+  const errors: ParseError[] = [];
+  const value: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || !value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Gemini CLI's settings at ${path} could not be read as JSON`);
+  }
+  return value as Record<string, unknown>;
+}
+
+/**
+ * Build the overlay in `stateHome` and return the environment that points Gemini CLI at it.
+ *
+ * `standingInstructions` is the composed block, appended after the operator's own global memory
+ * with a blank line between; empty leaves the operator's memory file linked as it is.
+ * `mcpServers` are written into a copy of the operator's settings under their names; omitted,
+ * the settings stay linked. Throws when the overlay cannot be written.
+ */
+export function prepareGeminiHomeOverlay(input: {
+  stateHome: string;
+  standingInstructions?: string;
+  mcpServers?: Record<string, GeminiSettingsMcpServer>;
+  /** A pinned Resident: the copy declares no MCP server of the operator's and links no extension. */
+  isolateMcp?: boolean;
+  /** Gemini CLI's own compression point, as a fraction of the model's window. */
+  compressionThreshold?: number | null;
+  baseEnv?: NodeJS.ProcessEnv;
+}): { home: string; env: { GEMINI_CLI_HOME: string } } {
+  const operatorHome = operatorGeminiHome(input.baseEnv);
+  const operatorDir = join(operatorHome, ".gemini");
+  // The chat store must be the operator's own, so the transcript reader and the usage poller
+  // find this session's chat where they find every other one. Created here when Gemini has
+  // never run on this machine, so it is linked rather than born inside the overlay.
+  mkdirSync(join(operatorDir, "tmp"), { recursive: true });
+  const home = join(input.stateHome, GEMINI_HOME_OVERLAY_DIR);
+  const dir = join(home, ".gemini");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const settingsPath = join(operatorDir, "settings.json");
+  const contextFile = globalContextFile(settingsPath);
+  const standing = input.standingInstructions?.trim() ?? "";
+  const servers = input.mcpServers && Object.keys(input.mcpServers).length > 0 ? input.mcpServers : null;
+  const isolate = input.isolateMcp === true;
+  const threshold = input.compressionThreshold ?? null;
+  if (threshold !== null && !(threshold > 0 && threshold < 1)) throw new Error("Gemini CLI's compression threshold must be between 0 and 1");
+  // Read before anything is written, so an unreadable settings file refuses a clean overlay.
+  const settings = servers || isolate || threshold !== null ? readOperatorSettings(settingsPath) : null;
+  for (const entry of readdirSync(operatorDir)) {
+    if (standing && entry === contextFile) continue;
+    if (settings && entry === "settings.json") continue;
+    if (isolate && entry === "extensions") continue;
+    link(join(operatorDir, entry), join(dir, entry));
+  }
+  // What an earlier launch from this state home left that this one must not carry: its
+  // generated files where the operator has none now, and the extensions an isolated launch drops.
+  if (isolate) rmSync(join(dir, "extensions"), { force: true, recursive: true });
+  if (!standing && !existsSync(join(operatorDir, contextFile))) rmSync(join(dir, contextFile), { force: true });
+  if (!settings && !existsSync(settingsPath)) rmSync(join(dir, "settings.json"), { force: true });
+  // Gemini also reads `<home>/.agents/skills`, the directory Codex shares; keep it reachable.
+  const agents = join(operatorHome, ".agents");
+  if (existsSync(agents)) link(agents, join(home, ".agents"));
+  if (standing) {
+    const operatorMemory = existsSync(join(operatorDir, contextFile))
+      ? readFileSync(join(operatorDir, contextFile), "utf8").trimEnd()
+      : "";
+    const memory = [operatorMemory, standing].filter((part) => part.length > 0).join("\n\n");
+    writeGenerated(join(dir, contextFile), `${memory}\n`);
+  }
+  if (settings) {
+    const copy: Record<string, unknown> = { ...settings };
+    if (isolate) {
+      delete copy.mcpServers;
+      delete copy.mcp;
+    }
+    if (servers) {
+      const existing = copy.mcpServers && typeof copy.mcpServers === "object" && !Array.isArray(copy.mcpServers)
+        ? (copy.mcpServers as Record<string, unknown>)
+        : {};
+      copy.mcpServers = { ...existing, ...servers };
+    }
+    if (threshold !== null) {
+      const model = copy.model && typeof copy.model === "object" && !Array.isArray(copy.model) ? copy.model as Record<string, unknown> : {};
+      copy.model = { ...model, compressionThreshold: threshold };
+    }
+    // A server's environment can carry the loopback credential's path: owner-only, like the
+    // rest of the launch's state home.
+    writeGenerated(join(dir, "settings.json"), `${JSON.stringify(copy, null, 2)}\n`);
+  }
+  return { home, env: { GEMINI_CLI_HOME: home } };
+}

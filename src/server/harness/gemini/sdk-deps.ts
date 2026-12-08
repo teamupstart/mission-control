@@ -18,6 +18,24 @@ import type { SdkChildOwner } from "../types.ts";
 
 /** How long a closing agent may take to flush its chat file before it is killed outright. */
 const CLOSE_GRACE_MS = 3000;
+/** How long the agent's process group has to act on SIGTERM before SIGKILL. */
+const GROUP_TERM_MS = 1000;
+
+/** Process groups are POSIX; elsewhere only the child itself can be signalled. */
+const GROUPS = process.platform !== "win32";
+
+/**
+ * Signal the agent's whole process group. Never pid 0 or 1: `-0` is the daemon's own group and
+ * `-1` is every process this user may signal (see `signallableGroup`).
+ */
+function signalGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (!GROUPS || !pid || pid <= 1) return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // Already gone.
+  }
+}
 
 /**
  * The `gemini` binary, as an ABSOLUTE path this process has confirmed exists.
@@ -39,11 +57,17 @@ export async function geminiExecutable(): Promise<string> {
  *
  * `--acp` rather than `--experimental-acp`: Gemini CLI 0.72.1 documents the latter as the
  * deprecated spelling of the former (`gemini --help`). `args` are the remaining launch flags
- * the caller assembled - none in this phase.
+ * the caller assembled (`prepareGeminiAcpLaunch`): directory grants and policy files.
  *
  * ONE AGENT PROCESS PER SESSION, for the reasons the Codex driver gives for one app-server per
  * session: crash isolation, and a process group the pause freezer can stop and continue as a
  * unit (`sdkDriverStoppable`).
+ *
+ * Its OWN process group, because closing stdin is not enough to stop it. Measured on 0.72.1
+ * (`scripts/probe-resident-mcp.ts --gemini`): the `gemini` entry point relaunches itself as a
+ * child Node process, and that process does not exit at end of input while MCP servers are
+ * connected. Killing the entry point alone then orphaned the agent and every server it had
+ * started. `close` signals the group, which holds all of them.
  */
 export function spawnAcpAgent(
   executable: string,
@@ -52,7 +76,7 @@ export function spawnAcpAgent(
   env: Record<string, string | undefined>,
   owner?: SdkChildOwner,
 ): AppServerTransport {
-  const child = spawnSdkChild(executable, ["--acp", ...args], { cwd, env }, owner);
+  const child = spawnSdkChild(executable, ["--acp", ...args], { cwd, env, detached: GROUPS }, owner);
   const failure: { error: Error | null } = { error: null };
   const fail = (err: Error): void => {
     failure.error ??= err;
@@ -105,20 +129,33 @@ export function spawnAcpAgent(
     },
     frames: frames(),
     async close() {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      // Closing stdin ends the ACP connection, which is Gemini CLI's own graceful stop: it
-      // runs its exit cleanup and flushes the chat file `gemini --resume` reads back.
-      child.stdin?.end();
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          child.kill("SIGKILL");
-          resolve();
-        }, CLOSE_GRACE_MS);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
+      const exited = (ms: number): Promise<boolean> => {
+        if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+        return new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), ms);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve(true);
+          });
         });
-      });
+      };
+      if (child.exitCode === null && child.signalCode === null) {
+        // Closing stdin ends the ACP connection, which is Gemini CLI's own graceful stop: it
+        // runs its exit cleanup and flushes the chat file `gemini --resume` reads back.
+        child.stdin?.end();
+        if (!(await exited(CLOSE_GRACE_MS))) {
+          signalGroup(child.pid, "SIGTERM");
+          if (!(await exited(GROUP_TERM_MS))) {
+            signalGroup(child.pid, "SIGKILL");
+            child.kill("SIGKILL");
+            await exited(GROUP_TERM_MS);
+          }
+        }
+      }
+      // Whatever it started and left behind - MCP servers above all - goes with it.
+      signalGroup(child.pid, "SIGTERM");
+      const pid = child.pid;
+      setTimeout(() => signalGroup(pid, "SIGKILL"), GROUP_TERM_MS).unref();
     },
   };
 }
@@ -142,6 +179,8 @@ export interface GeminiSdkDeps {
       namedEnvironment?: NamedAgentEnvironment;
       traceContext?: AgentTraceContext | null;
       workUnitId?: string | null;
+      /** Added to the agent's environment after everything else (`prepareGeminiAcpLaunch`). */
+      env?: Record<string, string>;
     },
   ): Promise<AppServerTransport>;
   /** How long `initialize` may take before the launch fails; `ACP_INITIALIZE_TIMEOUT_MS` when absent. */
@@ -178,6 +217,6 @@ export const defaultGeminiSdkDeps: GeminiSdkDeps = {
       options?.workUnitId,
       options?.namedEnvironment,
     );
-    return spawnAcpAgent(await geminiExecutable(), args, cwd, env, options?.childOwner);
+    return spawnAcpAgent(await geminiExecutable(), args, cwd, { ...env, ...options?.env }, options?.childOwner);
   },
 };

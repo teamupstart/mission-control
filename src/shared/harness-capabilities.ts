@@ -118,12 +118,16 @@ export interface SkillSelectionSpec {
  *   user, local, project or plugin configuration is read for the run.
  * - `codex-home-overlay`: a per-run `CODEX_HOME` whose generated `config.toml` holds only the
  *   snapshot, verified before every thread start against every other configuration layer.
+ * - `gemini-home-overlay`: a launch-private `GEMINI_CLI_HOME` whose settings copy declares no
+ *   MCP server and links no extension, the snapshot in ACP `session/new`, and
+ *   `--allowed-mcp-server-names` naming exactly Mission's server and the snapshot. A launch
+ *   where the workspace or system settings declare one of those names is refused.
  *
  * `secrets` is how a secret-bearing or global server reaches only its own process: Mission's
  * scoped launcher, which redeems a single-use ticket for that one server's definition.
  */
 export interface McpSelectionSpec {
-  mechanism: "strict-mcp-config" | "codex-home-overlay";
+  mechanism: "strict-mcp-config" | "codex-home-overlay" | "gemini-home-overlay";
   secrets: "scoped-launcher";
   /**
    * Whether a profile may give the pinned set up for everything the harness loads natively
@@ -175,6 +179,13 @@ export interface SkillsSpec {
    */
   reloadCommand: string | null;
   reloadIdleSource: "hooks" | "transcript" | null;
+  /**
+   * The runtimes `reloadCommand` means anything on, when not all of them. Absent means every
+   * runtime the harness has. A runtime left out is owed no reload: a session there picks a
+   * change up at its next launch, and is neither counted nor sent the command - which, on a
+   * runtime that does not know it, would arrive as a prompt for the model to read.
+   */
+  reloadRuntimes?: readonly SessionRuntime[];
   /**
    * How a skill's NAME becomes the ONE line typed into this harness's composer to run
    * it, or null when the harness loads skills but offers no typed invocation at all.
@@ -305,6 +316,15 @@ export interface McpSpec {
   serverName: string;
   /** Read-back contract used to retarget an existing registration during an app move. */
   migration: { kind: "jsonc"; homeFile: string; key: string } | { kind: "cli-json"; homeFile: string; homeVariable: string };
+  /**
+   * Where `mcp add` takes the `--` that ends its own options. `"before-command"` is
+   * `<name> <env flags> -- <command> <args>` (Claude, Codex). `"after-command"` is
+   * `<name> <env flags> <command> -- <args>`: measured against Gemini CLI 0.72.1, a `--` ahead
+   * of the command leaves `gemini mcp add` with one positional ("Not enough non-option
+   * arguments: got 1, need at least 2") and it registers nothing. Omitted means
+   * `"before-command"`.
+   */
+  commandSeparator?: "before-command" | "after-command";
 }
 
 /**
@@ -1163,7 +1183,10 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     previewFlag: GEMINI_INTEGRATION_FLAG_ID,
     // The embedded driver is `gemini --acp`, a daemon-owned child process.
     sdkDriverStoppable: true,
-    residentCompaction: null,
+    // ACP has no compaction request, so between iterations the driver asks for a summary and
+    // continues in a new process seeded with it (`GeminiSdkSession.compact`). The backstop is
+    // Gemini CLI's own compression, `model.compressionThreshold` in the launch's private home.
+    residentCompaction: { betweenIterations: true, nativeBackstop: true },
     // `sdk` is `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over stdio.
     runtimes: ["terminal", "sdk"],
     // `gemini --resume <sessionId>` reopens a saved conversation in a terminal.
@@ -1191,9 +1214,37 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
         }
       },
     },
-    skills: null,
+    // Measured against Gemini CLI 0.72.1 (`scripts/probe-gemini-harness.ts --phase3`): a
+    // directory symlinked into `~/.gemini/skills` is listed by `gemini skills list` and loaded
+    // at startup, and `/skills reload` re-reads it in a running terminal session. Gemini has no
+    // typed command that runs a skill - the model activates one with its `activate_skill` tool
+    // from the names and descriptions already in its prompt - so `invoke` is a plain sentence
+    // naming the skill, and `reference` the bare name. Gemini also reads `~/.agents/skills`,
+    // Codex's directory, and lets that alias win a name clash, so a skill installed for both
+    // loads once.
+    skills: {
+      reloadCommand: "/skills reload",
+      // Terminal only: `gemini --acp` 0.72.1 advertises no `/skills` command (its
+      // `available_commands_update` lists about, extensions, help, init, memory and restore), so
+      // an embedded session would receive the line as a prompt. It reads the directory at launch.
+      reloadRuntimes: ["terminal"],
+      // The transcript, not hooks: Gemini CLI 0.72.1 ignores the launch-scoped settings file
+      // the hook bridge is written into unless root owns its directory, so `hooksSeen` is not
+      // evidence a Gemini terminal session can be relied on to produce.
+      reloadIdleSource: "transcript",
+      invoke: (name) => `Activate the ${name} skill and follow it now.`,
+      reference: (name) => name,
+      dirEnvVar: "GEMINI_SKILLS_DIR",
+      homeDir: [".gemini", "skills"],
+      isolatedDirName: "gemini-skills",
+    },
     skillSelection: null,
-    mcpSelection: null,
+    // Measured against 0.72.1 (`scripts/probe-resident-mcp.ts`): `--allowed-mcp-server-names`
+    // filters by NAME, so a settings server sharing a pinned name would start beside the pinned
+    // copy. The private home removes the user layer and extensions, and every start refuses a
+    // workspace or system layer that declares an allowed name. Pinned only: no measured
+    // all-native-sources form.
+    mcpSelection: { mechanism: "gemini-home-overlay", secrets: "scoped-launcher", allNativeSources: null },
     extensions: null,
     // Both runtimes: an embedded session reports turn ends and approvals through its driver,
     // and a terminal one through the launch-scoped hooks Mission Control attaches.
@@ -1202,15 +1253,48 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
         "This Gemini CLI session has not reported any hooks, so Foreman cannot tell when work starts or finishes. Start Gemini CLI through Mission Control so its launch-scoped hooks are attached, then queue work here.",
     },
     clearContext: { command: "/clear" },
-    mcp: null,
-    missionTools: null,
+    // `gemini mcp add -s user mission-control -e K=V <command> -- <args>` writes
+    // `mcpServers["mission-control"]` into `~/.gemini/settings.json` (measured, 0.72.1).
+    mcp: {
+      cli: "gemini",
+      scope: "user",
+      envFlag: "-e",
+      serverName: "mission-control",
+      migration: { kind: "jsonc", homeFile: ".gemini/settings.json", key: "mcpServers" },
+      commandSeparator: "after-command",
+    },
+    // Per launch on both runtimes (measured, 0.72.1, `probe-gemini-harness.ts --phase3`).
+    // EMBEDDED: ACP `session/new` and `session/load` take `mcpServers`, merged over the settings
+    // servers, so the driver registers Mission's server for that one session. TERMINAL: there is
+    // no CLI flag for a server, and a launch-scoped system settings file is skipped unless root
+    // owns its directory, so the server is written into a copy of the operator's settings in the
+    // launch's private `GEMINI_CLI_HOME` (`gemini/home-overlay.ts`), replacing a same-name machine
+    // registration for that launch only. It starts under the launch's `--skip-trust`, receives
+    // the explicit environment it is declared with (which a machine registration loses to
+    // Gemini's redaction of credential-named variables), and the launch's `--policy` lets the
+    // operator-input tools run without a confirmation.
+    missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: null,
     advisor: null,
-    multiRepoDispatch: null,
+    // `--include-directories` adds each directory to Gemini CLI's workspace, the set its file
+    // tools are allowed to write. ACP has no per-session field for it, but `gemini --acp` builds
+    // every session's workspace from its own argv, so the embedded driver passes the same flags
+    // to the agent process it starts.
+    multiRepoDispatch: {
+      kind: "flags",
+      launchArgs: (dirs) => dirs.flatMap((dir) => ["--include-directories", dir]),
+      sdk: true,
+    },
     // Terminal: Escape in the pane. Embedded: ACP's `session/cancel`.
     interrupt: { runtimes: ["terminal", "sdk"] },
     steering: null,
-    standingInstructions: { outOfBand: {} },
+    // Both runtimes. Neither ACP nor the CLI has a field for system text, so the launch runs
+    // under a private `GEMINI_CLI_HOME` overlay whose global `GEMINI.md` is the operator's own
+    // followed by the block (`gemini/home-overlay.ts`); a repository's `GEMINI.md` is read from
+    // the workspace and is untouched. Measured against 0.72.1 with a loopback model stub: the
+    // request carried both, and the chat was written under the operator's own `~/.gemini/tmp`,
+    // where a later resume finds it.
+    standingInstructions: { outOfBand: { sdk: "gemini-home-memory", terminal: "gemini-home-memory" } },
     artifactPublishing: {
       publishes: false,
       unavailable: "Gemini CLI has no tool for publishing a file as a shareable page.",

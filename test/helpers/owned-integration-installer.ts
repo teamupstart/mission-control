@@ -2,11 +2,11 @@ import { build } from "esbuild";
 import { join } from "node:path";
 
 /** Real installer with a fixture app path; optional lookup interception injects a config race. */
-export async function buildOwnedIntegrationInstaller(directory: string, beforeCliLookup = ""): Promise<string> {
+export async function buildOwnedIntegrationInstaller(directory: string, beforeCliLookup = "", previewFlagsOn = false): Promise<string> {
   const outfile = join(directory, "install.cjs");
   await build({
     stdin: {contents: `import {installIntegrations, removeIntegrations} from './src/main/integrations.ts';
-console.log(JSON.stringify(process.argv.includes('--remove') ? removeIntegrations() : installIntegrations()));`, resolveDir:process.cwd()},
+console.log(JSON.stringify(process.argv.includes('--remove') ? removeIntegrations() : installIntegrations(() => ${previewFlagsOn})));`, resolveDir:process.cwd()},
     bundle:true, platform:"node", format:"cjs", outfile, mainFields:["module","main"],
     alias:{"@shared":"./src/shared"},
     plugins:[{name:"isolated-electron", setup(builder) {

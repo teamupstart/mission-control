@@ -15,7 +15,7 @@ import { run as runModStep } from "../src/cli/setup-steps/mod.ts";
 import { MODS_CHECK_NAMES, checkForemanLaunchAgent, createModsProbeMemo } from "../src/cli/setup-steps/mods-checks.ts";
 import { runSetup } from "../src/cli/setup-steps/run.ts";
 import type { SetupStep } from "../src/cli/setup-steps/types.ts";
-import { bundledModSource, headlessFlagOnAt, stageBundledModAtStart, stageModAtStart } from "../src/main/headless-mod-stage.ts";
+import { bundledModSource, featureFlagsAt, headlessFlagOnAt, stageBundledModAtStart, stageModAtStart } from "../src/main/headless-mod-stage.ts";
 import {
   installMctlShim, MCTL_SHIM_MISSING_APP_MESSAGE, mctlCommandState, mctlShimPath, ownedMctlShim, renderMctlShim,
 } from "../src/main/mctl-shim.ts";
@@ -231,6 +231,24 @@ test("the flag is read from the flag route, and an unreachable daemon rejects", 
     assert.equal(await headlessFlagOnAt(url), false);
     await assert.rejects(headlessFlagOnAt("http://127.0.0.1:1"));
   } finally { await daemon.close(); }
+});
+
+test("the installer's flag predicate reads the daemon, and reads every flag off when it cannot", async () => {
+  // Install Claude integrations registers a preview harness only while its flag is on; a
+  // daemon that cannot answer must never register one on a guess.
+  const reply = (body: unknown, status = 200): typeof fetch =>
+    (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
+  const on = await featureFlagsAt("http://daemon", reply({ config: { overrides: { "gemini-integration": true } } }));
+  assert.equal(on("gemini-integration"), true);
+  const off = await featureFlagsAt("http://daemon", reply({ config: { overrides: {} } }));
+  assert.equal(off("gemini-integration"), false);
+  for (const failing of [
+    reply({ error: "no" }, 500),
+    reply({ config: "not a config" }),
+    (async () => { throw new Error("refused"); }) as typeof fetch,
+  ]) {
+    assert.equal((await featureFlagsAt("http://daemon", failing))("gemini-integration"), false);
+  }
 });
 
 async function machine(version = "2.2.0") {

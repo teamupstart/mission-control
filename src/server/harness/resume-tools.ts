@@ -4,9 +4,16 @@ import type { MissionMcpDescriptor, MissionMcpTool } from "../mission-mcp.ts";
 export interface ResumeToolsContext {
   descriptor: MissionMcpDescriptor | null;
   stateHome: string;
+  /** The resumed session's checkout. */
+  cwd: string;
   requiredTools: readonly MissionMcpTool[];
 }
-export interface ResumeToolsRender { args: string[]; instrumented: boolean }
+export interface ResumeToolsRender {
+  args: string[];
+  instrumented: boolean;
+  /** Environment the resumed agent needs for this registration, when argv cannot carry it. */
+  env?: Record<string, string>;
+}
 
 export async function claudeResumeTools(context: ResumeToolsContext): Promise<ResumeToolsRender> {
   if (!context.descriptor) throw new Error("Claude resume requires Mission MCP");
@@ -32,7 +39,17 @@ export async function piResumeTools(): Promise<ResumeToolsRender> {
   return { args: [], instrumented: true };
 }
 
-export async function geminiResumeTools(): Promise<ResumeToolsRender> {
-  // Mission MCP tools land in Phase 3; Phase 1 resumes plain Gemini terminal sessions cleanly.
-  return { args: [], instrumented: false };
+export async function geminiResumeTools(context: ResumeToolsContext): Promise<ResumeToolsRender> {
+  // Gemini CLI has no flag for an MCP server: the registration travels in the launch's private
+  // `GEMINI_CLI_HOME` (`gemini/home-overlay.ts`), with the trust it starts under and the policy
+  // its operator-input tools run under as argv.
+  if (!context.descriptor) return { args: [], instrumented: false };
+  const { geminiTerminalMissionLaunch } = await import("./gemini/launch.ts");
+  const launch = geminiTerminalMissionLaunch({
+    cwd: context.cwd,
+    stateHome: context.stateHome,
+    descriptor: context.descriptor,
+    standingInstructions: "",
+  });
+  return { args: launch.args, env: launch.env, instrumented: false };
 }

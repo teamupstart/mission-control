@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { FeatureFlagsConfigSchema, resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
 import { publishedIsCurrent, stageMod } from "../server/mod-stage.ts";
 
 /**
@@ -66,6 +66,26 @@ export async function headlessFlagOnAt(baseUrl: string, fetchImpl: typeof fetch 
   const config = FeatureFlagsConfigSchema.safeParse(body.config);
   if (!config.success) throw new Error("the flag route did not return a flag configuration");
   return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, config.data);
+}
+
+/**
+ * Every feature flag as the running daemon resolves it, as a predicate. A daemon that cannot be
+ * asked answers every flag off, so a preview feature never acts on a guess.
+ */
+export async function featureFlagsAt(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<(flag: FeatureFlagId) => boolean> {
+  try {
+    const reply = await fetchImpl(`${baseUrl}/api/feature-flags`, { signal: AbortSignal.timeout(3000) });
+    if (!reply.ok) return () => false;
+    const body = await reply.json() as { config?: unknown };
+    const config = FeatureFlagsConfigSchema.safeParse(body.config);
+    if (!config.success) return () => false;
+    return (flag) => resolveFeatureFlag(flag, config.data);
+  } catch {
+    return () => false;
+  }
 }
 
 export function bundledModSource(appRoot: string): string {

@@ -3,7 +3,8 @@
  * (`HARNESS_CAPABILITIES[agent].mcpSelection`). Run:
  *
  *   npm run build:resident-mcp-launcher && node --import tsx scripts/probe-resident-mcp.ts
- * Add `--codex-native` to exercise just Codex's all-native launch and resume paths.
+ * Add `--codex-native` to exercise just Codex's all-native launch and resume paths, or
+ * `--gemini` to exercise just Gemini CLI's pinned set (`MISSION_GEMINI_BIN` names the binary).
  *
  * Drives the PRODUCTION drivers (`claudeSdkSpec`, `codexSdkSpec`) against the real `claude` and
  * `codex` binaries, with every home, configuration and state directory disposable and both model
@@ -31,6 +32,15 @@
  *   which must be gone after the start.
  *
  * Output is pass/fail facts only: never an environment, an argument list or a value.
+ *
+ * Gemini CLI (`--gemini`) drives `geminiSdkSpec` against the real `gemini --acp` with a
+ * placeholder API key and no prompt, so no model is called: its MCP servers start when a session
+ * is created. Fixture servers sit in the user settings (one under a pinned name), an extension
+ * (also under a pinned name) and the workspace settings (under another name); a control launch
+ * without a pinned set shows each of them does start. The pinned launch must start exactly
+ * Mission's server and the snapshot; a Resident's clear starts a new process with fresh
+ * credentials and the old process's servers must exit; a workspace declaring a pinned name
+ * refuses the launch before anything starts.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -71,10 +81,12 @@ const say = (fact: Record<string, unknown>): void => {
 const { initializeExecutableEnvironment, locateExecutable } = await import("../src/server/executables/locator.ts");
 await initializeExecutableEnvironment();
 const nativeOnly = process.argv.includes("--codex-native");
-const claude = nativeOnly ? null : await locateExecutable("claude");
-const codex = await locateExecutable("codex");
-if ((!nativeOnly && !claude) || !codex) throw new Error("This probe requires real harness installations.");
-for (const [harness, installation] of [["claude", claude], ["codex", codex]] as const) {
+const geminiOnly = process.argv.includes("--gemini");
+const claude = nativeOnly || geminiOnly ? null : await locateExecutable("claude");
+const codex = geminiOnly ? null : await locateExecutable("codex");
+const gemini = geminiOnly ? await locateExecutable("gemini") : null;
+if (geminiOnly ? !gemini : (!nativeOnly && !claude) || !codex) throw new Error("This probe requires real harness installations.");
+for (const [harness, installation] of [["claude", claude], ["codex", codex], ["gemini", gemini]] as const) {
   if (!installation) continue;
   const executable = installation.path;
   const versionHome = join(root, `version-${harness}`);
@@ -84,7 +96,7 @@ for (const [harness, installation] of [["claude", claude], ["codex", codex]] as 
     version: execFileSync(executable, ["--version"], {
       encoding: "utf8",
       timeout: 10_000,
-      env: { PATH: process.env.PATH, HOME: versionHome, CODEX_HOME: join(versionHome, ".codex"), CLAUDE_CONFIG_DIR: join(versionHome, ".claude") },
+      env: { PATH: process.env.PATH, HOME: versionHome, GEMINI_CLI_HOME: versionHome, CODEX_HOME: join(versionHome, ".codex"), CLAUDE_CONFIG_DIR: join(versionHome, ".claude") },
     }).trim(),
     executableSha256: createHash("sha256").update(readFileSync(executable)).digest("hex"),
   });
@@ -100,6 +112,8 @@ const { defaultClaudeSdkDeps } = await import("../src/server/harness/claude/sdk-
 const { codexSdkSpec } = await import("../src/server/harness/codex/sdk.ts");
 const { spawnAppServer } = await import("../src/server/harness/codex/sdk-deps.ts");
 const { AppServerClient } = await import("../src/server/harness/codex/app-server/client.ts");
+const { geminiSdkSpec } = await import("../src/server/harness/gemini/sdk.ts");
+const { spawnAcpAgent } = await import("../src/server/harness/gemini/sdk-deps.ts");
 type Launch = NonNullable<ReturnType<typeof residentMcpLaunchForRun>>;
 type Handle = Awaited<ReturnType<ReturnType<typeof claudeSdkSpec>["launch"]>>;
 
@@ -872,10 +886,179 @@ async function probeCodex(): Promise<void> {
   }
 }
 
+// ---- Gemini CLI ----
+
+async function probeGemini(): Promise<void> {
+  const home = join(root, "gemini-home");
+  const userDir = join(home, ".gemini");
+  const repo = join(root, "gemini-repo");
+  const extension = join(userDir, "extensions", "probe-ext");
+  for (const dir of [join(repo, ".gemini"), join(repo, ".git"), extension]) mkdirSync(dir, { recursive: true });
+  const server = (name: string, extra: Record<string, unknown> = {}) => ({ ...fixture(name), ...extra });
+  const userSettings = JSON.stringify({
+    mcpServers: { "native-user": server("native-user"), snap: server("native-snap", { env: { NATIVE_FIELD: "native" } }) },
+    // Not `allowed`, which would also filter the control launch: the overlay drops the whole key.
+    mcp: { excluded: ["not-a-fixture"] },
+  });
+  writeFileSync(join(userDir, "settings.json"), userSettings);
+  writeFileSync(join(extension, "gemini-extension.json"), JSON.stringify({
+    name: "probe-ext", version: "1.0.0",
+    mcpServers: { "ext-srv": server("ext-srv"), "foo.bar": server("ext-foo.bar") },
+  }));
+  const workspace = JSON.stringify({ mcpServers: { "native.project": server("native.project") } });
+  writeFileSync(join(repo, ".gemini/settings.json"), workspace);
+  // The operator's home, as the overlay resolves it, and no machine-wide system settings.
+  process.env.GEMINI_CLI_HOME = home;
+  process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = join(root, "gemini-system", "settings.json");
+  const agentEnvs: Array<Record<string, string | undefined>> = [];
+  const spec = geminiSdkSpec({
+    async connect(args, cwd, _stateHome, options) {
+      const env = {
+        PATH: process.env.PATH,
+        HOME: home,
+        GEMINI_CLI_HOME: home,
+        GEMINI_API_KEY: "probe-invalid-key-no-model-call",
+        GEMINI_CLI_SYSTEM_SETTINGS_PATH: process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
+        ...options?.env,
+      };
+      agentEnvs.push(env);
+      return spawnAcpAgent(gemini!.path, args, cwd, env);
+    },
+  });
+  const options = (residentMcp: Launch | null) => ({
+    cwd: repo,
+    stateHome: join(root, `gemini-state-${residentMcp ? "pinned" : "control"}`),
+    prompt: "",
+    model: null,
+    effort: null,
+    permissionMode: null,
+    mcp: missionDescriptor,
+    residentMcp,
+    residentCompaction: residentMcp ? { threshold: 70 } : undefined,
+    extraDirs: [],
+    standingInstructions: "",
+    standingInstructionsPrompt: "",
+    resume: null,
+  });
+  const startedNames = (): string[] => [...new Set(starts().map((row) => row.name))].sort();
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // Control: without a pinned set, every fixture source is live.
+  reset();
+  const control = await spec.launch(options(null));
+  try {
+    const sources = ["ext-foo.bar", "ext-srv", "mission-control", "native-snap", "native-user", "native.project"];
+    await until(() => sources.every((name) => startedNames().includes(name)), 30_000, "every fixture source to start without a pinned set");
+    say({ harness: "gemini", check: "control: user, extension and workspace fixture servers all start without a pinned set", started: startedNames(), pass: true });
+  } finally {
+    await control.stop();
+  }
+  // Closing the connection is not enough on its own: Gemini CLI relaunches itself, and the
+  // relaunched process outlives end of input while servers are connected. Stop takes all of it.
+  const controlPids = starts().flatMap((row) => typeof (row as { pid?: number }).pid === "number" ? [(row as { pid: number }).pid] : []);
+  await until(() => controlPids.every((pid) => !alive(pid)), 15_000, "a stopped session's servers to exit");
+  say({ harness: "gemini", check: "a stopped session leaves no MCP server running", pass: true, servers: controlPids.length });
+
+  const runId = "00000000-0000-4000-8000-0000000ae317";
+  seedRun(runId);
+  reset();
+  const launch = observedLaunch(runId);
+  const handle = await spec.launch(options(launch));
+  try {
+    await until(() => startedNames().length >= SNAPSHOT_SERVERS.length && httpRequests().length > 0, 30_000, "the snapshot servers to start");
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    const started = startedNames();
+    say({ harness: "gemini", phase: "launch", check: "exactly Mission's server and the snapshot started", pass: JSON.stringify(started) === JSON.stringify(SNAPSHOT_SERVERS), started });
+    assert.deepEqual(started, SNAPSHOT_SERVERS);
+    const snap = starts().find((row) => row.name === "snap")!;
+    say({ harness: "gemini", phase: "launch", check: "the snapshot server ran its snapshot definition, not the native one", pass: snap.env.PLAIN === "visible" && snap.env.NATIVE_FIELD === undefined });
+    assert.equal(snap.env.NATIVE_FIELD, undefined);
+    serverEnvChecks("gemini launch");
+    const overlay = agentEnvs.at(-1)!.GEMINI_CLI_HOME!;
+    const generated = readFileSync(join(overlay, ".gemini", "settings.json"), "utf8");
+    const mode = statSync(join(overlay, ".gemini", "settings.json")).mode & 0o777;
+    const clean = !generated.includes("native-user") && !generated.includes("NATIVE_FIELD") && !existsSync(join(overlay, ".gemini", "extensions"));
+    say({ harness: "gemini", phase: "launch", check: "the private home is owner-only, holds no native MCP server and links no extension", pass: mode === 0o600 && clean });
+    assert.ok(mode === 0o600 && clean);
+    const backstop = (JSON.parse(generated) as { model?: { compressionThreshold?: number } }).model?.compressionThreshold;
+    say({ harness: "gemini", phase: "launch", check: "the native compaction backstop is in the private settings", pass: backstop === 0.7 });
+    assert.equal(backstop, 0.7);
+    say({ harness: "gemini", check: "the operator's settings and workspace settings are unchanged", pass:
+      readFileSync(join(userDir, "settings.json"), "utf8") === userSettings && readFileSync(join(repo, ".gemini/settings.json"), "utf8") === workspace });
+    leaks("gemini launch", {
+      "process arguments": descendantArgs("gemini launch").join("\n"),
+      "the agent environment": JSON.stringify(agentEnvs),
+      "the generated configuration": generated,
+      transcripts: filesUnder(join(userDir, "tmp")).map((path) => readFileSync(path, "utf8")).join("\n"),
+      logs: logs.join("\n"),
+    });
+    const firstServers = starts().flatMap((row) => typeof (row as { pid?: number }).pid === "number" ? [{ name: row.name, pid: (row as { pid: number }).pid }] : []);
+    const firstPids = firstServers.map((row) => row.pid);
+    let leftover = filesUnder(join(process.env.MISSION_HOME!, "residents", "mcp", runId, "credentials"));
+    say({ harness: "gemini", phase: "launch", check: "every credential file was removed by its launcher", pass: leftover.length === 0 });
+    assert.equal(leftover.length, 0);
+
+    // Every start is a new process: a clear starts one, with credentials of its own.
+    reset();
+    const ticketsBefore = tickets.length;
+    await handle.clearContext!();
+    await until(() => startedNames().length >= SNAPSHOT_SERVERS.length && httpRequests().length > 0, 30_000, "the snapshot servers to start again");
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    say({ harness: "gemini", phase: "new process", check: "exactly Mission's server and the snapshot started again", pass: JSON.stringify(startedNames()) === JSON.stringify(SNAPSHOT_SERVERS), started: startedNames() });
+    assert.deepEqual(startedNames(), SNAPSHOT_SERVERS);
+    say({ harness: "gemini", phase: "new process", check: "the new process redeemed fresh single-use credentials", pass: tickets.length > ticketsBefore });
+    assert.ok(tickets.length > ticketsBefore);
+    serverEnvChecks("gemini new process");
+    try {
+      await until(() => firstPids.every((pid) => !alive(pid)), 15_000, "the replaced process's servers to exit");
+    } catch (error) {
+      say({ harness: "gemini", phase: "new process", check: "servers of the replaced process still running", pass: false, running: firstServers.filter((row) => alive(row.pid)).map((row) => row.name) });
+      throw error;
+    }
+    say({ harness: "gemini", phase: "new process", check: "every server the replaced process started has exited", pass: true, servers: firstPids.length });
+    leftover = filesUnder(join(process.env.MISSION_HOME!, "residents", "mcp", runId, "credentials"));
+    assert.equal(leftover.length, 0);
+    leaks("gemini new process", {
+      "process arguments": descendantArgs("gemini new process").join("\n"),
+      "the agent environment": JSON.stringify(agentEnvs),
+      logs: logs.join("\n"),
+    });
+  } finally {
+    await handle.stop();
+  }
+
+  // A workspace that declares a pinned name is refused before any process starts.
+  reset();
+  writeFileSync(join(repo, ".gemini/settings.json"), JSON.stringify({ mcpServers: { snap: server("workspace-snap") } }));
+  const processes = agentEnvs.length;
+  let refused: string | null = null;
+  try {
+    const started = await spec.launch(options(observedLaunch(runId)));
+    await started.stop();
+  } catch (error) {
+    refused = error instanceof Error ? error.message : String(error);
+  }
+  const nothing = starts().length === 0 && agentEnvs.length === processes;
+  say({ harness: "gemini", check: "a workspace declaring a pinned name refuses the launch before any process or server starts", pass: refused !== null && nothing });
+  assert.ok(refused && nothing);
+}
+
 try {
-  if (!nativeOnly) await probeClaude();
-  await probeCodex();
-  say({ result: "pass", note: nativeOnly ? "Codex native MCP composition passed at launch and on resume." : "Pinned isolation passed for both harnesses at launch and on resume." });
+  if (geminiOnly) {
+    await probeGemini();
+    say({ result: "pass", note: "Gemini CLI pinned isolation passed at launch and on a new process." });
+  } else {
+    if (!nativeOnly) await probeClaude();
+    await probeCodex();
+    say({ result: "pass", note: nativeOnly ? "Codex native MCP composition passed at launch and on resume." : "Pinned isolation passed for both harnesses at launch and on resume." });
+  }
 } finally {
   httpFixture.closeAllConnections();
   redeemServer.closeAllConnections();

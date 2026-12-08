@@ -121,6 +121,7 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     if (needsTools && requiredTools.length === 0) requiredTools.push(...MISSION_MCP_TOOLS);
     let descriptor: MissionMcpDescriptor | null = null;
     let instrumented = false;
+    let toolsEnv: Record<string, string> = {};
     if (needsTools) {
       const available = await missionToolsAvailability(session.agent);
       if (!available.available) throw new Error(available.reason ?? "Mission tools are unavailable");
@@ -135,9 +136,10 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
         const checked = await verifyMissionMcpTools(requiredTools, descriptor);
         if (!checked.ok) throw new Error(checked.reason);
       }
-      const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home,
+      const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home, cwd: session.cwd,
         requiredTools });
       argv.push(...rendered.args);
+      toolsEnv = rendered.env ?? {};
       instrumented = rendered.instrumented;
     }
     const scope = harness.multiRepoDispatch;
@@ -148,7 +150,7 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     argv.push(...advisor.args);
     const workUnitId = context.workUnitId ?? null;
     const env = agentSubprocessEnv({}, { stateHome: lease.home, loopbackAccess: true, cwd: session.cwd,
-      extraEnv: { ...advisor.env, ...workUnitEnv(workUnitId) } });
+      extraEnv: { ...advisor.env, ...toolsEnv, ...workUnitEnv(workUnitId) } });
     dropPaneIdentityEnv(env);
     delete env.MISSION_SESSION_ID;
     env.MISSION_AGENT_SESSION_ID = session.agentSessionId;

@@ -33,11 +33,23 @@ import {
   type AcpRequestPermissionResponse,
   type AcpSessionModes,
   type AcpSessionNotification,
+  type AcpMcpServer,
   type AcpToolCall,
   type AcpToolKind,
 } from "./acp-protocol.ts";
 import { classifyGeminiFailure, geminiLaunchError, GEMINI_SIGN_IN_REMEDY, type GeminiFailure } from "./auth-diagnosis.ts";
 import { defaultGeminiSdkDeps, type GeminiSdkDeps } from "./sdk-deps.ts";
+import { GEMINI_TRUST_WORKSPACE_ENV, prepareGeminiAcpLaunch } from "./acp-launch.ts";
+import { prepareGeminiHomeOverlay } from "./home-overlay.ts";
+import {
+  geminiResidentAcpServers,
+  geminiResidentAllowlistArgs,
+  geminiResidentMcpProblem,
+  geminiUnsupportedRemoteServers,
+} from "./resident-mcp.ts";
+import { geminiContextWindowSize } from "./meta.ts";
+import { CompactionCompletion, type CompactionResult } from "../compaction.ts";
+import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
 import { locateGeminiTranscriptByConversation } from "./transcript.ts";
 
 // Gemini CLI, driven EMBEDDED - `gemini --acp` over the Agent Client Protocol behind `SdkSpec`.
@@ -66,9 +78,20 @@ import { locateGeminiTranscriptByConversation } from "./transcript.ts";
 //    terminal UI writes, so `geminiTranscript` reads an embedded session's turns with no arm
 //    of its own, and `gemini --resume <sessionId>` reopens it in a terminal.
 //
-// Mission MCP, multi-repository write grants, standing instructions out of band and the
-// usage ledger are Phase 3 (`docs/plans/gemini-integration/`); this driver refuses a launch
-// that asks for the first two rather than dropping them.
+// Mission's MCP server reaches each session through `session/new` / `session/load`
+// `mcpServers`, and a multi-repository task's secondary worktrees through
+// `--include-directories` on the agent process (`acp-launch.ts`). Standing instructions ride the
+// global memory file of a launch-private home (`home-overlay.ts`), because `GEMINI_SYSTEM_MD`
+// REPLACES Gemini CLI's whole system prompt rather than appending to it. Usage reaches
+// `usage_ledger` through the chat file Gemini CLI writes (`geminiUsage`), never through this
+// driver.
+//
+// A Resident's pinned MCP set rides `session/new` too, in a home that declares none of the
+// operator's servers, under an allowlist of exactly those names (`resident-mcp.ts`). ACP has no
+// compaction request and no way to close a session - an abandoned session keeps its MCP servers
+// running, and a launcher entry's credential is single-use - so `compact` asks for a summary,
+// starts a NEW `gemini --acp` process with fresh credentials, opens a session there seeded with
+// the summary, and closes the old process with every server it started.
 
 /** The three rows an approval offers - the same spellings the Claude and Codex drivers use. */
 const ACCEPT_LABEL = "Yes";
@@ -166,9 +189,11 @@ export function thoughtActivity(text: string): string {
  *
  * Through `normalizeGeminiTokenUsage`, the one place Gemini token fields become the ledger's
  * non-overlapping convention: input EXCLUDES cached reads, output INCLUDES thinking tokens.
- * No `turnId` and no `models`, which keeps this out of `usage_ledger` - Phase 3 settles whether
- * the transcript reader or this driver is the single writer, and until then neither writes
- * (cross-phase contract 5). `costUsd` is null because Gemini CLI reports tokens, not money.
+ * No `turnId` and no `models`, which keeps this out of `usage_ledger`: the chat file Gemini CLI
+ * writes in this mode records every request's tokens, and `geminiUsage` is the one writer that
+ * bills them, for this runtime and the terminal alike (cross-phase contract 5). Reporting them
+ * here as well would count every turn twice. `costUsd` is null because Gemini CLI reports
+ * tokens, not money.
  */
 export function usageFrom(response: AcpPromptResponse, fallbackModel: string | null): SdkUsage | null {
   const usage = response.usage;
@@ -313,6 +338,10 @@ interface ActiveTurn {
   /** Set by `interrupt`: an ask still in transit for this turn is answered `cancelled`. */
   cancelling: boolean;
   accept(): void;
+  /** The agent's reply text, collected only for a turn this driver reads itself (compaction). */
+  chunks?: string[];
+  /** Called once when the turn ends, after its `turn_done`. */
+  done?: (response: AcpPromptResponse | null, failure: GeminiFailure | null) => void;
 }
 
 interface LaunchConfig {
@@ -320,6 +349,46 @@ interface LaunchConfig {
   model: string | null;
   permissionMode: PermissionMode | null;
   imagesAccepted: boolean;
+  /**
+   * Mission's server and a Resident's pinned set, registered on every session this process
+   * opens. Rebuilt for each process start, because a pinned launcher credential is single-use.
+   */
+  mcpServers: AcpMcpServer[];
+}
+
+/** One running `gemini --acp`, initialized and pumping. */
+export interface GeminiProcess {
+  client: AppServerClient;
+  pumping: Promise<void>;
+  init: AcpInitializeResponse;
+}
+
+/** How a session starts a replacement process, and what each start registers. */
+interface GeminiRestart {
+  start(): Promise<GeminiProcess>;
+  /** This start's MCP servers. Mints a pinned set's credentials, so call it once per start. */
+  mcpServers(init: AcpInitializeResponse): AcpMcpServer[];
+  /** A Resident's launcher credentials cannot serve a second session on one process. */
+  everyNewSession: boolean;
+}
+
+/** The turn that asks Gemini CLI for the summary a compacted session continues from. */
+export function geminiCompactionPrompt(focus: string): string {
+  return [
+    "Mission Control is compacting this conversation. A new session will continue from your summary alone.",
+    "Write that summary now: the goal, the decisions made and why, the current state of the work, the files, commands and identifiers that matter, open questions, and the next step.",
+    focus.trim() ? `Focus: ${focus.trim()}` : "",
+    "Reply with the summary only. Do not run any tool.",
+  ].filter(Boolean).join("\n\n");
+}
+
+/** Turn one of a compacted session. */
+export function geminiCompactedSeed(summary: string): string {
+  return [
+    "This session continues an earlier conversation that Mission Control compacted. Its summary:",
+    summary.trim(),
+    "Reply only that you have the context. The next message continues the work.",
+  ].join("\n\n");
 }
 
 /**
@@ -330,6 +399,8 @@ interface LaunchConfig {
  */
 class GeminiSdkSession implements SdkSessionHandle {
   acceptedPromptFingerprint: string | null = null;
+  /** The channel the standing instructions actually took, when the launch carried any. */
+  standingInstructionsMechanism?: StandingInstructionsMechanism;
   private readonly out = new EventStream();
   private readonly pending = new Map<string, PendingAsk>();
   /** Turns accepted while another was running, oldest first. Each owes one `turn_done`. */
@@ -349,11 +420,22 @@ class GeminiSdkSession implements SdkSessionHandle {
   /** A launch-time explanation, shown the first time the card settles. */
   private notice: string | null = null;
   private published: { state: "working" | "idle"; activity: string | null } | null = null;
+  private readonly compaction = new CompactionCompletion();
+  private compacting = false;
+  /** A replacement process started but not yet swapped in, so a stop can close it too. */
+  private incoming: GeminiProcess | null = null;
 
   constructor(
-    private readonly client: AppServerClient,
+    private client: AppServerClient,
+    private pumping: Promise<void>,
     private config: LaunchConfig,
+    private readonly restart: GeminiRestart | null = null,
   ) {}
+
+  /** Whether frames from this client are this session's. A replaced process's are nobody's. */
+  serves(client: AppServerClient): boolean {
+    return client === this.client;
+  }
 
   get events(): AsyncIterable<SdkEvent> {
     return this.out;
@@ -379,7 +461,7 @@ class GeminiSdkSession implements SdkSessionHandle {
         loaded = await this.client.request<AcpLoadSessionResponse>(ACP_METHODS.sessionLoad, {
           sessionId: resume,
           cwd: this.config.cwd,
-          mcpServers: [],
+          mcpServers: this.config.mcpServers,
         });
       } catch (err) {
         throw geminiLaunchError(`reopen conversation ${resume}`, err, true);
@@ -393,7 +475,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     try {
       created = await this.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, {
         cwd: this.config.cwd,
-        mcpServers: [],
+        mcpServers: this.config.mcpServers,
       });
     } catch (err) {
       throw geminiLaunchError("start a session", err);
@@ -519,7 +601,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   }
 
   private busy(): boolean {
-    return this.turn !== null || this.clearing || this.queue.length > 0;
+    return this.turn !== null || this.clearing || this.compacting || this.queue.length > 0;
   }
 
   private async blocks(turn: SdkTurn): Promise<AcpContentBlock[]> {
@@ -542,7 +624,7 @@ class GeminiSdkSession implements SdkSessionHandle {
    * retry backstop takes it from there. A QUEUED turn was already acknowledged as `queued`, so
    * every way it can end is a `turn_done`.
    */
-  private startTurn(blocks: AcpContentBlock[], queued: boolean): Promise<void> {
+  private startTurn(blocks: AcpContentBlock[], queued: boolean, read?: Pick<ActiveTurn, "chunks" | "done">): Promise<void> {
     const sessionId = this.requireSession();
     let resolveAccepted!: () => void;
     let rejectAccepted!: (err: Error) => void;
@@ -554,6 +636,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       sessionId,
       accepted: false,
       cancelling: false,
+      ...read,
       accept() {
         if (active.accepted) return;
         active.accepted = true;
@@ -603,7 +686,19 @@ class GeminiSdkSession implements SdkSessionHandle {
     });
     if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
     else this.activity = (response ? stopNote(response.stopReason) : null) ?? this.takeNotice();
+    active.done?.(response, failure);
     this.drain();
+  }
+
+  /** Run one turn this driver reads itself, to its end. Rejects only when it never started. */
+  private runTurn(text: string): Promise<{ response: AcpPromptResponse | null; failure: GeminiFailure | null; text: string }> {
+    return new Promise((resolve, reject) => {
+      const chunks: string[] = [];
+      this.startTurn([{ type: "text", text }], false, {
+        chunks,
+        done: (response, failure) => resolve({ response, failure, text: chunks.join("") }),
+      }).catch(reject);
+    });
   }
 
   /** Start the next queued turn, or settle idle when there is none. */
@@ -612,7 +707,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     // BEFORE `pump` marks the driver stopped, and a queued message started then would fail at
     // once and be reported finished though Gemini CLI never received it. It leaves with the
     // session's `exited` instead.
-    if (this.turn || this.clearing || this.stopped || this.client.ended) return;
+    if (this.turn || this.clearing || this.compacting || this.stopped || this.client.ended) return;
     const next = this.queue.shift();
     if (!next) {
       this.publish("idle");
@@ -686,13 +781,26 @@ class GeminiSdkSession implements SdkSessionHandle {
   clearContext = async (): Promise<void> => {
     const retiring = this.requireSession();
     this.clearing = true;
+    if (this.restart?.everyNewSession) {
+      // A pinned set's credentials served the session being cleared; a new one needs a process.
+      try {
+        await this.interrupt();
+        await this.replaceProcess();
+        this.bind(true);
+      } finally {
+        this.clearing = false;
+        // As below: whether or not the clear took, messages queued behind it were acknowledged.
+        this.drain();
+      }
+      return;
+    }
     try {
       await this.interrupt();
       let created: AcpNewSessionResponse;
       try {
         created = await this.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, {
           cwd: this.config.cwd,
-          mcpServers: [],
+          mcpServers: this.config.mcpServers,
         });
       } catch (err) {
         throw geminiLaunchError("start a fresh session", err);
@@ -722,6 +830,104 @@ class GeminiSdkSession implements SdkSessionHandle {
       this.drain();
     }
   };
+
+  /**
+   * Compact between Resident iterations: a summary turn, then a new process and session seeded
+   * with it. Resolves with the new session's measured context once the seed turn has run.
+   *
+   * The session's identity changes (`bound` without `cleared`, so the registry carries the note,
+   * queue and goal across) and `compacted` says its history is a summary now. Turns that arrive
+   * meanwhile are queued, and run in the compacted session.
+   */
+  compact = (focus: string): Promise<CompactionResult> => {
+    this.requireSession();
+    if (this.busy()) return Promise.reject(new Error("Cannot compact a busy session."));
+    if (!this.restart) return Promise.reject(new Error("This Gemini CLI session cannot start the new process a compaction needs."));
+    let abandoned = false;
+    const completed = this.compaction.begin(async () => {
+      abandoned = true;
+      await this.interrupt();
+    });
+    this.compacting = true;
+    void this.runCompaction(focus, () => abandoned)
+      .then(
+        () => this.compaction.finish(),
+        (err: unknown) => this.compaction.fail(err instanceof Error ? err.message : String(err)),
+      )
+      .finally(() => {
+        this.compacting = false;
+        if (!this.stopped) this.drain();
+      });
+    return completed;
+  };
+
+  private async runCompaction(focus: string, abandoned: () => boolean): Promise<void> {
+    const summary = await this.runTurn(geminiCompactionPrompt(focus));
+    if (abandoned() || this.stopped) throw new Error("Compaction was interrupted.");
+    if (summary.failure) throw new Error(failureSentence(summary.failure));
+    const text = summary.text.trim();
+    if (!text) throw new Error("Gemini CLI returned no summary to compact into.");
+    await this.replaceProcess();
+    this.bind();
+    this.out.emit({ kind: "compacted" });
+    const seeded = await this.runTurn(geminiCompactedSeed(text));
+    if (abandoned() || this.stopped) throw new Error("Compaction was interrupted.");
+    if (seeded.failure) throw new Error(failureSentence(seeded.failure));
+    const usage = seeded.response ? usageFrom(seeded.response, this.modelId) : null;
+    this.compaction.observe(usage ? usage.input + usage.cacheRead + usage.output : null, geminiContextWindowSize(this.modelId));
+  }
+
+  /**
+   * Move this session onto a NEW `gemini --acp` process with a new conversation, then close the
+   * old process and every MCP server it started. Nothing changes until the new session is open
+   * and configured, so a failed start leaves the old one running as it was.
+   */
+  private async replaceProcess(): Promise<void> {
+    const restart = this.restart;
+    if (!restart) throw new Error("This Gemini CLI session cannot start a new process.");
+    const next = await restart.start();
+    this.incoming = next;
+    const discard = async (): Promise<void> => {
+      if (this.incoming === next) this.incoming = null;
+      await next.client.close().catch(() => {});
+      await next.pumping.catch(() => {});
+    };
+    let created: AcpNewSessionResponse;
+    let mcpServers: AcpMcpServer[];
+    try {
+      if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
+      mcpServers = restart.mcpServers(next.init);
+      created = await next.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, { cwd: this.config.cwd, mcpServers });
+      if (!created || typeof created.sessionId !== "string" || !created.sessionId) {
+        throw new Error("Gemini CLI started a session without naming it");
+      }
+    } catch (err) {
+      await discard();
+      throw geminiLaunchError("start a fresh session", err);
+    }
+    const old = { client: this.client, pumping: this.pumping, sessionId: this.sessionId, config: this.config };
+    // Answered on the process that asked, before it stops being this session's.
+    if (old.sessionId) this.cancelPending(old.sessionId);
+    this.client = next.client;
+    this.pumping = next.pumping;
+    this.incoming = null;
+    this.config = { ...this.config, mcpServers, imagesAccepted: next.init.agentCapabilities?.promptCapabilities?.image === true };
+    if (old.sessionId) this.retired.add(old.sessionId);
+    this.sessionId = created.sessionId;
+    this.tools.clear();
+    try {
+      await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
+    } catch (err) {
+      this.client = old.client;
+      this.pumping = old.pumping;
+      this.config = old.config;
+      this.sessionId = old.sessionId;
+      if (old.sessionId) this.retired.delete(old.sessionId);
+      await discard();
+      throw err;
+    }
+    await old.client.close().catch(() => {});
+  }
 
   async answer(requestId: string, answer: SessionRequestAnswer): Promise<void> {
     const held = this.pending.get(requestId);
@@ -754,6 +960,10 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.queue.length = 0;
     this.cancelPending(null);
     if (this.turn) this.client.notify(ACP_METHODS.sessionCancel, { sessionId: this.turn.sessionId });
+    this.compaction.fail("Session stopped during compaction.");
+    const incoming = this.incoming;
+    this.incoming = null;
+    if (incoming) await incoming.client.close().catch(() => {});
     // Ending the connection is Gemini CLI's graceful stop; the pump reports `exited`.
     await this.client.close();
   }
@@ -830,6 +1040,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     turn.accept();
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
+        if (turn.chunks && update.content?.type === "text") turn.chunks.push(update.content.text);
         this.activity = "Responding";
         break;
       case "agent_thought_chunk":
@@ -911,15 +1122,28 @@ class GeminiSdkSession implements SdkSessionHandle {
   async pump(): Promise<void> {
     let reason = "the session ended";
     try {
-      await this.client.pump();
-    } catch (err) {
-      reason = classifyGeminiFailure(err).message;
-      // A framing failure ends the stream while the child may live on, and once `exited` is
-      // out the supervisor holds no handle that could stop it. Close it here, first.
-      await this.client.close().catch((closeErr: unknown) => {
-        console.warn(`[sdk] gemini could not close after its stream failed:`, closeErr instanceof Error ? closeErr.message : String(closeErr));
-      });
+      // A replaced process ends by design; only the current one's end is the session's.
+      for (;;) {
+        const client = this.client;
+        let failure: unknown = null;
+        try {
+          await this.pumping;
+        } catch (err) {
+          failure = err;
+        }
+        if (client !== this.client) continue;
+        if (failure) {
+          reason = classifyGeminiFailure(failure).message;
+          // A framing failure ends the stream while the child may live on, and once `exited` is
+          // out the supervisor holds no handle that could stop it. Close it here, first.
+          await client.close().catch((closeErr: unknown) => {
+            console.warn(`[sdk] gemini could not close after its stream failed:`, closeErr instanceof Error ? closeErr.message : String(closeErr));
+          });
+        }
+        break;
+      }
     } finally {
+      this.compaction.fail("The Gemini CLI process ended during compaction.");
       this.stopped = true;
       this.queue.length = 0;
       for (const key of this.pending.keys()) this.forget(key);
@@ -979,79 +1203,142 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
   return {
     answersRequests: true,
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
-      // REFUSED rather than dropped. Neither is declared for Gemini yet (`mcp: null`,
-      // `multiRepoDispatch: null`; Phase 3 measures both), so arriving here means a caller
-      // composed a launch this harness cannot honour - and a session that silently ran
-      // without its tools, or unable to write half the repositories its intent names, is the
-      // card that looks dispatched and is running something else.
-      if (opts.mcp || opts.residentMcp) {
-        throw new Error("Gemini CLI sessions cannot register Mission Control's MCP server yet");
+      // A Resident's pinned set (`mcpSelection`, mechanism `gemini-home-overlay`). Only the pinned
+      // form: Gemini CLI has no measured way to start a resident on all of its native sources.
+      const resident = opts.residentMcp ?? null;
+      if (resident && resident.nativeSources !== "pinned") {
+        throw new Error("Gemini CLI cannot start a resident on all of its native MCP sources");
       }
-      if (opts.extraDirs.length > 0) {
-        throw new Error("Gemini CLI has no measured multi-repository write grant, so an embedded Gemini session cannot take secondary worktrees");
+      const missionServer = opts.mcp?.serverName ?? null;
+      if (resident) {
+        const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names });
+        if (problem) throw new Error(`this resident's MCP servers cannot be pinned: ${problem}`);
       }
-      const transport = await deps.connect([], opts.cwd, opts.stateHome, {
-        ...(opts.childOwner ? { childOwner: opts.childOwner } : {}),
-        ...(opts.namedEnvironment ? { namedEnvironment: opts.namedEnvironment } : {}),
-        traceContext: opts.traceContext ?? null,
-        workUnitId: opts.workUnitId ?? null,
+      // The native backstop: Gemini CLI's own compression, at the profile's threshold.
+      const compressionThreshold = opts.residentCompaction ? opts.residentCompaction.threshold / 100 : null;
+      const launch = prepareGeminiAcpLaunch({
+        cwd: opts.cwd,
+        stateHome: opts.stateHome,
+        mcp: opts.mcp,
+        extraDirs: opts.extraDirs,
       });
+      // The private home carries the standing instructions in its global memory file, and for a
+      // Resident the settings copy without the operator's servers and with the backstop. A
+      // standing-only overlay that cannot be written falls back to the prose the caller composed,
+      // and says so; a Resident's cannot, because without it the set is not pinned.
+      let standingMechanism: StandingInstructionsMechanism | undefined;
+      let overlayEnv: Record<string, string> = {};
+      const residentOverlay = resident !== null || compressionThreshold !== null;
+      if (opts.standingInstructions || residentOverlay) {
+        try {
+          overlayEnv = prepareGeminiHomeOverlay({
+            stateHome: opts.stateHome,
+            standingInstructions: opts.standingInstructions,
+            isolateMcp: resident !== null,
+            compressionThreshold,
+          }).env;
+          if (opts.standingInstructions) standingMechanism = "gemini-home-memory";
+        } catch (err) {
+          if (residentOverlay) throw new Error(`Gemini CLI's private home for this resident could not be written: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+          console.warn("[sdk] gemini standing instructions overlay unavailable, sending them as prose:", err);
+          standingMechanism = "prompt-prefix";
+        }
+      }
+      const args = resident ? [...launch.args, ...geminiResidentAllowlistArgs(missionServer, resident.names)] : launch.args;
+      // An ACP server starts only in a trusted folder; a Resident's pinned set needs it even
+      // when it carries no Mission server.
+      const env = { ...launch.env, ...overlayEnv, ...(resident ? { [GEMINI_TRUST_WORKSPACE_ENV]: "true" } : {}) };
       let session: GeminiSdkSession | null = null;
-      const client = new AppServerClient(
-        transport,
-        {
-          request: (method, id, params) => {
-            if (session) session.onRequest(method, id, params);
-            else client.respondError(id, -32601, `Mission Control is not ready for ${method}`);
+      // One `gemini --acp`, initialized. The launch starts one; a compaction, and a Resident's
+      // clear, start another with the same argv and environment.
+      const start = async (): Promise<GeminiProcess> => {
+        const transport = await deps.connect(args, opts.cwd, opts.stateHome, {
+          ...(opts.childOwner ? { childOwner: opts.childOwner } : {}),
+          ...(opts.namedEnvironment ? { namedEnvironment: opts.namedEnvironment } : {}),
+          traceContext: opts.traceContext ?? null,
+          workUnitId: opts.workUnitId ?? null,
+          env,
+        });
+        const client: AppServerClient = new AppServerClient(
+          transport,
+          {
+            request: (method, id, params) => {
+              if (session?.serves(client)) session.onRequest(method, id, params);
+              else client.respondError(id, -32601, `Mission Control is not ready for ${method}`);
+            },
+            notification: (method, params) => {
+              if (session?.serves(client)) session.onNotification(method, params);
+            },
           },
-          notification: (method, params) => session?.onNotification(method, params),
-        },
-        "Gemini CLI",
-      );
+          "Gemini CLI",
+        );
+        // Pumped BEFORE the handshake, because the handshake's own response arrives on it.
+        const pumping = client.pump();
+        try {
+          const params: AcpInitializeParams = {
+            protocolVersion: ACP_PROTOCOL_VERSION,
+            clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+            clientInfo: GEMINI_CLIENT_INFO,
+          };
+          let init: AcpInitializeResponse;
+          try {
+            init = await withinStartup(
+              client.request<AcpInitializeResponse>(ACP_METHODS.initialize, params),
+              deps.initializeTimeoutMs ?? ACP_INITIALIZE_TIMEOUT_MS,
+            );
+          } catch (err) {
+            throw geminiLaunchError("start its Agent Client Protocol server", err);
+          }
+          if (init?.protocolVersion !== ACP_PROTOCOL_VERSION) {
+            throw new Error(
+              `Gemini CLI speaks Agent Client Protocol version ${String(init?.protocolVersion)}, and Mission Control speaks version ${ACP_PROTOCOL_VERSION}`,
+            );
+          }
+          return { client, pumping, init };
+        } catch (err) {
+          await client.close().catch(() => {});
+          await pumping.catch(() => {});
+          throw err;
+        }
+      };
+      // Checked against what this process advertises before any credential is minted; then
+      // this start's credentials, immediately before the session that loads them.
+      const mcpServers = (init: AcpInitializeResponse): AcpMcpServer[] => {
+        if (!resident) return launch.mcpServers;
+        const unsupported = geminiUnsupportedRemoteServers(resident.preview(), init.agentCapabilities?.mcpCapabilities);
+        if (unsupported.length > 0) {
+          throw new Error(`this Gemini CLI cannot connect to the resident's remote MCP server ${unsupported[0]} over Agent Client Protocol`);
+        }
+        return [...launch.mcpServers, ...geminiResidentAcpServers(resident.forStart())];
+      };
+      const first = await start();
       const config: LaunchConfig = {
         cwd: opts.cwd,
         model: opts.model,
         permissionMode: opts.permissionMode,
-        imagesAccepted: false,
+        imagesAccepted: first.init.agentCapabilities?.promptCapabilities?.image === true,
+        mcpServers: [],
       };
-      session = new GeminiSdkSession(client, config);
-      // Pumped BEFORE the handshake, because the handshake's own response arrives on it.
+      session = new GeminiSdkSession(first.client, first.pumping, config, { start, mcpServers, everyNewSession: resident !== null });
+      if (standingMechanism) session.standingInstructionsMechanism = standingMechanism;
       const pump = session.pump();
       try {
-        const params: AcpInitializeParams = {
-          protocolVersion: ACP_PROTOCOL_VERSION,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: GEMINI_CLIENT_INFO,
-        };
-        let init: AcpInitializeResponse;
-        try {
-          init = await withinStartup(
-            client.request<AcpInitializeResponse>(ACP_METHODS.initialize, params),
-            deps.initializeTimeoutMs ?? ACP_INITIALIZE_TIMEOUT_MS,
-          );
-        } catch (err) {
-          throw geminiLaunchError("start its Agent Client Protocol server", err);
-        }
-        if (init?.protocolVersion !== ACP_PROTOCOL_VERSION) {
-          throw new Error(
-            `Gemini CLI speaks Agent Client Protocol version ${String(init?.protocolVersion)}, and Mission Control speaks version ${ACP_PROTOCOL_VERSION}`,
-          );
-        }
-        if (opts.resume && init.agentCapabilities?.loadSession !== true) {
+        if (opts.resume && first.init.agentCapabilities?.loadSession !== true) {
           throw new Error("this Gemini CLI cannot reopen a saved conversation over the Agent Client Protocol");
         }
-        config.imagesAccepted = init.agentCapabilities?.promptCapabilities?.image === true;
+        config.mcpServers = mcpServers(first.init);
         await session.open(opts.resume);
         session.bind();
         // Turn one, awaited to acceptance: a dispatch whose intent Gemini never took must FAIL
         // rather than come back as a card sitting idle with its task marked running. A resume
-        // sends no intent - the conversation already holds it - only a fallback block when the
-        // caller composed one.
-        const first = opts.prompt || opts.standingInstructionsPrompt;
-        if (first) await session.seed(first);
+        // sends no intent - the conversation already holds it. The standing block is in the
+        // overlay's memory when that channel held; only when it fell back is the caller's prose
+        // sent instead: turn one with the block composed in, or the block alone on a resume.
+        const turnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
+        if (turnOne) await session.seed(turnOne);
       } catch (err) {
         // Nothing above is durable yet - no row, no card - so the subprocess is all there is.
-        await transport.close().catch(() => {});
+        await first.client.close().catch(() => {});
         await pump.catch(() => {});
         throw err;
       }

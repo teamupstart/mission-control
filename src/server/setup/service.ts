@@ -49,6 +49,7 @@ export type SetupServiceStarters = Record<SetupServiceId, () => Promise<SetupSer
 export const DEFAULT_SETUP_SERVICE_STARTERS: SetupServiceStarters = {
   "claude-mcp-trust": async () => enableMcpTrust("claude"),
   "codex-mcp-trust": async () => enableMcpTrust("codex"),
+  "gemini-mcp-trust": async () => enableMcpTrust("gemini"),
   "herdr-server": () => herdrServerStart(),
   "cmux-app": () => cmuxAppStart(),
   "cmux-socket-control": async () => {

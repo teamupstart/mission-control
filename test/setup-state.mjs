@@ -146,6 +146,11 @@ if (process.env.NODE_TEST_CONTEXT) {
   // sentence reach OpenAI or Jev. No test may: a test that needs a key sets one itself.
   delete process.env.OPENAI_API_KEY;
   delete process.env.TYPESAFE_API_KEY;
+  // Gemini CLI's settings, skills and chats live under `GEMINI_CLI_HOME` (or the home directory
+  // when it is unset), and Mission Control reads its user settings to answer whether the machine
+  // registers Mission's MCP server. Pointed inside this worker's root, so no test reads the
+  // developer's own `~/.gemini`; a test that needs a populated home sets its own.
+  process.env.GEMINI_CLI_HOME = join(root, "gemini-cli-home");
   // Voice fixtures select their own backend. An operator override would supersede even an explicit selection.
   delete process.env.MISSION_VOICE_BACKEND;
 

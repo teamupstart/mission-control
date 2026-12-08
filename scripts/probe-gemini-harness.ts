@@ -8,7 +8,7 @@
  * `--approval-mode` / `--resume` support, hook stdin payloads, and transcript paths.
  *
  * Usage:
- *   npx tsx scripts/probe-gemini-harness.ts [--bin /path/to/gemini] [--out /path/to/dir] [--acp]
+ *   npx tsx scripts/probe-gemini-harness.ts [--bin /path/to/gemini] [--out /path/to/dir] [--acp] [--phase3]
  *
  * `--acp` additionally drives `gemini --acp` over JSON-RPC 2.0 stdio and records every frame
  * in both directions to `acp-frames.jsonl` (`initialize`, `session/new`, `session/set_mode`,
@@ -16,23 +16,35 @@
  * INVALID placeholder `GEMINI_API_KEY`, so the prompt reaches Google's endpoint and comes back
  * as the real authentication-failure frame without spending a single model token. The probe
  * never reads the operator's `~/.gemini`: both `HOME` and `GEMINI_CLI_HOME` are a temp dir.
+ *
+ * `--phase3` measures what the Phase 3 capability slots rest on, each in a fresh temp home and
+ * with no prompt sent at all: the `gemini mcp add` argv grammar, which MCP servers start for an
+ * ACP `session/new` with folder trust off and on, whether `--allowed-mcp-server-names` restricts
+ * a server passed in `session/new` (the Resident isolation question), whether `session/new`
+ * still succeeds under a Mission `--policy` file, and whether a linked skill is listed. It also
+ * runs the TERMINAL entry point once per settings arrangement to see which servers a terminal
+ * launch starts, and points one ACP session at a loopback model stub to see what a launch's
+ * `GEMINI_CLI_HOME` overlay puts in the request: the stub refuses it, so nothing reaches Google.
  */
 
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 
 interface ProbeArgs {
   bin: string;
   outDir: string | null;
   acp: boolean;
+  phase3: boolean;
 }
 
 function parseArgs(argv: readonly string[]): ProbeArgs {
   let bin = process.env.MISSION_GEMINI_BIN ?? "gemini";
   let outDir: string | null = null;
   let acp = false;
+  let phase3 = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === "--bin" && argv[i + 1]) {
@@ -41,9 +53,11 @@ function parseArgs(argv: readonly string[]): ProbeArgs {
       outDir = resolve(argv[++i]!);
     } else if (arg === "--acp") {
       acp = true;
+    } else if (arg === "--phase3") {
+      phase3 = true;
     }
   }
-  return { bin, outDir, acp };
+  return { bin, outDir, acp, phase3 };
 }
 
 interface ProbeExecResult {
@@ -210,8 +224,426 @@ async function probeAcp(
   return frames;
 }
 
+
+/**
+ * A stand-in MCP server: records that it started, and which session identity it inherited from
+ * the agent's own environment, then idles until the agent goes away.
+ */
+const MARKER_SERVER = [
+  'import { writeFileSync } from "node:fs";',
+  'writeFileSync(`${process.env.PROBE_STARTED}.${process.pid}`, JSON.stringify({ MISSION_SESSION_ID: process.env.MISSION_SESSION_ID ?? null, TMUX_PANE: process.env.TMUX_PANE ?? null, MISSION_API_TOKEN_FILE: process.env.MISSION_API_TOKEN_FILE ?? null, MISSION_PORT: process.env.MISSION_PORT ?? null }));',
+  "setTimeout(() => process.exit(0), 5000);",
+  "",
+].join("\n");
+
+interface AcpMcpObservation {
+  sessionNew: "ok" | string;
+  started: string[];
+}
+
+/**
+ * Open one ACP session that passes servers in `session/new`, beside one the user settings
+ * declare, and report which of them Gemini CLI started. No prompt is sent.
+ */
+async function acpMcpStarts(
+  bin: string,
+  root: string,
+  label: string,
+  opts: McpStartOptions,
+): Promise<AcpMcpObservation> {
+  const { home, work, server, env } = mcpStartHome(root, label, opts);
+  const child = spawn(bin, ["--acp", ...(opts.extraArgs ?? [])], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
+  const waiting = new Map<number, (frame: Record<string, unknown>) => void>();
+  let buffer = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    buffer += chunk;
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      try {
+        const frame = JSON.parse(line) as Record<string, unknown>;
+        if (typeof frame.id === "number") waiting.get(frame.id)?.(frame);
+      } catch {
+        // Not a frame.
+      }
+    }
+  });
+  child.stderr.resume();
+  let nextId = 0;
+  const request = (method: string, params: unknown): Promise<Record<string, unknown> | null> => {
+    const id = nextId++;
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return new Promise((resolveFrame) => {
+      const timer = setTimeout(() => resolveFrame(null), 20_000);
+      waiting.set(id, (frame) => {
+        clearTimeout(timer);
+        resolveFrame(frame);
+      });
+    });
+  };
+  try {
+    await request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+    const acpServer = (name: string) => ({
+      name,
+      command: process.execPath,
+      args: [server],
+      env: [{ name: "PROBE_STARTED", value: join(home, `started-acp:${name}`) }],
+    });
+    const created = await request("session/new", {
+      cwd: work,
+      mcpServers: (opts.acpServers ?? ["mission-control"]).map(acpServer),
+    });
+    const error = created?.error as { message?: unknown } | undefined;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 4_000));
+    return { sessionNew: created?.result ? "ok" : String(error?.message ?? "no response"), started: startedMarkers(home) };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
+
+/** Which marker servers wrote their file, by source and name. */
+function startedMarkers(home: string): string[] {
+  return [...new Set(readdirSync(home)
+    .filter((name) => name.startsWith("started-"))
+    .map((name) => name.replace(/^started-/, "").replace(/\.\d+$/, "")))].sort();
+}
+
+interface McpStartOptions {
+  trust: boolean;
+  extraArgs?: string[];
+  /** Servers the user settings file declares. */
+  settingsServers?: string[];
+  /** Servers the launch-scoped `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` file declares. */
+  systemDefaultsServers?: string[];
+  /** Servers the workspace's own `.gemini/settings.json` declares. */
+  workspaceServers?: string[];
+  acpServers?: string[];
+}
+
+/**
+ * One fresh temp home with marker servers declared in each settings layer the options name.
+ * Each copy records under its own SOURCE, so two servers sharing a name are told apart.
+ */
+function mcpStartHome(root: string, label: string, opts: McpStartOptions) {
+  const home = join(root, label);
+  const work = join(home, "work");
+  mkdirSync(join(home, ".gemini"), { recursive: true });
+  mkdirSync(join(work, ".gemini"), { recursive: true });
+  const server = join(home, "marker-server.mjs");
+  writeFileSync(server, MARKER_SERVER, "utf8");
+  const marker = (source: string, name: string) => ({
+    command: process.execPath,
+    args: [server],
+    env: { PROBE_STARTED: join(home, `started-${source}:${name}`) },
+  });
+  const layer = (source: string, names: readonly string[]) =>
+    JSON.stringify({ mcpServers: Object.fromEntries(names.map((name) => [name, marker(source, name)])) });
+  writeFileSync(join(home, ".gemini", "settings.json"), layer("settings", opts.settingsServers ?? ["settings-srv"]));
+  if (opts.workspaceServers) writeFileSync(join(work, ".gemini", "settings.json"), layer("workspace", opts.workspaceServers));
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GEMINI_CLI_HOME: home, GEMINI_API_KEY: PROBE_INVALID_API_KEY };
+  delete env.GEMINI_CLI_TRUST_WORKSPACE;
+  delete env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH;
+  if (opts.trust) env.GEMINI_CLI_TRUST_WORKSPACE = "true";
+  if (opts.systemDefaultsServers) {
+    const defaults = join(home, "system-defaults.json");
+    writeFileSync(defaults, layer("defaults", opts.systemDefaultsServers));
+    env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH = defaults;
+  }
+  return { home, work, server, env };
+}
+
+/**
+ * Run the TERMINAL entry point once, non-interactively, and report which marker servers it
+ * started. The one prompt it sends carries the placeholder key, so Google refuses it before any
+ * model runs; the servers start while the CLI initializes, before that request.
+ */
+async function terminalMcpStarts(
+  bin: string,
+  root: string,
+  label: string,
+  opts: McpStartOptions,
+): Promise<{ started: string[]; inherited: unknown[] }> {
+  const { home, work, env } = mcpStartHome(root, label, opts);
+  // The identity a dispatched pane carries, to see whether a machine-registered server sees it.
+  env.MISSION_SESSION_ID = "probe-session";
+  env.TMUX_PANE = "%probe";
+  const child = spawn(bin, ["-p", "probe", ...(opts.extraArgs ?? [])], { cwd: work, env, stdio: ["ignore", "ignore", "ignore"] });
+  await new Promise<void>((resolveRun) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolveRun();
+    }, 25_000);
+    child.on("exit", () => {
+      clearTimeout(timer);
+      resolveRun();
+    });
+  });
+  const inherited = readdirSync(home)
+    .filter((name) => name.startsWith("started-"))
+    .map((name) => JSON.parse(readFileSync(join(home, name), "utf8")) as unknown);
+  return { started: startedMarkers(home), inherited };
+}
+
+/**
+ * A TERMINAL launch under the production overlay that carries Mission's server in a copy of the
+ * operator's settings, where the operator's own settings ALSO register a `mission-control`
+ * server. Reports which copies started and the environment the launch's copy received, including
+ * a credential-path variable whose name Gemini's environment redaction matches.
+ */
+async function terminalOverlayStarts(bin: string, root: string, policyFile: string): Promise<{ started: string[]; inherited: unknown[] }> {
+  const { home, work, server, env } = mcpStartHome(root, "term-launch-overlay", {
+    trust: false,
+    settingsServers: ["mission-control", "settings-srv"],
+  });
+  const { prepareGeminiHomeOverlay } = await import("../src/server/harness/gemini/home-overlay.ts");
+  const overlay = prepareGeminiHomeOverlay({
+    stateHome: join(home, "state"),
+    standingInstructions: "Probe standing rule.",
+    mcpServers: {
+      "mission-control": {
+        command: process.execPath,
+        args: [server],
+        env: {
+          PROBE_STARTED: join(home, "started-overlay:mission-control"),
+          MISSION_API_TOKEN_FILE: "/probe/token-file",
+          MISSION_PORT: "4999",
+        },
+      },
+    },
+    baseEnv: { GEMINI_CLI_HOME: home },
+  });
+  env.GEMINI_CLI_HOME = overlay.home;
+  env.MISSION_SESSION_ID = "probe-session";
+  const child = spawn(bin, ["-p", "probe", "--skip-trust", "--policy", policyFile], { cwd: work, env, stdio: ["ignore", "ignore", "ignore"] });
+  await new Promise<void>((resolveRun) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolveRun();
+    }, 25_000);
+    child.on("exit", () => {
+      clearTimeout(timer);
+      resolveRun();
+    });
+  });
+  const inherited = readdirSync(home)
+    .filter((name) => name.startsWith("started-"))
+    .map((name) => ({ marker: name.replace(/\.\d+$/, ""), ...(JSON.parse(readFileSync(join(home, name), "utf8")) as object) }));
+  return { started: startedMarkers(home), inherited };
+}
+
+/**
+ * Whether standing instructions in a launch's home overlay reach the model request beside the
+ * workspace's `GEMINI.md`. The model endpoint is a loopback stub (`GOOGLE_GEMINI_BASE_URL`) that
+ * records each request body and refuses it, so the one prompt sent never leaves the machine.
+ */
+async function overlayMemoryReachesRequest(bin: string, root: string): Promise<Record<string, unknown>> {
+  const { prepareGeminiHomeOverlay } = await import("../src/server/harness/gemini/home-overlay.ts");
+  const home = join(root, "overlay-operator");
+  const work = join(root, "overlay-work");
+  const state = join(root, "overlay-state");
+  mkdirSync(join(home, ".gemini"), { recursive: true });
+  mkdirSync(work, { recursive: true });
+  spawnSync("git", ["init", "-q"], { cwd: work });
+  writeFileSync(join(home, ".gemini", "GEMINI.md"), "PROBE-OPERATOR-MEMORY\n");
+  writeFileSync(join(work, "GEMINI.md"), "PROBE-REPOSITORY-MEMORY\n");
+  const overlay = prepareGeminiHomeOverlay({
+    stateHome: state,
+    standingInstructions: "PROBE-STANDING-INSTRUCTION",
+    baseEnv: { GEMINI_CLI_HOME: home },
+  });
+  const bodies: string[] = [];
+  const stub = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => { body += chunk.toString("utf8"); });
+    req.on("end", () => {
+      bodies.push(body);
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code: 400, message: "probe stub", status: "INVALID_ARGUMENT" } }));
+    });
+  });
+  await new Promise<void>((ready) => stub.listen(0, "127.0.0.1", () => ready()));
+  const port = (stub.address() as { port: number }).port;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    ...overlay.env,
+    GEMINI_API_KEY: PROBE_INVALID_API_KEY,
+    GEMINI_CLI_TRUST_WORKSPACE: "true",
+    GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${port}`,
+  };
+  const child = spawn(bin, ["--acp"], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
+  const waiting = new Map<number, (frame: Record<string, unknown>) => void>();
+  let buffer = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    buffer += chunk;
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      try {
+        const frame = JSON.parse(line) as Record<string, unknown>;
+        if (typeof frame.id === "number") waiting.get(frame.id)?.(frame);
+      } catch {
+        // Not a frame.
+      }
+    }
+  });
+  child.stderr.resume();
+  let nextId = 0;
+  const request = (method: string, params: unknown): Promise<Record<string, unknown> | null> => {
+    const id = nextId++;
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return new Promise((resolveFrame) => {
+      const timer = setTimeout(() => resolveFrame(null), 30_000);
+      waiting.set(id, (frame) => {
+        clearTimeout(timer);
+        resolveFrame(frame);
+      });
+    });
+  };
+  try {
+    await request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+    const created = await request("session/new", { cwd: work, mcpServers: [] });
+    const sessionId = (created?.result as { sessionId?: string } | undefined)?.sessionId;
+    await request("session/prompt", { sessionId, prompt: [{ type: "text", text: "probe" }] });
+    const sent = bodies.join(" ");
+    return {
+      requests: bodies.length,
+      carriesRepositoryMemory: sent.includes("PROBE-REPOSITORY-MEMORY"),
+      carriesOperatorMemory: sent.includes("PROBE-OPERATOR-MEMORY"),
+      carriesStandingInstruction: sent.includes("PROBE-STANDING-INSTRUCTION"),
+      chatInOperatorStore: readdirSync(join(home, ".gemini", "tmp")).length > 0,
+    };
+  } finally {
+    child.kill("SIGKILL");
+    stub.close();
+  }
+}
+
+/** The measurements the Phase 3 capability slots cite. */
+async function probePhase3(bin: string, root: string): Promise<Record<string, unknown>> {
+  const p3 = join(root, "phase3");
+  mkdirSync(p3, { recursive: true });
+
+  // `gemini mcp add` grammar: where the `--` may go.
+  const mcpAdd = Object.fromEntries(
+    (["before-command", "after-command"] as const).map((placement) => {
+      const home = join(p3, `mcp-add-${placement}`);
+      mkdirSync(home, { recursive: true });
+      const env = { ...process.env, HOME: home, GEMINI_CLI_HOME: home };
+      const argv = placement === "before-command"
+        ? ["mcp", "add", "-s", "user", "mission-control", "-e", "K=V", "--", process.execPath, "server.mjs"]
+        : ["mcp", "add", "-s", "user", "mission-control", "-e", "K=V", process.execPath, "--", "server.mjs"];
+      const run = safeExec(bin, argv, env, home);
+      let registered: unknown = null;
+      try {
+        registered = (JSON.parse(readFileSync(join(home, ".gemini", "settings.json"), "utf8")) as {
+          mcpServers?: Record<string, unknown>;
+        }).mcpServers?.["mission-control"] ?? null;
+      } catch {
+        registered = null;
+      }
+      return [placement, { exit: run.status, registered }];
+    }),
+  );
+
+  // Which servers start: trust off, trust on, and under the allowlist a pinned Resident would need.
+  const untrusted = await acpMcpStarts(bin, p3, "acp-untrusted", { trust: false });
+  const trusted = await acpMcpStarts(bin, p3, "acp-trusted", { trust: true });
+  // A pinned Resident would pass its exact set in `session/new` and allowlist those names. The
+  // allowlist matches by NAME, so a settings server sharing a pinned name is not told apart.
+  const allowlisted = await acpMcpStarts(bin, p3, "acp-allowlist", {
+    trust: true,
+    settingsServers: ["settings-srv", "pinned"],
+    acpServers: ["mission-control", "pinned"],
+    extraArgs: ["--allowed-mcp-server-names", "mission-control,pinned"],
+  });
+
+  // A Mission policy file passed with `--policy` loads without breaking the session.
+  const policyFile = join(p3, "mission-policy.toml");
+  writeFileSync(
+    policyFile,
+    '[[rule]]\nmcpName = "mission-control"\ntoolName = "request_input"\ndecision = "allow"\npriority = 900\n\n[[rule]]\ntoolName = "ask_user"\ndecision = "deny"\npriority = 900\n',
+    "utf8",
+  );
+  const withPolicy = await acpMcpStarts(bin, p3, "acp-policy", { trust: true, extraArgs: ["--policy", policyFile] });
+
+  // The terminal launch has no `session/new`. A launch-scoped `GEMINI_CLI_SYSTEM_DEFAULTS_PATH`
+  // file is not a channel: 0.72.1 skips a system file whose directories root does not own. The
+  // machine registration `gemini mcp add -s user` writes is, under `--skip-trust` (argv, so a
+  // resume can carry it too) and the Mission policy, but its server loses credential-named
+  // variables to Gemini's environment redaction. The production route is the launch's private
+  // `GEMINI_CLI_HOME` with the server in a copy of the operator's settings
+  // (`launchOverlaySettings`), whose server receives the environment it is declared with.
+  const terminal = {
+    launchSystemDefaults: await terminalMcpStarts(bin, p3, "term-system-defaults", {
+      trust: true,
+      settingsServers: [],
+      systemDefaultsServers: ["mission-control"],
+    }),
+    machineRegistrationUntrusted: await terminalMcpStarts(bin, p3, "term-machine-untrusted", {
+      trust: false,
+      settingsServers: ["mission-control"],
+    }),
+    machineRegistrationSkipTrustAndPolicy: await terminalMcpStarts(bin, p3, "term-machine-skip-trust", {
+      trust: false,
+      settingsServers: ["mission-control"],
+      extraArgs: ["--skip-trust", "--policy", policyFile],
+    }),
+    launchOverlaySettings: await terminalOverlayStarts(bin, p3, policyFile),
+  };
+
+  // A pinned Resident under an isolated home: the user layer holds only what Mission wrote, the
+  // workspace layer is the checkout's own, and the allowlist names Mission plus the pinned set.
+  const isolatedHome = await acpMcpStarts(bin, p3, "acp-isolated-home", {
+    trust: true,
+    settingsServers: [],
+    workspaceServers: ["workspace-srv", "pinned"],
+    acpServers: ["mission-control", "pinned"],
+    extraArgs: ["--allowed-mcp-server-names", "mission-control,pinned"],
+  });
+
+  // A skill linked into `~/.gemini/skills` is discovered.
+  const skillsHome = join(p3, "skills");
+  mkdirSync(join(skillsHome, ".gemini", "skills", "mission-probe-skill"), { recursive: true });
+  writeFileSync(
+    join(skillsHome, ".gemini", "skills", "mission-probe-skill", "SKILL.md"),
+    "---\nname: mission-probe-skill\ndescription: Probe skill.\n---\nbody\n",
+    "utf8",
+  );
+  const skills = safeExec(bin, ["skills", "list"], { ...process.env, HOME: skillsHome, GEMINI_CLI_HOME: skillsHome }, skillsHome);
+
+  const standingOverlay = await overlayMemoryReachesRequest(bin, p3);
+
+  return {
+    mcpAdd,
+    standingOverlay,
+    acp: {
+      untrusted,
+      trusted,
+      allowlistedToPinnedNames: allowlisted,
+      withPolicy,
+      isolatedHomeWithWorkspaceServers: isolatedHome,
+    },
+    terminal,
+    skillsList: {
+      exit: skills.status,
+      listsProbeSkill: `${skills.stdout}\n${skills.stderr}`.includes("mission-probe-skill"),
+    },
+  };
+}
+
 async function main(): Promise<void> {
-  const { bin, outDir, acp } = parseArgs(process.argv.slice(2));
+  const { bin, outDir, acp, phase3 } = parseArgs(process.argv.slice(2));
   const root = mkdtempSync(join(tmpdir(), "mc-gemini-probe-"));
   const fakeHome = join(root, "home");
   const workDir = join(root, "work");
@@ -350,6 +782,11 @@ async function main(): Promise<void> {
       else process.stdout.write(`${recorded}\n`);
     }
     process.stdout.write(`${output}\n`);
+    if (phase3) {
+      const measured = JSON.stringify(await probePhase3(bin, root), null, 2).split(root).join("<probe-root>");
+      if (outDir) writeFileSync(join(outDir, "phase3.json"), `${measured}\n`, "utf8");
+      process.stdout.write(`${measured}\n`);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

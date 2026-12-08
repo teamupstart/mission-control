@@ -272,3 +272,43 @@ if (command === "claude") {
     assert.match(result.message, /MCP registration changed before removal/);
   }
 });
+
+test("Gemini CLI is registered only while its preview flag is on, with the command ahead of its --", async t => {
+  // Gemini CLI 0.72.1 reads `gemini mcp add <name> -- <command> <args>` as a server whose command
+  // is `--`, so its argv puts the separator after the command (`McpSpec.commandSeparator`).
+  for (const flagOn of [false, true]) {
+    await t.test(flagOn ? "flag on" : "flag off", async t => {
+      const home = tempDir("owned-gemini-");
+      t.after(() => rmSync(home, {recursive: true, force: true}));
+      mkdirSync(join(home, ".claude"));
+      mkdirSync(join(home, "dist/satellites"), {recursive: true});
+      writeFileSync(join(home, "dist/satellites/hook.mjs"), "");
+      const settingsPath = join(home, ".claude/settings.json");
+      writeFileSync(settingsPath, "{}");
+      const recorded = join(home, "gemini-argv");
+      const fakeGemini = join(home, "fake-gemini");
+      writeFileSync(fakeGemini, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > ${JSON.stringify(recorded)}\n`, {mode: 0o755});
+      const installer = await buildOwnedIntegrationInstaller(home, "", flagOn);
+      const result = JSON.parse(execFileSync(process.execPath, [installer], {
+        env: {...process.env, HOME: home, MISSION_HOME: join(home, "state"), MISSION_TEST_APP_ROOT: home,
+          CLAUDE_SETTINGS_PATH: settingsPath, CLAUDE_CONFIG_DIR: join(home, ".claude"), GEMINI_CLI_HOME: home,
+          MISSION_CLAUDE_BIN: "/usr/bin/true", MISSION_CODEX_BIN: "/usr/bin/true", MISSION_GEMINI_BIN: fakeGemini},
+        encoding: "utf8",
+      }));
+      assert.equal(result.ok, true, result.message);
+      if (!flagOn) {
+        assert.match(result.message, /Gemini CLI: preview feature is off, so nothing was registered\./);
+        assert.throws(() => readFileSync(recorded, "utf8"), /ENOENT/);
+        return;
+      }
+      assert.match(result.message, /Gemini CLI: MCP review server registered\./);
+      const argv = readFileSync(recorded, "utf8").trimEnd().split("\n");
+      assert.deepEqual(argv.slice(0, 5), ["mcp", "add", "-s", "user", "mission-control"]);
+      const separator = argv.indexOf("--");
+      assert.ok(separator > 5, argv.join(" "));
+      assert.equal(argv[separator - 1], process.execPath, "the command precedes the separator");
+      assert.match(argv[separator + 1]!, /server\.mjs$/);
+      assert.ok(argv.slice(5, separator - 1).every((arg, i) => i % 2 === 1 || arg === "-e"), "env pairs come before the command");
+    });
+  }
+});

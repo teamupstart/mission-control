@@ -197,6 +197,19 @@ test("enabling gemini-integration lets an operator dispatch a terminal Gemini se
   const wrapperScript = readFileSync(wrapperPath!, "utf8");
   expect(wrapperScript).toContain("GEMINI_CLI_SYSTEM_DEFAULTS_PATH");
   expect(wrapperScript).toContain(settingsPath);
+  // Mission's server rides this launch alone: a private Gemini home whose settings carry it,
+  // and the per-process trust it starts under. The operator's own settings are not touched.
+  const launchHome = join(stateHome, "gemini-home");
+  expect(wrapperScript).toContain(`GEMINI_CLI_HOME`);
+  expect(wrapperScript).toContain(launchHome);
+  expect(wrapperScript).toContain("--skip-trust");
+  const launchSettings = JSON.parse(readFileSync(join(launchHome, ".gemini", "settings.json"), "utf8")) as {
+    mcpServers: Record<string, { command: string; args: string[] }>;
+  };
+  expect(launchSettings.mcpServers["mission-control"]?.args[0]).toMatch(/mcp/);
+  expect(existsSync(join(daemon.home, "gemini-home", ".gemini", "settings.json"))
+    ? readFileSync(join(daemon.home, "gemini-home", ".gemini", "settings.json"), "utf8")
+    : "").not.toContain(stateHome);
 
   const dispatchedSettings = JSON.parse(readFileSync(settingsPath, "utf8")) as {
     hooks: Record<string, Array<{ hooks: Array<{ type: string; command: string }> }>>;

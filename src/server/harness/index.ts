@@ -55,6 +55,7 @@ import { geminiControl } from "./gemini/control.ts";
 import { geminiTui } from "./gemini/tui.ts";
 import { discoverGeminiModels } from "./gemini/model-catalog.ts";
 import { geminiSdk } from "./gemini/sdk.ts";
+import { geminiUsage } from "./gemini/usage.ts";
 import { resolveBinPath } from "../util/exec.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
@@ -299,8 +300,9 @@ export const HARNESSES: Record<AgentType, Harness> = {
     resumeTools: geminiResumeTools,
     ...HARNESS_CAPABILITIES.gemini,
     transcript: geminiTranscript,
-    // Phase 3 wires `usage_ledger` rollout ingestion once single-writer parity is verified.
-    usage: null,
+    // The chat file both runtimes write is the one ledger writer; `geminiSdk` reports a
+    // turn's tokens for the card only, with no `turnId`, so no request is counted twice.
+    usage: geminiUsage,
     hooks: geminiHooks,
     detect: geminiDetect,
     bin: geminiBin,

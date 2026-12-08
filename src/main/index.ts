@@ -19,7 +19,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stateDir, PORT, BASE_URL } from "@shared/harness-runtime.mjs";
-import { stageBundledModAtStart } from "./headless-mod-stage.ts";
+import { featureFlagsAt, stageBundledModAtStart } from "./headless-mod-stage.ts";
 import { startDaemon } from "./daemon.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
@@ -249,8 +249,8 @@ function registerIpc(updateController: UpdateController): void {
   }));
   ipcMain.handle("mission:version", () => app.getVersion());
   ipcMain.handle("mission:open-external", (_e, url: string) => shell.openExternal(url));
-  ipcMain.handle("mission:install-integrations", () => {
-    const r = installIntegrations();
+  ipcMain.handle("mission:install-integrations", async () => {
+    const r = installIntegrations(await featureFlagsAt(BASE_URL));
     showIntegrationResult(r.ok ? "Integrations installed" : "Install failed", r.message);
     return r;
   });
@@ -486,8 +486,8 @@ app.whenReady().then(async () => {
     setMuted: async muted => voice?.mute(muted) ?? false,
     onOpen: () => showWindow(paths.preload),
     onCheckForUpdates,
-    onInstallIntegrations: () => {
-      const r = installIntegrations();
+    onInstallIntegrations: async () => {
+      const r = installIntegrations(await featureFlagsAt(BASE_URL));
       showIntegrationResult(r.ok ? "Integrations installed" : "Install failed", r.message);
     },
     onRemoveIntegrations: () => {

@@ -206,6 +206,39 @@ test("a shaped dispatch shows Shaping context, then the context its session rece
   await expect(yours.locator(".turn-text")).toHaveText("Make charging idempotent.");
 });
 
+test("context read from files, each ending in a newline, still folds into the card under a Claude launch turn", async ({ dashboard, daemon }) => {
+  // Claude's transcript parser trims each user turn and cuts runs of three or more newlines to
+  // two. A section that kept a file's own newlines never matched the parsed turn, so the whole
+  // composed prompt was drawn as the turn's text, with no card.
+  await registerShaper(daemon, "repo-files", "Repository files", ["file"]);
+  await useLayout(dashboard, daemon, "console");
+  const title = "Follow the repository guidance";
+  await dispatch(dashboard, daemon, "Tidy the payment helpers.", title);
+
+  const turnOne = () => recordedUserTurns(daemon).find((turn) => turn.includes("Tidy the payment helpers.")) ?? "";
+  await expect.poll(turnOne, { timeout: 60_000 }).toContain("### Repository files: docs/style.md");
+  // What the worker received has no gap the parser would fold, and does not end in a newline.
+  expect(turnOne()).not.toMatch(/\n{3,}/);
+  expect(turnOne()).toMatch(/Name things plainly\.$/);
+
+  await sessionRail(dashboard, title).click();
+  const detail = dashboard.locator(".console-detail");
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1, { timeout: 30_000 });
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries · /, { timeout: 30_000 });
+  // The turn reads exactly the request: neither the launch contract nor the section is prose.
+  await expect(yours.locator(".turn-text")).toHaveText("Tidy the payment helpers.");
+  await expect(yours.locator(".turn-text")).not.toContainText("## Task context");
+  await shoot(dashboard, "file-context-card-collapsed", detail);
+  await card.locator("summary").click();
+  const cardText = card.getByRole("region", { name: "Task context as delivered" });
+  await expect(cardText).toContainText("### Repository files: AGENTS.md");
+  await expect(cardText).toContainText("Prefer small functions.");
+  await expect(cardText).toContainText("Name things plainly.");
+  await shoot(dashboard, "file-context-card-open", detail);
+});
+
 test("a launch whose delivered text cannot be loaded still shows its card, saying so, until the route answers again", async ({ dashboard, daemon }) => {
   await registerShaper(daemon, "acme-guidance", "Acme guidance", ["ok"]);
   await useLayout(dashboard, daemon, "console");

@@ -126,6 +126,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/llm/codex.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Codex CLI" },
   ],
+  "src/server/llm/gemini.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Gemini CLI for headless offline calls" },
+  ],
   "src/server/mission-mcp.ts": [
     { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "absolute Node or Electron runtime recorded in the MCP descriptor" },
   ],

@@ -29,7 +29,7 @@ import type { InspectorPosture, ResolvedInspectorModel } from "./inspector.ts";
 import type { LlmJobId, ResolvedLlmJobModel } from "./llm-jobs.ts";
 import type { AutomationRoleCost } from "./llm-spend.ts";
 import type { LineSummary } from "./line.ts";
-import type { ClaudeTransport, CodexTransport, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
+import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
 import type {
   PipelineCommission,
   PipelineCommissionId,
@@ -3931,6 +3931,13 @@ export interface InspectorStatus {
 export interface LlmProviderView {
   id: LlmRunnerId;
   label: string;
+  /**
+   * Whether the daemon would run NEW work on this provider right now - false while its preview
+   * flag is off. The dashboard decides from the live flags it already holds; this is for the
+   * Foreman worker, which reads no flags and must not spawn a provider the daemon has gated.
+   * Optional so a newer worker paired with an older daemon reads every provider as available.
+   */
+  available?: boolean;
 }
 
 /**
@@ -3951,6 +3958,12 @@ export interface LlmStatus {
   claudeTransport: ClaudeTransport;
   /** The same, for Codex. `exec` spawns the CLI; `sdk` drives it through the typed SDK. */
   codexTransport: CodexTransport;
+  /**
+   * The same, for Gemini. `headless` spawns the `gemini` CLI; `sdk` calls `@google/genai`.
+   * Reported whether or not the `gemini-integration` flag is on: it is a stored preference,
+   * and the runner it configures is simply not chosen while the flag is off.
+   */
+  geminiTransport: GeminiTransport;
   /** Every live job (`liveLlmJobIds`): a job behind a preview flag that is off is absent. */
   models: Partial<Record<LlmJobId, ResolvedLlmJobModel>>;
   /**
@@ -3963,7 +3976,11 @@ export interface LlmStatus {
    * the app-wide value.
    */
   jobRunners: Partial<Record<LlmJobId, ResolvedLlmRunner>>;
-  /** Every provider this build has, in declaration order. */
+  /**
+   * Every provider this build has, in declaration order, including one behind a preview flag
+   * that is off: the browser filters with `pickableLlmRunners`, so a flag flip redraws the
+   * pickers live without another fetch, and a saved choice keeps its label.
+   */
   runners: LlmProviderView[];
 }
 
@@ -4459,6 +4476,17 @@ export type ServerEvent =
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
+  /**
+   * A voice focus ("focus Steve"): the one dashboard window `windowId` opens the session's
+   * conversation and puts the caret at the end of its message box, then claims and completes
+   * `requestId` (`POST /api/voice/focus-requests/:id/claim` and `/complete`). `activate` is
+   * "Bring Mission Control forward" as it read when the request was made. `dictation` is a phrase
+   * heard while one of this window's fields held the caret: once its claim succeeds the window
+   * removes the phrase's live preview when it moves, or types it into the field when it cannot.
+   * Sent only while the `voice` flag is on. Never replayed: a reconnect snapshot carries none.
+   */
+  | { type: "voice_focus_session"; windowId: string; requestId: string; sessionId: string; resident: boolean; activate: boolean;
+      dictation?: { capture: string; target: string; text: string } }
   | { type: "voice_card_remove"; id: string }
   | { type: "voice_card"; card: import("./voice-routing.ts").VoiceCard; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_state"; state: import("./voice.ts").VoiceState }

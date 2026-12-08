@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
+import type { LlmRunnerId } from "@shared/llm.ts";
 import { providerModelDefault } from "@shared/model.ts";
 import type {
   PersonaVerdict,
@@ -253,7 +254,7 @@ export function seedWorkflowsTourDemoRun(store: WorkflowStore, now = Date.now())
         output: WorkflowJson;
         port: string;
         receipt: (edgeTarget: string) => WorkflowJson;
-        runner?: "claude" | "codex" | null;
+        runner?: LlmRunnerId | null;
         model?: string | null;
       },
     ): void => {

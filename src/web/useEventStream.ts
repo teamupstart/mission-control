@@ -959,6 +959,9 @@ export function useEventStream(): MissionState {
         case "voice_confirm_focus":
           if (msg.windowId === windowId) window.dispatchEvent(new CustomEvent("voice-confirm-focus", { detail: msg }));
           break;
+        case "voice_focus_session":
+          if (msg.windowId === windowId) window.dispatchEvent(new CustomEvent("voice-focus-session", { detail: msg }));
+          break;
         case "voice_answer": {
           const answer = msg.answer;
           const sample = answer && sampleCardClock(msg, true);

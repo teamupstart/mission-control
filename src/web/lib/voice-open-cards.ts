@@ -158,6 +158,13 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
       editor.insert(field, message);
     };
     window.addEventListener("voice-dictation", dictate);
+    // A voice focus heard in this field moved the caret: its live preview was a command, not text.
+    const retract = (event: Event) => {
+      const { target, capture } = (event as CustomEvent<{ target: string; capture: string }>).detail;
+      if (!field || target !== dictationTarget || field !== focusedDictationField()) return;
+      editors.get(field)?.retract(field, capture);
+    };
+    window.addEventListener("voice-dictation-retract", retract);
     // Range-less inputs hide their native caret. Intercept navigation before the
     // default action so a repeated digit at the new position cannot claim the edit.
     const navigateNativeInput = (event: Event) => {
@@ -171,6 +178,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     window.addEventListener("voice-inbox-event", inboxEvent);
     return () => {
       window.removeEventListener("voice-dictation", dictate);
+      window.removeEventListener("voice-dictation-retract", retract);
       window.removeEventListener("keydown", navigateNativeInput, true);
       window.removeEventListener("pointerdown", navigateNativeInput, true);
       window.removeEventListener("voice-inbox-event", inboxEvent);

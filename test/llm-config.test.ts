@@ -46,6 +46,8 @@ const {
   CLAUDE_TRANSPORTS,
   CODEX_TRANSPORT_ENV_VAR,
   CODEX_TRANSPORTS,
+  GEMINI_TRANSPORT_ENV_VAR,
+  GEMINI_TRANSPORTS,
   DEFAULT_CLAUDE_TRANSPORT,
   DEFAULT_CODEX_TRANSPORT,
   DEFAULT_LLM_RUNNER_ID,
@@ -393,9 +395,12 @@ test("no reachable pair reaches a runner that cannot honour it", () => {
       for (const choice of MODEL_CATALOG[other]) {
         setAppConfig(APP_CONFIG_ENTRIES.llm, { runners: { goal: provider }, models: { goal: choice.id } });
         const resolved = llmJobModel("goal");
+        // The provider that actually RUNS: a preview provider whose flag is off inherits, and
+        // the model must then fit the inherited one.
+        const runs = llmJobRunner("goal").id;
         assert.ok(
-          MODEL_CATALOG[provider].some((c) => c.id === resolved.id),
-          `${provider} was left holding ${resolved.id}`,
+          MODEL_CATALOG[runs].some((c) => c.id === resolved.id),
+          `${runs} (stored ${provider}) was left holding ${resolved.id}`,
         );
       }
     }
@@ -444,7 +449,7 @@ test("every headless transport env var is documented where an operator would loo
   const pages = ["../README.md", "../docs/configuration.md"];
   for (const page of pages) {
     const doc = readFileSync(new URL(page, import.meta.url), "utf8");
-    for (const name of [CLAUDE_TRANSPORT_ENV_VAR, CODEX_TRANSPORT_ENV_VAR]) {
+    for (const name of [CLAUDE_TRANSPORT_ENV_VAR, CODEX_TRANSPORT_ENV_VAR, GEMINI_TRANSPORT_ENV_VAR]) {
       assert.ok(
         doc.includes(`\`${name}\``),
         `${name} selects a transport but ${page.replace("../", "")} never names it`,
@@ -460,7 +465,7 @@ test("every headless transport env var is documented where an operator would loo
  */
 test("the readme names every transport value and which one ships as the default", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  for (const value of [...CLAUDE_TRANSPORTS, ...CODEX_TRANSPORTS]) {
+  for (const value of [...CLAUDE_TRANSPORTS, ...CODEX_TRANSPORTS, ...GEMINI_TRANSPORTS]) {
     assert.ok(readme.includes(`\`${value}\``), `README.md never names the \`${value}\` transport`);
   }
   assert.ok(
@@ -482,5 +487,14 @@ test("the readme names every transport value and which one ships as the default"
     readme,
     /\| Claude \|[^\n]*\| `sdk` \|\s*$/m,
     `README.md must show ${DEFAULT_CLAUDE_TRANSPORT} as the shipped Claude default`,
+  );
+  assert.ok(
+    readme.includes("`llm.geminiTransport`"),
+    "README.md does not say where a Gemini transport choice is stored",
+  );
+  assert.match(
+    readme,
+    /\| Gemini \(preview\) \|[^\n]*\| `headless` \|\s*$/m,
+    "README.md must show headless as the shipped Gemini default",
   );
 });

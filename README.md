@@ -522,6 +522,13 @@ setting in the app or use the environment variable as a process-level fallback:
 | --- | --- | --- | --- | --- |
 | Claude | `sdk`, `print` | `llm.claudeTransport` | `MISSION_CLAUDE_TRANSPORT` | `sdk` |
 | Codex | `exec`, `sdk` | `llm.codexTransport` | `MISSION_CODEX_TRANSPORT` | `exec` |
+| Gemini (preview) | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
+
+Gemini is offered as an offline provider (`MISSION_LLM_RUNNER=gemini`, or per job in
+**Settings > Models**) only while the `gemini-integration` preview flag is on. Turning the flag
+off keeps every saved Gemini choice and runs the next provider down instead. The `sdk` transport
+reads `GEMINI_API_KEY` or Vertex AI settings from Mission Control's environment; Mission Control
+never prompts for or stores Google credentials.
 
 See [Configuration](docs/configuration.md) for the complete precedence rules and transport
 tradeoffs.

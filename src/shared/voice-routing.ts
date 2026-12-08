@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { VOICE_BACKENDS } from "./voice.ts";
-import { editDistance, normalizeSpokenName, type SpokenName } from "./voice-names.ts";
-import { heardForm, matchHeardName, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_NOISE_WORDS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { normalizeSpokenName, type SpokenName } from "./voice-names.ts";
+import { heardForm, matchHeardName, nearHeardNames, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_NOISE_WORDS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
 import { recognizeResend, type HeardMessage, type ResendOf, type ResendRecipient, type ResentBy, type VoiceCardResend } from "./voice-resend.ts";
 
 
@@ -381,9 +381,9 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
   const match = found?.match ?? "exact";
   if (!candidates.length) {
     const first = leadingNames[0];
-    const near = names.filter(({ name }) => Math.abs(name.length - first.length) <= 1 && editDistance(first, name) === 1);
+    const near = nearHeardNames(first, context.roster);
     if (!near.length) return { kind: "ignored", reason: "no-name" };
-    if (near.length === 1) return { kind: "ignored", reason: "near-miss", closest: near[0]!.target.name, ...(near[0]!.target.isReferenceName && { closestReferenceName: true }) };
+    if (near.length === 1) return { kind: "ignored", reason: "near-miss", closest: near[0]!.name, ...(near[0]!.isReferenceName && { closestReferenceName: true }) };
     return { kind: "ignored", reason: "near-miss" };
   }
   const { body, offset, wrappersClosed } = bodyAfter(tokens[count - 1]!);
@@ -488,6 +488,11 @@ const GLUE = /(?<=[\p{L}\p{N}])[.!?;:…\-‐‑–—]+(?=[\p{L}\p{N}])/gu;
 const POSSESSIVE = /[’']s[\p{P}]*$/u;
 const SPOKEN_WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
 
+/** The spoken words of `text`, each with its offset, as the address window counts them. */
+export function spokenWords(text: string): { word: string; index: number }[] {
+  return Array.from(text.matchAll(SPOKEN_WORD), (match) => ({ word: match[0], index: match.index }));
+}
+
 /** A boundary the recognizer wrote right after the name: a comma or a sentence or clause mark. */
 function delimitedAfter(text: string, token: Token): boolean {
   return /[\p{Sentence_Terminal};:…][\p{Pe}\p{Pf}"']*$/u.test(token.raw) ||
@@ -521,7 +526,7 @@ function startsWithin(token: Token): Token[] {
  * A relay word earlier in the name's own phrase, which a comma or a sentence or clause mark ends:
  * "Tell Steve", "I told Steve", "Tell Steve and Luna". "Let me think. Sidekick, ..." still addresses.
  */
-function relayedAt(text: string, at: number): boolean {
+export function relayedAt(text: string, at: number): boolean {
   const phrase = text.slice(0, at).split(/[,\p{Sentence_Terminal};:…]/u).at(-1) ?? "";
   return Array.from(phrase.matchAll(SPOKEN_WORD), (word) => normalized(word[0])).some((word) => RELAY_WORDS.has(word));
 }

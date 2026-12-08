@@ -38,6 +38,7 @@ import {
   type FakeConductor,
 } from "./conductor.ts";
 import { tempDir } from "../../test/temp-root.mjs";
+import { removeDaemonHome } from "./remove-home.ts";
 
 /**
  * A real Mission Control daemon, isolated from the operator's machine, for a browser to drive.
@@ -751,19 +752,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     if (weztermSocket?.listening) {
       await new Promise<void>((resolve) => weztermSocket.close(() => resolve()));
     }
-    /*
-     * Retried, because the daemon is not the only writer under `home`.
-     *
-     * A dispatch leaves `git` processes of its own working inside the leased pool, and they do
-     * not die with the daemon that spawned them: SIGKILL above returns as soon as the daemon is
-     * gone, so a recursive delete can walk a directory a grandchild is still creating files in
-     * and fail the TEST with `ENOTEMPTY` after its every assertion passed. Observed once in a
-     * full-suite run on `multi-repo-dispatch`, which is the spec that spawns the most of them.
-     * `maxRetries` is exactly what Node documents this for - it backs off on `ENOTEMPTY`,
-     * `EBUSY` and `EPERM` - and a teardown that cannot clean up after five attempts over ~1.5s
-     * is a real leak worth failing on rather than a race.
-     */
-    rmSync(home, { force: true, recursive: true, maxRetries: 5, retryDelay: 300 });
+    // Retried past late `git` writers, and through directories the daemon left without a search
+    // bit, such as a repository snapshot's removal-slot guard in transit. See `removeDaemonHome`.
+    removeDaemonHome(home);
   };
 
   const awaitBoot = async (): Promise<void> => {

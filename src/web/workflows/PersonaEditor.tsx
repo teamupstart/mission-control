@@ -1,8 +1,8 @@
-import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { PersonaRepositoryAccess } from "@shared/workflow.ts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isLlmRunnerId } from "@shared/llm.ts";
+import { isLlmRunnerId, pickableLlmProviders } from "@shared/llm.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { ResolvedModel } from "@shared/model-choice.ts";
 import type { LlmProviderView, ThinkingLevel } from "@shared/types.ts";
@@ -285,6 +285,7 @@ export function PersonaProviderControl({
   disabled: boolean;
   onChange: (runner: string | null) => void;
 }): React.JSX.Element {
+  const pickable = pickableLlmProviders(providers, useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID), value);
   return (
     <label className="persona-chip-field">
       <span>Provider override</span>
@@ -298,7 +299,7 @@ export function PersonaProviderControl({
           {value !== null && knownRunner(value) === null && (
             <option value={value} disabled>Unavailable: {value}</option>
           )}
-          {providers.map((provider) => (
+          {pickable.map((provider) => (
             <option key={provider.id} value={provider.id}>{provider.label}</option>
           ))}
         </select>

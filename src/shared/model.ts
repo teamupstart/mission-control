@@ -233,6 +233,9 @@ export function providerModelDefault(
   if (provider === "codex") {
     return tier === "cheap" ? "gpt-6-luna" : "gpt-6.2-sol";
   }
+  if (provider === "gemini") {
+    return tier === "deep" ? "gemini-2.5-pro" : tier === "balanced" ? "gemini-2.5-flash" : "gemini-2.5-flash-lite";
+  }
   return tier === "deep" ? "claude-opus-5-5" : tier === "balanced" ? "claude-sonnet-5" : "claude-haiku-4-5";
 }
 
@@ -267,7 +270,7 @@ export interface GuardedProviderModel {
  * recognise rather than discarding it, so an id in no catalog is a new or custom model and
  * passes through untouched. Rejecting those would be a worse failure than the one prevented.
  *
- * Only the two RUNNER catalogs are consulted, never `pi`'s: `pi` is a harness, not a
+ * Only the RUNNER catalogs (`LLM_RUNNER_IDS`) are consulted, never `pi`'s: `pi` is a harness, not a
  * provider the app's own calls can spawn through, and its provider-qualified ids belong to
  * nobody here.
  */

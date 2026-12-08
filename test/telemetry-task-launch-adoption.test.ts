@@ -18,8 +18,8 @@ const { registerBuiltinTelemetry } = await import("../src/server/telemetry/servi
 const { observeDispatchFinished, resetSessionTelemetryForTesting } = await import("../src/server/telemetry/sessions.ts");
 const { resetUsedBytesCache } = await import("../src/server/telemetry/store.ts");
 const { DISPATCH_FINISHED_EVENT, SESSION_STARTED_EVENT, TELEMETRY_METRICS } = await import("../src/shared/telemetry-catalog.ts");
-const { exportedInstruments } = await import("../src/shared/telemetry-export-shapes.ts");
-const { DATADOG_FILTER, TASK_LAUNCH_SOURCES, dashboardSpecs, datadogTaskLaunchWidgets, launchedInRange, launchedPerDay, makeDashboard, metricName } =
+const { TELEMETRY_EXPORT_SHAPE_IDS, exportedInstruments } = await import("../src/shared/telemetry-export-shapes.ts");
+const { TASK_LAUNCH_SOURCES, dashboardSpecs, launchedInRange, launchedPerDay, makeDashboard, metricName } =
   await import("../scripts/observability/dashboards.ts");
 
 registerBuiltinTelemetry();
@@ -119,22 +119,12 @@ test("the adoption dashboard places both launch panels beside active installatio
   assert.equal(makeDashboard(dashboardSpecs[1]!).timezone, "browser");
 });
 
-test("every Datadog launch widget reads only what the datadog-lean shape sends", () => {
-  const lean = new Map(exportedInstruments("datadog-lean").map((i) => [i.name, i.labels]));
-  const resource = new Set(["service", "env", "version", "host", "service.instance.id"]);
-  type Widget = { requests?: Array<{ queries: Array<{ query: string }> }> };
-  const queries = datadogTaskLaunchWidgets().flatMap((w) => ((w.definition as Widget).requests ?? []).flatMap((r) => r.queries));
-  assert.equal(queries.length, 8);
-  for (const { query } of queries) {
-    const match = /^sum:([\w.]+)\{([^}]*)\} by \{([^}]*)\}\.as_count\(\)/.exec(query);
-    assert.ok(match, query);
-    const [, metric, filters, groups] = match;
-    const labels = lean.get(metric!);
-    assert.ok(labels, `${metric} is exported by datadog-lean`);
-    assert.ok(filters!.startsWith(DATADOG_FILTER), "filters to the service and the env selector");
-    for (const tag of [...filters!.split(",").map((f) => f.replace(/^!/, "").split(":")[0]!), ...groups!.split(",")]) {
-      if (!tag.startsWith("$")) assert.ok(resource.has(tag) || labels.includes(tag), `${metric} carries ${tag}`);
+// Any backend counting launches needs both counters and their filter labels, whatever shape it receives.
+test("every export shape keeps both launch counters and their filter labels", () => {
+  for (const shape of TELEMETRY_EXPORT_SHAPE_IDS) {
+    const exported = new Map(exportedInstruments(shape).map((i) => [i.name, i.labels]));
+    for (const { instrument, label } of TASK_LAUNCH_SOURCES) {
+      assert.ok(exported.get(instrument)?.includes(label), `${shape} exports ${instrument} with ${label}`);
     }
-    assert.ok(!query.includes("mission.analytics.v1."));
   }
 });

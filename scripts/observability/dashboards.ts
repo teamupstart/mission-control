@@ -78,8 +78,8 @@ const slice = (view: AnalyticalView, field: string, axis: string, title: string,
 });
 /**
  * A task launch is a `tasks` view start fact: a launched dispatch, or the session the dispatcher
- * started (`origin="dispatch"` is exactly the `observed_start` session). Every export shape,
- * including `datadog-lean`, keeps both counters and these labels.
+ * started (`origin="dispatch"` is exactly the `observed_start` session). Every export shape keeps
+ * both counters and these labels.
  */
 export const TASK_LAUNCH_SOURCES = [
   { instrument: 'mission.dispatches', label: 'outcome', value: 'launched' },
@@ -117,30 +117,6 @@ export const launchedPerDay: PanelSpec = {
   expr: `last_over_time(${launchedInstallations('1d', '1ms')}[1d:1d] offset -1d)`, empty: 'No installation reported',
   description: `Distinct observed installations with at least one task launch in each UTC day, today included so far; the time picker selects the days. ${launchDefinition} A launch is dated by its exported point, the latest launch in that projection pass.`,
 };
-/**
- * Datadog widgets for the Adoption group of the Mission Control Datadog dashboard, which counts
- * installations by their health heartbeat. Same launch sources; validated against `datadog-lean`.
- */
-export const DATADOG_FILTER = 'service:mission-control,$env,$version,!env:test,!env:local,!env:development';
-export function datadogTaskLaunchWidgets() {
-  const queries = (rollup: string, aggregator?: 'sum') => TASK_LAUNCH_SOURCES.map(({ instrument, label, value }, i) => ({
-    data_source: 'metrics', name: `q${i + 1}`, ...(aggregator ? { aggregator } : {}),
-    query: `sum:${instrument}{${DATADOG_FILTER},${label}:${value}} by {service.instance.id}.as_count()${rollup}`,
-  }));
-  // An installation counts when either source counted at least one launch in the bucket.
-  const formula = `count_nonzero(${TASK_LAUNCH_SOURCES.map((_, i) => `default_zero(q${i + 1})`).join(' + ')})`;
-  const note = 'An installation counts once it launches at least one task in the bucket: a launched dispatch or a session the dispatcher started, the same facts as the repository\'s `tasks` view. Each installation is one distinct `service.instance.id`, an opted-in installation rather than a person. Days are UTC.';
-  const total = (period: string, unit: 'day' | 'week', value: number) => ({ type: 'query_value', title: `Installations launching a task, last ${period}`,
-    autoscale: true, precision: 0, time: { type: 'live', unit, value },
-    requests: [{ response_format: 'scalar', queries: queries('', 'sum'), formulas: [{ formula }] }] });
-  return [
-    { type: 'note', content: note, background_color: 'white', font_size: '14', has_padding: true, show_tick: false, text_align: 'left', vertical_align: 'top' },
-    total('1 day', 'day', 1), total('7 days', 'day', 7), total('28 days', 'week', 4),
-    { type: 'timeseries', title: 'Installations launching a task per UTC day', show_legend: true, legend_layout: 'auto', legend_columns: ['value', 'sum'],
-      requests: [{ response_format: 'timeseries', display_type: 'bars', queries: queries(".rollup(sum, daily, 12am, 'UTC')"),
-        formulas: [{ formula, alias: 'installations launching a task' }], style: { palette: 'datadog16' } }] },
-  ].map((definition) => ({ definition }));
-}
 const health = (field: string, title: string, unit = 'short'): PanelSpec => ({
   title, unit, source: [`mission.telemetry.health.${field}`],
   expr: `sum by (profile) (last_over_time(${metricName(`mission.telemetry.health.${field}`)}{${scope},profile="user"}[2m]))`,

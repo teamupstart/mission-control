@@ -1,6 +1,6 @@
 import type { HeardEntry, VoiceCard } from "./voice-routing.ts";
 import { editDistance, type SpokenName } from "./voice-names.ts";
-import { heardForm, matchHeardName, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { heardForm, isPrefixFillerOrOpener, matchHeardName, preferRunningName, VOICE_PREFIX_FILLERS } from "./voice-heard-words.ts";
 
 // Resending a lost voice message (docs/voice.md#resending-a-lost-message). "Send that to Luna"
 // sends the words of the last voice message nobody received to Luna, through the ordinary spoken
@@ -107,7 +107,7 @@ export function recognizeResend(text: string, roster: readonly SpokenName[]): Re
   if (opening?.match === "exact") return null;
   let at = 0;
   while (at < words.length && at < VOICE_RESEND_OPENER_WORDS &&
-    (VOICE_PREFIX_OPENERS.has(words[at]!.form) || VOICE_PREFIX_FILLERS.has(words[at]!.form))) at++;
+    isPrefixFillerOrOpener(words[at]!.form)) at++;
   const verb = phraseAt(words, at, VOICE_RESEND_VERBS);
   if (!verb) return null;
   at = skipFillers(words, at + verb);

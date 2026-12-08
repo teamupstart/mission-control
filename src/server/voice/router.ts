@@ -4,6 +4,7 @@ import { addressedCards, focusedVoiceCard, planVoiceTarget, spokenOrdinal, VOICE
 import type { ReviewItem } from "@shared/types.ts";
 import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
 import {
+  fillerOnlyCapture,
   messageAfterOpeningWord,
   routeUtterance,
   voiceCardCanExpire,
@@ -1012,6 +1013,8 @@ export class VoiceRouter {
       entry.rule = decision.reason;
       entry.matchedName = decision.closest ?? null;
       if (decision.closestReferenceName) entry.matchedReferenceName = true;
+      // One or two fillers or openers ("Um.", "Hmm, uh") have nothing to route or resend, held or not.
+      if (fillerOnlyCapture(utterance.text, roster)) return true;
       // Speech nobody received: a resend can send its words, the address left out.
       if (decision.reason === "no-name" || decision.reason === "near-miss") {
         this.setMessage(entry, [messagePart(decision.reason === "no-name" ? utterance.text : messageAfterOpeningWord(utterance.text, roster), null, "ignored")]);

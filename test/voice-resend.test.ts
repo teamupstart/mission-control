@@ -248,6 +248,20 @@ test("a push-to-talk hold nobody could be offered is resent whole, and its bare-
   assert.equal(env.entry(command).resendOf?.id, hold);
 });
 
+test("a capture of only one or two fillers carries no message, so a resend passes over it to the words before it", async t => {
+  for (const localHold of [false, true]) {
+    const env = routerWith({ prefixRecovery: true });
+    t.after(() => env.router.reset());
+    const source = await env.say("check the build");
+    for (const text of ["Um.", "Hmm, uh", "Okay."]) {
+      const filler = await env.say(text, { localHold });
+      assert.deepEqual([env.entry(filler).rule, env.entry(filler).outcome, env.entry(filler).message], ["no-name", "ignored", undefined], text);
+    }
+    const command = await env.say("send that to Luna", { localHold });
+    assert.deepEqual([env.card(command).parts[0]?.text, env.entry(command).resendOf?.id], ["check the build", source]);
+  }
+});
+
 test("an open Who is this for? card is resent with the message it holds, and closes saying where its words went", async t => {
   const env = routerWith({ prefixRecovery: true });
   t.after(() => env.router.reset());

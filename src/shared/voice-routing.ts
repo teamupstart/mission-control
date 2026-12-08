@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { VOICE_BACKENDS } from "./voice.ts";
 import { canTakeSpokenMessage, normalizeSpokenName, type SpokenName } from "./voice-names.ts";
-import { heardForm, matchHeardName, nearHeardNames, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_NOISE_WORDS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames, preferRunningName, VOICE_PREFIX_NOISE_WORDS } from "./voice-heard-words.ts";
 import { recognizeResend, type HeardMessage, type ResendOf, type ResendRecipient, type ResentBy, type VoiceCardResend } from "./voice-resend.ts";
 
 
@@ -499,6 +499,20 @@ export function spokenWords(text: string): { word: string; index: number }[] {
   return Array.from(text.matchAll(SPOKEN_WORD), (match) => ({ word: match[0], index: match.index }));
 }
 
+/** The most words a capture of nothing but known fillers or openers can have and still hold nothing to route. */
+export const VOICE_FILLER_ONLY_WORDS = 2;
+
+/**
+ * Whether the whole capture is one or two known fillers or openers ("Um.", "Hmm, uh", "Mm-hmm."), none of
+ * them a roster name spelled exactly: nothing to route, ask about or resend, in Push-to-talk and Always-on alike.
+ */
+export function fillerOnlyCapture(text: string, roster: readonly SpokenName[]): boolean {
+  const words = spokenWords(text).map(({ word }) => normalized(word));
+  const names = new Set(roster.map(target => normalized(target.name)));
+  return words.length > 0 && words.length <= VOICE_FILLER_ONLY_WORDS && !names.has(normalized(text)) &&
+    words.every(word => isPrefixFillerOrOpener(word) && !names.has(word));
+}
+
 /** A boundary the recognizer wrote right after the name: a comma or a sentence or clause mark. */
 function delimitedAfter(text: string, token: Token): boolean {
   return /[\p{Sentence_Terminal};:…][\p{Pe}\p{Pf}"']*$/u.test(token.raw) ||
@@ -637,7 +651,7 @@ function addressInWindow(utterance: VoiceUtterance, { roster, localHold }: Voice
     const { start } = candidate;
     // A filler or opener that only sounds like a name ("well" for Will) is not an address.
     const heardWord = normalized(start.raw);
-    if ([VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS, VOICE_PREFIX_NOISE_WORDS].some(words => words.has(heardWord))) continue;
+    if (isPrefixFillerOrOpener(heardWord) || VOICE_PREFIX_NOISE_WORDS.has(heardWord)) continue;
     const decision = opening(candidate);
     const prefix = text.slice(0, start.index);
     let ask = soundAlikeAsk(decision, prefix);
@@ -669,7 +683,7 @@ function recoverCancel(utterance: VoiceUtterance): Decision | null {
     if (!start) break;
     const known = tokens.slice(0, skip).every((token) => {
       const word = normalized(token.raw);
-      return VOICE_PREFIX_FILLERS.has(word) || VOICE_PREFIX_OPENERS.has(word) || (VOICE_PREFIX_NOISE_WORDS.has(word) && delimitedAfter(text, token));
+      return isPrefixFillerOrOpener(word) || (VOICE_PREFIX_NOISE_WORDS.has(word) && delimitedAfter(text, token));
     });
     if (known && barePhrase(text.slice(start.index)) === "cancel") return { kind: "control", command: "cancel", prefix: text.slice(0, start.index) };
   }

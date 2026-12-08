@@ -689,7 +689,8 @@ stop?” stops Luna at once.
 | Ask | No exact name in the window, but a word in it, the first word included, is a sound-alike (“Steven” for Steve) or one edit from a single roster name (“Wil” for Will). In Always-on that word needs punctuation right after it, unless it is a first word the opening rule matched by sound. An unsure card waits for a pick and at most five are open, so ordinary speech that happens to contain such a word must not open one. In a push-to-talk hold the word asks wherever it is in the window. Also an exact name that several agents share when it resolves to no single owner (see [Who can be addressed](#who-can-be-addressed)). An unsure card offers the names. It holds the message after them and sends nothing until a pick. No model is asked. | “Uh, Steven, check the build.” · “Steven, check the build.” · “Hey sidekik, look at this.” · “Uh can zoom.” (Quinn, in a push-to-talk hold) |
 | Bare name | The earliest name has nothing after it. In Always-on it is recorded as `no-message` with the dropped words. | “Mm. Sidekick.” |
 | Cancel | A bare Cancel after one or two known fillers or openers (`um`, `uh`, `mm`, `okay`, `so`, `hey`, `yeah`…) is the Cancel control. | “Uh, cancel.” |
-| Leave dropped | No name in the window, or only guarded names. A relay word earlier in the name's own phrase guards it: `tell`, `told`, `ask`, `said`, `let`, `ping`, `remind`, `thanks` and the rest of `RELAY_WORDS`. A comma or a sentence or clause mark ends the phrase. A possessive (“Steve's”) guards it too, also as the first word. A later name in the window can still address. A filler or opener that only sounds like a name (“well” for Will) is not offered. In Always-on, neither is a later sound-alike or near miss with no punctuation after it. | “Mm.” · “Tell Steve, check the build.” · “So I can see the build is green.” · “Uh Stevie check the build” · “I told Steve to check it” · “Uh Steve's build broke” · “Steve's build broke” · “one two three four five Steve, go” · “one two three four Mm.Sidekick, go” |
+| Nothing to route | The whole capture is one or two of the same known fillers or openers and spells no roster name exactly. It opens no card and no notice in Always-on and Push-to-talk alike, and carries no message a resend could send. Recently heard lists it under the rule the opening-name rule gave it, usually `no-name`, as Not routed. `fillerOnlyCapture` in `src/shared/voice-routing.ts` decides it, with `VOICE_FILLER_ONLY_WORDS` (2) as the bound. | “Um.” · “Hmm, uh” · “Mm-hmm.” · “Uh-huh?” · “Yeah, okay.” |
+| Leave dropped | No name in the window, or only guarded names. A relay word earlier in the name's own phrase guards it: `tell`, `told`, `ask`, `said`, `let`, `ping`, `remind`, `thanks` and the rest of `RELAY_WORDS`. A comma or a sentence or clause mark ends the phrase. A possessive (“Steve's”) guards it too, also as the first word. A later name in the window can still address. A filler or opener that only sounds like a name (“well” for Will) is not offered. In Always-on, neither is a later sound-alike or near miss with no punctuation after it. | “Tell Steve, check the build.” · “So I can see the build is green.” · “Uh Stevie check the build” · “I told Steve to check it” · “Uh Steve's build broke” · “Steve's build broke” · “one two three four five Steve, go” · “one two three four Mm.Sidekick, go” |
 
 Two names in the window resolve as the opening rule resolves them without the dropped words. “Um,
 Steve, ask Luna about the build.” fixes Steve and asks split or mention. “Um, Steve and Luna, check
@@ -708,6 +709,15 @@ unsure cards are already open or when all 50 delivery slots are taken. A bare na
 (“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. Recently heard records the rule
 `unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
 ignored, as before.
+
+A hold of only one or two known fillers or openers (“Um.”, “Hmm, uh”, “Mm-hmm.”) is the exception:
+it holds nothing to route, so it opens no **Who is this for?** card and no **Not sent** notice,
+creates no outbox row and sends nothing. Recently heard lists it exactly as Always-on lists the
+same words, Not routed under `no-name` (“no opening name”), or under the rule the opening-name rule
+gave it. Three or more fillers (“Um, uh, hmm.”) still ask, as does any hold with another word in
+it, a bare name (“Mm. Sidekick.”), a sound-alike (“Uh can zoom”), a guarded name, and a filler
+before Cancel, which stays the Cancel control. An agent whose name is itself a filler (“Hmm”) is
+still a name: “Hmm.” gets the bare-name notice.
 
 Recently heard records the rule `recovered-prefix` (“name within the first five words”) for a
 route. It marks the name and shows the dropped words beneath the transcript, for example
@@ -932,7 +942,7 @@ The words sent are the original message words with the spoken address removed:
 
 | Undelivered message | Words resent |
 | --- | --- |
-| Not routed (`no-name`) | The whole utterance |
+| Not routed (`no-name`) | The whole utterance. One or two fillers alone (“Um.”) carry no message and are passed over |
 | Near miss on the first word | The utterance after that word |
 | Push-to-talk “Not sent” (no recipient running, or the cards full) | The whole utterance |
 | An open **Who is this for?** card | The message it holds. The card closes as cancelled, “Resent to Luna” |

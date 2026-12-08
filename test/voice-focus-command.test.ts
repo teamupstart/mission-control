@@ -16,7 +16,8 @@ import { routeUtterance, VoiceUtteranceSchema, type HeardEntry } from "../src/sh
 import { matchHeardName, nearHeardNames } from "../src/shared/voice-heard-words.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import {
-  FOCUS_CORPUS_CASES, FOCUS_CORPUS_RESIDENTS, FOCUS_CORPUS_ROSTER, scoreFocusCorpus, type FocusOutcome,
+  FOCUS_CORPUS_CASES, FOCUS_CORPUS_RESIDENTS, FOCUS_CORPUS_ROSTER, FOCUS_DEVELOPMENT_CASES, FOCUS_HOLDOUT_CASES, scoreFocusCorpus,
+  type FocusOutcome,
 } from "./fixtures/voice-focus-corpus.ts";
 
 const agent = (name: string, extra: Partial<SpokenName> = {}): SpokenName => ({
@@ -43,6 +44,22 @@ test("every corpus case scores as labeled, in Always-on and in a push-to-talk ho
     assert.deepEqual(score.wrongAgents, [], "zero wrong agents");
     assert.deepEqual(score.misses, [], "every clean command focused");
     assert.equal(score.correct, score.cases);
+  }
+});
+
+test("the holdout adds at least 40 new sentences across every label, and the development set is unchanged", () => {
+  assert.equal(FOCUS_DEVELOPMENT_CASES.length, 51);
+  assert.ok(FOCUS_HOLDOUT_CASES.length >= 40);
+  assert.equal(new Set(FOCUS_CORPUS_CASES.map(item => item.id)).size, FOCUS_CORPUS_CASES.length, "unique ids");
+  // Compared without case or punctuation: "Focus Will." and "focus Will" are the same sentence spoken.
+  const sentence = (text: string) => text.toLowerCase().replace(/[^a-z' ]+/gu, " ").replace(/\s+/gu, " ").trim();
+  const development = new Set(FOCUS_DEVELOPMENT_CASES.map(item => sentence(item.text)));
+  assert.deepEqual(FOCUS_HOLDOUT_CASES.filter(item => development.has(sentence(item.text))).map(item => item.id), []);
+  assert.equal(new Set(FOCUS_HOLDOUT_CASES.map(item => sentence(item.text))).size, FOCUS_HOLDOUT_CASES.length, "no repeat within the holdout");
+  assert.deepEqual([...new Set(FOCUS_HOLDOUT_CASES.map(item => item.label))].toSorted(), [...new Set(FOCUS_DEVELOPMENT_CASES.map(item => item.label))].toSorted());
+  // The name-first messages that contain the verb are mentions the grammar leaves to routing.
+  for (const text of ["Luna, focus on the failing test.", "Carol, focus on the flaky spec."]) {
+    assert.equal(FOCUS_HOLDOUT_CASES.find(item => item.text === text)?.gold, "none", text);
   }
 });
 

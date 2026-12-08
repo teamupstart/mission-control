@@ -4,6 +4,7 @@ import { addressedCards, focusedVoiceCard, planVoiceTarget, spokenOrdinal, VOICE
 import type { ReviewItem } from "@shared/types.ts";
 import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
 import {
+  fillerOnlyCapture,
   messageAfterOpeningWord,
   routeUtterance,
   voiceCardCanExpire,
@@ -976,8 +977,11 @@ export class VoiceRouter {
         const titlesById = new Map(current.candidates.map(row => [row.id, row.title]));
         return window.choices.filter(choice => titlesById.get(choice.id) !== choice.title).map(choice => choice.title);
       });
+    // One or two fillers or openers ("Um.", "Well, okay.") have nothing to route, ask about or resend, held or not.
+    const fillerOnly = fillerOnlyCapture(utterance.text, roster);
     // Bind every potential part to the roster session present when the utterance arrived.
-    const decision = routeUtterance(utterance, { roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
+    const decision: VoiceRouteDecision = fillerOnly ? { kind: "ignored", reason: "no-name" } : routeUtterance(utterance, {
+      roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
       prefixRecovery: state.prefixRecovery === true, localHold: options.localHold === true });
     // A resend's source is chosen once, before the command is recorded: recording it can push the
     // oldest entry out of the 50-entry list, and that entry may be the source.
@@ -1012,6 +1016,7 @@ export class VoiceRouter {
       entry.rule = decision.reason;
       entry.matchedName = decision.closest ?? null;
       if (decision.closestReferenceName) entry.matchedReferenceName = true;
+      if (fillerOnly) return true;
       // Speech nobody received: a resend can send its words, the address left out.
       if (decision.reason === "no-name" || decision.reason === "near-miss") {
         this.setMessage(entry, [messagePart(decision.reason === "no-name" ? utterance.text : messageAfterOpeningWord(utterance.text, roster), null, "ignored")]);

@@ -19,6 +19,10 @@ export const VOICE_PREFIX_FILLERS: ReadonlySet<string> = new Set([
 export const VOICE_PREFIX_OPENERS: ReadonlySet<string> = new Set([
   "oh", "okay", "ok", "so", "hey", "hi", "hello", "yo", "yeah", "right", "well", "and", "alright",
 ]);
+/** A filler or an opener, in `heardForm`: the known words the Cancel rule and the focus command look past. */
+export function isPrefixFillerOrOpener(word: string): boolean {
+  return VOICE_PREFIX_FILLERS.has(word) || VOICE_PREFIX_OPENERS.has(word);
+}
 /** Function words a recognizer writes for a cough or a knock: "The. Cancel." */
 export const VOICE_PREFIX_NOISE_WORDS: ReadonlySet<string> = new Set(["the", "a", "an", "you", "i"]);
 

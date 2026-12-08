@@ -88,14 +88,6 @@ function verbsAt(words: readonly Located[], pending = false): VerbAt[] {
   return verbs;
 }
 
-/**
- * The verb a parse of `text` reads, without a roster: the first one, unless it is a "switch to"
- * or "swap to" with another verb after it, which a name nobody answers to would hand on to.
- */
-function verbAt(words: readonly Located[]): VerbAt | null {
-  const verbs = verbsAt(words);
-  return verbs.find((verb, i) => !verb.verb.namesOnly || i === verbs.length - 1) ?? null;
-}
 
 /** Whether only spacing, and at most one comma, separates two words: "Focus, Steve". */
 function plainGap(text: string, from: number, to: number): boolean {
@@ -275,13 +267,15 @@ export type VoiceFocusResult = (typeof VOICE_FOCUS_RESULTS)[number];
 
 /**
  * Where the spoken name starts in a focus command's text: the first word after "focus",
- * "focus on", "switch to" or "swap to", read with the grammar's own verb rule. Null when the text
- * has no verb in the window. Recently heard uses it to mark the name, so the UI never re-derives
- * the grammar.
+ * "focus on", "switch to" or "swap to", read with the grammar's own verb rule. `verbStart` is where
+ * the parse found its verb: the length of the entry's `prefix`, the text before the verb, kept
+ * verbatim. So "switch to Deep Focus" marks "Deep Focus", and "switch to main, focus Steve" marks
+ * "Steve". Null when no verb starts there. Recently heard uses it to mark the name, so the UI never
+ * re-derives the grammar.
  */
-export function voiceFocusNameOffset(text: string): number | null {
+export function voiceFocusNameOffset(text: string, verbStart = 0): number | null {
   const words = located(text);
-  const verb = verbAt(words);
+  const verb = verbsAt(words).find((candidate) => words[candidate.at]!.index === verbStart);
   return verb ? words[verb.at + verb.length]?.index ?? null : null;
 }
 

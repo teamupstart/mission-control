@@ -179,7 +179,7 @@ test("Recently heard marks the name after the verb, for a focus and for a focus 
   // "by sound" is read from the detail the router writes, through the same helper.
   assert.match(row({ text: "focus Steven", matchedName: "Steve", detail: voiceFocusedDetail("Steve", { background: false, bySound: true }) }), /Steve<\/strong>, by sound/u);
   assert.doesNotMatch(row({ text: "focus Steve", matchedName: "Steve", detail: voiceFocusedDetail("Steve", { background: false, bySound: false }) }), /by sound/u);
-  assert.equal(voiceFocusNameOffset("We need to focus on Luna."), 20);
+  assert.equal(voiceFocusNameOffset("We need to focus on Luna.", "We need to ".length), 20);
   assert.equal(voiceFocusNameOffset("I can't focus."), null);
 });
 
@@ -266,13 +266,26 @@ test("couldStart holds switch and swap, and their to forms, through a four-word 
 });
 
 test("Recently heard marks the name after switch to and swap to", () => {
-  assert.equal(voiceFocusNameOffset("Hey, switch to Mango."), 15);
+  assert.equal(voiceFocusNameOffset("Hey, switch to Mango.", "Hey, ".length), 15);
   assert.equal(voiceFocusNameOffset("swap 2 Steve"), 7);
   assert.equal(voiceFocusNameOffset("switch the build"), null);
   const html = renderToStaticMarkup(createElement("table", null, createElement("tbody", null,
     createElement(HeardRow, { roster: [], now: 0, entry: { id: "x", time: 0, text: "Um, swap two Steve.", outcome: "control", rule: "focus",
       matchedName: "Steve", pauseMs: null, detail: "Focused Steve", prefix: "Um, " } }))));
   assert.equal(/<mark[^>]*>([^<]*)<\/mark>/u.exec(html)?.[1], "Steve");
+});
+
+test("Recently heard marks the name after the verb the parse read, even when the name holds a verb word", () => {
+  const deep = [...roster, agent("Deep Focus")];
+  const parse = parseVoiceVerbCommand("switch to Deep Focus", deep)!;
+  assert.deepEqual([parse.prefix, parse.nameText], ["", "Deep Focus"]);
+  assert.equal(voiceFocusNameOffset("switch to Deep Focus", parse.prefix.length), 10);
+  assert.equal(voiceFocusNameOffset("switch to Deep Focus", 99), null, "no verb starts there");
+  const marks = (text: string, matchedName: string, prefix?: string) => /<mark[^>]*>([^<]*)<\/mark>/u.exec(renderToStaticMarkup(createElement("table", null,
+    createElement("tbody", null, createElement(HeardRow, { roster: [], now: 0, entry: { id: "x", time: 0, text, outcome: "control", rule: "focus",
+      matchedName, pauseMs: null, detail: "Focused " + matchedName, ...(prefix && { prefix }) } })))))?.[1];
+  assert.equal(marks("switch to Deep Focus", "Deep Focus"), "Deep Focus");
+  assert.equal(marks("switch to main, focus Steve", "Steve", parseVoiceVerbCommand("switch to main, focus Steve", roster)!.prefix), "Steve");
 });
 
 test("a switch to that is not the command hands on to a later verb, as lead words did before", () => {
@@ -288,7 +301,7 @@ test("a switch to that is not the command hands on to a later verb, as lead word
   // A "focus" that is not the command still ends the search, as before.
   assert.equal(parseVoiceVerbCommand("focus Steve on it, switch to Luna", roster), null);
   // Recently heard marks the name after the verb that was read, and the preview hold covers the later verb.
-  assert.equal(voiceFocusNameOffset("switch to main, focus Steve"), 22);
+  assert.equal(voiceFocusNameOffset("switch to main, focus Steve", "switch to main, ".length), 22);
   assert.equal(voiceVerbCommandCouldStart("switch to main, focus"), true);
   assert.equal(voiceVerbCommandCouldStart("focus one two three four thank you, switch"), false, "nothing after a focus is read");
 });

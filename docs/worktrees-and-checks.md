@@ -1572,7 +1572,13 @@ into the checkout, look for the original relative path in that evidence batch. A
 interrupted sweep keeps entries already moved in evidence and leaves the remaining checkout for
 retry. The daemon rechecks publication, occupancy, Git activity and cleanliness before unforced
 removal. Newly observed ignored files hold that attempt. Report-only mode moves nothing.
-Disposable evidence stays on disk until the operator removes it.
+Disposable evidence stays on disk until the operator removes it. Git's ignore rules identify
+the untracked paths Git skips. Reproducibility requires separate proof, since even an installed
+dependency can contain a local patch. The disposable sweep therefore
+keeps every ignored entry and has no automatic expiry or size-based deletion. After a same-volume
+sweep, cleanup removes the checkout and its Git registration. The moved bytes continue using disk
+space until the evidence is removed. If evidence and the checkout are on different volumes,
+rename fails with `EXDEV` and the daemon keeps the checkout with that blocker.
 
 The sweep never waits for a person. Any slot that is not leased to a running task is eligible: on lease return, and before and after a reused slot resets for a task, check or manual lease, the sweep moves ignored output that no dependency marker or preservation path keeps into the pool's evidence directory, and the slot is reset. Nothing it moves is deleted at that point; see the evidence layout below. A slot the sweep moved files out of is marked, and its next lease runs the repository's **Setup argv** again before any dependency claim, so tools that setup built in an ignored path, such as `.terraform/` from `terraform init`, are rebuilt automatically. The sweep cannot tell setup output from other ignored output, so any moved file marks the slot. With no **Setup argv** configured, the next lease simply clears the mark. A rerun that fails, for example on a registry outage, leaves the slot available and still marked: that lease moves on to other capacity, and the slot's next lease runs setup again. If the failed run left files that Git tracks or does not ignore, the slot is held with them in place instead, and the lease still moves on. If Git cannot inspect the slot after the failure, it is held as an observation quarantine. Reconciliation recovers it once Git answers and every recovery check passes; a slot the failed run also left unignored files in stays held for **Recover**. Only setup on a newly created slot quarantines it when it fails. Because setup can run again on a slot that still holds some of its earlier output, write it to be safe to repeat, as `terraform init` and `mkdir -p` are.
 

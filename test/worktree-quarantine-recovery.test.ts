@@ -183,6 +183,33 @@ async function releasedSlot(prefix: string) {
   return { manager, lease, repository, slot: manager.store.slot(lease.slotId)! };
 }
 
+for (const recovery of ["store", "reconcile"] as const) {
+  test(`legacy Go recovery accepts a matching null-category quarantine through ${recovery}`, async () => {
+    const { manager, slot, repository } = await releasedSlot("mission-quarantine-null-go-");
+    const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go"`;
+    const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+    db.prepare("UPDATE worktree_slots SET quarantine_category = NULL WHERE id = ?").run(slot.id);
+    assert.equal(manager.store.slot(slot.id)?.quarantineCategory, null);
+
+    if (recovery === "store") {
+      assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2), null);
+      assert.ok(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2, true));
+    } else {
+      await manager.reconcile();
+    }
+    assert.equal(manager.store.slot(slot.id)?.state, "available");
+  });
+}
+
+test("legacy Go recovery holds a null-category quarantine with an unrelated reason", async () => {
+  const { manager, slot, repository } = await releasedSlot("mission-quarantine-null-unrelated-");
+  const quarantined = manager.store.quarantine(slot.id, "state", "available slot had dirty work", null, 1, slot.version)!;
+  db.prepare("UPDATE worktree_slots SET quarantine_category = NULL WHERE id = ?").run(slot.id);
+  assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2, true), null);
+  await manager.reconcile();
+  assert.deepEqual(manager.store.slot(slot.id), { ...quarantined, quarantineCategory: null });
+});
+
 for (const [name, reasonFor] of [
   ["an unrelated state reason", () => "available slot has dirty or untracked work"],
   ["a Go finding from a different path", (path: string) => `Pool contamination in ${path}-other: 1 ignored Go source file(s): "scratch.go"`],

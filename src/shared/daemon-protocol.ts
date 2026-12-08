@@ -6,6 +6,8 @@ export const REPORT_COUNTS_EVENT = "report_counts";
 
 /** Private Electron utility-process status for a completed timed shutdown. Standalone daemons exit zero. */
 export const DAEMON_LIVE_DURATION_EXIT_CODE = 91;
+/** Private utility-process status for a refused live duration configuration. */
+export const DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE = 92;
 
 /** Positive refusal before a prompt crossed its transport's write boundary. */
 export const LIVE_RUN_DRAINING_CODE = "live_run_draining";

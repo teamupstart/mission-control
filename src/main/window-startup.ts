@@ -1,6 +1,6 @@
 // The timeout changes the explanation, not the daemon's opportunity to become ready.
 export const WINDOW_STARTUP_TIMEOUT_MS = 60_000;
-export type StartupScreen = "starting" | "slow" | "error";
+export type StartupScreen = "starting" | "slow" | "error" | "live-duration-refused";
 
 interface WindowStartupPort {
   now(): number;
@@ -35,6 +35,18 @@ export class WindowStartup {
   stop(): void {
     this.stopped = true;
     this.attempt?.abort();
+  }
+
+  async fail(screen: "live-duration-refused"): Promise<void> {
+    if (this.stopped) return;
+    this.stop();
+    const attempt = new AbortController();
+    this.attempt = attempt;
+    try {
+      await this.show(screen, attempt.signal);
+    } catch (error) {
+      if (!attempt.signal.aborted) this.port.log(error);
+    }
   }
 
   private async show(screen: StartupScreen, signal: AbortSignal): Promise<void> {

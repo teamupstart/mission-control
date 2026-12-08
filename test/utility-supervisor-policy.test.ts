@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { build } from "esbuild";
-import { DAEMON_LIVE_DURATION_EXIT_CODE } from "../src/shared/daemon-protocol.ts";
+import { DAEMON_LIVE_DURATION_EXIT_CODE, DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE } from "../src/shared/daemon-protocol.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const source = readFileSync(
@@ -27,7 +27,7 @@ test("daemon initialization failures retain their original diagnostic", () => {
   );
 });
 
-test("a timed daemon exit notifies the shell once and unexpected exits still restart", async (t) => {
+test("timed daemon completion and startup refusal notify the shell and stop supervision", async (t) => {
   const root = tempDir("utility-supervisor-");
   const electron = join(root, "electron.mjs");
   const fixture = join(root, "fixture.mjs");
@@ -59,15 +59,20 @@ test("a timed daemon exit notifies the shell once and unexpected exits still res
     superviseUtilityProcess: typeof import("../src/main/utility-supervisor.ts").superviseUtilityProcess;
   };
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const onExit = t.mock.fn();
-  const controller = superviseUtilityProcess({
+  const completed = t.mock.fn();
+  const refused = t.mock.fn();
+  const start = () => superviseUtilityProcess({
     entry: "fixture-daemon",
     serviceName: "fixture-daemon",
     logPath,
     env: {},
     captureChildOutput: false,
-    stopOnExit: { code: DAEMON_LIVE_DURATION_EXIT_CODE, onExit },
+    stopOnExit: [
+      { code: DAEMON_LIVE_DURATION_EXIT_CODE, onExit: completed },
+      { code: DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE, onExit: refused },
+    ],
   });
+  const controller = start();
   assert.equal(children.length, 1);
   children[0]!.emit("exit", 1);
   t.mock.timers.tick(500);
@@ -75,11 +80,20 @@ test("a timed daemon exit notifies the shell once and unexpected exits still res
   children[1]!.emit("exit", 0);
   t.mock.timers.tick(1000);
   assert.equal(children.length, 3);
-  assert.equal(onExit.mock.callCount(), 0);
+  assert.equal(completed.mock.callCount(), 0);
+  assert.equal(refused.mock.callCount(), 0);
   children[2]!.emit("exit", DAEMON_LIVE_DURATION_EXIT_CODE);
   t.mock.timers.tick(5000);
   assert.equal(children.length, 3);
-  assert.equal(onExit.mock.callCount(), 1);
+  assert.equal(completed.mock.callCount(), 1);
+  assert.equal(refused.mock.callCount(), 0);
   assert.match(readFileSync(logPath, "utf8"), /fixture-daemon stopped\n$/);
   await controller.stop();
+  const next = start();
+  children[3]!.emit("exit", DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE);
+  t.mock.timers.tick(5000);
+  assert.equal(children.length, 4);
+  assert.equal(completed.mock.callCount(), 1);
+  assert.equal(refused.mock.callCount(), 1);
+  await next.stop();
 });

@@ -305,6 +305,8 @@ startup. It accepts composed integer `h`, `m`, `s` units, such as `45s`, `90m`, 
 `1h30m`, from one second through 30 days. Invalid values, or a duration with the preview
 disabled, refuse startup. With no value, runs remain unbounded. This operational setting
 is process configuration, never a session-writable setting or a saved countdown.
+When its daemon refuses a timed launch, the desktop shows the configuration error and
+leaves the daemon stopped. The exact reason is recorded in `daemon.log`.
 
 One monotonic deadline bounds the instance's admission window from process startup.
 Restarting an internal scheduler does not renew it. At expiry, `/api/health` reports

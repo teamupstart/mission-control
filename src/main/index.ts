@@ -33,7 +33,7 @@ import { showStartupNoticeWindow } from "./startup-notice-window.ts";
 import { holdQuitUntilDrained } from "./quit-drain.ts";
 import { startForeman, type ForemanController } from "./foreman.ts";
 import { foremanLogPath } from "../server/foreman/decision-log.ts";
-import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showWindow, stopWindowStartup } from "./window.ts";
+import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showLiveDurationRefusal, showWindow, stopWindowStartup } from "./window.ts";
 import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
 import { createTray, destroyTray, setTrayVoice } from "./tray.ts";
 import { shellVoiceSigner } from "./voice-signing.ts";
@@ -428,6 +428,11 @@ app.whenReady().then(async () => {
         // it keeps its db + token.
         logPath: join(stateDir(), "daemon.log"),
         onLiveDurationComplete: () => { if (!isQuitting()) app.quit(); },
+        onLiveDurationRefused: () => {
+          if (isQuitting()) return;
+          showLiveDurationRefusal();
+          void backgroundStart?.stop();
+        },
         requireFresh: requireFreshDaemon,
         ...(runningBundle ? { app: { executable: process.execPath, appRoot } } : {}),
       }),

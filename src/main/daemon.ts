@@ -15,6 +15,7 @@ import { BASE_URL, PORT } from "@shared/harness-runtime.mjs";
 import { migrationPortOccupied } from "../../scripts/migration-runtime.mjs";
 import {
   DAEMON_LIVE_DURATION_EXIT_CODE,
+  DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE,
   DAEMON_PROTOCOL_CAPABILITIES,
   daemonHealthCompatibility,
   type DaemonCompatibility,
@@ -72,6 +73,8 @@ export interface StartDaemonOptions {
   logPath: string;
   /** Called after an owned daemon finishes its timed drain and exits. */
   onLiveDurationComplete?: () => void;
+  /** Called if the owned daemon refuses its configured duration during startup. */
+  onLiveDurationRefused?: () => void;
   /**
    * The packaged app this daemon belongs to. The daemon cannot work this out for itself (a utility
    * process runs a helper binary), and the `mctl` command shim needs the app's own binary.
@@ -110,7 +113,10 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DaemonContr
     serviceName: "mission-control-daemon",
     logPath: opts.logPath,
     env,
-    stopOnExit: { code: DAEMON_LIVE_DURATION_EXIT_CODE, onExit: () => opts.onLiveDurationComplete?.() },
+    stopOnExit: [
+      { code: DAEMON_LIVE_DURATION_EXIT_CODE, onExit: () => opts.onLiveDurationComplete?.() },
+      { code: DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE, onExit: () => opts.onLiveDurationRefused?.() },
+    ],
     // A Report click is armed in the shell over IPC and consumed here over the private
     // utility-process port. A loopback caller has access to neither side of that handoff.
     onSpawn: (child) => {

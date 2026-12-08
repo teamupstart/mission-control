@@ -11,7 +11,7 @@ import "./daemon-log-timestamps.ts";
 // roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
 import { configureLiveRun, liveRun, parseLiveDuration, watchLiveRun } from "./live-run.ts";
-import { DAEMON_LIVE_DURATION_EXIT_CODE } from "@shared/daemon-protocol.ts";
+import { DAEMON_LIVE_DURATION_EXIT_CODE, DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE } from "@shared/daemon-protocol.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
 import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
@@ -193,11 +193,27 @@ await initializeExecutableEnvironment();
 // the kernel while leaving the metadata available to explain who owned the previous run.
 const stateOwnership = acquireStateOwnership();
 const database = openDb();
-const liveDuration = parseLiveDuration(process.env.MISSION_LIVE_DURATION);
-if (liveDuration !== undefined && !featureEnabled(LIVE_DURATION_FLAG_ID)) {
-  throw new Error("Enable the Timed live runs preview before configuring MISSION_LIVE_DURATION");
+function refuseLiveDuration(error: unknown): never {
+  if (!process.parentPort) throw error;
+  console.error(error instanceof Error ? error.message : error);
+  closeDb();
+  stateOwnership.release();
+  process.exit(DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE);
 }
-configureLiveRun(liveDuration);
+
+function liveDurationAtStartup(): number | undefined {
+  let duration: number | undefined;
+  try {
+    duration = parseLiveDuration(process.env.MISSION_LIVE_DURATION);
+  } catch (error) {
+    refuseLiveDuration(error);
+  }
+  if (duration !== undefined && !featureEnabled(LIVE_DURATION_FLAG_ID)) {
+    refuseLiveDuration(new Error("Enable the Timed live runs preview before configuring MISSION_LIVE_DURATION"));
+  }
+  return duration;
+}
+configureLiveRun(liveDurationAtStartup());
 confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();

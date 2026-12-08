@@ -171,6 +171,32 @@ test("Pi prepares a native resume through a verified installed extension", async
   } finally { process.env = previous; }
 });
 
+test("an embedded Gemini session continues in a terminal without tools it never carried", async () => {
+  const previous = process.env.MISSION_GEMINI_BIN;
+  const bin = join(home, "fake-gemini-bin");
+  writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  process.env.MISSION_GEMINI_BIN = bin;
+  try {
+    const gemini = { ...session("gemini-acp-conversation"), agent: "gemini" as const, permissionMode: "acceptEdits" as const };
+    const prepared = await prepareTerminalResume(gemini, context);
+    try {
+      assert.deepEqual(prepared.argv.slice(-4), ["--resume", "gemini-acp-conversation", "--approval-mode", "auto_edit"]);
+      assert.deepEqual(prepared.requiredTools, [], "Gemini has no Mission tools integration to preserve yet");
+      assert.equal(prepared.descriptor, null);
+      assert.equal(prepared.instrumented, false);
+    } finally { prepared.dispose(); }
+    // A task that itself names a tool still refuses, as its dispatch would have.
+    await assert.rejects(
+      prepareTerminalResume({ ...gemini, id: "gemini-needs-tools", agentSessionId: "gemini-needs-tools" },
+        { ...context, requiredTools: ["request_input"] }),
+      /Gemini CLI has no integration that can carry Mission Control tools/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.MISSION_GEMINI_BIN;
+    else process.env.MISSION_GEMINI_BIN = previous;
+  }
+});
+
 test("requirements union live Persona and ensemble obligations with task kind and attached scopes", () => {
   const source = session("requirements");
   const task = mkTask({ kind: "plan", workflowId: null, worktreePath: home, extraRepos: [

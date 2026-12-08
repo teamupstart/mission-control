@@ -1161,11 +1161,11 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   gemini: {
     id: "gemini",
     previewFlag: GEMINI_INTEGRATION_FLAG_ID,
-    // Embedded ACP driver (Phase 2) will run as a daemon-owned child process.
+    // The embedded driver is `gemini --acp`, a daemon-owned child process.
     sdkDriverStoppable: true,
     residentCompaction: null,
-    // Phase 1 ships terminal-only; Phase 2 promotes this to `["terminal", "sdk"]` alongside `HARNESSES.gemini.sdk`.
-    runtimes: ["terminal"],
+    // `sdk` is `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over stdio.
+    runtimes: ["terminal", "sdk"],
     // `gemini --resume <sessionId>` reopens a saved conversation in a terminal.
     resumes: true,
     discoversModels: true,
@@ -1173,8 +1173,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       "Gemini CLI only lists models available to your signed-in Google account or API key. Run gemini in a terminal to sign in, or set GEMINI_API_KEY, and try again.",
     permissionModes: {
       pickable: ["default", "acceptEdits", "plan", "bypassPermissions"],
-      // Phase 1 has no verified live terminal TUI mode control (`geminiTui` is null);
-      // launch-time `--approval-mode` stays active while ModePicker stays non-interactive.
+      // No verified live terminal TUI mode control (`geminiTui` is null): a terminal session
+      // keeps its launch-time `--approval-mode`. An embedded session changes mode live through
+      // ACP's `session/set_mode`, which the picker reaches through the driver, not this field.
       liveControl: null,
       onDispatch: "acceptEdits",
       launchArgs: (mode) => {
@@ -1194,14 +1195,20 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     skillSelection: null,
     mcpSelection: null,
     extensions: null,
-    workQueue: null,
+    // Both runtimes: an embedded session reports turn ends and approvals through its driver,
+    // and a terminal one through the launch-scoped hooks Mission Control attaches.
+    workQueue: {
+      uninstrumentedWhy:
+        "This Gemini CLI session has not reported any hooks, so Foreman cannot tell when work starts or finishes. Start Gemini CLI through Mission Control so its launch-scoped hooks are attached, then queue work here.",
+    },
     clearContext: { command: "/clear" },
     mcp: null,
     missionTools: null,
     effort: null,
     advisor: null,
     multiRepoDispatch: null,
-    interrupt: { runtimes: ["terminal"] },
+    // Terminal: Escape in the pane. Embedded: ACP's `session/cancel`.
+    interrupt: { runtimes: ["terminal", "sdk"] },
     steering: null,
     standingInstructions: { outOfBand: {} },
     artifactPublishing: {

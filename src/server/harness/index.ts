@@ -54,6 +54,7 @@ import { geminiBin } from "./gemini/bin.ts";
 import { geminiControl } from "./gemini/control.ts";
 import { geminiTui } from "./gemini/tui.ts";
 import { discoverGeminiModels } from "./gemini/model-catalog.ts";
+import { geminiSdk } from "./gemini/sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
@@ -309,8 +310,9 @@ export const HARNESSES: Record<AgentType, Harness> = {
     },
     tui: geminiTui,
     control: geminiControl,
-    // Phase 2 wires `geminiSdk` (ACP over `gemini --acp`) alongside `runtimes: ["terminal", "sdk"]`.
-    sdk: null,
+    // `gemini --acp`, the Agent Client Protocol over stdio. A transferred session reopens in a
+    // terminal through `resume` below, with the same session id the driver bound.
+    sdk: geminiSdk,
     resume: {
       argv: (agentSessionId, permissionMode) => [
         "--resume",

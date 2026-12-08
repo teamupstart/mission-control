@@ -111,6 +111,11 @@ test("enabling gemini-integration lets an operator dispatch a terminal Gemini se
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await geminiFlagToggle(page).click();
   await expect(geminiFlagToggle(page)).toHaveAccessibleName("Gemini CLI and SDK: on");
+  // Gemini starts on its embedded runtime by default; this test is about the terminal one.
+  const terminal = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, {
+    data: { sessionRuntime: { gemini: "terminal" } },
+  });
+  expect(terminal.ok(), await terminal.text()).toBe(true);
 
   // Dispatch a Gemini terminal task from the Fleet dashboard.
   await page.goto(`${daemon.baseURL}/#/fleet`);

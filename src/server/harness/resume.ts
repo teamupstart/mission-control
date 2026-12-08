@@ -110,10 +110,14 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
   const dispose = () => { preparing.delete(lease.id); return revokeResumeLease(lease); };
   try {
     const harness = harnessFor(session.agent);
-    // SDK launch history has no durable subset ledger. Preserve the complete vocabulary.
+    // SDK launch history has no durable subset ledger. Preserve the complete vocabulary - for a
+    // harness that has one. A harness with no Mission tools integration (`missionTools: null`)
+    // launched this conversation without tools on either runtime, so being managed asks it to
+    // carry nothing; tools the task itself requires still refuse below, exactly as dispatch does.
+    const carriesTools = harness.missionTools !== null;
     const requiredTools = [...new Set([...context.requiredTools,
-      ...(session.runtime === "sdk" ? MISSION_MCP_TOOLS : [])])];
-    const needsTools = context.managed || requiredTools.length > 0;
+      ...(session.runtime === "sdk" && carriesTools ? MISSION_MCP_TOOLS : [])])];
+    const needsTools = (carriesTools && context.managed) || requiredTools.length > 0;
     if (needsTools && requiredTools.length === 0) requiredTools.push(...MISSION_MCP_TOOLS);
     let descriptor: MissionMcpDescriptor | null = null;
     let instrumented = false;

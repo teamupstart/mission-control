@@ -1,0 +1,750 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
+
+// The transcript locator the driver calls on `bound` reads `<GEMINI_CLI_HOME>/.gemini`. Point
+// it at a fixture home before anything resolves it, so no test reads the host's `~/.gemini`.
+process.env.GEMINI_CLI_HOME = tempDir("gemini-sdk-home-");
+
+const {
+  geminiAcpMode,
+  geminiSdkSpec,
+  permissionPrompt,
+  permissionRows,
+  thoughtActivity,
+  toolActivity,
+  usageFrom,
+} = await import("../src/server/harness/gemini/sdk.ts");
+const { HARNESSES } = await import("../src/server/harness/index.ts");
+const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
+const { DEFAULT_HARNESSES_SESSION_RUNTIMES } = await import("../src/shared/protocol.ts");
+const { classifyGeminiFailure, geminiLaunchError } = await import("../src/server/harness/gemini/auth-diagnosis.ts");
+const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
+type AppServerTransport = import("../src/server/harness/codex/app-server/client.ts").AppServerTransport;
+type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
+type LaunchedSdkSession = import("../src/server/harness/types.ts").LaunchedSdkSession;
+type SdkLaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
+
+// What is at stake: this driver is the only thing between `gemini --acp` and every surface
+// that shows or steers an embedded Gemini session. Three of its decisions decide whether
+// such a session works at all. A second `session/prompt` ABORTS the running one, so a send
+// that forwarded mid-turn would cancel the work it was meant to follow. A permission row
+// mapped to the wrong option tells Gemini yes when a human clicked No. And `session/load`
+// replays the whole conversation as updates, which a driver that took them for work would
+// show as a turn nobody started.
+//
+// Everything below drives the REAL client and the REAL driver over scripted JSON-RPC
+// frames: no `gemini` binary, no model tokens. Frame shapes are the ones recorded against
+// Gemini CLI 0.72.1 in `test/fixtures/gemini/acp/probe-0.72.1.jsonl`.
+
+const HOLD = Symbol("hold");
+
+class Fail {
+  constructor(
+    readonly code: number,
+    readonly message: string,
+    readonly data?: unknown,
+  ) {}
+}
+
+type Reply = unknown | ((params: Record<string, unknown>, id: number) => unknown);
+
+/** A hand-driven `gemini --acp`: every frame we send is recorded; the test decides the rest. */
+class FakeAcp implements AppServerTransport {
+  readonly sent: Array<Record<string, unknown>> = [];
+  pid = 5151;
+  closed = false;
+  /** `session/prompt` ids held open, oldest first. */
+  readonly prompts: number[] = [];
+  private queued: unknown[] = [];
+  private waiting: ((m: IteratorResult<unknown>) => void) | null = null;
+  private ended = false;
+  private nextServerId = 0;
+
+  constructor(readonly replies: Record<string, Reply>) {}
+
+  send(frame: unknown): void {
+    const msg = frame as Record<string, unknown>;
+    this.sent.push(msg);
+    const method = typeof msg.method === "string" ? msg.method : null;
+    if (!method || msg.id === undefined) return;
+    const id = msg.id as number;
+    const reply = this.replies[method];
+    if (reply === undefined) {
+      this.push({ jsonrpc: "2.0", id, error: { code: -32601, message: `no fake reply for ${method}` } });
+      return;
+    }
+    const result =
+      typeof reply === "function"
+        ? (reply as (p: Record<string, unknown>, id: number) => unknown)((msg.params ?? {}) as Record<string, unknown>, id)
+        : reply;
+    if (result === HOLD) {
+      if (method === "session/prompt") this.prompts.push(id);
+      return;
+    }
+    this.answer(id, result);
+  }
+
+  answer(id: number, result: unknown): void {
+    if (result instanceof Fail) {
+      this.push({
+        jsonrpc: "2.0",
+        id,
+        error: { code: result.code, message: result.message, ...(result.data ? { data: result.data } : {}) },
+      });
+    } else {
+      this.push({ jsonrpc: "2.0", id, result });
+    }
+  }
+
+  /** End the oldest open prompt. */
+  finishPrompt(result: unknown = { stopReason: "end_turn" }): void {
+    const id = this.prompts.shift();
+    assert.notEqual(id, undefined, "no prompt is open");
+    this.answer(id!, result);
+  }
+
+  update(sessionId: string, update: Record<string, unknown>): void {
+    this.push({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+  }
+
+  /** A server-to-client request; returns its id. */
+  request(method: string, params: unknown): number {
+    const id = this.nextServerId++;
+    this.push({ jsonrpc: "2.0", id, method, params });
+    return id;
+  }
+
+  push(frame: unknown): void {
+    if (this.ended) return;
+    const waiter = this.waiting;
+    if (waiter) {
+      this.waiting = null;
+      waiter({ value: frame, done: false });
+      return;
+    }
+    this.queued.push(frame);
+  }
+
+  end(): void {
+    this.ended = true;
+    const waiter = this.waiting;
+    if (waiter) {
+      this.waiting = null;
+      waiter({ value: undefined, done: true });
+    }
+  }
+
+  get frames(): AsyncIterable<unknown> {
+    return this.read();
+  }
+
+  private async *read(): AsyncIterableIterator<unknown> {
+    for (;;) {
+      const next = this.queued.shift();
+      if (next !== undefined) {
+        yield next;
+        continue;
+      }
+      if (this.ended) return;
+      const m = await new Promise<IteratorResult<unknown>>((r) => {
+        this.waiting = r;
+      });
+      if (m.done) return;
+      yield m.value;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.end();
+  }
+
+  calls(method: string): Array<Record<string, unknown>> {
+    return this.sent.filter((f) => f.method === method);
+  }
+
+  responseTo(id: number): Record<string, unknown> | undefined {
+    return this.sent.find((f) => f.id === id && f.method === undefined);
+  }
+}
+
+const SESSION = "53d7460c-1275-4e55-9dfb-433d8701b402";
+const SECOND = "7a0e0c1d-9b3a-4c9e-8a51-1f2b3c4d5e6f";
+
+/** The recorded 0.72.1 handshake, read from the fixture rather than retyped. */
+const RECORDED = readFileSync(join(import.meta.dirname, "fixtures/gemini/acp/probe-0.72.1.jsonl"), "utf8")
+  .trim()
+  .split("\n")
+  .map((line) => JSON.parse(line) as { dir: "in" | "out"; frame: Record<string, unknown> });
+
+function recordedResult(method: string): Record<string, unknown> {
+  const out = RECORDED.find((r) => r.dir === "out" && r.frame.method === method);
+  assert.ok(out, `the fixture records no ${method}`);
+  const reply = RECORDED.find((r) => r.dir === "in" && r.frame.id === out!.frame.id && !("method" in r.frame));
+  assert.ok(reply && "result" in reply.frame, `the fixture records no result for ${method}`);
+  return reply!.frame.result as Record<string, unknown>;
+}
+
+const INIT = { ...recordedResult("initialize"), agentCapabilities: { ...(recordedResult("initialize").agentCapabilities as object), loadSession: true } };
+const NEW_SESSION = recordedResult("session/new");
+
+function replies(overrides: Record<string, Reply> = {}): Record<string, Reply> {
+  let sessions = 0;
+  return {
+    initialize: INIT,
+    "session/new": () => ({ ...NEW_SESSION, sessionId: sessions++ === 0 ? SESSION : SECOND }),
+    "session/load": { modes: NEW_SESSION.modes, models: NEW_SESSION.models },
+    "session/set_mode": {},
+    "session/set_model": {},
+    "session/prompt": HOLD,
+    ...overrides,
+  };
+}
+
+/** Launch on a scripted server and collect its events. */
+async function launch(
+  server: FakeAcp,
+  opts: Partial<SdkLaunchOptions> = {},
+): Promise<{ handle: LaunchedSdkSession; events: SdkEvent[]; drained: Promise<void> }> {
+  const spec = geminiSdkSpec({ connect: async () => server });
+  const handle = await spec.launch({
+    cwd: "/work/repo",
+    stateHome: "/tmp/mission-sdk-state",
+    prompt: "",
+    model: null,
+    effort: null,
+    permissionMode: null,
+    mcp: null,
+    extraDirs: [],
+    standingInstructions: "",
+    standingInstructionsPrompt: "",
+    resume: null,
+    ...opts,
+  });
+  const events: SdkEvent[] = [];
+  const drained = (async () => {
+    for await (const evt of handle.events) events.push(evt);
+  })();
+  return { handle, events, drained };
+}
+
+/** Let the pump and listeners run until `ready` holds. */
+async function until(ready: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (ready()) return;
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+const kinds = (events: SdkEvent[], kind: SdkEvent["kind"]) => events.filter((e) => e.kind === kind);
+
+/** A prompt reply that shows the agent working (so the send is accepted) and stays open. */
+const acceptAndHold = (server: () => FakeAcp) => (p: Record<string, unknown>) => {
+  server().update(p.sessionId as string, {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "On it." },
+  });
+  return HOLD;
+};
+
+// ---- launch ----------------------------------------------------------------------------
+
+test("a fresh launch handshakes, opens a session, applies the model and binds it", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, events } = await launch(server, { model: "gemini-2.5-flash", permissionMode: "acceptEdits" });
+
+  const init = server.calls("initialize")[0]!.params as Record<string, unknown>;
+  assert.equal(init.protocolVersion, 1);
+  assert.deepEqual(init.clientCapabilities, { fs: { readTextFile: false, writeTextFile: false }, terminal: false });
+  assert.deepEqual(server.calls("session/new")[0]!.params, { cwd: "/work/repo", mcpServers: [] });
+  assert.deepEqual(server.calls("session/set_model")[0]!.params, { sessionId: SESSION, modelId: "gemini-2.5-flash" });
+  assert.deepEqual(server.calls("session/set_mode")[0]!.params, { sessionId: SESSION, modeId: "autoEdit" });
+  assert.equal(server.calls("session/prompt").length, 0, "no intent, no turn");
+
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  const bound = kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(bound.agentSessionId, SESSION);
+  assert.equal(bound.modelId, "gemini-2.5-flash");
+  assert.equal(bound.pid, 5151);
+  // No chat file exists in the fixture home yet; the transcript locator finds it later.
+  assert.equal(bound.transcriptPath, null);
+  assert.equal(handle.recoveryProcessId, 5151);
+});
+
+test("Gemini's own `auto` router is not reported as the session's model", async () => {
+  const server = new FakeAcp(replies());
+  const { events } = await launch(server);
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  assert.equal((kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>).modelId, null);
+});
+
+test("turn one is awaited to acceptance and fingerprinted", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle } = await launch(server, { prompt: "fix the flaky test" });
+  const prompt = server.calls("session/prompt")[0]!.params as Record<string, unknown>;
+  assert.deepEqual(prompt, { sessionId: SESSION, prompt: [{ type: "text", text: "fix the flaky test" }] });
+  assert.ok(handle.acceptedPromptFingerprint);
+});
+
+test("a launch whose intent Gemini refused fails, redacted, with the sign-in remedy, and reaps the child", async () => {
+  const server = new FakeAcp(
+    replies({
+      "session/prompt": new Fail(-32000, "Authentication required: API key AIzaSyA1234567890abcdefghijklmnopqrstuv not valid"),
+    }),
+  );
+  await assert.rejects(launch(server, { prompt: "do it" }), (err: Error) => {
+    assert.doesNotMatch(err.message, /AIza/);
+    assert.match(err.message, /Authentication required/);
+    assert.match(err.message, /sign in|GEMINI_API_KEY/);
+    return true;
+  });
+  assert.equal(server.closed, true);
+});
+
+test("an `initialize` that speaks another protocol version is refused by name", async () => {
+  const server = new FakeAcp(replies({ initialize: { ...INIT, protocolVersion: 2 } }));
+  await assert.rejects(launch(server), /Agent Client Protocol version 2/);
+  assert.equal(server.closed, true);
+});
+
+test("a launch asking for MCP or secondary worktrees is refused before any child starts", async () => {
+  let connected = 0;
+  const spec = geminiSdkSpec({ connect: async () => { connected++; return new FakeAcp(replies()); } });
+  const base: SdkLaunchOptions = {
+    cwd: "/w", stateHome: "/s", prompt: "", model: null, effort: null, permissionMode: null, mcp: null,
+    extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null,
+  };
+  await assert.rejects(spec.launch({ ...base, extraDirs: ["/other"] }), /secondary worktrees/);
+  await assert.rejects(spec.launch({ ...base, mcp: {} as never }), /MCP server/);
+  assert.equal(connected, 0);
+});
+
+// ---- approval modes in an untrusted folder ---------------------------------------------
+
+const UNTRUSTED = new Fail(-32603, "Internal error", {
+  details: "Cannot enable privileged approval modes in an untrusted folder.",
+});
+
+test("an untrusted folder that refuses Auto Edit continues in the stricter Default, and says so", async () => {
+  const server = new FakeAcp(replies({ "session/set_mode": UNTRUSTED }));
+  const { handle, events } = await launch(server, { permissionMode: "acceptEdits" });
+  await until(() => kinds(events, "bound").length === 1, "bound");
+
+  // The note waits for the first turn to settle, where the card shows it.
+  server.replies["session/prompt"] = acceptAndHold(() => server);
+  await handle.send({ text: "go" });
+  server.finishPrompt();
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  await until(
+    () => events.some((e) => e.kind === "state" && e.state === "idle" && /kept Default approvals instead of Auto Edit/.test(e.activity ?? "")),
+    "the degrade note",
+  );
+  const note = (events.filter((e) => e.kind === "state").at(-1) as Extract<SdkEvent, { kind: "state" }>).activity!;
+  assert.match(note, /untrusted folder/);
+});
+
+test("a refused mode that would leave the session LESS restrictive fails the launch", async () => {
+  const server = new FakeAcp(replies({ "session/set_mode": UNTRUSTED }));
+  await assert.rejects(launch(server, { permissionMode: "plan" }), /could not switch this session to Plan approvals/);
+  assert.equal(server.closed, true);
+});
+
+test("a live mode change never degrades: the refusal reaches the operator", async () => {
+  const server = new FakeAcp(replies());
+  const { handle } = await launch(server);
+  server.replies["session/set_mode"] = UNTRUSTED;
+  await assert.rejects(handle.setPermissionMode!("bypassPermissions"), /refused YOLO approvals: Cannot enable privileged/);
+  await assert.rejects(handle.setPermissionMode!("dontAsk" as never), /no approval mode/);
+});
+
+// ---- resume ----------------------------------------------------------------------------
+
+test("a resume reopens with session/load and ignores the history it replays", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(
+    replies({
+      "session/load": (p: Record<string, unknown>) => {
+        // History, replayed before the response, exactly as 0.72.1 does it.
+        server.update(p.sessionId as string, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier ask" } });
+        server.update(p.sessionId as string, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Old thought**\nx" } });
+        server.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "earlier answer" } });
+        server.update(p.sessionId as string, { sessionUpdate: "tool_call", toolCallId: "old-1", title: "ls", kind: "execute", status: "completed" });
+        return { modes: NEW_SESSION.modes, models: NEW_SESSION.models };
+      },
+    }),
+  );
+  const { events } = await launch(server, { resume: SESSION });
+  assert.deepEqual(server.calls("session/load")[0]!.params, { sessionId: SESSION, cwd: "/work/repo", mcpServers: [] });
+  assert.equal(server.calls("session/new").length, 0);
+  assert.equal(server.calls("session/prompt").length, 0, "a resume sends no intent");
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  assert.equal((kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>).agentSessionId, SESSION);
+  const states = events.filter((e): e is Extract<SdkEvent, { kind: "state" }> => e.kind === "state");
+  assert.deepEqual(states.map((s) => s.state), ["idle"], "replayed history is not work");
+  assert.equal(kinds(events, "turn_done").length, 0);
+});
+
+test("a resume refused for want of a saved sign-in names the resume remedy", async () => {
+  const server = new FakeAcp(replies({ "session/load": new Fail(-32000, "Authentication required") }));
+  await assert.rejects(launch(server, { resume: SESSION }), (err: Error) => {
+    assert.match(err.message, /could not reopen conversation/);
+    assert.match(err.message, /sign-in method saved in its settings/);
+    assert.doesNotMatch(err.message, /\.\./);
+    return true;
+  });
+});
+
+test("a Gemini CLI that cannot load sessions refuses a resume before trying", async () => {
+  const server = new FakeAcp(replies({ initialize: { ...INIT, agentCapabilities: { loadSession: false } } }));
+  await assert.rejects(launch(server, { resume: SESSION }), /cannot reopen a saved conversation/);
+  assert.equal(server.calls("session/load").length, 0);
+});
+
+test("a transferred session reopens in a terminal with its id and approval mode", () => {
+  assert.deepEqual(HARNESSES.gemini.resume?.argv(SESSION, "acceptEdits"), ["--resume", SESSION, "--approval-mode", "auto_edit"]);
+  assert.deepEqual(HARNESSES.gemini.resume?.argv(SESSION, null), ["--resume", SESSION]);
+});
+
+// ---- streaming -------------------------------------------------------------------------
+
+test("chunks, thoughts and tool calls become the card's activity, and the turn's usage its chip", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "go" }), "started");
+  server.update(SESSION, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Reading the config**\nLooking at it" } });
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "t1", title: "src/app.ts", kind: "read", status: "pending" });
+  server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+  server.update(SESSION, { sessionUpdate: "usage_update", used: 1000, size: 1_000_000 });
+  await until(() => events.some((e) => e.kind === "state" && e.activity === "Reading: src/app.ts"), "tool activity");
+  const activities = events.filter((e): e is Extract<SdkEvent, { kind: "state" }> => e.kind === "state").map((e) => e.activity);
+  assert.ok(activities.includes("Responding"));
+  assert.ok(activities.includes("Thinking: Reading the config"));
+
+  server.finishPrompt({
+    stopReason: "end_turn",
+    usage: { inputTokens: 1200, outputTokens: 300, cachedReadTokens: 200, thoughtTokens: 50, totalTokens: 1550 },
+    _meta: { quota: { model_usage: [{ model: "gemini-2.5-pro" }] } },
+  });
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
+  assert.deepEqual(done.usage, {
+    input: 1000,
+    output: 350,
+    cacheRead: 200,
+    cacheWrite: 0,
+    reasoningOutput: 50,
+    modelId: "gemini-2.5-pro",
+    costUsd: null,
+  });
+  assert.equal(done.failure, undefined);
+  await until(() => events.at(-1)?.kind === "state" && (events.at(-1) as { state: string }).state === "idle", "idle");
+});
+
+test("a `gh pr create` whose output names a pull request reports it", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  await handle.send({ text: "open the PR" });
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "pr", title: "gh pr create --fill", kind: "execute", status: "in_progress" });
+  server.update(SESSION, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "pr",
+    status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "https://github.com/acme/widgets/pull/42\n" } }],
+  });
+  // A command that is not `gh pr create` never counts, whatever it printed.
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "cat", title: "cat notes.md", kind: "execute", status: "in_progress" });
+  server.update(SESSION, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "cat",
+    status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "https://github.com/acme/widgets/pull/7" } }],
+  });
+  await until(() => kinds(events, "pr_created").length === 1, "pr_created");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(kinds(events, "pr_created"), [{ kind: "pr_created", urls: ["https://github.com/acme/widgets/pull/42"] }]);
+});
+
+test("frames for another session, or before any turn, move nothing", async () => {
+  const server = new FakeAcp(replies());
+  const { events } = await launch(server);
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  const before = events.length;
+  server.update("someone-else", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x" } });
+  server.update(SESSION, { sessionUpdate: "available_commands_update", availableCommands: [] });
+  server.update(SESSION, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "stray" } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, before);
+});
+
+// ---- delivery --------------------------------------------------------------------------
+
+test("a message sent mid-turn is held and run after it, never forwarded to abort it", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "first" }), "started");
+  assert.equal(await handle.send({ text: "second" }), "queued");
+  assert.equal(await handle.sendIfIdle({ text: "only if idle" }), null);
+  assert.equal(server.calls("session/prompt").length, 1, "the second prompt would abort the first");
+
+  server.finishPrompt();
+  await until(() => server.calls("session/prompt").length === 2, "the queued turn");
+  assert.deepEqual((server.calls("session/prompt")[1]!.params as { prompt: unknown }).prompt, [{ type: "text", text: "second" }]);
+  assert.equal(kinds(events, "turn_done").length, 1);
+  server.finishPrompt();
+  await until(() => kinds(events, "turn_done").length === 2, "the queued turn's own turn_done");
+  assert.equal(await handle.sendIfIdle({ text: "now idle" }), "started");
+});
+
+test("a direct send Gemini refuses before working on it rejects and owes no turn_done", async () => {
+  const server = new FakeAcp(replies({ "session/prompt": new Fail(-32603, "Internal error", { details: "boom" }) }));
+  const { handle, events } = await launch(server);
+  await assert.rejects(handle.send({ text: "go" }), /Gemini CLI: boom/);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(kinds(events, "turn_done").length, 0);
+});
+
+test("a capacity failure is accepted and ends as a capacity turn_done for the retry backstop", async () => {
+  const server = new FakeAcp(replies({ "session/prompt": new Fail(429, "Rate limit exceeded. Try again later.") }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "go" }), "started");
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
+  assert.equal(done.failure?.kind, "capacity");
+  assert.match(done.failure!.message, /Rate limit exceeded/);
+});
+
+test("images travel as base64 blocks ahead of the text, when Gemini accepts them", async () => {
+  const dir = tempDir("gemini-sdk-img-");
+  const png = join(dir, "shot.png");
+  (await import("node:fs")).writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  let server!: FakeAcp;
+  server = new FakeAcp(
+    replies({
+      initialize: { ...INIT, agentCapabilities: { ...(INIT.agentCapabilities as object), promptCapabilities: { image: true } } },
+      "session/prompt": acceptAndHold(() => server),
+    }),
+  );
+  const { handle } = await launch(server);
+  await handle.send({ text: "what is this", images: [{ path: png, mediaType: null }] } as never);
+  assert.deepEqual((server.calls("session/prompt")[0]!.params as { prompt: unknown }).prompt, [
+    { type: "image", data: "iVBORw==", mimeType: "image/png" },
+    { type: "text", text: "what is this" },
+  ]);
+
+  const blind = new FakeAcp(replies({ initialize: { ...INIT, agentCapabilities: { promptCapabilities: { image: false } } } }));
+  const b = await launch(blind);
+  await assert.rejects(b.handle.send({ text: "x", images: [{ path: png, mediaType: null }] } as never), /does not accept images/);
+});
+
+// ---- permissions -----------------------------------------------------------------------
+
+const ASK_OPTIONS = [
+  { optionId: "proceed_always_and_save", name: "Allow for all future sessions", kind: "allow_always" },
+  { optionId: "proceed_always", name: "Allow for this session", kind: "allow_always" },
+  { optionId: "proceed_once", name: "Allow", kind: "allow_once" },
+  { optionId: "cancel", name: "Reject", kind: "reject_once" },
+];
+
+function ask(server: FakeAcp, sessionId = SESSION, options: unknown[] = ASK_OPTIONS): number {
+  return server.request("session/request_permission", {
+    sessionId,
+    toolCall: {
+      toolCallId: "w1",
+      title: "Writing to src/app.ts",
+      kind: "edit",
+      status: "pending",
+      content: [{ type: "diff", path: "src/app.ts", oldText: "a", newText: "b" }],
+      locations: [{ path: "src/app.ts" }],
+    },
+    options,
+  });
+}
+
+async function askedSession() {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": () => HOLD }));
+  const run = await launch(server);
+  // The ask is the first sign of the agent working, so it is what accepts the send.
+  const sending = run.handle.send({ text: "edit it" });
+  await until(() => server.prompts.length === 1, "the prompt");
+  return { server, ...run, sending };
+}
+
+for (const [label, number, expected] of [
+  ["Yes", 1, { outcome: "selected", optionId: "proceed_once" }],
+  ["Yes, and don't ask again", 2, { outcome: "selected", optionId: "proceed_always" }],
+  ["No", 3, { outcome: "selected", optionId: "cancel" }],
+] as const) {
+  test(`a permission ask answered "${label}" selects ${expected.optionId}`, async () => {
+    const { server, handle, events, sending } = await askedSession();
+    const id = ask(server);
+    assert.equal(await sending, "started");
+    await until(() => kinds(events, "request").length === 1, "request");
+    const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+    assert.deepEqual(request.options.map((o) => o.label), ["Yes", "Yes, and don't ask again", "No"]);
+    assert.equal(request.options[1]!.detail, "Allow for this session");
+    assert.match(request.prompt, /^Gemini CLI wants to edit a file\.\n\nWriting to src\/app\.ts\n\nChanges: modify src\/app\.ts/);
+
+    await handle.answer(request.id, { kind: "option", number, label });
+    assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: expected } });
+    await until(() => kinds(events, "request_resolved").length === 1, "request_resolved");
+    assert.deepEqual(kinds(events, "request_resolved"), [{ kind: "request_resolved", requestId: request.id }]);
+  });
+}
+
+test("an answer naming the wrong row is refused rather than guessed", async () => {
+  const { server, handle, events } = await askedSession();
+  ask(server);
+  await until(() => kinds(events, "request").length === 1, "request");
+  const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+  await assert.rejects(handle.answer(request.id, { kind: "option", number: 1, label: "No" }), /is "Yes", not "No"/);
+  await assert.rejects(handle.answer(request.id, { kind: "text", text: "no thanks" }), /choosing one of its rows/);
+  await assert.rejects(handle.answer("nope", { kind: "option", number: 1, label: "Yes" }), /no pending request/);
+});
+
+test("interrupt cancels the turn and answers every open ask cancelled first", async () => {
+  const { server, handle, events } = await askedSession();
+  const id = ask(server);
+  await until(() => kinds(events, "request").length === 1, "request");
+  await handle.interrupt();
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.deepEqual(server.calls("session/cancel").map((c) => c.params), [{ sessionId: SESSION }]);
+  await until(() => kinds(events, "request_resolved").length === 1, "request_resolved");
+  server.finishPrompt({ stopReason: "cancelled" });
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+});
+
+test("an ask with no reject option still offers No, answered as cancelled", () => {
+  const { rows, choices } = permissionRows([{ optionId: "proceed_once", name: "Allow", kind: "allow_once" }]);
+  assert.deepEqual(rows.map((r) => r.label), ["Yes", "No"]);
+  assert.equal(choices.get("No"), null);
+});
+
+test("an ask for a session this card is not bound to is cancelled, not shown", async () => {
+  const server = new FakeAcp(replies());
+  const { events } = await launch(server);
+  const id = ask(server, "someone-else");
+  await until(() => server.responseTo(id) !== undefined, "the refusal");
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(kinds(events, "request").length, 0);
+  const fs = server.request("fs/read_text_file", { path: "/etc/passwd" });
+  await until(() => server.responseTo(fs) !== undefined, "the fs refusal");
+  assert.equal((server.responseTo(fs)!.error as { code: number }).code, -32601);
+});
+
+// ---- clear and exit --------------------------------------------------------------------
+
+test("clearContext opens a new ACP session, reapplies the launch settings and rebinds as cleared", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, events } = await launch(server, { model: "gemini-2.5-pro", permissionMode: "plan" });
+  await handle.clearContext!();
+  assert.equal(server.calls("session/new").length, 2);
+  assert.deepEqual(server.calls("session/set_model").at(-1)!.params, { sessionId: SECOND, modelId: "gemini-2.5-pro" });
+  assert.deepEqual(server.calls("session/set_mode").at(-1)!.params, { sessionId: SECOND, modeId: "plan" });
+  await until(() => kinds(events, "bound").length === 2, "the rebind");
+  const rebind = kinds(events, "bound").at(-1) as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(rebind.agentSessionId, SECOND);
+  assert.equal(rebind.cleared, true);
+  // The old conversation's late frames belong to nobody now.
+  const before = events.length;
+  server.update(SESSION, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late" } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, before);
+});
+
+test("the child going away ends the stream with a resumable exit and clears open asks", async () => {
+  const { server, events, drained } = await askedSession();
+  ask(server);
+  await until(() => kinds(events, "request").length === 1, "request");
+  server.end();
+  await drained;
+  assert.equal(kinds(events, "request_resolved").length, 1);
+  const exited = events.at(-1) as Extract<SdkEvent, { kind: "exited" }>;
+  assert.equal(exited.kind, "exited");
+  assert.equal(exited.resumable, true);
+});
+
+test("stop cancels the running turn, closes the connection and refuses later sends", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, drained } = await launch(server);
+  await handle.send({ text: "go" });
+  await handle.stop();
+  await drained;
+  assert.equal(server.closed, true);
+  assert.deepEqual(server.calls("session/cancel").map((c) => c.params), [{ sessionId: SESSION }]);
+  await assert.rejects(handle.send({ text: "again" }), /stopped/);
+});
+
+// ---- pure projections ------------------------------------------------------------------
+
+test("permission modes map onto Gemini CLI's ACP mode ids", () => {
+  assert.equal(geminiAcpMode("default"), "default");
+  assert.equal(geminiAcpMode("acceptEdits"), "autoEdit");
+  assert.equal(geminiAcpMode("plan"), "plan");
+  assert.equal(geminiAcpMode("bypassPermissions"), "yolo");
+  assert.equal(geminiAcpMode(null), null);
+  // The recorded session lists every mode the table targets.
+  const listed = (NEW_SESSION.modes as { availableModes: Array<{ id: string }> }).availableModes.map((m) => m.id);
+  for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions"] as const) {
+    assert.ok(listed.includes(geminiAcpMode(mode)!), `${mode} has no recorded ACP mode`);
+  }
+});
+
+test("activity lines are one clipped line", () => {
+  assert.equal(toolActivity({ title: "npm test", kind: "execute" }), "Running: npm test");
+  assert.equal(toolActivity({ title: "", kind: "search" }), "Searching");
+  assert.equal(toolActivity({ title: "x".repeat(300), kind: "other" })!.length, 120);
+  assert.equal(thoughtActivity("**Checking the tests**\nmore"), "Thinking: Checking the tests");
+  assert.equal(thoughtActivity("no subject"), "Thinking");
+});
+
+test("usage without metadata falls back to the current model, and malformed usage is dropped", () => {
+  assert.equal(usageFrom({ stopReason: "end_turn" }, "m"), null);
+  assert.equal(usageFrom({ stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 5, totalTokens: 2 } }, "m"), null);
+  assert.equal(usageFrom({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } }, "gemini-2.5-flash")!.modelId, "gemini-2.5-flash");
+  assert.equal(
+    usageFrom(
+      { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 }, _meta: { quota: { model_usage: [{ model: "a" }, { model: "b" }] } } } as never,
+      "fallback",
+    )!.modelId,
+    "fallback",
+  );
+});
+
+test("a permission prompt names the command and stays bounded", () => {
+  const prompt = permissionPrompt({ toolCallId: "c", title: "rm -rf build", kind: "execute", content: [{ type: "content", content: { type: "text", text: "y".repeat(5000) } }] });
+  assert.match(prompt, /^Gemini CLI wants to run a command\.\n\nrm -rf build/);
+  assert.equal(prompt.length, 2000);
+});
+
+test("failures are classified by code and redacted", () => {
+  assert.equal(classifyGeminiFailure(new AppServerError(429, "Rate limit exceeded. Try again later.")).kind, "capacity");
+  assert.equal(classifyGeminiFailure(new AppServerError(-32000, "Authentication required")).kind, "authentication");
+  const untrusted = classifyGeminiFailure(new AppServerError(-32603, "Internal error", { details: "Cannot enable privileged approval modes in an untrusted folder." }));
+  assert.equal(untrusted.kind, "other");
+  assert.match(untrusted.message, /untrusted folder/);
+  const leaked = classifyGeminiFailure(new Error("bad request https://x/v1?key=AIzaSyA1234567890abcdefghijklmnopqrstuv Bearer ya29.secret"));
+  assert.doesNotMatch(leaked.message, /AIza|ya29/);
+  assert.doesNotMatch(geminiLaunchError("start", new Error("ended.")).message, /\.\./);
+});
+
+test("the embedded runtime, its interrupt, its Work Queue and its default land together", () => {
+  const caps = HARNESS_CAPABILITIES.gemini;
+  assert.deepEqual(caps.runtimes, ["terminal", "sdk"]);
+  assert.ok(caps.interrupt?.runtimes.includes("sdk"));
+  assert.ok(caps.workQueue);
+  assert.equal(caps.workQueue.runtimes, undefined, "both runtimes may hold a queue");
+  assert.equal(HARNESSES.gemini.sdk?.answersRequests, true);
+  assert.equal(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini, "sdk");
+  // Still a preview harness: nothing above is offered while the flag is off.
+  assert.equal(caps.previewFlag, "gemini-integration");
+});

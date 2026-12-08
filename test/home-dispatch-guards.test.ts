@@ -129,10 +129,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // which answer 404 with `achievements` off.
   // Gemini Phase 1 adds `gemini` defaults to GET /api/foreman/config, GET /api/harnesses/advisor,
   // and GET /api/harnesses/config, and lists `gemini-cli` in POST /api/setup/install's schema error.
+  // Gemini Phase 2 makes the embedded runtime Gemini's default: GET /api/harnesses/config's
+  // default body reports `sessionRuntime.gemini: "sdk"` (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 530);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c4afd3226e3a1b8ae37c22c535f1e0cc0a3c45c7e18b96fa741989041921ddab");
+    "7a7133f446041063ad57ad484eb6a5bf950d2d6c831e0aa439b4c98bd401d252");
 });
 
 function sourceFiles(dir: string): string[] {

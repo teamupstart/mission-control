@@ -144,6 +144,8 @@ export interface GeminiSdkDeps {
       workUnitId?: string | null;
     },
   ): Promise<AppServerTransport>;
+  /** How long `initialize` may take before the launch fails; `ACP_INITIALIZE_TIMEOUT_MS` when absent. */
+  initializeTimeoutMs?: number;
 }
 
 /**

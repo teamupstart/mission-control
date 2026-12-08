@@ -310,6 +310,8 @@ interface PendingAsk {
 interface ActiveTurn {
   sessionId: string;
   accepted: boolean;
+  /** Set by `interrupt`: an ask still in transit for this turn is answered `cancelled`. */
+  cancelling: boolean;
   accept(): void;
 }
 
@@ -551,6 +553,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     const active: ActiveTurn = {
       sessionId,
       accepted: false,
+      cancelling: false,
       accept() {
         if (active.accepted) return;
         active.accepted = true;
@@ -632,6 +635,9 @@ class GeminiSdkSession implements SdkSessionHandle {
   async interrupt(): Promise<void> {
     if (this.stopped || !this.turn) return;
     const sessionId = this.turn.sessionId;
+    // An ask Gemini CLI wrote before it read the cancel is still on its way here; it belongs
+    // to a turn the operator just stopped, so it is answered `cancelled` rather than shown.
+    this.turn.cancelling = true;
     this.cancelPending(sessionId);
     this.client.notify(ACP_METHODS.sessionCancel, { sessionId });
   }
@@ -688,16 +694,29 @@ class GeminiSdkSession implements SdkSessionHandle {
         throw geminiLaunchError("start a fresh session", err);
       }
       if (!created?.sessionId) throw new Error("Gemini CLI started a session without naming it");
+      // `configure` addresses `this.sessionId`, so the replacement is installed for it - but
+      // committed only once it has the launch's model and mode. A refusal puts the old
+      // conversation back exactly as it was and retires the replacement instead: the card
+      // still names the old one, so the next prompt must go there, in its own mode.
+      const kept = { sessionId: retiring, modelId: this.modelId, currentModeId: this.currentModeId, notice: this.notice };
+      this.sessionId = created.sessionId;
+      try {
+        await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
+      } catch (err) {
+        Object.assign(this, kept);
+        this.retired.add(created.sessionId);
+        throw err;
+      }
       this.retired.add(retiring);
       this.cancelPending(retiring);
-      this.sessionId = created.sessionId;
       this.tools.clear();
-      await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
       this.bind(true);
     } finally {
       this.clearing = false;
+      // Whether or not the clear took: a turn that ended meanwhile left its queue parked on
+      // `clearing`, and those messages were acknowledged.
+      this.drain();
     }
-    this.drain();
   };
 
   async answer(requestId: string, answer: SessionRequestAnswer): Promise<void> {
@@ -724,6 +743,10 @@ class GeminiSdkSession implements SdkSessionHandle {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    if (this.queue.length) {
+      // Held only in this process: Gemini CLI never received them, and nothing else will.
+      console.warn(`[sdk] gemini stopped with ${this.queue.length} queued message(s) Gemini CLI never received`);
+    }
     this.queue.length = 0;
     this.cancelPending(null);
     if (this.turn) this.client.notify(ACP_METHODS.sessionCancel, { sessionId: this.turn.sessionId });
@@ -745,8 +768,10 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
     const p = params as AcpRequestPermissionParams | undefined;
     const cancelled: AcpRequestPermissionResponse = { outcome: { outcome: "cancelled" } };
-    if (!p || typeof p.sessionId !== "string" || p.sessionId !== this.sessionId || this.stopped || !p.toolCall) {
-      // A retired conversation, or one this card never bound: nobody is looking at it.
+    if (!p || typeof p.sessionId !== "string" || p.sessionId !== this.sessionId || this.stopped || !p.toolCall
+      || this.turn?.cancelling) {
+      // A retired conversation, one this card never bound, or a turn already interrupted:
+      // nobody is waiting to answer it.
       this.client.respond(id, cancelled);
       return;
     }
@@ -885,6 +910,11 @@ class GeminiSdkSession implements SdkSessionHandle {
       await this.client.pump();
     } catch (err) {
       reason = classifyGeminiFailure(err).message;
+      // A framing failure ends the stream while the child may live on, and once `exited` is
+      // out the supervisor holds no handle that could stop it. Close it here, first.
+      await this.client.close().catch((closeErr: unknown) => {
+        console.warn(`[sdk] gemini could not close after its stream failed:`, closeErr instanceof Error ? closeErr.message : String(closeErr));
+      });
     } finally {
       this.stopped = true;
       this.queue.length = 0;
@@ -898,6 +928,30 @@ class GeminiSdkSession implements SdkSessionHandle {
     if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
     if (!this.sessionId) throw new Error("this Gemini CLI session has not started yet");
     return this.sessionId;
+  }
+}
+
+/**
+ * How long `gemini --acp` may take to answer `initialize`.
+ *
+ * Only the handshake is bounded. The shared client sets no deadline on any request, because a
+ * prompt can honestly run for as long as its work takes; but `initialize` asks for nothing but
+ * the agent's capabilities, and until it answers there is no handle the supervisor could stop,
+ * so an agent that lives on without answering would hold the launch for ever. A minute covers
+ * a cold Node start on a loaded machine many times over.
+ */
+export const ACP_INITIALIZE_TIMEOUT_MS = 60_000;
+
+/** `work`, or a rejection naming the handshake once `ms` passes. The caller closes the child. */
+async function withinStartup<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`it did not answer initialize within ${Math.round(ms / 1000)} s`)), ms);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -967,7 +1021,10 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         };
         let init: AcpInitializeResponse;
         try {
-          init = await client.request<AcpInitializeResponse>(ACP_METHODS.initialize, params);
+          init = await withinStartup(
+            client.request<AcpInitializeResponse>(ACP_METHODS.initialize, params),
+            deps.initializeTimeoutMs ?? ACP_INITIALIZE_TIMEOUT_MS,
+          );
         } catch (err) {
           throw geminiLaunchError("start its Agent Client Protocol server", err);
         }

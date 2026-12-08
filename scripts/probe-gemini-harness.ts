@@ -101,7 +101,22 @@ async function probeAcp(
     env: { ...env, GEMINI_API_KEY: PROBE_INVALID_API_KEY },
     stdio: ["pipe", "pipe", "pipe"],
   });
-  const waiting = new Map<number, (frame: Record<string, unknown>) => void>();
+  const waiting = new Map<number, (frame: Record<string, unknown> | null) => void>();
+  // A missing binary is an `error` event, not an exit, and a child that dies early breaks the
+  // next stdin write the same way. Unheard, either one kills the probe before `main` prints
+  // its summary or removes its temp root; heard, it is one more recorded line.
+  let failed = false;
+  const fail = (err: Error): void => {
+    if (failed) return;
+    failed = true;
+    frames.push({ dir: "stderr", frame: `probe could not talk to ${bin} --acp: ${err.message}` });
+    for (const settle of waiting.values()) settle(null);
+  };
+  child.on("error", fail);
+  child.stdin.on("error", fail);
+  const write = (frame: unknown): void => {
+    if (!failed && !child.stdin.destroyed) child.stdin.write(`${JSON.stringify(frame)}\n`);
+  };
   let buffer = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -125,7 +140,7 @@ async function probeAcp(
             ? { jsonrpc: "2.0", id: frame.id, result: { outcome: { outcome: "cancelled" } } }
             : { jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: "probe does not implement this" } };
         frames.push({ dir: "out", frame: answer });
-        child.stdin.write(`${JSON.stringify(answer)}\n`);
+        write(answer);
       } else if (typeof frame.id === "number") {
         waiting.get(frame.id)?.(frame);
       }
@@ -138,7 +153,8 @@ async function probeAcp(
     const id = nextId++;
     const frame = { jsonrpc: "2.0", id, method, params };
     frames.push({ dir: "out", frame });
-    child.stdin.write(`${JSON.stringify(frame)}\n`);
+    if (failed) return Promise.resolve(null);
+    write(frame);
     return new Promise((resolveFrame) => {
       const timer = setTimeout(() => {
         waiting.delete(id);
@@ -154,7 +170,7 @@ async function probeAcp(
   const notify = (method: string, params: unknown): void => {
     const frame = { jsonrpc: "2.0", method, params };
     frames.push({ dir: "out", frame });
-    child.stdin.write(`${JSON.stringify(frame)}\n`);
+    write(frame);
   };
   try {
     await request("initialize", {
@@ -178,8 +194,9 @@ async function probeAcp(
     }
     await request("session/load", { sessionId: "mc-probe-missing-session", cwd, mcpServers: [] });
   } finally {
-    child.stdin.end();
-    await new Promise<void>((resolveExit) => {
+    if (!child.stdin.destroyed) child.stdin.end();
+    // A child that never started has no exit to wait for.
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) await new Promise<void>((resolveExit) => {
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
         resolveExit();

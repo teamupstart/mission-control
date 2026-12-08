@@ -61,6 +61,7 @@ class FakeAcp implements AppServerTransport {
   private queued: unknown[] = [];
   private waiting: ((m: IteratorResult<unknown>) => void) | null = null;
   private ended = false;
+  private broken: Error | null = null;
   private nextServerId = 0;
 
   constructor(readonly replies: Record<string, Reply>) {}
@@ -137,12 +138,23 @@ class FakeAcp implements AppServerTransport {
     }
   }
 
+  /** Fail the frame stream the way `readFrames` does on an oversized or unreadable frame. */
+  break(err: Error): void {
+    this.broken = err;
+    const waiter = this.waiting;
+    if (waiter) {
+      this.waiting = null;
+      waiter({ value: undefined, done: false });
+    }
+  }
+
   get frames(): AsyncIterable<unknown> {
     return this.read();
   }
 
   private async *read(): AsyncIterableIterator<unknown> {
     for (;;) {
+      if (this.broken) throw this.broken;
       const next = this.queued.shift();
       if (next !== undefined) {
         yield next;
@@ -153,6 +165,7 @@ class FakeAcp implements AppServerTransport {
         this.waiting = r;
       });
       if (m.done) return;
+      if (this.broken) throw this.broken;
       yield m.value;
     }
   }
@@ -644,6 +657,25 @@ test("interrupt cancels the turn and answers every open ask cancelled first", as
   await until(() => kinds(events, "turn_done").length === 1, "turn_done");
 });
 
+test("an ask still in transit when the operator interrupts is answered cancelled and never shown", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "go" }), "started");
+  await handle.interrupt();
+  // Gemini CLI wrote this before it read the cancel.
+  const id = ask(server);
+  await until(() => server.responseTo(id) !== undefined, "the late ask's answer");
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(kinds(events, "request").length, 0);
+  server.finishPrompt({ stopReason: "cancelled" });
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  // The next turn's asks are shown again.
+  assert.equal(await handle.send({ text: "again" }), "started");
+  ask(server);
+  await until(() => kinds(events, "request").length === 1, "the next turn's ask");
+});
+
 test("an ask with no reject option still offers No, answered as cancelled", () => {
   const { rows, choices } = permissionRows([{ optionId: "proceed_once", name: "Allow", kind: "allow_once" }]);
   assert.deepEqual(rows.map((r) => r.label), ["Yes", "No"]);
@@ -680,6 +712,75 @@ test("clearContext opens a new ACP session, reapplies the launch settings and re
   server.update(SESSION, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late" } });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(events.length, before);
+});
+
+test("a clear whose replacement refuses the launch mode leaves the old conversation bound, in its own mode", async () => {
+  let server!: FakeAcp;
+  const noPlan = new Fail(-32603, "Internal error", { details: "Plan mode is unavailable here." });
+  server = new FakeAcp(replies({
+    "session/set_mode": (p: Record<string, unknown>) => (p.sessionId === SECOND ? noPlan : {}),
+    "session/prompt": acceptAndHold(() => server),
+  }));
+  const { handle, events } = await launch(server, { permissionMode: "plan" });
+  await assert.rejects(handle.clearContext!(), /Plan approvals/);
+  assert.equal(kinds(events, "bound").length, 1, "the card still names the old conversation");
+  assert.equal(await handle.send({ text: "still here" }), "started");
+  assert.equal((server.calls("session/prompt").at(-1)!.params as { sessionId: string }).sessionId, SESSION);
+  // The refused replacement is retired: its frames move nothing.
+  await new Promise((r) => setTimeout(r, 10));
+  const before = events.length;
+  server.update(SECOND, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "stray" } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, before);
+});
+
+test("a clear that fails after the running turn ended still runs what was queued behind it", async () => {
+  let server!: FakeAcp;
+  let opened = 0;
+  server = new FakeAcp(replies({
+    "session/new": () => (opened++ === 0 ? { ...NEW_SESSION, sessionId: SESSION } : HOLD),
+    "session/prompt": acceptAndHold(() => server),
+  }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "first" }), "started");
+  assert.equal(await handle.send({ text: "second" }), "queued");
+  const clearing = handle.clearContext!();
+  await until(() => server.calls("session/new").length === 2, "the replacement session/new");
+  // The interrupted turn ends while the clear is still waiting on Gemini CLI.
+  server.finishPrompt({ stopReason: "cancelled" });
+  await until(() => kinds(events, "turn_done").length === 1, "the interrupted turn's turn_done");
+  assert.equal(server.calls("session/prompt").length, 1, "nothing runs mid-clear");
+  server.answer(server.calls("session/new").at(-1)!.id as number, new Fail(-32603, "Internal error", { details: "no more sessions" }));
+  await assert.rejects(clearing, /no more sessions/);
+  await until(() => server.calls("session/prompt").length === 2, "the queued turn");
+  const queued = server.calls("session/prompt")[1]!.params as { sessionId: string; prompt: unknown };
+  assert.equal(queued.sessionId, SESSION);
+  assert.deepEqual(queued.prompt, [{ type: "text", text: "second" }]);
+});
+
+test("a stream that fails on a frame closes the child before it reports the exit", async () => {
+  const server = new FakeAcp(replies());
+  const { events, drained } = await launch(server);
+  server.break(new Error("Gemini CLI sent one message longer than 64 MiB, which is more than this daemon can hold as a single string."));
+  await drained;
+  assert.equal(server.closed, true, "a child that outlives its stream has nobody left to stop it");
+  const exited = events.at(-1) as Extract<SdkEvent, { kind: "exited" }>;
+  assert.equal(exited.kind, "exited");
+  assert.match(exited.reason, /longer than 64 MiB/);
+});
+
+test("a Gemini CLI that never answers initialize fails the launch and is closed", async () => {
+  const server = new FakeAcp(replies({ initialize: HOLD }));
+  const spec = geminiSdkSpec({ connect: async () => server, initializeTimeoutMs: 20 });
+  await assert.rejects(
+    spec.launch({
+      cwd: "/work/repo", stateHome: "/tmp/mission-sdk-state", prompt: "", model: null, effort: null, permissionMode: null,
+      mcp: null, extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null,
+    }),
+    /could not start its Agent Client Protocol server: it did not answer initialize within/,
+  );
+  assert.equal(server.closed, true);
+  assert.equal(server.calls("session/new").length, 0);
 });
 
 test("the child going away ends the stream with a resumable exit and clears open asks", async () => {

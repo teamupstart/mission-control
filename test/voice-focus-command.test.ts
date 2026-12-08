@@ -12,7 +12,8 @@ import {
   voiceVerbCommandCouldStart,
   type VoiceFocusParse,
 } from "../src/shared/voice-commands.ts";
-import { matchSpokenName, routeUtterance, VoiceUtteranceSchema, type HeardEntry } from "../src/shared/voice-routing.ts";
+import { routeUtterance, VoiceUtteranceSchema, type HeardEntry } from "../src/shared/voice-routing.ts";
+import { matchHeardName, nearHeardNames } from "../src/shared/voice-heard-words.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import {
   FOCUS_CORPUS_CASES, FOCUS_CORPUS_RESIDENTS, FOCUS_CORPUS_ROSTER, scoreFocusCorpus, type FocusOutcome,
@@ -132,17 +133,19 @@ test("couldStart holds through a four-word name and thank you, and lets go at th
   assert.equal(VOICE_FOCUS_COMMAND.couldStart("we need to focus Steve"), true);
 });
 
-test("matchSpokenName reads one length at a time and keeps routeOpening's decisions", () => {
+test("the grammar reads names with routing's shared matcher, one length at a time", () => {
   const steve = roster.filter(entry => entry.name === "Steve" || entry.name === "Release Captain");
-  assert.deepEqual(matchSpokenName(["steve"], steve), { kind: "exact", candidates: [steve[0]], words: 1 });
-  assert.deepEqual(matchSpokenName([undefined, "release captain"], steve), { kind: "exact", candidates: [steve[1]], words: 2 });
-  assert.equal(matchSpokenName(["stevo"], steve).kind, "phonetic");
-  assert.deepEqual(matchSpokenName(["stive"], [agent("Steve")]).kind, "phonetic");
-  assert.equal(matchSpokenName(["steve's"], steve, { refusePossessive: true }).kind, "none");
-  assert.equal(matchSpokenName(["steve's"], steve).kind, "phonetic");
-  assert.deepEqual(matchSpokenName(["orion"], [agent("Luna")]), { kind: "none" });
-  assert.equal(matchSpokenName(["luka"], [agent("Luna")]).kind, "near");
-  // The address window's outcome for the same words is unchanged by the extraction.
+  assert.deepEqual(matchHeardName(["steve"], steve), { match: "exact", candidates: [steve[0]], length: 1 });
+  // The focus grammar reads only the whole span: a four-word name leaves the shorter lengths out.
+  assert.deepEqual(matchHeardName([undefined, "release captain"], steve), { match: "exact", candidates: [steve[1]], length: 2 });
+  assert.equal(matchHeardName(["stevo"], steve)?.match, "phonetic");
+  assert.equal(matchHeardName(["steve's"], steve, { possessiveTalksAbout: true }), null);
+  assert.equal(matchHeardName(["steve's"], steve)?.match, "phonetic");
+  assert.equal(matchHeardName(["orion"], [agent("Luna")]), null);
+  // The one-edit near miss is shared too, with routeOpening's near-miss rule.
+  assert.deepEqual(nearHeardNames("luka", [agent("Luna")]).map(t => t.name), ["Luna"]);
+  assert.deepEqual(nearHeardNames("orion", [agent("Luna")]), []);
+  // The address window's outcome for the same words is unchanged.
   const decision = routeUtterance(VoiceUtteranceSchema.parse({ id: "x", capturedAt: 1, text: "Steve, check it", words: [], backend: "fluidaudio" }), { roster });
   assert.equal(decision.kind === "addressed" && decision.target.name, "Steve");
 });

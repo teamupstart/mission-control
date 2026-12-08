@@ -297,3 +297,18 @@ test("an unmatched address quote and trailing whitespace preserve the first spli
   assert.ok(decision.kind === "needs-model" && decision.reason === "second-name");
   assert.deepEqual(decision.splits.map(s => [s.head, s.tail]), [['", echo ok', "review"]]);
 });
+
+test("the resend command is read after a bare cancel and before every name rule, and an exact first-word name wins over it", () => {
+  const roster = ["Cindy", "Luna", "Steve"];
+  assert.deepEqual(route("Cancel.", roster), { kind: "control", command: "cancel" });
+  // "send" sounds like Cindy: the opening rule alone addressed her by sound, with the message "that to Luna".
+  const opening = route("Send the build log to Luna", roster);
+  assert.ok(opening.kind === "addressed" && opening.target.name === "Cindy" && opening.match === "phonetic");
+  assert.deepEqual(route("Send that to Luna", roster), { kind: "resend", recipient: { kind: "one", target: agent("Luna"), match: "exact" } });
+  // "to Luna" is the message's own argument, so the whole message goes to Steve, as it does without the grammar.
+  assert.deepEqual(route("Steve, send that last message to Luna", roster),
+    { kind: "addressed", target: agent("Steve"), match: "exact", text: "send that last message to Luna", pauseMs: null });
+  assert.deepEqual(route("Luna, resend the report", roster), { kind: "addressed", target: agent("Luna"), match: "exact", text: "resend the report", pauseMs: null });
+  // A quoted command is text, as a quoted "cancel" is.
+  assert.notEqual(route("“Send that to Luna”", roster).kind, "resend");
+});

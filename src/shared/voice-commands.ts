@@ -1,14 +1,7 @@
 import type { SpokenName } from "./voice-names.ts";
 import { VOICE_COMMON_WORDS } from "./voice-common-words.ts";
-import {
-  matchSpokenName,
-  normalizedSpoken,
-  relayedAt,
-  spokenWords,
-  VOICE_ADDRESS_WINDOW_WORDS,
-  VOICE_PREFIX_FILLERS,
-  VOICE_PREFIX_OPENERS,
-} from "./voice-routing.ts";
+import { heardForm, matchHeardName, nearHeardNames, VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { relayedAt, spokenWords, VOICE_ADDRESS_WINDOW_WORDS } from "./voice-routing.ts";
 
 /**
  * Verb-first voice commands: speech that starts (after up to four lead words) with a command verb
@@ -52,7 +45,7 @@ export interface VoiceFocusParse {
 interface Located { word: string; index: number; normalized: string }
 
 function located(text: string): Located[] {
-  return spokenWords(text).map((w) => ({ ...w, normalized: normalizedSpoken(w.word) }));
+  return spokenWords(text).map((w) => ({ ...w, normalized: heardForm(w.word) }));
 }
 
 /** The verb's word position and how many words it takes ("focus" or "focus on"), within the window. */
@@ -82,13 +75,21 @@ function courtesyLength(tail: readonly Located[]): number {
   return 0;
 }
 
-/** A roster name spelled across `words`, as the opening rule would read it: exact, or by sound. */
-function nameSpelled(text: string, words: readonly Located[], roster: readonly SpokenName[], refusePossessive = true) {
-  const spoken = normalizedSpoken(text.slice(words[0]!.index, endOf(words.at(-1)!)));
+type NameMatch = { kind: "exact" | "phonetic" | "near"; candidates: SpokenName[] } | { kind: "none" };
+
+/**
+ * A roster name spelled across `words`, as the opening rule reads it (`matchHeardName`, shared with
+ * routing and resend): exact, or by sound; failing both, the names one edit away (`nearHeardNames`).
+ */
+function nameSpelled(text: string, words: readonly Located[], roster: readonly SpokenName[], possessiveTalksAbout = true): NameMatch {
+  const spoken = heardForm(text.slice(words[0]!.index, endOf(words.at(-1)!)));
   // Only the whole span is a name: `heard[i]` is a name of `i + 1` words, so the shorter lengths stay out.
   const heard: (string | undefined)[] = Array.from({ length: words.length });
   heard[words.length - 1] = spoken;
-  return matchSpokenName(heard, roster, { refusePossessive, nearMiss: spoken });
+  const found = matchHeardName(heard, roster, { possessiveTalksAbout });
+  if (found) return { kind: found.match, candidates: found.candidates };
+  const near = nearHeardNames(spoken, roster);
+  return near.length ? { kind: "near", candidates: near } : { kind: "none" };
 }
 
 /**
@@ -96,10 +97,10 @@ function nameSpelled(text: string, words: readonly Located[], roster: readonly S
  * Each span is read from the text itself, so a name with its own punctuation ("Dr. Ada") matches.
  */
 function leadNamesAnAgent(text: string, words: readonly Located[], roster: readonly SpokenName[]): boolean {
-  const names = new Set(roster.map((target) => normalizedSpoken(target.name)));
+  const names = new Set(roster.map((target) => heardForm(target.name)));
   for (let start = 0; start < words.length; start++) {
     for (let end = start + 1; end <= words.length; end++) {
-      if (names.has(normalizedSpoken(text.slice(words[start]!.index, endOf(words[end - 1]!))))) return true;
+      if (names.has(heardForm(text.slice(words[start]!.index, endOf(words[end - 1]!))))) return true;
     }
   }
   return false;
@@ -107,7 +108,7 @@ function leadNamesAnAgent(text: string, words: readonly Located[], roster: reado
 
 function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusParse | null {
   // A call sign spelled like the verb addresses its agent, as a call sign spelled like the separator does.
-  if (roster.some((target) => normalizedSpoken(target.name) === "focus")) return null;
+  if (roster.some((target) => heardForm(target.name) === "focus")) return null;
   const words = located(text);
   const verb = verbAt(words);
   if (!verb) return null;

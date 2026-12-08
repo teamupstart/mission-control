@@ -5,6 +5,7 @@ import type { Session, ReviewItem } from "@shared/types.ts";
 import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
 import { spokenNameLabel, type SpokenName } from "@shared/voice-names.ts";
 import { askSentence, type VoiceSpeechState } from "@shared/voice-speech.ts";
+import { resendProvenance, VOICE_RESEND_RULES } from "@shared/voice-resend.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { AgentName, SpokenHint } from "./AgentName.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -40,7 +41,11 @@ function RosterRow({ target, title, detail, transcript, state, pick, disabled }:
 }
 
 /** These outcomes show the daemon's own sentence instead of per-recipient rows. */
-const DETAIL_REASONS = ["capture-limit", "question-notice", "form-not-open", "form-incomplete", "inbox-action", "voice-answer", "focus-notice"];
+const DETAIL_REASONS: readonly string[] = ["capture-limit", "question-notice", "form-not-open", "form-incomplete", "inbox-action", "voice-answer",
+  "focus-notice", ...VOICE_RESEND_RULES];
+
+/** The "Who is this for?" cards a pick or a resend settles. */
+const RECIPIENT_REASONS: readonly string[] = ["suggested-prefix", "ambiguous-name", "resend-recipient"];
 
 const icons = {
   warn: "M8 2.2l6.3 11H1.7z M8 6.5v3.2M8 11.7v.1",
@@ -131,6 +136,8 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
   const sessionOf = (target?: SpokenName | null) => actions.sessions.find(s => s.id === target?.sessionId);
   const stateOf = (target?: SpokenName | null) => sessionOf(target)?.state.replaceAll("_", " ") ?? target?.state.replace("-", " ");
   const named = (target?: SpokenName | null) => target ? <AgentName view={{ ...target, name: spokenNameLabel(target) }} /> : "agent";
+  // A settled resend receipt says so while it is live.
+  const resent = card.resend && <span className="vc-tag">resent</span>;
   function outcome(part: VoiceCard["parts"][number]) {
     const target = part.target;
     const state = part.outcome ?? card.state;
@@ -139,11 +146,11 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
     if (part.immediateStop && !part.outcome) return <b>Stopping {named(target)}…</b>;
     switch (state) {
       case "sent":
-        return <div className="vc-success"><VoiceIcon name="check" />{part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to "}{recipient}</div>;
+        return <div className="vc-success"><VoiceIcon name="check" />{part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to "}{recipient}{resent}</div>;
       case "queued": {
         const session = sessionOf(target);
         return <div className="vc-success"><VoiceIcon name="clock" />{session?.state === "working" && !session.pause
-          ? <>Queued behind {recipient}’s current turn</> : <>Queued for {recipient}</>}</div>;
+          ? <>Queued behind {recipient}’s current turn</> : <>Queued for {recipient}</>}{resent}</div>;
       }
       case "held": {
         // The live outbox also identifies a session that resumed from hibernation.
@@ -179,7 +186,9 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
           }, "Relaunch requested."))
             : button("Start a follow-up task", "Open a new task on the same repository", () => void run(async () => actions.followUp(target.taskId!)), "", !target?.taskId)}</div></>;
       }
-      case "cancelled": return <b>{split ? <>{named(target)} · </> : null}Cancelled</b>;
+      // A "Who is this for?" card a resend closed says where its words went: "Resent to Luna".
+      case "cancelled": return <><b>{split ? <>{named(target)} · </> : null}Cancelled</b>
+        {card.detail && RECIPIENT_REASONS.includes(card.reason) && <span className="vc-meta">{card.detail}</span>}</>;
       case "failed": return <><b>Failed to send to {recipient}</b><span className="vc-meta">{part.detail ?? card.detail}</span></>;
     }
   }
@@ -218,7 +227,8 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
         <span className="vc-grow">Asking aloud: <q>{askSentence(card.candidates.map(c => c.kind === "agent" && c.target ? spokenNameLabel(c.target) : c.title))}</q></span>
         {button("Stop", "Stop asking aloud", () => void run(() => api.stopVoiceSpeech(job.id)), "btn-ghost")}</div>
         : <><div className="vc-row"><VoiceIcon name="unsure" /><b>{card.candidates[0]?.kind === "question" ? "Which question?" : focusUnsure ? "Focus which?" : "Who is this for?"}</b></div>
-        {card.reason === "unaddressed-hold" || focusUnsure ? <Transcript className="vc-heard" text={first?.text ?? ""} />
+        {card.resend ? <><span className="vc-meta">Resending your last message</span><Transcript className="vc-heard" text={first?.text ?? ""} /></>
+          : card.reason === "unaddressed-hold" || focusUnsure ? <Transcript className="vc-heard" text={first?.text ?? ""} />
           : card.prefix !== undefined && first?.text.startsWith(card.prefix)
           ? <><Transcript className="vc-heard" text={first.text}><s>{card.prefix}</s><u>{first.text.slice(card.prefix.length).match(/^\S+/u)?.[0]}</u>{first.text.slice(card.prefix.length).replace(/^\S+/u, "")}</Transcript>
             <span className="vc-meta">Not sent: something came before the name.</span></>
@@ -238,7 +248,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
     case "pending": {
       if (pill && deadline !== null && remaining > 0) {
         body = <>{timerButton}<span className="vc-pill-message">
-          To {named(first?.target)}: {first?.text}</span>{cancel}
+          {card.resend ? "Resend to " : "To "}{named(first?.target)}: {first?.text}</span>{cancel}
           <span className="vc-pill-hint">Say <q>cancel</q> to stop.</span></>;
         break;
       }
@@ -253,7 +263,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
       const sendHint = card.reason === "inbox-action" ? "Run this inbox action before the countdown ends"
         : card.reason === "voice-answer" ? "Submit this answer before the countdown ends" : split && remainingParts.length > 1 ? "Deliver both messages before the countdown ends"
         : "Deliver this message before the countdown ends";
-      body = <><div className="vc-row">{(!surface || !simple) && <VoiceIcon name="mic" />}<span className="vc-grow">{card.reason === "inbox-action" ? <b>{first?.target ? named(first.target) : "Inbox action"}</b> : card.reason === "voice-answer" ? <b>Voice answer{first?.target && <> for {named(first.target)}</>}</b> : split ? <b>Two messages</b> : mention ? <b>One message</b> : <>To {named(first?.target)}</>}</span>
+      body = <><div className="vc-row">{(!surface || !simple) && <VoiceIcon name="mic" />}<span className="vc-grow">{card.reason === "inbox-action" ? <b>{first?.target ? named(first.target) : "Inbox action"}</b> : card.reason === "voice-answer" ? <b>Voice answer{first?.target && <> for {named(first.target)}</>}</b> : split ? <b>Two messages</b> : mention ? <b>One message</b> : card.resend ? <>Resend to {named(first?.target)}</> : <>To {named(first?.target)}</>}</span>
         {remaining > 0 && (surface && simple ? timerButton : <span className="vc-seconds" aria-hidden="true">{card.provisionalDeadline ? "≤" : ""}{voiceCountdownSeconds(remaining, card.windowMs)}s</span>)}</div>
         {card.questionTitle && <div className="vc-meta">{card.questionTitle}</div>}
         {card.parts.map((p, i) => {
@@ -264,6 +274,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
             state={p.immediateStop ? (p.outcome ? "stop " + p.outcome.replace("-", " ") : "stopping") : stateOf(p.target)} />;
         })}
         {card.mentions?.map(t => <div key={t.key} className="vc-meta">{spokenNameLabel(t)} is mentioned. Nothing is sent to {spokenNameLabel(t)}.</div>)}
+        {card.resend && <div className="vc-meta">{resendProvenance(card.resend, Date.now())}</div>}
         {deadline === null || remaining === 0 ? <span className="vc-meta">{deadline === null ? "Sending…" : "Awaiting delivery confirmation"}</span> : <>
           <div className="vc-count" aria-hidden="true"><i style={{ width: Math.min(100, remaining / (card.windowMs ?? 4000) * 100) + "%" }} /></div>
           <div className="vc-row"><span className="vc-hint vc-grow">Say <q>cancel</q> to stop{split ? card.parts.some(p => p.immediateStop) ? " the remaining message" : " both" : ""}.</span>
@@ -272,7 +283,8 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
     }
     default:
       // A push-to-talk hold that could not be offered keeps its words on screen: nothing was sent.
-      body = card.reason === "unaddressed-hold" && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} /></>
+      // So does a resend too old to send ("resend-expired"): its words are there to say again.
+      body = (card.reason === "unaddressed-hold" || (card.reason === "resend-expired" && first)) && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} /></>
         // A voice focus that could not focus says why. A stopped resident can be relaunched from here.
         // Its words stay on the card, so a phrase that could not be typed back is still there to copy.
         : card.reason === "focus-notice" && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} />
@@ -289,7 +301,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
           <SpokenHint action="answer" name={first?.target ?? ""} command="{name}, answer" instruction="to reply to one." /></>}</>;
   }
   // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Focus and blur only track focus within the card's own buttons; the card must stay a status live region.
-  return <article ref={article} role="status" tabIndex={surface ? -1 : undefined} aria-label={pill && card.state === "pending" ? `To ${first?.target && spokenNameLabel(first.target)}: ${first?.text}` : undefined} data-fading={(fading && !focused && !busy) || undefined}
+  return <article ref={article} role="status" tabIndex={surface ? -1 : undefined} aria-label={pill && card.state === "pending" ? `${card.resend ? "Resend to" : "To"} ${first?.target && spokenNameLabel(first.target)}: ${first?.text}` : undefined} data-fading={(fading && !focused && !busy) || undefined}
     onFocus={() => { setFocused(true); onActivate?.(); }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
     data-pill={pill && ((card.state === "pending" && remaining > 0) || card.state === "sent" || card.state === "queued") || undefined}
     className={`voice-card vc-${card.state}${split || card.mentions?.length ? " vc-multiple" : ""}`}

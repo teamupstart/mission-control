@@ -238,6 +238,20 @@ both open cards and in-flight deliveries in `voiceCards`
 while voice is enabled. The daemon drops them and the dashboard clears its map when voice turns
 off. Recently heard stays in daemon memory and is read separately through the voice routes.
 
+A [resend](voice.md#resending-a-lost-message) card is an ordinary `voice_card`. Its reason is
+`resend` (counting down, delivering, then its receipt) or `resend-recipient` (a **Who is this for?**
+card for a doubtful name, `resend` once picked), and its optional `resend` field,
+`{ sourceId, heardAt, firstRecipient?, firstOutcome }`, says where its words came from. A resend
+that sends nothing is a `cancelled` notice whose reason is its rule (`resend-nothing`,
+`resend-stop`, `resend-in-flight`, `resend-duplicate`, `resend-delivered`, `resend-two-parts`,
+`resend-expired`, `resend-no-recipient`) and whose `detail` is the sentence to show; a
+`resend-expired` notice keeps the words in `parts`. A dashboard that ignores the field draws a
+resend card as an ordinary `To <name>` card. There is no new event type, so `useEventStream` is
+unchanged. `GET /api/voice/heard` returns three optional, memory-only `HeardEntry` fields:
+`message` (the words an entry holds as a message, per part, with recipient and outcome),
+`resentBy` (on a source: `{ id, recipient, state: "choosing" | "pending" | "delivered", at }`) and
+`resendOf` (on a command: `{ id, heardAt, words }`). The heard log's columns do not carry them.
+
 `voice_focus_session` carries `{ windowId, requestId, sessionId, resident, activate, dictation? }`:
 a voice focus ([focus a session by voice](voice.md#focus-a-session-by-voice)) for the one dashboard
 window `windowId`, which opens the session's conversation with the caret in its message box, then

@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { envVar } from "@shared/harness-runtime.mjs";
 import type { CreatePersona, UpdatePersona } from "@shared/protocol.ts";
 import { LLM_RUNNER_IDS, isLlmRunnerId, resolveLlmRunner } from "@shared/llm.ts";
-import type { LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
+import type { LlmRunnerAvailability, LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
 import type { ResolvedModel } from "@shared/model-choice.ts";
 import {
@@ -26,7 +26,7 @@ import type {
   WorkflowNodeExecutionOverride,
 } from "@shared/workflow.ts";
 import type { Registry } from "../registry.ts";
-import { llmRunnerChoice } from "../llm/config.ts";
+import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
 import { enumeratePluginPersonaDocuments } from "../plugins/persona-sources.ts";
 import { WorkflowStore } from "./store.ts";
 import type { PersonaStoreWrite } from "./store.ts";
@@ -93,7 +93,7 @@ export function resolvePersonaExecution(
   const runner =
     persona.runner === null
       ? appRunner
-      : resolveLlmRunner(persona.runner as string, undefined);
+      : resolveLlmRunner(persona.runner as string, undefined, liveLlmRunnerAvailable);
   const model = resolvePersonaModel(runner.id, persona.model, envModel);
   return { runner, model, effort: resolvePersonaEffort(runner.id, model.id, persona.effort) };
 }
@@ -119,9 +119,18 @@ export function resolvePersonaExecution(
 export function resolveWorkflowNodeExecution<P extends Pick<Persona, "runner" | "model">>(
   node: { persona: P; executionOverride?: WorkflowNodeExecutionOverride },
   resolvePersona: (persona: P) => PersonaExecutionView = resolvePersonaExecution,
+  available: LlmRunnerAvailability = liveLlmRunnerAvailable,
 ): PersonaExecutionView {
   const override = nodeExecutionOverride(node);
   if (!override) return resolvePersona(node.persona);
+  // An override pinned to a runner that may not run new work (a preview provider whose flag is
+  // off) is kept in the published graph but not honoured: the node runs as its Persona would,
+  // and says which id it dropped, exactly as the Persona, job and Foreman ladders do. Turning
+  // the flag back on restores the override with no edit.
+  if (!available(override.runner)) {
+    const inherited = resolvePersona(node.persona);
+    return { ...inherited, runner: { ...inherited.runner, unknown: override.runner } };
+  }
   return {
     runner: { id: override.runner, source: "config", unknown: null },
     model: { id: override.model, source: "config" },

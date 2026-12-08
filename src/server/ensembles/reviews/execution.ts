@@ -1,4 +1,4 @@
-import { resolveLlmEffort, resolveLlmRunner, type LlmRunnerId, type ResolvedLlmRunner } from "@shared/llm.ts";
+import { resolveLlmEffort, resolveLlmRunner, type LlmRunnerAvailability, type LlmRunnerId, type ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
 import { providerModelDefault } from "@shared/model.ts";
 import { workflowPersonaModelSpec } from "@shared/workflow.ts";
@@ -34,6 +34,8 @@ export interface ComparativeExecutionDeps {
   jobModel(runnerId: LlmRunnerId): string;
   jobRunner: ResolvedLlmRunner;
   jobEffort?: ThinkingLevel | null;
+  /** The daemon's live runner gate. A pinned runner behind a flag that is off falls back. */
+  available?: LlmRunnerAvailability;
 }
 
 export function resolveEvaluatorExecution(
@@ -45,7 +47,7 @@ export function resolveEvaluatorExecution(
   const explicitModel = pins.model ?? (guidance.kind === "persona" ? guidance.model : null);
   const pinned = explicitRunner !== null || explicitModel !== null;
   const runner = explicitRunner !== null
-    ? resolveLlmRunner(explicitRunner, undefined)
+    ? resolveLlmRunner(explicitRunner, undefined, deps.available)
     : pinned ? deps.appRunner : deps.jobRunner;
   const modelId = pinned
     ? resolveModelChoice(

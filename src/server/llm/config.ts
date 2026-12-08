@@ -9,20 +9,28 @@ import {
   CODEX_TRANSPORT_ENV,
   DEFAULT_CLAUDE_TRANSPORT,
   DEFAULT_CODEX_TRANSPORT,
+  DEFAULT_GEMINI_TRANSPORT,
+  GEMINI_TRANSPORT_ENV,
   isClaudeTransport,
   isCodexTransport,
+  isGeminiTransport,
   isLlmRunnerId,
   LLM_RUNNER_ENV,
+  llmRunnerAvailable,
   resolveLlmRunner,
 } from "@shared/llm.ts";
 import type {
   ClaudeTransport,
   CodexTransport,
+  GeminiTransport,
+  LlmRunnerAvailability,
   LlmRunnerId,
   ResolvedLlmRunner,
 } from "@shared/llm.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { getAppConfig } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 
 // The LLM config: a schema-validated blob over the `app_config` KV, mirroring
 // `foreman/config.ts` and `inspector/config.ts`, so a new key needs no migration - Zod's
@@ -127,8 +135,19 @@ function pinOutgoingProvider(before: LlmConfig, patch: LlmConfigPatch): Record<s
  * effect. Same rule `inspectorModel` follows.
  */
 export function llmRunnerChoice(cfg: LlmConfig = getLlmConfig()): ResolvedLlmRunner {
-  return resolveLlmRunner(cfg.runner, envVar(LLM_RUNNER_ENV));
+  return resolveLlmRunner(cfg.runner, envVar(LLM_RUNNER_ENV), liveLlmRunnerAvailable);
 }
+
+/**
+ * Whether a runner may run new work under the daemon's live flag state.
+ *
+ * Read per call, like every preference here, so flipping `gemini-integration` reaches the
+ * next background call without a restart. Every server-side ladder that turns a stored
+ * runner id into a spawn passes this, so a stored Gemini choice falls back while the flag is
+ * off and comes back, unedited, when it is turned on again.
+ */
+export const liveLlmRunnerAvailable: LlmRunnerAvailability = (runner) =>
+  llmRunnerAvailable(runner, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
 
 /**
  * Which wire protocol a daemon-side, tool-less Claude call uses.
@@ -157,6 +176,19 @@ export function codexTransportChoice(cfg: LlmConfig = getLlmConfig()): CodexTran
 }
 
 /**
+ * Which transport a daemon-side Gemini call uses. Same ladder as `claudeTransportChoice`.
+ *
+ * Resolved whether or not the `gemini-integration` flag is on: it is a stored preference,
+ * and while the flag is off no work resolves to the Gemini runner that would read it.
+ */
+export function geminiTransportChoice(cfg: LlmConfig = getLlmConfig()): GeminiTransport {
+  const configured = cfg.geminiTransport.trim();
+  if (isGeminiTransport(configured)) return configured;
+  const environment = envVar(GEMINI_TRANSPORT_ENV)?.trim() ?? "";
+  return isGeminiTransport(environment) ? environment : DEFAULT_GEMINI_TRANSPORT;
+}
+
+/**
  * Which provider ONE background job spawns through, and which layer chose it.
  *
  * The persona rule, mirrored rather than reinvented (`resolvePersonaExecution`): the job's
@@ -172,7 +204,8 @@ export function codexTransportChoice(cfg: LlmConfig = getLlmConfig()): CodexTran
 export function llmJobRunner(job: LlmJobId, cfg: LlmConfig = getLlmConfig()): ResolvedLlmRunner {
   const asked = cfg.runners[job]?.trim() ?? "";
   if (!asked) return llmRunnerChoice(cfg);
-  if (isLlmRunnerId(asked)) return { id: asked, source: "config", unknown: null };
+  // A runner behind a preview flag that is off inherits like an unreadable one would.
+  if (isLlmRunnerId(asked) && liveLlmRunnerAvailable(asked)) return { id: asked, source: "config", unknown: null };
   return { ...llmRunnerChoice(cfg), unknown: asked };
 }
 

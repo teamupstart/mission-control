@@ -1451,7 +1451,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "llm-jobs",
     label: "Background job providers and models",
-    description: "A provider and a model per job - titling, goals, digests, workflow context.",
+    description: "The default provider, and a provider and a model per job - titling, goals, digests, workflow context.",
     category: "models",
     anchor: "models/jobs",
     keywords: [
@@ -1460,6 +1460,8 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "digest",
       "workflow",
       "provider",
+      "default provider",
+      "app-wide provider",
       "runner",
       "job",
       "per job",

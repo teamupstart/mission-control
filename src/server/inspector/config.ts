@@ -13,7 +13,7 @@ import type { ResolvedLlmRunner } from "@shared/llm.ts";
 import { InspectorConfigSchema } from "@shared/protocol.ts";
 import type { InspectorConfig, InspectorConfigPatch } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { llmRunnerChoice } from "../llm/config.ts";
+import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
 
 // The Inspector's config: a schema-validated blob over the `app_config` KV, so a new
 // key needs no migration - Zod's defaults are applied on every read, and a blob written
@@ -128,7 +128,7 @@ export function inspectorExecution(
 export function inspectorRunner(cfg: InspectorConfig = getInspectorConfig()): ResolvedLlmRunner {
   const asked = cfg.runner?.trim() ?? "";
   if (!asked) return llmRunnerChoice();
-  if (isLlmRunnerId(asked)) return { id: asked, source: "config", unknown: null };
+  if (isLlmRunnerId(asked) && liveLlmRunnerAvailable(asked)) return { id: asked, source: "config", unknown: null };
   return { ...llmRunnerChoice(), unknown: asked };
 }
 export function inspectorCheckout(pr: Pick<InspectorPr, "cwd" | "repoRoot">): string | null {

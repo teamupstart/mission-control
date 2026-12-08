@@ -125,7 +125,7 @@ follow the dashboard's feature and build gates.
 | `conductor-launch-runtime` | 3 | Read/write | `pipelines.launchRuntime` and the dashboard’s runtime PATCH share a field-scoped owner that applies pipeline reconciliation while preserving saved observation and Foreman consent. |
 | `conductor-foreman-triage` | 3 | Protected | Grants automated intervention in the external engine. Withheld by this build. |
 | `task-kind-defaults` | 2 | Read/write | Harnesses `kindDefaults` agent, model and effort per task kind |
-| `llm-jobs` | 2 | Read/write | LLM `runner`, per-job `models`, `runners`, `efforts`, and Claude/Codex transport choices with the existing model and transport validation |
+| `llm-jobs` | 2 | Read/write | LLM `runner`, per-job `models`, `runners`, `efforts`, and Claude/Codex/Gemini transport choices with the existing model and transport validation. `geminiTransport` is available only while `gemini-integration` is on |
 | `foreman-models` | 2 | Read/write | Foreman provider/model/effort for triage, review, verify and backlog, including runner inheritance |
 | `review-model` | 2 | Read/write | Inspector `runner`, `model` and `effort` |
 | `inspector-enabled` | 3 | Read/write or protected | `inspector.enabled` uses Inspector reconciliation when configured for private operation. Live posting requires the operator. |

@@ -57,18 +57,21 @@ import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
 import { observeInjections, onAutomatedDelivery, onPersonDelivery } from "./injections.ts";
 import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
-import { killLiveLlmRuns, llmRunner } from "./llm/index.ts";
+import { allLlmRunners, killLiveLlmRuns, llmRunner } from "./llm/index.ts";
 import { retainedTurnOperation } from "./telemetry/experience.ts";
 import {
   claudeTransportChoice,
   codexTransportChoice,
+  geminiTransportChoice,
   getLlmConfig,
+  liveLlmRunnerAvailable,
   llmJobModel,
   llmJobRunner,
   llmRunnerChoice,
 } from "./llm/config.ts";
 import { configureClaudeRunnerTransport } from "./llm/claude.ts";
 import { configureCodexRunnerTransport } from "./llm/codex.ts";
+import { configureGeminiRunnerTransport } from "./llm/gemini.ts";
 import { WORKFLOW_PERSONA_MODEL_ENV } from "@shared/workflow.ts";
 import { desktopVoiceEndpointPath, envVar } from "@shared/harness-runtime.mjs";
 import { DESKTOP_VOICE_DAEMON_STOPPING, removeDesktopVoiceEndpoint, serveDesktopVoice } from "./voice/desktop-endpoint.ts";
@@ -200,6 +203,7 @@ for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recov
 // config edit reaches the next call in both processes.
 configureClaudeRunnerTransport(claudeTransportChoice);
 configureCodexRunnerTransport(codexTransportChoice);
+configureGeminiRunnerTransport(geminiTransportChoice);
 ensureToken();
 // Register the telemetry catalog projection and the daemon's own sources, before anything in
 // this process can capture or project. Registration only - no timers, no network, no capture:
@@ -718,6 +722,7 @@ ensembles = new EnsembleManager(registry, undefined, {
         jobRunner: llmJobRunner("ensemble-comparison", cfg),
         jobModel: (runnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
         jobEffort: cfg.efforts?.["ensemble-comparison"],
+        available: liveLlmRunnerAvailable,
       });
     },
     runModel: (runnerId, prompt, opts) =>
@@ -828,7 +833,10 @@ const achievements = startAchievementTracker({ registry });
 // writes broadcast no registry event (`followUiConfig`).
 registry.configureInboxFigures({ stalls: () => away.stalls() });
 registry.followUiConfig();
-const stopHeadlessPruner = startHeadlessPruner();
+// Every runner that leaves files behind declares where (`LlmRunner.litter`); the sweep reads
+// that rather than a list of its own.
+const stopHeadlessPruner = startHeadlessPruner(() =>
+  allLlmRunners().flatMap((runner) => runner.litter ? [runner.litter] : []));
 // Check-domain crash recovery rides the native manager's cadence. It still runs when no
 // native pool exists because persisted legacy check rows remain domain-owned resources.
 worktrees.startMaintenance(() => checkLeases.reclaimLeaked(checkRuntime.groupRecovery));

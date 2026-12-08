@@ -240,6 +240,7 @@ const llmFields = {
   runner: "setting",
   claudeTransport: "setting",
   codexTransport: "setting",
+  geminiTransport: "setting",
   models: "setting",
   runners: "setting",
   efforts: "setting",

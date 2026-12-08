@@ -1,4 +1,6 @@
-import { LLM_RUNNER_IDS, resolveLlmEffort } from "@shared/llm.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LLM_RUNNER_IDS, pickableLlmProviders, resolveLlmEffort, unreadableLlmProviderReason } from "@shared/llm.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { launchEffortLevels } from "@shared/harness-capabilities.ts";
 import type { LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
 import type { ModelChoiceSpec, ResolvedModel } from "@shared/model-choice.ts";
@@ -198,6 +200,9 @@ export function ProviderSelect({
 }): React.JSX.Element {
   const inheritedLabel =
     providers.find((provider) => provider.id === inherited?.id)?.label ?? inherited?.id ?? "app-wide";
+  // A preview provider is offered while its flag is on, and kept (never offered) on a row that
+  // already saved it, so an unrelated edit cannot rewrite that saved choice.
+  const pickable = pickableLlmProviders(providers, useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID), value);
   /**
    * The stored value, or Inherit when this build cannot read it.
    *
@@ -222,7 +227,7 @@ export function ProviderSelect({
             keeps: an option reading only "Inherit" makes an operator hunt for the app-wide
             default to find out what this row is actually running on. */}
         <option value="">Inherit - {inheritedLabel}</option>
-        {providers.map((provider) => (
+        {pickable.map((provider) => (
           <option key={provider.id} value={provider.id}>
             {provider.label}
           </option>
@@ -327,7 +332,11 @@ export function modelSlotRow({
   /** Both halves of one write. A provider change may carry its model back to Inherit. */
   onCommit: (patch: { runner?: LlmRunnerId | ""; model?: string }) => void;
 }): SettingsMatrixRow {
-  const runnerForCatalog: LlmRunnerId = knownRunner(runnerValue) ?? runnerResolved?.id ?? "claude";
+  // The row's own provider, unless the daemon reported it could not honour it (a preview
+  // provider whose flag is off): then the model list is the one the row really runs on.
+  const ownRunner = knownRunner(runnerValue);
+  const runnerForCatalog: LlmRunnerId =
+    (ownRunner && ownRunner !== runnerResolved?.unknown ? ownRunner : runnerResolved?.id) ?? "claude";
   const name = nameScope ? `${nameScope} ${spec.label}` : spec.label;
   const dropped = modelResolved?.unsupported ?? null;
   const unreadableProvider = runnerResolved?.unknown ?? null;
@@ -419,7 +428,7 @@ export function modelSlotRow({
               override reports it too rather than relying on another control. */}
           {unreadableProvider && (
             <span className="settings-matrix-reset">
-              {`"${unreadableProvider}" is not a provider this build has, so this row is inheriting instead.`}
+              {`${unreadableLlmProviderReason(unreadableProvider)}, so this row is inheriting instead.`}
             </span>
           )}
           {dropped && (

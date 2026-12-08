@@ -27,7 +27,7 @@ import type { LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
 import { getBacklogPlan } from "../backlog.ts";
-import { llmRunnerChoice } from "../llm/config.ts";
+import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
 import { activeAgentCount } from "./backlog-machine.ts";
 import { noteKeyFor } from "../registry.ts";
 import type { Registry } from "../registry.ts";
@@ -240,7 +240,7 @@ export function foremanRoleRunner(
   role: ForemanModelRole,
   cfg: ForemanConfig = getForemanConfig(),
 ): ResolvedLlmRunner {
-  return resolveForemanRunner(role, cfg, llmRunnerChoice());
+  return resolveForemanRunner(role, cfg, llmRunnerChoice(), liveLlmRunnerAvailable);
 }
 
 /**
@@ -261,7 +261,7 @@ export function foremanGroupRunnerResolved(
 ): ResolvedLlmRunner {
   const asked = cfg.runner?.trim() ?? "";
   if (!asked) return llmRunnerChoice();
-  if (isLlmRunnerId(asked)) return { id: asked, source: "config", unknown: null };
+  if (isLlmRunnerId(asked) && liveLlmRunnerAvailable(asked)) return { id: asked, source: "config", unknown: null };
   return { ...llmRunnerChoice(), unknown: asked };
 }
 
@@ -444,7 +444,7 @@ export function foremanStatus(registry: Registry, now = Date.now()): ForemanStat
   // panel's Inherit options are labelled with - and `roleRunners` carries the per-role axis
   // beside it, exactly as `LlmStatus` carries `jobRunners` beside `runner`.
   const groupRunner = foremanGroupRunnerResolved(cfg);
-  const roleRunners = resolveForemanRunners(cfg, llmRunnerChoice());
+  const roleRunners = resolveForemanRunners(cfg, llmRunnerChoice(), liveLlmRunnerAvailable);
   const models = resolveForemanModels(cfg, process.env, (role) => roleRunners[role].id);
   const leader = liveLease(now);
   const reported = leader && plannerHealthReport?.workerId === leader.workerId

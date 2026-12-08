@@ -106,13 +106,13 @@ test("an unreadable stored provider is reported, then inherits the rest of the l
   // A downgrade, or a provider withdrawn, leaves an id this build cannot resolve. Replacing it
   // silently would make the fallback read back as the operator's own pick - the exact failure
   // `ResolvedLlmRunner.unknown` exists to prevent.
-  const role = resolveForemanRunner("verify", { runner: "codex", verifyRunner: "gemini" }, APP_WIDE);
+  const role = resolveForemanRunner("verify", { runner: "codex", verifyRunner: "ollama" }, APP_WIDE);
   assert.equal(role.id, "codex", "an unreadable role override falls to Foreman's own value");
-  assert.equal(role.unknown, "gemini");
+  assert.equal(role.unknown, "ollama");
 
-  const group = resolveForemanRunner("verify", { runner: "gemini" }, APP_WIDE);
+  const group = resolveForemanRunner("verify", { runner: "ollama" }, APP_WIDE);
   assert.equal(group.id, APP_WIDE.id, "an unreadable group value falls to the app-wide answer");
-  assert.equal(group.unknown, "gemini");
+  assert.equal(group.unknown, "ollama");
 });
 
 test("a non-string persisted provider recovers to inherit rather than failing the whole parse", () => {
@@ -256,9 +256,9 @@ test("the patch schema refuses a provider the panel could not have offered", () 
   // here would turn a bad value into a silent inherit that reverts on the next poll.
   assert.equal(ForemanConfigPatchSchema.safeParse({ reviewRunner: "codex" }).success, true);
   assert.equal(ForemanConfigPatchSchema.safeParse({ reviewRunner: "" }).success, true);
-  assert.equal(ForemanConfigPatchSchema.safeParse({ reviewRunner: "gemini" }).success, false);
-  assert.equal(ForemanConfigPatchSchema.safeParse({ runner: "gemini" }).success, false);
-  assert.equal(InspectorConfigPatchSchema.safeParse({ runner: "gemini" }).success, false);
+  assert.equal(ForemanConfigPatchSchema.safeParse({ reviewRunner: "ollama" }).success, false);
+  assert.equal(ForemanConfigPatchSchema.safeParse({ runner: "ollama" }).success, false);
+  assert.equal(InspectorConfigPatchSchema.safeParse({ runner: "ollama" }).success, false);
 });
 
 // ---- what the daemon reports, and what the worker spawns --------------------------------

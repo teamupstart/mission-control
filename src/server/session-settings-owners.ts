@@ -220,6 +220,10 @@ export function typedSettings(
   ]);
   const llm = bindTypedSettings({ schema: LlmConfigPatchSchema, read: getLlmConfig, apply: owners.llm, changed }, [
     ...["runner", "claudeTransport", "codexTransport"].map(id => field("llm", id, "llm-jobs", { label: `Background jobs: ${id}` })),
+    field("llm", "geminiTransport", "llm-jobs", {
+      label: "Background jobs: geminiTransport",
+      available: () => featureEnabled(GEMINI_INTEGRATION_FLAG_ID),
+    }),
     ...LLM_JOB_IDS.flatMap(job => {
       const spec = LLM_JOB_SPECS[job];
       return ["models", "runners", "efforts"].filter(id =>

@@ -819,7 +819,11 @@ test("evidence refinement with no checkout confirms the frozen prefix during sus
   const refined = await h.manager.retryEvidenceReadiness(run.id, submission.id, id + "-retry");
   clearInterval(writer);
   assert.ok(refined.ok, JSON.stringify(refined));
-  assert.equal(comparisons, 2);
+  // One accepted attempt compares the boundary twice. Linux updates a file's mtime before its
+  // size during write(), so a stat that lands inside one of these 3 ms appends can read a new
+  // revision that has not grown; the handoff check then conservatively rejects that attempt
+  // ("transcript revision during handoff") and the second attempt confirms the same prefix.
+  assert.ok(comparisons === 2 || comparisons === 4, `boundary compared ${comparisons} times`);
   const child = h.store.latestSubmission(run.id)!;
   const { evidence } = WorkflowContextSnapshotSchema.parse(child.context);
   assert.equal(evidence.transcriptAnchor, Buffer.byteLength(original));

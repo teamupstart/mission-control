@@ -65,7 +65,7 @@ import type { ElapsedSpan, PipelineStatus } from "./pipeline-bits.tsx";
 import type { WorkflowConfirmDescriptor } from "./run-actions.ts";
 import { WorkflowApiError } from "./workflowApi.ts";
 
-/** The stage tone path lives in `src/shared/workflow-stage-status.ts`, so the daemon reads it too. */
+/** The stage tone path lives in `src/shared/workflow-stage-status.ts`, so the daemon can read it too. */
 export {
   carriedStageStatus,
   carriedStatus,

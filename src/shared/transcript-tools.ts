@@ -2,8 +2,8 @@ import type { ToolCall, TranscriptMessage } from "./types.ts";
 
 // The tool-call presentation of a transcript. Pure, and here rather than in a
 // component, so the parsing heuristics below can be checked against real transcript
-// inputs in a table test instead of through a DOM. Shared so the dashboard and the
-// Claude Code inbox pane name a tool call and fold a turn the same way.
+// inputs in a table test instead of through a DOM. Shared so the dashboard, and the
+// Claude Code inbox pane planned to follow, name a tool call and fold a turn the same way.
 
 /**
  * A rendered chip: what was invoked, and - the point of this module - what it was

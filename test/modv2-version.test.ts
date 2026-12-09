@@ -157,6 +157,7 @@ test("the inbox pane says the daemon needs a newer mod and how to fix it", () =>
   const actions: InboxActions = {
     selectTab: noop, follow: noop, back: noop, setDraft: noop, send: noop, setAnswerDraft: noop, answer: noop,
     approve: noop, toggleChanges: noop, setChangesDraft: noop, requestChanges: noop, residentAction: noop, toggleSheet: noop,
+    toggleLaunch: noop, toggleLaunchSection: noop,
   };
   const nodes: InboxNode[] = inboxNodes({
     health: "outdated",

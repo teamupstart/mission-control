@@ -2,6 +2,7 @@ import { drawNodes, textStyle, type PaneElements } from "../../mod/pane/draw.ts"
 import type { PaneSpan } from "../../mod/pane/roles.ts";
 import type { PaneInput, PaneNode } from "../../mod/pane/types.ts";
 import type { InboxCard } from "./inbox-card.ts";
+import type { LaunchBody, LaunchCard } from "./inbox-launch.ts";
 import type { TranscriptBlock } from "./inbox-transcript.ts";
 import type { InboxNode } from "./inbox-view.ts";
 
@@ -120,7 +121,32 @@ function drawBlock(ui: InboxElements, block: TranscriptBlock, agent: string): un
       return ui.Text({ key: `b:${block.id}`, dimColor: true, children: `  ⎿ … ${block.count} more tool call${block.count === 1 ? "" : "s"}` });
     case "earlier":
       return ui.Text({ key: `b:${block.id}`, dimColor: true, children: `… ${block.count} earlier turn${block.count === 1 ? "" : "s"} in Mission Control` });
+    case "launch":
+      // Placed by the view as a `launch` node, which `drawLaunch` draws; never drawn as a block.
+      return null;
   }
+}
+
+/** An opened section: its text as the worker received it, indented under its row, then its note. */
+function drawLaunchBody(ui: InboxElements, body: LaunchBody): unknown {
+  const text = body.text
+    ? body.format === "markdown" && ui.Markdown
+      ? ui.Markdown({ key: `${body.key}:text`, text: body.text })
+      : ui.Text({ key: `${body.key}:text`, children: body.text })
+    : null;
+  const note = body.note ? ui.Text({ key: `${body.key}:note`, dimColor: true, children: body.note }) : null;
+  return ui.Box({ key: body.key, flexDirection: "column", paddingLeft: 2, marginBottom: 1, children: [text, note].filter((el) => el !== null) });
+}
+
+/**
+ * "Added by Mission Control" on a neutral rail: neither the person's accent nor the agent's grey,
+ * because neither of them wrote it. The summary line is its button; opened, each section's row is a
+ * button too, so the engine's focus ring and Enter reach them like any other control.
+ */
+function drawLaunch(ui: InboxElements, card: LaunchCard): unknown {
+  const [summary] = paneNodes(ui, [{ kind: "button", button: card.summary }]);
+  const parts = card.parts.flatMap((part) => (part.kind === "row" ? paneNodes(ui, [part.node]) : [drawLaunchBody(ui, part.body)]));
+  return railed(ui, `card:${card.key}`, "subtle", summary, ui.Box({ key: `${card.key}:parts`, flexDirection: "column", children: parts }));
 }
 
 /**
@@ -191,6 +217,10 @@ export function drawInbox(ui: InboxElements, nodes: readonly InboxNode[]): unkno
       case "activity":
         flush();
         out.push(drawActivity(ui, node.spans, node.working));
+        break;
+      case "launch":
+        flush();
+        out.push(drawLaunch(ui, node.card));
         break;
       case "composer":
         flush();

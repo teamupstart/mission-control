@@ -1,6 +1,7 @@
 import type {
   HomeDispatchAnswerRequest,
   HomeDispatchInbox,
+  HomeDispatchLaunchContext,
   HomeDispatchReceipt,
   HomeDispatchResident,
   HomeDispatchResidents,
@@ -22,6 +23,8 @@ import {
   type InboxTab,
   type ResidentAction,
 } from "./inbox-model.ts";
+import type { LaunchCardState } from "./inbox-launch.ts";
+import { isLaunchTurn } from "./inbox-transcript.ts";
 import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
 import { isModApiRefusal } from "./version.ts";
 
@@ -44,6 +47,8 @@ export interface InboxControllerDeps {
   inbox: () => Promise<DaemonResult<HomeDispatchInbox>>;
   residents: () => Promise<DaemonResult<HomeDispatchResidents>>;
   transcript: (taskId: string, since: number) => Promise<DaemonResult<HomeDispatchTranscript>>;
+  /** `GET /dispatch/tasks/{taskId}/launch-context`: read once, when a followed conversation shows its launch turn. */
+  launchContext: (taskId: string) => Promise<DaemonResult<HomeDispatchLaunchContext>>;
   send: (taskId: string, text: string) => Promise<DaemonResult<{ ok: true; at: number }>>;
   /** `POST /dispatch/answers`: an answer, a plan approval or a request for changes. The pane adds the calling session. */
   answer: (request: InboxAnswerRequest) => Promise<DaemonResult<HomeDispatchReceipt>>;
@@ -102,6 +107,10 @@ export interface InboxController {
   setChords: (chords: ReadonlyMap<string, string>) => void;
   /** Shows or hides the shortcut sheet, and says whether it now shows. */
   toggleSheet: () => boolean;
+  /** Opens or closes "Added by Mission Control"; opening one that could not be read reads it again. */
+  toggleLaunch: (taskId: string) => void;
+  /** Opens one section of the card, closing any other, or closes it. */
+  toggleLaunchSection: (taskId: string, sectionId: string) => void;
   /**
    * `ctrl+x i` while the shortcuts are on: leaves a followed conversation, or the sheet, for the list,
    * and says it did. False when the list already shows or the flag is off, so the chord shows or hides
@@ -159,7 +168,13 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   let shown = false;
   let stopped = false;
 
-  let chat: (ChatSnapshot & { next: number; seen: Set<string> }) | null = null;
+  let chat: (Omit<ChatSnapshot, "launch"> & { next: number; seen: Set<string> }) | null = null;
+  /**
+   * Each followed task's launch card, kept across Back, a switch and every poll, so reading the
+   * conversation never folds a card the person opened. What it shows is fixed at launch, so it is
+   * read once per task and never on the chat poll.
+   */
+  const launches = new Map<string, LaunchCardState>();
   /** Drafts per followed task, so Back or a switch loses nothing the person typed. */
   const drafts = new Map<string, string>();
   /** Answer drafts per ask (`reviewId`): a new question under the same task starts empty. */
@@ -310,6 +325,19 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     current.live = { state: reply.value.state, elapsedMs: reply.value.elapsedMs, subagents: reply.value.subagents };
     current.error = null;
     if (fresh.length > 0) current.messages = [...current.messages, ...fresh].slice(-MESSAGE_CAP);
+    if (!launches.has(current.taskId) && fresh.some(isLaunchTurn)) void readLaunch(current.taskId);
+    deps.redraw();
+  }
+
+  /** Reads a task's launch card. A refusal leaves it marked, and opening the card tries again. */
+  async function readLaunch(taskId: string): Promise<void> {
+    const state = launches.get(taskId) ?? { read: "loading", open: false, section: null };
+    launches.set(taskId, { ...state, read: "loading" });
+    deps.redraw();
+    const reply = await deps.launchContext(taskId);
+    const latest = launches.get(taskId) ?? state;
+    if (reply.kind !== "ok") deps.log(`mission-controller inbox: launch context unavailable for ${taskId} (${reply.kind})`);
+    launches.set(taskId, { ...latest, read: reply.kind === "ok" ? reply.value : "failed" });
     deps.redraw();
   }
 
@@ -348,7 +376,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       notice,
       tab,
       now: readAt,
-      chat: chat ? { ...chat } : null,
+      chat: chat ? { ...chat, launch: launches.get(chat.taskId) ?? null } : null,
       answering,
       answerDrafts: new Map(answerDrafts),
       changing,
@@ -374,6 +402,20 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         // The pane reopens on the list, and a sheet chord pressed while it is hidden shows the sheet.
         sheet = false;
       }
+    },
+    toggleLaunch: (taskId) => {
+      const state = launches.get(taskId);
+      if (!state) return;
+      const open = !state.open;
+      launches.set(taskId, { ...state, open });
+      if (open && state.read === "failed") void readLaunch(taskId);
+      else deps.redraw();
+    },
+    toggleLaunchSection: (taskId, sectionId) => {
+      const state = launches.get(taskId);
+      if (!state) return;
+      launches.set(taskId, { ...state, section: state.section === sectionId ? null : sectionId });
+      deps.redraw();
     },
     follow: (target) => {
       sheet = false;

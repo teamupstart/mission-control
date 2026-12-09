@@ -21,7 +21,7 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
-const { HomeDispatchResidentsSchema, HomeDispatchTranscriptSchema } = await import("../src/shared/home-dispatch.ts");
+const { HomeDispatchLaunchContextSchema, HomeDispatchResidentsSchema, HomeDispatchTranscriptSchema } = await import("../src/shared/home-dispatch.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -160,6 +160,37 @@ test("transcript: a home session reads its repository's worker, in the documente
   assert.equal(HomeDispatchTranscriptSchema.parse(await cli.json()).canMessage, false);
 });
 
+test("launch context: read under the transcript's rule, standing instructions from the launch snapshot even when turn one is unreadable", async () => {
+  const h = await homeIn("lc-read");
+  const other = await homeIn("lc-read-other");
+  const worker = liveSession("w-lc-mine");
+  addTask({ id: "lc-mine", status: "running", kind: "bugfix", repoRoot: h.repo, sessionId: worker }, { surface: "home-session", repo: h.repo });
+  addTask({ id: "lc-theirs", status: "running", kind: "bugfix", repoRoot: other.repo, sessionId: liveSession("w-lc-theirs") }, { surface: "home-session", repo: other.repo });
+  addTask({ id: "lc-gone", status: "running", kind: "bugfix", repoRoot: h.repo, sessionId: null as never }, { surface: "home-session", repo: h.repo });
+  registry.recordStandingInstructions(worker, { text: "Never use an em dash.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: h.repo, matchedKey: h.repo }] }, {
+    included: [], skipped: [{ repo: h.repo, kind: "bugfix", path: ".claude/skills/bugfix/SKILL.md", reason: "too-large" }],
+  });
+
+  const res = await get("/dispatch/tasks/lc-mine/launch-context?session=" + h.sessionId);
+  assert.equal(res.status, 200, await res.clone().text());
+  const context = HomeDispatchLaunchContextSchema.parse(await res.json());
+  assert.equal(context.sessionId, worker);
+  const byId = Object.fromEntries(context.sections.map((s) => [s.id, s]));
+  assert.deepEqual(context.sections.map((s) => s.id), ["standing", "skill", "context", "contract"]);
+  assert.equal(byId.standing!.state, "sent");
+  assert.equal(byId.standing!.text, "Never use an em dash.");
+  assert.equal(byId.skill!.state, "skipped");
+  assert.equal(byId.skill!.detail, "skipped · the file is too large");
+  // This worker has no transcript file and no launch marker: the contract cannot be read, and says so.
+  assert.equal(byId.contract!.text, null);
+  assert.equal(byId.contract!.note, "Turn one could not be read.");
+
+  assert.equal((await get("/dispatch/tasks/lc-theirs/launch-context?session=" + h.sessionId)).status, 403);
+  assert.equal((await get("/dispatch/tasks/lc-nope/launch-context?session=" + h.sessionId)).status, 404);
+  assert.equal((await get("/dispatch/tasks/lc-gone/launch-context?session=" + h.sessionId)).status, 409);
+  assert.equal((await get("/dispatch/tasks/lc-mine/launch-context")).status, 400);
+});
+
 test("send: only a home session, only its own tasks, only a worker that can take a message, and never over 8,000 characters", async () => {
   const h = await homeIn("send");
   const other = await homeIn("send-other");
@@ -186,6 +217,7 @@ test("all of it is gated by headless mode: with it off every route answers 404 n
   for (const [method, path] of [
     ["GET", "/dispatch/residents"], ["POST", "/dispatch/residents/r/pause"], ["GET", "/dispatch/tasks/t/transcript"],
     ["GET", "/dispatch/tasks/t/transcript/stream"], ["POST", "/dispatch/tasks/t/send"],
+    ["GET", "/dispatch/tasks/t/launch-context"],
   ] as const) {
     const res = await app.request(path, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
     assert.equal(res.status, 404, method + " " + path);

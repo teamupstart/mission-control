@@ -58,3 +58,23 @@ test("Control sequences a model wrote are removed, newlines kept", () => {
   const [block] = transcriptBlocks([turn("1", "assistant", "ok\u001b[31m red\u001b]0;title\u0007\nnext")]);
   assert.deepEqual(block, { kind: "reply", id: "1", markdown: "ok red\nnext" });
 });
+
+test("A dispatched task's launch turn draws the person's request, then the place for what Mission Control added", () => {
+  const composed = "## Repository manifest\n...\n\nfix the flaky retry test\n\n## Task kind contract\n...";
+  const blocks = transcriptBlocks([
+    turn("1", "user", composed, [], { presentation: { kind: "launch", displayText: "fix the flaky retry test" } }),
+    turn("2", "assistant", "On it."),
+  ]);
+  assert.deepEqual(blocks.map((b) => b.kind), ["prompt", "launch", "reply"]);
+  assert.deepEqual(blocks[0], { kind: "prompt", id: "1", author: null, text: "fix the flaky retry test" }, "only the request, credited to the person");
+  assert.deepEqual(blocks[1], { kind: "launch", id: "1:launch" });
+});
+
+test("A launch with no request of the person's draws the card alone, and an ordinary turn is unchanged", () => {
+  const blocks = transcriptBlocks([
+    turn("1", "user", "platform contract only", [], { presentation: { kind: "launch", displayText: null } }),
+    turn("2", "user", "and now a real message"),
+  ]);
+  assert.deepEqual(blocks.map((b) => b.kind), ["launch", "prompt"]);
+  assert.equal(blocks[1]?.kind === "prompt" && blocks[1].text, "and now a real message");
+});

@@ -377,3 +377,70 @@ test("the inbox stays shut until it is asked for", async ($, on) => {
   await clock.settle();
   expect(opened.length).toBe(0);
 });
+
+test("a dispatched task's first turn reads as the person's request, with what Mission Control added folded under it", async ($, on) => {
+  const asked: string[] = [];
+  const launchTurn = {
+    ...TRANSCRIPT,
+    messages: [
+      { id: "m1", role: "user", text: "## Repository manifest\n\nfix the failing auth tests\n\n## Task kind contract", tools: [], ts: 1, presentation: { kind: "launch", displayText: "fix the failing auth tests" } },
+      TRANSCRIPT.messages[1],
+    ],
+  };
+  const launchContext = {
+    sessionId: "live-1",
+    bytes: 64,
+    sections: [
+      { id: "standing", label: "Standing instructions", token: "standing instructions", state: "absent", detail: "none · no rule applies to this task", bytes: null, text: null, format: "text", note: null },
+      { id: "skill", label: "Task skill", token: "ship skill", state: "sent", detail: ".claude/skills/ship/SKILL.md", bytes: 32, text: "# Ship\n\n- open one pull request", format: "markdown", note: "Appended to turn one." },
+      { id: "contract", label: "Mission Control", token: "contract", state: "sent", detail: "manifest · ship contract", bytes: 32, text: "## Task kind contract", format: "text", note: null },
+    ],
+  };
+  const clock = world(on, asked, [], (e) => {
+    if (e.url.includes("/dispatch/tasks/fix/launch-context")) return launchContext;
+    if (e.url.includes("/dispatch/tasks/fix/transcript")) return launchTurn;
+    return answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    // Each check names itself: the kit's expect reports no line, and this walks two levels on two surfaces.
+    const sees = async (label: string, query: { type: string; text: RegExp }, present = true) => {
+      if (((await ui.find(query)) !== undefined) !== present) throw new Error(`${surface}: ${label} ${present ? "is missing" : "should be gone"}`);
+    };
+    await ui.press({ key: "session:fix" });
+    await clock.settle();
+    // The launch context is read once the transcript shows the launch turn: a second step lets it land.
+    await clock.settle();
+    // The request alone under You; the composed prompt is not drawn as the person's words.
+    await sees("the request", { type: "Text", text: /fix the failing auth tests/ });
+    await sees("the composed prompt", { type: "Text", text: /Repository manifest/ }, false);
+    await sees("the collapsed card", { type: "Text", text: /Added by Mission Control/ });
+    // Opened: a row per section. Opened again on the skill: its text, as markdown.
+    await ui.press({ key: "launch:fix" });
+    await clock.settle();
+    await sees("the absent row", { type: "Text", text: /none · no rule/ });
+    await ui.press({ key: "launch:fix:skill" });
+    await clock.settle();
+    await sees("the skill's markdown", { type: "Markdown", text: /open one pull request/ });
+    await sees("the skill's note", { type: "Text", text: /Appended to turn one\./ });
+    // A second press closes the section; folding the card leaves it as it started, for the next surface,
+    // since what the person opened is kept for the task across mounts.
+    await ui.press({ key: "launch:fix:skill" });
+    await clock.settle();
+    await sees("the closed skill's markdown", { type: "Markdown", text: /open one pull request/ }, false);
+    await ui.press({ key: "launch:fix" });
+    await clock.settle();
+    await sees("the folded card's rows", { type: "Text", text: /none · no rule/ }, false);
+    await sees("the folded card", { type: "Text", text: /Added by Mission Control/ });
+    await ui.press({ key: "nav:back" });
+    await clock.settle();
+    await ui.unmount();
+  }
+  // Read once, for the whole test: what a task was given at launch never changes.
+  expect(asked.filter((url) => url.includes("/launch-context")).length).toBe(1);
+});

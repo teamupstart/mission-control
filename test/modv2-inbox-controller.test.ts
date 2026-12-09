@@ -48,6 +48,10 @@ function harness(overrides: Partial<InboxControllerDeps> = {}) {
       calls.push(`transcript:${taskId}:${since}`);
       return transcript([], 0);
     },
+    launchContext: async (taskId) => {
+      calls.push(`launch:${taskId}`);
+      return { kind: "error", status: 404 };
+    },
     send: async (taskId, text) => {
       calls.push(`send:${taskId}:${text}`);
       return ok({ ok: true as const, at: 1 });
@@ -653,4 +657,87 @@ test("ctrl+x i steps back from a conversation or the sheet to the list, and only
   assert.equal(ctl.snapshot().shortcuts?.sheet, false);
   ctl.follow({ taskId: "early", title: "early" });
   assert.equal(ctl.snapshot().chat?.draft, "half a thought", "the draft waits for the conversation");
+});
+
+const LAUNCH = {
+  sessionId: "w",
+  bytes: 30,
+  sections: [
+    { id: "skill", label: "Task skill", token: "bugfix skill", state: "sent" as const, detail: ".claude/skills/bugfix/SKILL.md", bytes: 30, text: "# Bug fix", format: "markdown" as const, note: null },
+  ],
+};
+
+/** A transcript whose first turn is a dispatched task's launch. */
+function launchTranscript(next: number): DaemonResult<HomeDispatchTranscript> {
+  const read = transcript([], next);
+  if (read.kind !== "ok") return read;
+  return ok({ ...read.value, messages: [{ id: "1", role: "user", text: "composed", tools: [], ts: 1, presentation: { kind: "launch", displayText: "fix it" } }] });
+}
+
+test("The launch card is read once, when the launch turn first shows, and never on the chat poll", async () => {
+  const replies = [launchTranscript(100), transcript([{ id: "2", text: "two" }], 180)];
+  const { ctl, calls, fire } = harness({
+    transcript: async () => replies.shift() ?? transcript([], 180),
+    launchContext: async (taskId) => {
+      calls.push(`launch:${taskId}`);
+      return ok(LAUNCH);
+    },
+  });
+  ctl.setShown(true);
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  await settle();
+  assert.deepEqual(ctl.snapshot().chat?.launch, { read: LAUNCH, open: false, section: null });
+  await fire(); // the list's next poll
+  await fire(); // the chat's next read
+  assert.equal(calls.filter((c) => c.startsWith("launch:")).length, 1);
+});
+
+test("A conversation with no launch turn reads no card", async () => {
+  const { ctl, calls } = harness({ transcript: async () => transcript([{ id: "1", text: "hello" }], 10) });
+  ctl.setShown(true);
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  await settle();
+  assert.equal(ctl.snapshot().chat?.launch, null);
+  assert.ok(!calls.some((c) => c.startsWith("launch:")));
+});
+
+test("What the person opened stays open across polls, Back and following again", async () => {
+  const { ctl, calls, fire } = harness({
+    transcript: async (_taskId, since) => (since === 0 ? launchTranscript(100) : transcript([], 100)),
+    launchContext: async (taskId) => {
+      calls.push(`launch:${taskId}`);
+      return ok(LAUNCH);
+    },
+  });
+  ctl.setShown(true);
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  await settle();
+  ctl.toggleLaunch("a");
+  ctl.toggleLaunchSection("a", "skill");
+  await fire();
+  await fire();
+  assert.deepEqual(ctl.snapshot().chat?.launch, { read: LAUNCH, open: true, section: "skill" });
+  ctl.back();
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  await settle();
+  assert.deepEqual(ctl.snapshot().chat?.launch, { read: LAUNCH, open: true, section: "skill" }, "kept, and not read again");
+  assert.equal(calls.filter((c) => c.startsWith("launch:")).length, 1);
+  // A second press on the open section closes it; one open at a time.
+  ctl.toggleLaunchSection("a", "skill");
+  assert.equal(ctl.snapshot().chat?.launch?.section, null);
+});
+
+test("A card that could not be read is read again when the person opens it", async () => {
+  const answers: DaemonResult<typeof LAUNCH>[] = [{ kind: "down" }, ok(LAUNCH)];
+  const { ctl } = harness({
+    transcript: async () => launchTranscript(100),
+    launchContext: async () => answers.shift() ?? ok(LAUNCH),
+  });
+  ctl.setShown(true);
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  await settle();
+  assert.equal(ctl.snapshot().chat?.launch?.read, "failed");
+  ctl.toggleLaunch("a");
+  await settle();
+  assert.deepEqual(ctl.snapshot().chat?.launch, { read: LAUNCH, open: true, section: null });
 });

@@ -29,6 +29,13 @@ import { findDisallowedModCalls } from "./mod-calls.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = join(root, "src/modv2");
 
+/**
+ * The most `hooks/register.js` may weigh. Claude Code refuses a hooks module over 1 MiB without
+ * loading it, which takes the whole mod down (banner, launcher and inbox), not only what grew. This
+ * leaves room under that cap, so a build fails here, by name, long before a session would.
+ */
+export const MODV2_BUNDLE_MAX_BYTES = 900 * 1024;
+
 /** The standalone dev copy, the folder `--plugin-dir` loads. */
 export const DEV_PLUGIN_DIR = join(root, "dist/modv2", MOD_PLUGIN_NAMES.v2);
 
@@ -66,6 +73,10 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
     external: ["claude-code"],
     alias: { "@shared": join(root, "src/shared") },
     define: { __MOD_VERSION__: JSON.stringify(pkg.version) },
+    // Whitespace and syntax only: identifiers stay as written, so a stack trace in the debug log still
+    // names the function that threw. Zod is most of the bundle, and this keeps it under the cap.
+    minifyWhitespace: true,
+    minifySyntax: true,
     logLevel: "info",
   };
 
@@ -76,8 +87,12 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
     return;
   }
   await build(options);
+  const bundle = await readFile(join(pluginDir, "hooks/register.js"));
+  if (bundle.length > MODV2_BUNDLE_MAX_BYTES) {
+    throw new Error(`modv2's hooks/register.js is ${bundle.length} bytes, over the ${MODV2_BUNDLE_MAX_BYTES} it may weigh; Claude Code does not load a hooks module over 1 MiB. Shrink what the mod imports before adding to it.`);
+  }
   // The source-aware check above is the proof doctor cannot redo; its verdict travels with the bundle.
-  const bundleSha256 = createHash("sha256").update(await readFile(join(pluginDir, "hooks/register.js"))).digest("hex");
+  const bundleSha256 = createHash("sha256").update(bundle).digest("hex");
   await writeFile(join(pluginDir, "hooks/mod-calls.json"), `${JSON.stringify({ checked: true, bundleSha256 }, null, 2)}\n`);
   console.log(`[build:modv2] wrote ${pluginDir}`);
 }

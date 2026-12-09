@@ -18,6 +18,7 @@ import {
   type ResidentAction,
 } from "./inbox-model.ts";
 import { activityLine, activityTurns, followedActivity, type ChatLive } from "./inbox-activity.ts";
+import { launchCard, type LaunchActions, type LaunchCard, type LaunchCardState } from "./inbox-launch.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 import { SETUP_COMMAND } from "./version.ts";
 import { HEADLESS_SHORTCUTS, keycap, slotCommand, type HeadlessShortcut } from "@shared/headless-shortcuts.ts";
@@ -40,6 +41,7 @@ export type InboxNode =
   | { kind: "card"; card: InboxCard; press: (() => void) | null; controls?: PaneNode[] }
   | { kind: "block"; block: TranscriptBlock; agent: string }
   | { kind: "activity"; spans: PaneSpan[]; working: boolean }
+  | { kind: "launch"; card: LaunchCard }
   | { kind: "composer"; input: PaneInput };
 
 /** `outdated`: the daemon needs a newer mod than this one (`version.ts`), so nothing is read. */
@@ -59,6 +61,8 @@ export interface ChatSnapshot {
   error: string | null;
   sending: boolean;
   draft: string;
+  /** "Added by Mission Control", once the conversation has shown a dispatched task's launch turn. */
+  launch?: LaunchCardState | null;
 }
 
 export interface InboxSnapshot {
@@ -115,7 +119,7 @@ export interface PlanTarget extends AnswerTarget {
   revisionHash: string;
 }
 
-export interface InboxActions {
+export interface InboxActions extends LaunchActions {
   selectTab: (tab: InboxTab) => void;
   follow: (target: { taskId: string; title: string }) => void;
   back: () => void;
@@ -392,7 +396,11 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   const blocks = transcriptBlocks(chat.messages);
   if (chat.canMessage === null && blocks.length === 0 && !chat.error) out.push(text([span("Reading the conversation…", "meta")]));
   if (chat.canMessage !== null && blocks.length === 0 && !chat.error) out.push(text([span("No messages yet.", "meta")]));
-  for (const block of blocks) out.push({ kind: "block", block, agent });
+  for (const block of blocks) {
+    if (block.kind !== "launch") out.push({ kind: "block", block, agent });
+    // The card is drawn once its contents are being read: before that there is nothing to say.
+    else if (chat.launch) out.push({ kind: "launch", card: launchCard(chat.taskId, chat.launch, columns, actions) });
+  }
 
   // The live edge: what the agent is doing now, under its latest turn and above the composer.
   const activity = followedActivity({ live: chat.live, ended: chat.ended, messages: chat.messages, resident, needsYou: found?.needsYou === true });

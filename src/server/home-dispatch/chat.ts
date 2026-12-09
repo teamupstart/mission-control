@@ -6,8 +6,10 @@ import {
   type HomeDispatchTranscript,
 } from "@shared/home-dispatch.ts";
 import { canMessage } from "@shared/pane.ts";
-import type { Session, Task } from "@shared/types.ts";
+import type { Session, Task, TranscriptMessage } from "@shared/types.ts";
 import { parseBody } from "../http-body.ts";
+import { bindLaunchTurnMessage, resolveLaunchMarker } from "../launch-presentation.ts";
+import { attributeTranscript } from "../transcript-attribution.ts";
 import { isCliRequest, resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
 import { subagentLinesFor } from "./subagent-state.ts";
 import { visibleResidents } from "./inbox.ts";
@@ -48,6 +50,22 @@ function reach(deps: HomeDispatchDeps, resolved: ResolvedCaller, taskId: string,
   return { ok: true, task, session };
 }
 
+/**
+ * The turns as the dashboard's conversation sees them: who typed each user turn (Foreman, a
+ * workflow, another session) and the launch turn's presentation, which carries the operator's own
+ * request in place of the whole composed prompt. Both are additive fields over the native record.
+ *
+ * No delegated-conversation record and no spoken read proofs: the pane draws neither, and the
+ * session read route it reaches answers its `since` reads undecorated (it decorates only the
+ * dashboard's backward pages), so without this every turn read as the person's own.
+ */
+function attributed(deps: HomeDispatchDeps, sessionId: string, messages: TranscriptMessage[]): HomeDispatchTranscript["messages"] {
+  const marker = resolveLaunchMarker(deps.registry, sessionId);
+  const turns = attributeTranscript(sessionId, messages, marker, (messageId) => bindLaunchTurnMessage(deps.registry, sessionId, messageId), null, false);
+  // The wire schema is the loose form of the same record: every turn it reads is one of these.
+  return turns as HomeDispatchTranscript["messages"];
+}
+
 /** `GET /dispatch/tasks/{taskId}/transcript?session=&since=` (7.23). */
 export const transcriptHandler: AppHandler = (deps, app) => async (c) => {
   const query = HomeDispatchTranscriptQuerySchema.safeParse(c.req.query());
@@ -65,11 +83,11 @@ export const transcriptHandler: AppHandler = (deps, app) => async (c) => {
   const since = query.data.since;
   const reply = await inProcess(app, c, `/api/sessions/${id}/transcript${since === undefined ? "" : `?since=${since}`}`);
   if (!reply.ok) return c.json({ error: "the transcript could not be read" }, 409);
-  const read = (await reply.json()) as { messages?: HomeDispatchTranscript["messages"] };
+  const read = (await reply.json()) as { messages?: TranscriptMessage[] };
   const now = Date.now();
   const body: HomeDispatchTranscript = {
     sessionId: session.id,
-    messages: read.messages ?? [],
+    messages: attributed(deps, session.id, read.messages ?? []),
     next,
     canMessage: outcome.resolved.caller.surface === "home-session" && canMessage(session),
     state: task.status,

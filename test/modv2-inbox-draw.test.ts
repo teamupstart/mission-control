@@ -106,3 +106,26 @@ test("A question's answer controls sit inside its card: the options on one wrapp
   assert.deepEqual(walk(row).filter((el) => el.type === "Button").map((el) => el.props.key), ["answer:a:1", "answer:a:2"]);
   assert.ok(inside.some((el) => el.type === "Input" && el.props.key === "answer-text:a"));
 });
+
+test("Added by Mission Control sits on a neutral rail, its summary and rows are buttons, and an open skill is drawn as markdown", async () => {
+  const { launchCard } = await import("../src/modv2/hooks/inbox-launch.ts");
+  const read = {
+    sessionId: "w",
+    bytes: 40,
+    sections: [
+      { id: "skill", label: "Task skill", token: "bugfix skill", state: "sent" as const, detail: ".claude/skills/bugfix/SKILL.md", bytes: 40, text: "# Bug fix\n\n- reproduce first", format: "markdown" as const, note: "Appended to turn one." },
+      { id: "context", label: "Task context", token: "task context", state: "absent" as const, detail: "none · task shaping is off", bytes: null, text: null, format: "markdown" as const, note: null },
+    ],
+  };
+  const noop = () => undefined;
+  const node: InboxNode = { kind: "launch", card: launchCard("t", { read, open: true, section: "skill" }, 60, { toggleLaunch: noop, toggleLaunchSection: noop }) };
+  const [drawn] = drawInbox(UI, [node]) as Drawn[];
+  const elements = walk(drawn);
+  const rail = elements.find((el) => el.type === "Box" && el.props.width === 1);
+  assert.equal(rail?.props.backgroundColor, "subtle", "neither the person's accent nor the agent's grey");
+  const buttons = elements.filter((el) => el.type === "Button").map((el) => el.props.key);
+  assert.deepEqual(buttons, ["launch:t", "launch:t:skill"], "the absent section is not a control");
+  const markdown = elements.find((el) => el.type === "Markdown");
+  assert.equal(markdown?.props.text, "# Bug fix\n\n- reproduce first");
+  assert.ok(elements.some((el) => el.type === "Text" && el.props.dimColor === true && el.props.children === "Appended to turn one."));
+});

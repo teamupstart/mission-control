@@ -2,7 +2,7 @@
 // `$.state` contract mirrors the shared schemas, and `build:mod` produces an installable folder.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -89,6 +89,20 @@ test("build:mod writes through a symlinked output directory into the directory i
   } finally {
     rmSync(holder, { recursive: true, force: true });
     rmSync(real, { recursive: true, force: true });
+  }
+});
+
+test("the shipped mod's hooks module stays well under the 1 MiB Claude Code will load", async () => {
+  const { MODV2_BUNDLE_MAX_BYTES } = await import("../scripts/build-modv2.ts");
+  assert.ok(MODV2_BUNDLE_MAX_BYTES < 1024 * 1024, "the guard leaves room under the engine's cap");
+  const out = tempDir("mission-mod-size-");
+  try {
+    // The build itself refuses a bundle over the guard; this states it rather than relying on that.
+    execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], { cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: out }, stdio: "pipe" });
+    const size = statSync(join(out, "mission-controller", "hooks", "register.js")).size;
+    assert.ok(size <= MODV2_BUNDLE_MAX_BYTES, `register.js is ${size} bytes`);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
   }
 });
 

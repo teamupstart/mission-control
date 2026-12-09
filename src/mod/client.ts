@@ -1,7 +1,9 @@
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
 import {
   HomeDispatchInboxSchema,
+  HomeDispatchLaunchContextSchema,
   HomeDispatchResidentsSchema,
+  type HomeDispatchLaunchContext,
   HomeDispatchSendResultSchema,
   HomeDispatchTranscriptSchema,
   type HomeDispatchResidents,
@@ -33,7 +35,7 @@ export const SESSIONS_PATH = "/dispatch/sessions";
 export const INBOX_PATH = "/dispatch/inbox";
 export const ANSWERS_PATH = "/dispatch/answers";
 export const RESIDENTS_PATH = "/dispatch/residents";
-export const taskPath = (taskId: string, tail: "transcript" | "send"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
+export const taskPath = (taskId: string, tail: "transcript" | "send" | "launch-context"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
   | { kind: "ok"; value: T }
@@ -172,6 +174,15 @@ export function fetchTranscript(host: Fetcher, query: { taskId: string; sessionI
   const params = new URLSearchParams({ session: query.sessionId, since: String(query.since) });
   return call(host, `${taskPath(query.taskId, "transcript")}?${params.toString()}`, { method: "GET" }, (v) => {
     const parsed = HomeDispatchTranscriptSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `GET /dispatch/tasks/{taskId}/launch-context?session=`: what the task was given at launch, read once per follow. */
+export function fetchLaunchContext(host: Fetcher, query: { taskId: string; sessionId: string }): Promise<DaemonResult<HomeDispatchLaunchContext>> {
+  const params = new URLSearchParams({ session: query.sessionId });
+  return call(host, `${taskPath(query.taskId, "launch-context")}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchLaunchContextSchema.safeParse(v);
     return parsed.success ? parsed.data : null;
   });
 }

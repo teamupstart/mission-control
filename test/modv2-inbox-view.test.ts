@@ -21,6 +21,8 @@ const actions: InboxActions = {
   requestChanges: (plan, text) => void answers.push({ changes: plan, text }),
   residentAction: (run, action) => void answers.push({ resident: run, action }),
   toggleSheet: () => void answers.push({ sheet: true }),
+  toggleLaunch: (taskId) => void answers.push({ launch: taskId }),
+  toggleLaunchSection: (taskId, sectionId) => void answers.push({ launch: taskId, section: sectionId }),
 };
 
 /** The pane as a person reads it: a card as its heading in brackets and its lines, every other node as one line. */
@@ -46,6 +48,11 @@ function read(nodes: readonly InboxNode[]): string[] {
         return [`{${node.block.kind}:${node.agent}}`];
       case "activity":
         return [`~ ${spansText(node.spans)}${node.working ? " (turning)" : ""}`];
+      case "launch":
+        return [
+          `[${spansText(node.card.summary.spans ?? [])}]${node.card.summary.right ? `  ${spansText(node.card.summary.right)}` : ""}`,
+          ...node.card.parts.flatMap((part) => (part.kind === "row" ? read([part.node]).map((line) => `  ${line}`) : [`    | ${part.body.text}`, ...(part.body.note ? [`    ~ ${part.body.note}`] : [])])),
+        ];
     }
   });
 }
@@ -401,4 +408,109 @@ test("While a resident's action is on its way its buttons dim", () => {
 test("Resident actions are drawn only in its detail view, never on the Residents list or under another session", () => {
   assert.deepEqual(actionButtons(inboxNodes(snapshot({ tab: "residents" }), 48, actions)), []);
   assert.deepEqual(actionButtons(inboxNodes(snapshot({ chat: chat({ taskId: "fix", title: "fix-auth-bug" }) }), 48, actions)), []);
+});
+
+// ── "Added by Mission Control" ──────────────────────────────────────────────
+
+const LAUNCH_SECTIONS = [
+  { id: "standing", label: "Standing instructions", token: "standing instructions", state: "sent" as const, detail: "system prompt · rule for mission-control", bytes: 1_126, text: "Never use an em dash.", format: "text" as const, note: "Carried as the system prompt, so it never appears in the conversation." },
+  { id: "skill", label: "Task skill", token: "skill skipped", state: "skipped" as const, detail: "skipped · the file is too large", bytes: null, text: null, format: "markdown" as const, note: ".claude/skills/bugfix/SKILL.md" },
+  { id: "context", label: "Task context", token: "task context", state: "absent" as const, detail: "none · task shaping is off", bytes: null, text: null, format: "markdown" as const, note: null },
+  { id: "contract", label: "Mission Control", token: "contract", state: "sent" as const, detail: "manifest · bugfix contract", bytes: 3_994, text: "## Task kind contract", format: "text" as const, note: null },
+];
+const LAUNCH_READ = { sessionId: "w", bytes: 5_120, sections: LAUNCH_SECTIONS };
+const LAUNCH_TURN = { id: "1", role: "user" as const, text: "composed", tools: [], ts: 1, presentation: { kind: "launch" as const, displayText: "fix the flaky retry test" } };
+
+function launchNodes(launch: ChatSnapshot["launch"], columns = 80): InboxNode[] {
+  return inboxNodes(snapshot({ chat: chat({ taskId: "fix", title: "fix-auth-bug", messages: [LAUNCH_TURN], launch }) }), columns, actions);
+}
+
+test("The launch turn reads as the person's request, with the collapsed card under it, sized", () => {
+  const nodes = launchNodes({ read: LAUNCH_READ, open: false, section: null });
+  const lines = read(nodes);
+  const at = lines.indexOf("{prompt:Claude Code}");
+  assert.ok(at >= 0, lines.join("\n"));
+  assert.match(lines[at + 1] ?? "", /^\[▸ Added by Mission Control.*\]  5\.0 KiB$/);
+  const card = nodes.find((node) => node.kind === "launch");
+  assert.ok(card?.kind === "launch");
+  assert.deepEqual(card.card.parts, [], "collapsed: no rows");
+  card.card.summary.press();
+  assert.deepEqual(answers.at(-1), { launch: "fix" });
+});
+
+const summaryOf = (nodes: readonly InboxNode[]) => {
+  const card = nodes.find((node) => node.kind === "launch");
+  assert.ok(card?.kind === "launch");
+  return card.card.summary.spans ?? [];
+};
+
+test("Collapsed, the card names what went wrong first, in amber, then what was sent, and never an absent section", () => {
+  const spans = summaryOf(launchNodes({ read: LAUNCH_READ, open: false, section: null }, 160));
+  assert.equal(spans.map((part) => part.text).join(""), "▸ Added by Mission Control · skill skipped · standing instructions · contract");
+  assert.deepEqual(spans.slice(2).map((part) => part.role), ["waiting", "meta", "meta"]);
+});
+
+test("With everything sent, the summary follows the card's order", () => {
+  const sections = LAUNCH_SECTIONS.map((section) => ({ ...section, state: "sent" as const, token: { standing: "standing instructions", skill: "bugfix skill", context: "2 context entries", contract: "contract" }[section.id]! }));
+  const spans = summaryOf(launchNodes({ read: { ...LAUNCH_READ, sections }, open: false, section: null }, 160));
+  assert.equal(spans.map((part) => part.text).join(""), "▸ Added by Mission Control · standing instructions · bugfix skill · 2 context entries · contract");
+});
+
+test("A narrow dock cuts the summary from its end, so a problem is still read", () => {
+  const text = summaryOf(launchNodes({ read: LAUNCH_READ, open: false, section: null }, 48)).map((part) => part.text).join("");
+  assert.equal(text, "▸ Added by Mission Control · skill …");
+  const wider = summaryOf(launchNodes({ read: LAUNCH_READ, open: false, section: null }, 60)).map((part) => part.text).join("");
+  assert.match(wider, /^▸ Added by Mission Control · skill skipped · .*…$/);
+});
+
+test("Opened, the summary line is only the heading: the rows say the rest", () => {
+  const spans = summaryOf(launchNodes({ read: LAUNCH_READ, open: true, section: null }));
+  assert.equal(spans.map((part) => part.text).join(""), "▾ Added by Mission Control");
+});
+
+test("No card is drawn before its contents are being read", () => {
+  assert.ok(!launchNodes(null).some((node) => node.kind === "launch"));
+});
+
+test("Opened, every section has a row: the ones with something to show are buttons, the absent one is a dim line", () => {
+  const nodes = launchNodes({ read: LAUNCH_READ, open: true, section: null });
+  const card = nodes.find((node) => node.kind === "launch");
+  assert.ok(card?.kind === "launch");
+  const rows = card.card.parts.flatMap((part) => (part.kind === "row" ? [part.node] : []));
+  assert.deepEqual(rows.map((row) => row.kind), ["button", "button", "text", "button"]);
+  const texts = read(rows);
+  assert.match(texts[0]!, /^\[▸ Standing instructions\s+system prompt · rule for mission-control\]$/);
+  assert.match(texts[1]!, /^\[! Task skill\s+skipped · the file is too large\]$/, "a skipped section is flagged, never only coloured");
+  assert.match(texts[2]!, /^· Task context\s+none · task shaping is off$/);
+  // The labels line up in one column whatever their length.
+  assert.equal(texts[0]!.indexOf("system prompt"), texts[3]!.indexOf("manifest"));
+  const skill = rows[1];
+  assert.ok(skill?.kind === "button");
+  assert.deepEqual(skill.button.spans?.map((part) => part.role), ["waiting", "waiting", "waiting"]);
+  skill.button.press();
+  assert.deepEqual(answers.at(-1), { launch: "fix", section: "skill" });
+});
+
+test("One open section shows its text under its row, then its note", () => {
+  const lines = read(launchNodes({ read: LAUNCH_READ, open: true, section: "standing" }));
+  const at = lines.findIndex((line) => line.includes("▾ Standing instructions"));
+  assert.ok(at >= 0, lines.join("\n"));
+  assert.equal(lines[at + 1], "    | Never use an em dash.");
+  assert.equal(lines[at + 2], "    ~ Carried as the system prompt, so it never appears in the conversation.");
+  assert.ok(lines[at + 3]?.includes("Task skill"), "the next section's row follows");
+});
+
+test("The card says when it is being read, and when it could not be", () => {
+  assert.ok(read(launchNodes({ read: "loading", open: false, section: null })).some((line) => line === "[▸ Added by Mission Control · reading…]"));
+  const failed = read(launchNodes({ read: "failed", open: true, section: null }));
+  assert.ok(failed.includes("[▾ Added by Mission Control · couldn't load, press to try again]"), failed.join("\n"));
+});
+
+test("A section longer than its budget is cut at a line, saying where the rest is", async () => {
+  const { budgeted, LAUNCH_SECTION_CHAR_BUDGET } = await import("../src/modv2/hooks/inbox-launch.ts");
+  const long = Array.from({ length: 2_000 }, (_, i) => `line ${i} of the skill`).join("\n");
+  const cut = budgeted(long);
+  assert.ok(cut.length <= LAUNCH_SECTION_CHAR_BUDGET + 64);
+  assert.match(cut, /of the skill\n\n… \(cut here; the rest is in Mission Control\)$/);
+  assert.equal(budgeted("short"), "short");
 });

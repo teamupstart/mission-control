@@ -187,6 +187,7 @@
   "GET /dispatch/inbox": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/readiness": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/residents": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "GET /dispatch/tasks/:taskId/launch-context": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/tasks/:taskId/transcript": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/tasks/:taskId/transcript/stream": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /events": "200 stream",

@@ -16,14 +16,24 @@ type Message = HomeDispatchTranscript["messages"][number];
  * - `reply`: an assistant turn's words, as markdown.
  * - `tool`: one tool call, its name and what it acted on.
  * - `more`: the rest of a long run of tool calls, as a count.
+ * - `launch`: where "Added by Mission Control" goes, under the turn that started a dispatched task.
+ *   The card's contents are read separately (`GET .../launch-context`), so this only places it.
  */
 export type TranscriptBlock =
   | { kind: "prompt"; id: string; author: string | null; text: string }
   | { kind: "reply"; id: string; markdown: string }
   | { kind: "tool"; id: string; name: string; target: string | null }
   | { kind: "more"; id: string; count: number }
+  | { kind: "launch"; id: string }
   /** Older turns left out to stay inside one drawing's budget. */
   | { kind: "earlier"; id: string; count: number };
+
+/** Whether `message` is the turn Mission Control composed to start a dispatched task. */
+export function isLaunchTurn(message: object): boolean {
+  // Read structurally: the wire's turns are loose records, and `presentation` is advisory on them.
+  const presentation = "presentation" in message ? message.presentation : undefined;
+  return typeof presentation === "object" && presentation !== null && "kind" in presentation && presentation.kind === "launch";
+}
 
 /** A run of tool calls longer than this shows its first few and then one "N more" block. */
 export const TOOLS_SHOWN_PER_RUN = 4;
@@ -103,7 +113,13 @@ export function transcriptBlocks(messages: readonly Message[], budget: number = 
     const message: TranscriptMessage = row.message;
     const text = cleanText(message.text);
     const blocks: TranscriptBlock[] = [];
-    if (message.role === "user") {
+    if (message.role === "user" && isLaunchTurn(message)) {
+      // The person's own request, as the dashboard draws it; the rest of the composed prompt is in the
+      // card beneath. A launch with no request of the person's draws the card alone.
+      const request = message.presentation?.kind === "launch" && message.presentation.displayText ? cleanText(message.presentation.displayText) : "";
+      if (request) blocks.push({ kind: "prompt", id: message.id, author: null, text: request });
+      blocks.push({ kind: "launch", id: `${message.id}:launch` });
+    } else if (message.role === "user") {
       if (text) blocks.push({ kind: "prompt", id: message.id, author: promptAuthor(message.origin), text });
     } else if (text) {
       // One reply longer than the whole budget is cut, so the drawing stays under the engine's cap.
@@ -137,6 +153,8 @@ function weight(block: TranscriptBlock): number {
       return block.name.length + (block.target?.length ?? 0);
     case "more":
     case "earlier":
+    case "launch":
+      // An opened launch card's text has its own budget (`LAUNCH_SECTION_CHAR_BUDGET`).
       return 16;
   }
 }

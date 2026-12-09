@@ -522,6 +522,47 @@ export const HomeDispatchTranscriptSchema = z.object({
 });
 export type HomeDispatchTranscript = z.infer<typeof HomeDispatchTranscriptSchema>;
 
+/**
+ * What a section of the launch card says happened to it. `sent` reached the worker; `absent` had
+ * nothing to send; `skipped` was found and refused (a task skill too large, say); `degraded` was
+ * sent in part, or not at all, because a shaper failed.
+ */
+export const LAUNCH_CONTEXT_STATES = ["sent", "absent", "skipped", "degraded"] as const;
+export type LaunchContextState = (typeof LAUNCH_CONTEXT_STATES)[number];
+
+/**
+ * One section of "Added by Mission Control": what one channel put in front of the worker at
+ * launch. The daemon writes every sentence; the pane only chooses a glyph and colour by `state`
+ * and draws `text` as `format` says, so it never branches on `id`.
+ *
+ * - `label`: the row's name ("Task skill"). `token`: the same thing as a short phrase for the
+ *   collapsed summary line ("bugfix skill").
+ * - `detail`: where it came from, or why there is none ("none · add .claude/skills/bugfix/SKILL.md").
+ * - `bytes`: what was delivered, or null when nothing was.
+ * - `text`: the section as the worker received it, or null when there is nothing to open or it
+ *   could not be separated from turn one (then `note` says so).
+ */
+export const HomeDispatchLaunchContextSectionSchema = z.object({
+  id: Text,
+  label: Text,
+  token: Text,
+  state: z.enum(LAUNCH_CONTEXT_STATES),
+  detail: z.string(),
+  bytes: Count.nullable(),
+  text: z.string().nullable(),
+  format: z.enum(["markdown", "text"]),
+  note: z.string().nullable(),
+});
+export type HomeDispatchLaunchContextSection = z.infer<typeof HomeDispatchLaunchContextSectionSchema>;
+
+/** `GET /dispatch/tasks/{taskId}/launch-context`: every section, in the card's order, and their total. */
+export const HomeDispatchLaunchContextSchema = z.object({
+  sessionId: Text,
+  bytes: Count,
+  sections: z.array(HomeDispatchLaunchContextSectionSchema),
+});
+export type HomeDispatchLaunchContext = z.infer<typeof HomeDispatchLaunchContextSchema>;
+
 export const HomeDispatchSendRequestSchema = z.object({
   sessionId: Text,
   text: z.string().min(1).max(HOME_DISPATCH_SEND_MAX_CHARS),

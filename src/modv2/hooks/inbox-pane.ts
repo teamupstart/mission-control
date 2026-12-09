@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
-import { fetchInbox, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
+import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
@@ -44,6 +44,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
     residents: () => fetchResidents(fetcher, { repoRoot: null, sessionId }),
     transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
+    launchContext: (taskId) => fetchLaunchContext(fetcher, { taskId, sessionId }),
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
     answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
     residentAction: (runId, action) => postResidentAction(fetcher, runId, action, { sessionId, cwd }),
@@ -209,6 +210,8 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     requestChanges: (plan, text) => ctl.requestChanges(plan, text),
     residentAction: (run, action) => ctl.residentAction(run, action),
     toggleSheet: () => void ctl.toggleSheet(),
+    toggleLaunch: (taskId) => ctl.toggleLaunch(taskId),
+    toggleLaunchSection: (taskId, sectionId) => ctl.toggleLaunchSection(taskId, sectionId),
   };
 }
 

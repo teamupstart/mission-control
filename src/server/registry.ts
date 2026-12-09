@@ -410,7 +410,7 @@ import { readStackStanding } from "./stacking/delivery.ts";
 import { stackBrokenReason, type StackStanding } from "@shared/stacking.ts";
 import type { InspectorPr as StackRow } from "@shared/types.ts";
 import { parsePrUrl } from "./inspector/github.ts";
-import { retroSummary } from "./retro-worthiness.ts";
+import { retroSummary } from "./retro-summary.ts";
 import { pruneDelegatedTurns } from "./delegated-turns.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";

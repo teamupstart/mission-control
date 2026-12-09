@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>183</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>186</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -734,6 +734,15 @@ LIMIT 20;
                 <div class="table-row"><code>achievement_progress</code><p>Each ladder's current value, keyed by ladder id. A value only rises: a count from records that were since deleted never moves a ladder backwards.</p></div>
                 <div class="table-row"><code>achievement_meta</code><p>The tracker's markers: the sources that have already backfilled on this database, when achievements were first turned on, each task Foreman's backlog autopilot dispatched (for Standing orders), and each memory retro the operator asked for (for Lesson learned).</p></div>
                 <div class="table-row"><code>achievement_pr_observations</code><p>One row per pull request the live craft achievements observed, created after achievements were first turned on: its creation time, the first head seen and that head's CI outcome, whether CI ever failed, the latest checks reading before the merge, the Inspector's first review outcome and comment count, and whether it merged. Recorded as the pull request poller and the Inspector see them, because GitHub keeps no CI history to read back. Never pruned.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Outcome ledger</strong><span>3 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>task_outcomes</code><p>One row per task completion recorded while the <code>outcome-ledger</code> preview is on, keyed <code>(task_id, completed_at)</code>: a snapshot of the task, its session and episode, the outcome (<code>no-lesson</code>, <code>lesson</code>, <code>dismissed</code>, or null while its retro is pending), why, the retro-worthiness reasons and the task's own pull request. See the <a href="outcome-ledger.md">outcome ledger guide</a>.</p></div>
+                <div class="table-row"><code>task_outcome_lessons</code><p>One row per memory file a retro changed, keyed <code>(outcome_id, repo_root, path)</code>, with its content hash, commit, review and receipt state. Written only once a retro report attaches to an outcome row.</p></div>
+                <div class="table-row"><code>session_retro_corrections</code><p>One row per session whose human steered it, written the first time the transcript half of retro worthiness flips while the preview is on, so a completion after a restart still sees it. Pruned after 180 days at daemon start.</p></div>
               </div>
             </details>
 

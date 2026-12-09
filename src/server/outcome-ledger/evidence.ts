@@ -9,10 +9,9 @@ import {
   taskWorkEpisodeForTask,
   workEpisodeRepoPrsForTask,
 } from "../db.ts";
-import { taskOriginOf } from "../home-dispatch/caller.ts";
 import { parsePrUrl } from "../inspector/github.ts";
 import type { ClassifyInput } from "./classify.ts";
-import { hasSessionRetroCorrection } from "./store.ts";
+import { hasSessionRetroCorrection, taskOriginSurface } from "./store.ts";
 
 /**
  * The live registry's transcript-correction flag, handed in once at daemon start
@@ -84,7 +83,7 @@ export function gatherCompletionEvidence(task: Task): CompletionEvidence {
     },
     sessionId,
     episodeId: binding?.episodeId ?? null,
-    origin: taskOriginOf(task.id).originSurface,
+    origin: taskOriginSurface(task.id),
     workPr,
   };
 }

@@ -211,10 +211,9 @@ export function endManagedEpisodeInTransaction(id: string) {
   if (!task || (task.status === "done" && e.deliveryOutcome) || providerOwnsTaskCompletion(task.kind)) return null;
   const updated: Task = { ...task, status: "done", outcome: disposition, error: null, completedAt: now, updatedAt: now };
   const displaced = upsertTask(updated);
-  // The second writer of `done` shares the one ledger write, in this same transaction; the
-  // caller runs its after-commit step once the transaction has committed.
-  const outcome = recordCompletionOutcome(updated, task);
-  return { updated, displaced, afterCommit: outcome.afterCommit };
+  // The second writer of `done` shares the one ledger write, in this same transaction.
+  recordCompletionOutcome(updated, task);
+  return { updated, displaced };
 }
 
 export function validateEpisodeResume(e: ManagedEpisode): void {

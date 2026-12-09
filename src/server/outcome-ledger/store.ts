@@ -8,7 +8,7 @@ import type {
   TaskOutcome,
   TaskOutcomeValue,
 } from "@shared/outcome-ledger.ts";
-import { RETRO_REASONS } from "@shared/outcome-ledger.ts";
+import { OUTCOME_ORIGINS, RETRO_REASONS } from "@shared/outcome-ledger.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { openDb } from "../db.ts";
 
@@ -85,19 +85,22 @@ interface LessonRow {
 }
 
 /**
- * Insert one completion's row. `INSERT OR IGNORE` on `(task_id, completed_at)`, so the second
- * writer of `done` touching the same completion, or a replay of it, adds nothing.
+ * Insert one completion's row. Only a duplicate `(task_id, completed_at)` is skipped, so the
+ * second writer of `done` touching the same completion, or a replay of it, adds nothing. Any
+ * other constraint failure (a CHECK, a NOT NULL) throws, into the completion write's
+ * log-and-roll-back path, rather than dropping the row silently as `INSERT OR IGNORE` would.
  * Returns whether a row was written.
  */
 export function insertTaskOutcome(row: TaskOutcomeInsert): boolean {
   const settledAt = row.outcome === null ? null : row.recordedAt;
   const result = openDb()
     .prepare(
-      `INSERT OR IGNORE INTO task_outcomes (
+      `INSERT INTO task_outcomes (
          id, task_id, completed_at, episode_id, session_id, repo_root, task_title, task_kind,
          origin_surface, outcome, reason, retro_reasons, review_id, retro_task_id,
          work_pr_url, work_merged_at, work_merge_sha, recorded_at, settled_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (task_id, completed_at) DO NOTHING`,
     )
     .run(
       row.id, row.taskId, row.completedAt, row.episodeId, row.sessionId, row.repoRoot, row.taskTitle, row.taskKind,
@@ -105,6 +108,17 @@ export function insertTaskOutcome(row: TaskOutcomeInsert): boolean {
       row.workPrUrl, row.workMergedAt, row.workMergeSha, row.recordedAt, settledAt, row.recordedAt,
     );
   return Number(result.changes) > 0;
+}
+
+/**
+ * Where a task was started (`tasks.origin_surface`), or null for a dashboard task. Read here
+ * rather than through `home-dispatch/caller.ts`'s `taskOriginOf`: that module's imports, under the
+ * completion write both writers of `done` call, close a module-initialization cycle.
+ */
+export function taskOriginSurface(taskId: string): OutcomeOrigin | null {
+  const row = openDb().prepare(`SELECT origin_surface FROM tasks WHERE id = ?`).get(taskId) as { origin_surface: string | null } | undefined;
+  const surface = row?.origin_surface ?? null;
+  return (OUTCOME_ORIGINS as readonly string[]).includes(surface ?? "") ? (surface as OutcomeOrigin) : null;
 }
 
 /** Remember that a session's human steered it. First observation wins; idempotent. */

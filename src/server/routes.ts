@@ -10321,10 +10321,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     },
   );
 
-  // ---- achievements ----
+  // ---- outcome ledger ----
 
-  // --- The outcome ledger (FR-06): read-only outcome and lesson routes, behind its preview ---
+  // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
   registerOutcomeLedgerRoutes(app);
+
+  // ---- achievements ----
 
   // Behind the `achievements` preview. The operator's alone: agents see nothing about achievements,
   // so a caller carrying any mark of an agent is answered as if the route did not exist. Read

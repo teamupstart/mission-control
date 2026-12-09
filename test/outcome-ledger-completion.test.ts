@@ -23,7 +23,7 @@ const { OUTCOME_LEDGER_FLAG_ID } = await import("../src/shared/feature-flag-regi
 const { setLiveRetroCorrections } = await import("../src/server/outcome-ledger/evidence.ts");
 const { recordCompletionOutcome } = await import("../src/server/outcome-ledger/record.ts");
 const { listTaskOutcomes } = await import("../src/server/outcome-ledger/read.ts");
-const { pruneSessionRetroCorrections, SESSION_RETRO_CORRECTION_MAX_AGE_MS } = await import("../src/server/outcome-ledger/store.ts");
+const { insertTaskOutcome, pruneSessionRetroCorrections, SESSION_RETRO_CORRECTION_MAX_AGE_MS } = await import("../src/server/outcome-ledger/store.ts");
 const { parsePrUrl } = await import("../src/server/inspector/github.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/server/tours.ts");
@@ -91,6 +91,20 @@ test("a clean run's completion writes one no-lesson / clean row with its snapsho
     { taskTitle: row!.taskTitle, taskKind: row!.taskKind, repoRoot: row!.repoRoot, sessionId: row!.sessionId, origin: row!.origin, workPr: row!.workPr, lessons: row!.lessons },
     { taskTitle: "Task clean-1", taskKind: "scout", repoRoot: "/fake/repo", sessionId: "s-clean", origin: null, workPr: null, lessons: [] },
   );
+});
+
+test("the row snapshots the task's origin surface, and reads an unknown one as a dashboard task", async (t) => {
+  ledgerOn(t);
+  const { registry, tasks } = setup(t);
+  for (const [id, surface] of [["origin-home", "home-session"], ["origin-mctl", "mctl"], ["origin-other", "web"]] as const) {
+    running(registry, { id });
+    openDb().prepare("UPDATE tasks SET origin_surface = ? WHERE id = ?").run(surface, id);
+    await tasks.complete(id, "done");
+  }
+  assert.equal(rowsFor("origin-home")[0]?.origin, "home-session");
+  assert.equal(rowsFor("origin-mctl")[0]?.origin, "mctl");
+  assert.equal(rowsFor("origin-other")[0]?.origin, null);
+  assert.deepEqual(listTaskOutcomes({ origin: "home-session" }).outcomes.map((row) => row.taskId), ["origin-home"]);
 });
 
 test("a human-resolved review makes the run retro-pending with corrections", async (t) => {
@@ -328,6 +342,20 @@ test("flag off writes nothing, and flag on leaves the plain branch's task and ev
   assert.equal(rowsFor("plain-on").length, 1);
   assert.deepEqual(on, off);
   assert.equal(off.upserts.length, 1);
+});
+
+test("the insert skips only a duplicate completion; any other constraint failure throws", () => {
+  const row = {
+    id: "dup-1", taskId: "dup-task", completedAt: 77, episodeId: null, sessionId: null, repoRoot: "/fake/repo",
+    taskTitle: "Dup", taskKind: "ship" as const, origin: null, outcome: "no-lesson" as const, reason: "clean" as const,
+    retroReasons: [], reviewId: null, retroTaskId: null, workPrUrl: null, workMergedAt: null, workMergeSha: null, recordedAt: 77,
+  };
+  assert.equal(insertTaskOutcome(row), true);
+  assert.equal(insertTaskOutcome({ ...row, id: "dup-2" }), false);
+  // A value the table's CHECKs refuse is an error, not a silently skipped row.
+  assert.throws(() => insertTaskOutcome({ ...row, id: "bad-origin", completedAt: 78, origin: "web" as never }), /CHECK/);
+  assert.throws(() => insertTaskOutcome({ ...row, id: "bad-pair", completedAt: 79, outcome: null }), /CHECK/);
+  assert.deepEqual(rowsFor("dup-task").map((r) => r.id), ["dup-1"]);
 });
 
 test("startup prune drops correction signals older than 180 days and keeps newer ones", () => {

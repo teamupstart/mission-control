@@ -8,17 +8,6 @@ import { gatherCompletionEvidence } from "./evidence.ts";
 import { insertTaskOutcome } from "./store.ts";
 
 /**
- * What a completion write leaves for after its transaction commits. Empty in this phase: the
- * ledger emits no server event. Later phases fill it (the receipt's publication work), and both
- * writers of `done` already run it once their transaction has committed.
- */
-export interface CompletionOutcomeStep {
-  afterCommit(): void;
-}
-
-const NOTHING_AFTER_COMMIT: CompletionOutcomeStep = { afterCommit: () => {} };
-
-/**
  * The one ledger write for a task completion, called by BOTH writers of `done` inside the
  * transaction that writes it: `TaskManager.finishCompletion` through its completion join, and
  * `endManagedEpisodeInTransaction` right after its task write.
@@ -32,17 +21,21 @@ const NOTHING_AFTER_COMMIT: CompletionOutcomeStep = { afterCommit: () => {} };
  * It runs in its own SAVEPOINT, and that is the rule that lets it sit inside a completion: any
  * failure is rolled back to the savepoint, logged, and swallowed, so the ledger can never block
  * or roll back the completion it describes. Off while the `outcome-ledger` flag is off.
+ *
+ * It returns nothing and leaves no work for after the commit: the ledger emits no server event.
+ * Post-commit work a later phase needs belongs to the ledger itself, so no caller of either
+ * writer of `done` has to remember to run it.
  */
-export function recordCompletionOutcome(task: Task, previous: Task | null): CompletionOutcomeStep {
-  if (!featureEnabled(OUTCOME_LEDGER_FLAG_ID)) return NOTHING_AFTER_COMMIT;
-  if (task.status !== "done" || task.completedAt === null) return NOTHING_AFTER_COMMIT;
-  if (previous?.status === "done") return NOTHING_AFTER_COMMIT;
+export function recordCompletionOutcome(task: Task, previous: Task | null): void {
+  if (!featureEnabled(OUTCOME_LEDGER_FLAG_ID)) return;
+  if (task.status !== "done" || task.completedAt === null) return;
+  if (previous?.status === "done") return;
   const d = openDb();
   try {
     d.exec("SAVEPOINT outcome_ledger");
   } catch (err) {
     console.error("[outcome-ledger] could not open a savepoint for task", task.id, err);
-    return NOTHING_AFTER_COMMIT;
+    return;
   }
   try {
     const evidence = gatherCompletionEvidence(task);
@@ -79,5 +72,4 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): Comp
     }
     console.error("[outcome-ledger] could not record the outcome of task", task.id, err);
   }
-  return NOTHING_AFTER_COMMIT;
 }

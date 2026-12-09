@@ -1,6 +1,6 @@
 import type { OutcomeReason, RetroReason, TaskOutcomeValue } from "@shared/outcome-ledger.ts";
 import type { TaskKind } from "@shared/types.ts";
-import { retroSummary } from "../retro-worthiness.ts";
+import { retroSummary } from "../retro-summary.ts";
 
 /** What the ledger knows about a completion when it classifies it. */
 export interface ClassifyInput {
@@ -36,8 +36,8 @@ export type Classification =
  *     instead of getting one of its own.
  *  2. (Phase 2 adds the retro report here, ahead of the evidence: a real retro result is
  *     stronger than the classification. Nothing below moves when it does.)
- *  3. The evidence, combined by `retroSummary()` - the same function the dashboard's Run retro
- *     offer uses - so the ledger and the offer cannot disagree about why a run is worth a
+ *  3. The evidence, combined by `retroSummary()` (`src/server/retro-summary.ts`) - the same
+ *     function the dashboard's Run retro offer uses - so the ledger and the offer cannot disagree about why a run is worth a
  *     retro. No summary is a clean run, recorded as `no-lesson` with no model turn.
  *     A summary is `retro-pending`, with its reasons, until a retro reports.
  */

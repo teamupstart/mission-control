@@ -45,7 +45,7 @@ Nothing starts a retro automatically.
 ## The evidence
 
 The ledger reads the same per-session evidence as the dashboard's Run retro offer and combines it
-with the same function, `retroSummary()` in `src/server/retro-worthiness.ts`, so the two cannot
+with the same function, `retroSummary()` in `src/server/retro-summary.ts`, so the two cannot
 disagree about why a run is worth a retro. `retroReasons` lists the reasons in that function's
 fixed order.
 

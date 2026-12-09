@@ -82,7 +82,7 @@ import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
 import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { recordCompletionOutcome, type CompletionOutcomeStep } from "./outcome-ledger/record.ts";
+import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
 import { declaredBlockers, type BacklogBlocker } from "@shared/backlog.ts";
@@ -863,24 +863,20 @@ interface CompletionInput {
 
 /**
  * Compose the outcome ledger's completion write into a completion's join: it persists after the
- * join's own state, inside the same transaction, and its after-commit step runs after the join
- * publishes. The ledger write keeps its own SAVEPOINT, so it never fails the completion.
+ * join's own state, inside the same transaction. The ledger write keeps its own SAVEPOINT, so it
+ * never fails the completion, and it leaves nothing to publish.
  */
 function withOutcomeLedger(
   join: CompletionInput["joinCompletion"],
   updated: Task,
   previous: Task,
 ): NonNullable<CompletionInput["joinCompletion"]> {
-  let step: CompletionOutcomeStep | null = null;
   return {
     persist: () => {
       join?.persist();
-      step = recordCompletionOutcome(updated, previous);
+      recordCompletionOutcome(updated, previous);
     },
-    publish: () => {
-      join?.publish();
-      step?.afterCommit();
-    },
+    publish: () => join?.publish(),
   };
 }
 
@@ -2459,10 +2455,7 @@ export class TaskManager {
 
     const change = endManagedEpisode(episode.id);
     if (episode.taskId) this.autoCompleted.delete(episode.taskId);
-    if (change) {
-      this.registry.publishPersistedTask(change.updated, change.displaced);
-      change.afterCommit();
-    }
+    if (change) this.registry.publishPersistedTask(change.updated, change.displaced);
     try {
       for (const run of this.registry.workflowRunSummaries()) {
         if (run.sessionId === episode.sessionId && run.noteKey === episode.source.agentSessionId && activeWorkflowOwnsSession([run])) {

@@ -11,6 +11,15 @@ export function heardForm(text: string): string {
   return normalizeSpokenName(text).replace(BOUNDARY_PUNCTUATION, "").trim();
 }
 
+/**
+ * Whether heard words spell a roster name, both in `heardForm`, ignoring the spaces between words: a
+ * recognizer writes the call sign Bugfix as "Bug fix" as readily as "Bugfix", and either spelling is
+ * the name said exactly, not a sound-alike of it.
+ */
+export function sameHeardName(heard: string, name: string): boolean {
+  return heard === name || heard.replace(/\s+/gu, "") === name.replace(/\s+/gu, "");
+}
+
 /** Non-lexical fillers: "Um, cancel." */
 export const VOICE_PREFIX_FILLERS: ReadonlySet<string> = new Set([
   "um", "umm", "uh", "uhh", "er", "erm", "ah", "hmm", "hm", "mm", "mmm", "mhm", "mm-hmm", "uh-huh", "huh", "eh",
@@ -50,7 +59,7 @@ export interface HeardNameMatch {
 /**
  * The roster entries one or two heard words name: `heard[0]` is the first word in `heardForm`,
  * `heard[1]` the first two (left out, or undefined, when they cannot be one name). The first exact
- * match wins, shortest first; otherwise the longest sound-alike. An identical name shared by
+ * match wins, shortest first, spaces ignored (`sameHeardName`); otherwise the longest sound-alike. An identical name shared by
  * several agents resolves to its sole running owner. A partial name never matches, and with
  * `possessiveTalksAbout` a possessive ("Steve's") is about the agent, not addressed to it.
  */
@@ -67,8 +76,9 @@ export function matchHeardName(heard: readonly (string | undefined)[], roster: r
       if (kind === "phonetic" && /\p{P} | \p{P}/u.test(words)) continue;
       const heardKey = kind === "phonetic" ? phoneticKey(words) : "";
       const matches = names.filter(({ name }) => {
+        // "Bug fix" spells Bugfix in two heard words: an exact name need not split where the roster's does.
+        if (kind === "exact") return sameHeardName(words, name);
         if (name.split(" ").length !== length) return false;
-        if (kind === "exact") return words === name;
         // Will and Willow can even have identical phonetic keys. A partial name is
         // never an address, but the complete "Steven" may still sound like Steve.
         const nameKey = phoneticKey(name);

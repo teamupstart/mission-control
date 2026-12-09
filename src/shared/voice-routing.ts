@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { VOICE_BACKENDS } from "./voice.ts";
 import { canTakeSpokenMessage, normalizeSpokenName, type SpokenName } from "./voice-names.ts";
-import { heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames, preferRunningName, VOICE_PREFIX_NOISE_WORDS } from "./voice-heard-words.ts";
+import { heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames, preferRunningName, sameHeardName, VOICE_PREFIX_NOISE_WORDS } from "./voice-heard-words.ts";
 import { recognizeResend, type HeardMessage, type ResendOf, type ResendRecipient, type ResentBy, type VoiceCardResend } from "./voice-resend.ts";
 
 
@@ -372,7 +372,7 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
   if (picks.length) return { kind: "ignored", reason: "ambiguous-pick" };
 
   const names = context.roster.map((target) => ({ target, name: normalized(target.name) }));
-  if (names.some(({ name }) => name === phrase)) return { kind: "ignored", reason: "no-message" };
+  if (phrase !== null && names.some(({ name }) => sameHeardName(phrase, name))) return { kind: "ignored", reason: "no-message" };
   const leadingNames = namesStartingAt(text, firstToken, secondToken);
   // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
   const found = matchHeardName(leadingNames, context.roster, { possessiveTalksAbout: context.prefixRecovery });
@@ -410,7 +410,7 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
       const heard = laterNames[length - 1];
       // A quote around the name alone can mark an address. Words inside a quoted sentence belong to the message.
       if (quote && quote.start < nameOffset && heard !== quote.name) continue;
-      const named = names.filter(({ name }) => name === heard).map(({ target }) => target);
+      const named = heard === undefined ? [] : names.filter(({ name }) => sameHeardName(heard, name)).map(({ target }) => target);
       if (!named.length) continue;
       const matches = named.filter(canTakeSpokenMessage);
       // A name only stopped agents answer to is message text, its words included: no shorter name inside it splits.
@@ -558,7 +558,7 @@ function exactNameAt(text: string, start: Token, next: Token | undefined, names:
     const last = length === 1 ? start : next!;
     const possessive = POSSESSIVE.test(last.raw);
     const spelled = possessive ? heard[length - 1]!.replace(/[’']s$/u, "") : heard[length - 1]!;
-    const found = names.filter(({ name }) => name === spelled).map(({ target }) => target);
+    const found = names.filter(({ name }) => sameHeardName(spelled, name)).map(({ target }) => target);
     if (found.length) return { target: preferRunning(found)[0]!, possessive };
   }
   return null;

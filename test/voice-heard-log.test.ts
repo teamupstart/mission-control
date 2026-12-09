@@ -489,4 +489,9 @@ test("the nearest roster name is found within the first five words, exactly or b
   assert.equal(closestRosterName("Will you check the build", names), null);
   assert.equal(closestRosterName("one two three four five Sidekick", names), null);
   assert.equal(closestRosterName("Yeah.", names), null);
+  // A call sign the recognizer splits or joins is the name said exactly, as when routing.
+  const split = [{ name: "Bugfix" }, { name: "Buck" }, { name: "Release Captain" }];
+  assert.deepEqual(closestRosterName("Bug fix, check the failing test.", split), { name: "Bugfix", position: 1, match: "exact" });
+  assert.deepEqual(closestRosterName("Um releasecaptain cut it", split), { name: "Release Captain", position: 2, match: "exact" });
+  assert.deepEqual(closestRosterName("Bug check the test", split), { name: "Buck", position: 1, match: "sound-alike" });
 });

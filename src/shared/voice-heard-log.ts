@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sameHeardName } from "./voice-heard-words.ts";
 import { keysSoundAlike, normalizeSpokenName, phoneticKey, type SpokenNameIdentity } from "./voice-names.ts";
 import type { HeardEntry } from "./voice-routing.ts";
 
@@ -120,8 +121,17 @@ export function closestRosterName(text: string, roster: readonly SpokenNameIdent
   for (let start = 0; start < Math.min(window, words.length); start++) {
     let best: { found: HeardNameMatch; length: number } | null = null;
     for (const { entry, words: nameWords } of names) {
-      if (start + nameWords.length > words.length) continue;
-      const match = nameMatch(words.slice(start, start + nameWords.length).join(" "), nameWords.join(" "));
+      const name = nameWords.join(" ");
+      // As the router reads it, "Bug fix" spells Bugfix exactly: a span of another word count matches only that way.
+      let match: HeardNameMatch["match"] | null = null;
+      for (const length of new Set([nameWords.length, 1, 2])) {
+        if (start + length > words.length) continue;
+        const heard = words.slice(start, start + length).join(" ");
+        if (length !== nameWords.length ? sameHeardName(heard, name) : (match = nameMatch(heard, name)) === "exact") {
+          match = "exact";
+          break;
+        }
+      }
       if (!match) continue;
       const better = !best || (match === "exact" && best.found.match !== "exact")
         || (match === best.found.match && nameWords.length > best.length);

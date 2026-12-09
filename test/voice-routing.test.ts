@@ -359,3 +359,37 @@ test("the resend command is read after a bare cancel and before every name rule,
   // A quoted command is text, as a quoted "cancel" is.
   assert.notEqual(route("“Send that to Luna”", roster).kind, "resend");
 });
+
+test("a call sign the recognizer splits into two words routes to it, never to a sound-alike or a later name", () => {
+  const decide = (text: string, names: string[], context: { prefixRecovery?: boolean; localHold?: boolean } = { prefixRecovery: true, localHold: true }) =>
+    routeUtterance(VoiceUtteranceSchema.parse({ id: "split-name", capturedAt: 1, text, backend: "fluidaudio" }), { roster: names.map(agent), ...context });
+  const bugfix = agent("Bugfix");
+  // The incident rosters: ignored as no-name, offered to Buck (a sound-alike of "Bug"), offered to Fig after dropping "Bug".
+  for (const roster of [["Bugfix", "Steve"], ["Bugfix", "Steve", "Sidekick", "Buck"], ["Bugfix", "Steve", "Bob", "Fig"]]) {
+    for (const context of [{ prefixRecovery: true, localHold: true }, { prefixRecovery: true }, {}]) {
+      assert.deepEqual(decide("Bug fix, check the failing test.", roster, context),
+        { kind: "addressed", target: bugfix, match: "exact", text: "check the failing test.", pauseMs: null }, roster.join() + JSON.stringify(context));
+    }
+  }
+  // Case and spaces are ignored, with or without the comma, and the window drops a filler before the name.
+  assert.deepEqual(decide("BUG FIX check the failing test", ["Bugfix", "Buck"]),
+    { kind: "addressed", target: bugfix, match: "exact", text: "check the failing test", pauseMs: null });
+  assert.deepEqual(decide("Um, bug fix, check the failing test.", ["Bugfix", "Fig"]),
+    { kind: "addressed", target: bugfix, match: "exact", text: "check the failing test.", pauseMs: null, prefix: "Um, " });
+  // A two-word roster name the recognizer writes as one word is the same call sign.
+  assert.deepEqual(decide("Releasecaptain, cut the build", ["Release Captain"]),
+    { kind: "addressed", target: agent("Release Captain"), match: "exact", text: "cut the build", pauseMs: null });
+  // The split name alone is still only the name, with nothing to send.
+  assert.deepEqual(decide("Bug fix.", ["Bugfix"], {}), { kind: "ignored", reason: "no-message" });
+  // A shorter exact name still wins first, as for any two-word reading: "Bug, fix the test".
+  assert.deepEqual(decide("Bug fix the test", ["Bug", "Bugfix"]),
+    { kind: "addressed", target: agent("Bug"), match: "exact", text: "fix the test", pauseMs: null });
+  // A relay word before the split name still only talks about it.
+  assert.equal(decide("Tell bug fix, check the test", ["Bugfix"]).kind, "ignored");
+  // A later split name can start a message of its own, as the spelled name does.
+  const later = decide("Steve, check the build, and bug fix, review the test", ["Steve", "Bugfix"], {});
+  assert.ok(later.kind === "needs-model" && later.reason === "second-name");
+  assert.deepEqual(later.splits.map(split => [split.target.name, split.head, split.tail]), [["Bugfix", "check the build", "review the test"]]);
+  // The resend grammar reads the recipient the same way.
+  assert.deepEqual(decide("resend that to bug fix", ["Bugfix", "Buck"]), { kind: "resend", recipient: { kind: "one", target: bugfix, match: "exact" } });
+});

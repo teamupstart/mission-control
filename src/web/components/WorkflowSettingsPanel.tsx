@@ -839,7 +839,7 @@ export function WorkflowSettingsPanel({
               </label>
             </Tooltip>
             <p className="settings-hint">
-              On for a new install; an upgraded one keeps it off until you turn it on. When a Claude Code session with Mission Control starts in a
+              On for a new installation; an existing one keeps it off until you turn it on. When a Claude Code session with Mission Control starts in a
               repository, that repository joins this list, so its workflows can deliver repairs
               and run Commands there. Turn this off to grant repositories only in Trust.
             </p>

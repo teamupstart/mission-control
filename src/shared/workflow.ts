@@ -3556,8 +3556,8 @@ export interface WorkflowPolicy {
   /**
    * Whether a Claude Code home session adds the repository it starts in to `repoAllowlist`.
    *
-   * On for a fresh install, which has no allowlist yet. An install that already stored a policy
-   * keeps it off until the operator turns it on, so the allowlist they curated stays the trust
+   * On for a fresh install, whose first start records it. An install that existed before, with or
+   * without a saved policy, keeps it off until the operator turns it on, so the allowlist they curated stays the trust
    * boundary (`keepPreFieldCommandConsent`). Where it is on, opening Claude in a repository is
    * consent for Mission Control's workflows there, Live delivery and Command nodes alike. Only the allowlist moves:
    * a `liveEnabled` someone switched off stays off. The daemon applies it when a home session

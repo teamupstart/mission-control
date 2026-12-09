@@ -120,12 +120,15 @@ export function getWorkflowPolicyForBackup() {
  * only partly understands - the same restraint `dropLegacyCheckCommands` shows below.
  */
 function keepPreFieldCommandConsent(blob: unknown): unknown {
-  if (!blob || typeof blob !== "object" || Array.isArray(blob)) return blob ?? {};
+  // No stored policy on a database that exists: the operator never saved one, so nothing says they
+  // chose auto-trust. A fresh install records it on in its own row (`createAppConfig`).
+  if (blob === null || blob === undefined) return { autoTrustRepos: false };
+  if (typeof blob !== "object" || Array.isArray(blob)) return blob;
   const has = (key: string) => Object.prototype.hasOwnProperty.call(blob, key);
   const held: Record<string, unknown> = {};
   if (!has("checksEnabled")) held.checksEnabled = false;
-  // The same rule for auto-trust: it ships on for a fresh install, which has no stored policy and
-  // so no allowlist the operator chose. A stored policy without the key predates it, and its
+  // The same rule for auto-trust: a fresh install records it on when its database is created. A
+  // stored policy without the key predates it, and its
   // allowlist was the trust boundary that operator set by hand; opening Claude Code in another
   // repository must not widen it until they turn the setting on, and Settings asks before it does.
   if (!has("autoTrustRepos")) held.autoTrustRepos = false;

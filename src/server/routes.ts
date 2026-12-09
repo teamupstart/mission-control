@@ -20,6 +20,7 @@ import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFea
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
+import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
@@ -605,6 +606,7 @@ import {
 import { startSetupService } from "./setup/service.ts";
 import { locateExecutable } from "./executables/locator.ts";
 import { acknowledgeSetupRows } from "@shared/setup-banner.ts";
+import type { SetupChecksView } from "@shared/setup-catalog.ts";
 import { createSetupSnapshotTracker } from "./setup/snapshots.ts";
 import { costTelemetryStatus, setCostConfig } from "./cost.ts";
 import {
@@ -743,7 +745,7 @@ import {
   isScanUnavailable,
   listReposScan,
   repoIndexIdentity,
-  resolveRepoPath,
+  probeRepoPath,
   resolveRepoRoot,
   resolveTaskExtraRepoRoots,
   resolveTaskRepoRoot,
@@ -1940,6 +1942,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
   const setupSnapshots = createSetupSnapshotTracker(randomUUID);
+  /** The Setup probe round in flight, which a concurrent `GET /api/setup/checks` joins. */
+  let setupRound: Promise<SetupChecksView> | null = null;
   // Bound to THIS daemon's stored per-multiplexer terminal preference, which is what makes
   // the terminal a raised multiplexer session opens the one the operator picked. The
   // mechanism defaults are Automatic on their own - see `automaticFocusEmulator` - so every
@@ -4816,9 +4820,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Both the repository AND the canonical path asked about: a caller configuring a
     // per-package check command needs the subdirectory back, which `repoRoot` alone has
     // already discarded. Existing callers read `repoRoot` and ignore the rest.
-    const resolved = await resolveRepoPath(parsed.data.path);
-    if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
-    return c.json(resolved);
+    const probe = await probeRepoPath(parsed.data.path);
+    if (probe.kind === "unanswered") return c.json({ error: "Repository check did not finish. Try again." }, 503);
+    if (probe.kind === "not-a-repo") return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
+    return c.json(probe.resolved);
   });
   // Roundup report (/bearings). The registry readers supply just the data the report folds.
   // Resolve task references in activity and reasons as each report item is built.
@@ -10062,8 +10067,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Uncached. Re-checking reflects installs and sign-ins without restarting, while every
   // remedy remains inert data for the browser to link or copy. The one write during this read
   // only retires acknowledgements for rows the fresh result proved repaired or removed.
-  app.get("/api/setup/checks", async (c) =>
-    c.json(setupSnapshots.issue(await setupChecksView(setupDeps ?? defaultSetupDeps()))));
+  //
+  // A read that arrives while a round is still probing joins that round instead of starting a
+  // second one. A round starts about a dozen version and sign-in probes, and a dashboard load
+  // followed by a reload, a second tab, or a Re-check mid-round would otherwise run two side by
+  // side. Each response still gets its own snapshot token, and a read after the round settles
+  // probes again.
+  app.get("/api/setup/checks", async (c) => {
+    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => { setupRound = null; });
+    return c.json(setupSnapshots.issue(await setupRound));
+  });
 
   // Pi's independently launched CLI asks the serving daemon which runtime owns our bridge.
   app.get("/api/integrations/runtime", (c) => c.json(currentOwnedRuntime()));
@@ -10319,6 +10332,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ok: true, accepted: written.accepted });
     },
   );
+
+  // ---- outcome ledger ----
+
+  // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
+  registerOutcomeLedgerRoutes(app);
 
   // ---- achievements ----
 

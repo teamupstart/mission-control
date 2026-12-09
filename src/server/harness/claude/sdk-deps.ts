@@ -112,7 +112,9 @@ export async function startClaudeQuery(
       ...rest,
       canUseTool: canUseTool as unknown as VendorOptions["canUseTool"],
       hooks: hooks as VendorOptions["hooks"],
-      ...(mcpServers ? { mcpServers: mcpServers as VendorOptions["mcpServers"] } : {}),
+      // `argv` keeps any operator-installed Claude Code working; SDK 0.3.333's `initialize` default needs 2.1.326.
+      // Mission credentials reach MCP servers as owner-only file paths, never as argv values.
+      ...(mcpServers ? { mcpServers: mcpServers as VendorOptions["mcpServers"], mcpServersDelivery: "argv" as const } : {}),
     };
   } else {
     // The one-shot surface has none of the four opaque fields above, so every option is

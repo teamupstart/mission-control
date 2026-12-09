@@ -3,7 +3,7 @@ import { dirname, join, relative } from "node:path";
 import type { IdleCachePlan, StorageView } from "../../src/shared/storage-health.ts";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import { formatBytes } from "../../src/web/lib/format.ts";
-import type { Page } from "@playwright/test";
+import type { Page, Request } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -277,29 +277,31 @@ test("a slow first read that lands after Back up now's re-read never replaces th
   // With the stream down, only the route reads can change the page, so the order they land in
   // is the only thing deciding what it shows.
   const snapshot = await realSnapshot(daemon);
+  // Park off the app before any route is installed. A Storage page mounted in the fixture's
+  // document keeps reading `/api/storage` on its own schedule, and a reload cancels whichever
+  // read the hold below caught from it: that response never reaches the page, so the stale read
+  // under test never lands. Every read counted here is the fresh document's.
+  await dashboard.goto("about:blank");
   let streams = 0;
   await dashboard.route("**/events", (route) => {
     streams += 1;
     if (streams > 1) return route.abort();
     return route.fulfill({ contentType: "text/event-stream", body: `data: ${JSON.stringify(snapshot)}\n\n` });
   });
-  await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
 
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => { release = resolve; });
-  let held!: () => void;
-  const holding = new Promise<void>((resolve) => { held = resolve; });
+  const released = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<Request>();
   let reads = 0;
   await dashboard.route("**/api/storage", async (route) => {
     reads += 1;
     if (reads > 1) return route.continue();
     const stale = await route.fetch();
-    held();
-    await released;
+    holding.resolve(route.request());
+    await released.promise;
     return route.fulfill({ response: stale });
   });
-  await dashboard.reload();
-  await holding;
+  await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
+  const staleRead = await holding.promise;
 
   await openTab(dashboard, "Backups");
   await dashboard.getByRole("button", { name: "Back up now" }).click();
@@ -308,8 +310,15 @@ test("a slow first read that lands after Back up now's re-read never replaces th
     .getByRole("row").filter({ hasText: "Manual" });
   await expect(manualRows).toHaveCount(1);
 
-  const staleLanded = dashboard.waitForResponse((response) => new URL(response.url()).pathname === "/api/storage");
-  release();
+  // Wait for the held read itself, not any `/api/storage` answer, and fail at once if the page
+  // dropped it rather than waiting out the test timeout for a response that cannot come.
+  const staleLanded = Promise.race([
+    dashboard.waitForEvent("requestfinished", { predicate: (request) => request === staleRead }),
+    dashboard.waitForEvent("requestfailed", { predicate: (request) => request === staleRead }).then((request) => {
+      throw new Error(`The held first read never reached the page: ${request.failure()?.errorText}`);
+    }),
+  ]);
+  released.resolve();
   await staleLanded;
   await dashboard.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expect(manualRows).toHaveCount(1);

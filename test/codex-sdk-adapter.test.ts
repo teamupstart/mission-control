@@ -2323,7 +2323,7 @@ test("the activity line says what the session is doing, on one line", () => {
     "npm test --watch",
   );
   assert.equal(
-    itemActivity({ type: "agentMessage", id: "m", text: "\nI'll run that.\nThen report.", phase: null, memoryCitation: null, delivery: null, questions: null }),
+    itemActivity({ type: "agentMessage", moderation: null, id: "m", text: "\nI'll run that.\nThen report.", phase: null, memoryCitation: null, delivery: null, questions: null }),
     "I'll run that.",
   );
   assert.equal(itemActivity({ type: "reasoning", id: "r", summary: [], content: [] }), "Thinking");

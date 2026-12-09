@@ -631,8 +631,11 @@ Native inventories are not a stable SDK API. These adapters therefore fail close
 `codex-cli 0.166.0` for Codex and `2.1.319 (Claude Code)` for Claude Code. The version is
 parsed from that provider's own banner and compared numerically by major, minor and patch
 component, so `2.1.1000` is newer than `2.1.319`. An older build, a prerelease suffix, or output
-in any other shape fails with `unverified_build`. Newer builds are trusted to keep the read-only
-repository tool setup, but the minimum does not replace the other isolation checks: every build
+in any other shape fails with `unverified_build`. The Claude adapter passes the repository server
+on `--mcp-config` (`mcpServersDelivery: "argv"`), which every accepted build reads; the SDK's
+default stdin delivery would refuse builds older than 2.1.326 at startup. Newer builds are
+trusted to keep the read-only repository tool setup, but the minimum does not replace the other
+isolation checks: every build
 still faces the Claude initialization inventory check, the Codex MCP server preflight and the
 effort checks, so a build that exposes an extra tool is refused with its own reason. To raise a
 floor, run `node --import tsx scripts/probe-repository-providers.mjs` against the new build, then

@@ -520,6 +520,19 @@ test("a newer Claude build with the exact repository inventory runs the review",
   assert.deepEqual(await fixture.launches(), ["version", "session", "init"]);
 });
 
+// SDK 0.3.333 made stdin delivery the default, which only Claude Code 2.1.326 and newer read.
+test("Claude hands the repository server over --mcp-config, which every accepted build reads", async (t) => {
+  const fixture = await capabilityFixture(t, "claude", {
+    version: "2.1.319 (Claude Code)",
+    tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput"],
+  });
+  await fixture.run();
+  const argv = JSON.parse(await readFile(join(fixture.launch.cwd, "session-argv.json"), "utf8")) as string[];
+  const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
+  assert.deepEqual(Object.keys(config.mcpServers), ["repository"]);
+  assert.equal(config.mcpServers.repository.command, fixture.launch.mcp.command);
+});
+
 test("Codex refuses an extra enabled MCP server before starting a review session", async (t) => {
   const fixture = await capabilityFixture(t, "codex", {
     version: "codex-cli 0.166.0",

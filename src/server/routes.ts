@@ -744,7 +744,7 @@ import {
   isScanUnavailable,
   listReposScan,
   repoIndexIdentity,
-  resolveRepoPath,
+  probeRepoPath,
   resolveRepoRoot,
   resolveTaskExtraRepoRoots,
   resolveTaskRepoRoot,
@@ -4819,9 +4819,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Both the repository AND the canonical path asked about: a caller configuring a
     // per-package check command needs the subdirectory back, which `repoRoot` alone has
     // already discarded. Existing callers read `repoRoot` and ignore the rest.
-    const resolved = await resolveRepoPath(parsed.data.path);
-    if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
-    return c.json(resolved);
+    const probe = await probeRepoPath(parsed.data.path);
+    if (probe.kind === "unanswered") return c.json({ error: "Repository check did not finish. Try again." }, 503);
+    if (probe.kind === "not-a-repo") return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
+    return c.json(probe.resolved);
   });
   // Roundup report (/bearings). The registry readers supply just the data the report folds.
   // Resolve task references in activity and reasons as each report item is built.

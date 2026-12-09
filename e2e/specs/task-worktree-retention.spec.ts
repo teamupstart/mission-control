@@ -329,6 +329,9 @@ test.describe("retention deadline in Worktrees", () => {
     });
     const task = (await taskFor(daemon, intent))!;
     const worktree = task.worktreePath!;
+    // A clean, published slot is returned to the pool early once departure is verified, which
+    // would take the restored deadline with it; untracked work keeps the slot on its window.
+    writeFileSync(join(worktree, "returning-session-notes.md"), "Local work keeps the slot leased.\n");
     const stopped = await dashboard.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(task.sessionId!)}/kill`);
     expect(stopped.ok()).toBe(true);
     await expect.poll(() => taskFor(daemon, intent), { timeout: 60_000 }).toMatchObject({

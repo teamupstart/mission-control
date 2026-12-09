@@ -148,7 +148,7 @@ export interface LeftoverPreviewPart {
   consequences: string[];
 }
 
-type LeftoverRequest = Extract<WorktreeActionRequest, { action: "removeLeftovers" | "pruneRegistrations" | "removeEmptyOrdinals" }>;
+export type LeftoverRequest = Extract<WorktreeActionRequest, { action: "removeLeftovers" | "pruneRegistrations" | "removeEmptyOrdinals" }>;
 
 export function isLeftoverRequest(request: WorktreeActionRequest): request is LeftoverRequest {
   return request.action === "removeLeftovers" || request.action === "pruneRegistrations" ||

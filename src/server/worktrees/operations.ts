@@ -61,6 +61,7 @@ import {
   isLeftoverRequest,
   LeftoverRefusal,
   type LeftoverPlannedEntry,
+  type LeftoverRequest,
   type WorktreeLeftovers,
 } from "./leftovers.ts";
 import {
@@ -159,6 +160,20 @@ interface HeldPreview {
    * acknowledgement.
    */
   unverifiable: ReadonlySet<string>;
+}
+
+type BuiltPreview = Omit<WorktreeActionPreview, "token" | "expiresAt">;
+
+/**
+ * One request's preview, built from what is on disk now, and how to carry it out. `prepare`
+ * is the one place that chooses an action family; preview and execute both go through it, so a
+ * family is added there and nowhere else.
+ */
+interface PreparedAction {
+  built: BuiltPreview;
+  /** Slots Git did not recognize while this was built; only the native family reports any. */
+  unregistered: ReadonlySet<string>;
+  run(held: HeldPreview, acknowledgements: Set<WorktreeRiskKey>, removed: (target: WorktreeActionAffected) => void): Promise<void>;
 }
 
 interface HeldOperation {
@@ -646,31 +661,42 @@ export class WorktreeOperationsService {
 
   async preview(request: WorktreeActionRequest): Promise<WorktreeActionPreview> {
     this.pruneTokens();
-    if (isLeftoverRequest(request)) {
-      const { built } = await this.buildLeftoverPreview(request, null);
-      return this.hold(built, new Set());
-    }
-    const observed = await this.observe();
-    const built = await this.buildPreview(request, observed);
+    const { built, unregistered } = await this.prepare(request, null);
+    // Sizes are measured only here, for every action family, for the fixed paths this dialog
+    // shows, within one bounded budget. Execute's safety rebuild never walks the disk: the
+    // fingerprint excludes size.
     const sizes = await this.measureSizes(built.affected.map((target) => target.path));
     built.affected = built.affected.map((target, index) => ({ ...target, diskBytes: sizes[index] ?? null }));
-    const unregistered = new Set(this.nativeTargets(observed)
-      .filter((target) => this.orphanedTarget(target) && target.slot.orphaned === "unregistered")
-      .map((target) => target.slot.slot.id));
     return this.hold(built, unregistered);
   }
 
-  /** Measure, mint a token for, and keep one built preview. */
-  private async hold(
-    built: Omit<WorktreeActionPreview, "token" | "expiresAt">,
-    unregistered: ReadonlySet<string>,
-  ): Promise<WorktreeActionPreview> {
-    // Sizes are measured only here, for the fixed paths this dialog shows, within one bounded
-    // budget. Execute's safety rebuild never walks the disk: the fingerprint excludes size.
-    if (isLeftoverRequest(built.request)) {
-      const sizes = await this.measureSizes(built.affected.map((target) => target.path));
-      built.affected = built.affected.map((target, index) => ({ ...target, diskBytes: sizes[index] ?? null }));
+  /**
+   * Build `request`'s preview from current state and pair it with the family's executor.
+   * `excludeOperation` is the queued operation whose own recheck this is.
+   */
+  private async prepare(request: WorktreeActionRequest, excludeOperation: string | null): Promise<PreparedAction> {
+    if (isLeftoverRequest(request)) {
+      const { built, plan } = await this.buildLeftoverPreview(request, excludeOperation);
+      return {
+        built,
+        unregistered: new Set(),
+        run: (_held, _acknowledgements, removed) => this.executeLeftovers(request, built.affected, plan, removed),
+      };
     }
+    const observed = await this.observe();
+    const built = await this.buildPreview(request, observed, excludeOperation);
+    const unregistered = new Set(this.nativeTargets(observed)
+      .filter((target) => this.orphanedTarget(target) && target.slot.orphaned === "unregistered")
+      .map((target) => target.slot.slot.id));
+    return {
+      built,
+      unregistered,
+      run: (held, acknowledgements, removed) => this.dispatch(held.preview, acknowledgements, held.unverifiable, removed),
+    };
+  }
+
+  /** Mint a token for, and keep, one built and measured preview. */
+  private async hold(built: BuiltPreview, unregistered: ReadonlySet<string>): Promise<WorktreeActionPreview> {
     const token = this.deps.randomId();
     const preview = { ...built, token, expiresAt: this.deps.now() + TOKEN_TTL_MS };
     const fingerprint = previewFingerprint(built);
@@ -689,9 +715,9 @@ export class WorktreeOperationsService {
    * task or check. The plan it returns stays on the daemon; only the preview leaves it.
    */
   private async buildLeftoverPreview(
-    request: Extract<WorktreeActionRequest, { action: "removeLeftovers" | "pruneRegistrations" | "removeEmptyOrdinals" }>,
+    request: LeftoverRequest,
     excludeOperation: string | null,
-  ): Promise<{ built: Omit<WorktreeActionPreview, "token" | "expiresAt">; plan: LeftoverPlannedEntry[] }> {
+  ): Promise<{ built: BuiltPreview; plan: LeftoverPlannedEntry[] }> {
     const leftovers = this.deps.leftovers;
     if (!leftovers || !featureEnabled(LEFTOVER_CHECKOUTS_FLAG_ID)) {
       throw new WorktreeOperationError(404, "leftover checkout cleanup is not enabled", "not-found");
@@ -699,6 +725,20 @@ export class WorktreeOperationsService {
     const part = await leftovers.preview(request, this.pendingPaths(excludeOperation));
     const built = this.finish(request, "leftovers", part.affected, part.risks, part.blockers, part.consequences);
     return { built, plan: part.plan };
+  }
+
+  private async executeLeftovers(
+    request: LeftoverRequest,
+    affected: readonly WorktreeActionAffected[],
+    plan: readonly LeftoverPlannedEntry[],
+    removed: (target: WorktreeActionAffected) => void,
+  ): Promise<void> {
+    try {
+      await this.deps.leftovers!.execute(request, affected, plan, removed);
+    } catch (error) {
+      if (error instanceof LeftoverRefusal) throw new WorktreeOperationError(409, error.message, "changed");
+      throw error;
+    }
   }
 
   /**
@@ -1027,11 +1067,10 @@ export class WorktreeOperationsService {
    * pending precisely because it is the one running, and must not block itself.
    */
   private async buildPreview(
-    request: WorktreeActionRequest,
+    request: Exclude<WorktreeActionRequest, LeftoverRequest>,
     observation: Observation,
     excludeOperation: string | null = null,
-  ): Promise<Omit<WorktreeActionPreview, "token" | "expiresAt">> {
-    if (isLeftoverRequest(request)) throw new Error("leftover previews are built by buildLeftoverPreview");
+  ): Promise<BuiltPreview> {
     const observed: Observation = { ...observation, pending: this.pendingPaths(excludeOperation) };
     const affected: WorktreeActionAffected[] = [];
     const risks: WorktreeActionRisk[] = [];
@@ -1472,33 +1511,15 @@ export class WorktreeOperationsService {
     operationId: string | null = null,
     removed: (target: WorktreeActionAffected) => void = () => {},
   ): Promise<WorktreeActionExecuteResult> {
-    const request = held.preview.request;
-    if (isLeftoverRequest(request)) {
-      const { built, plan } = await this.buildLeftoverPreview(request, operationId);
-      if (previewFingerprint(built) !== held.fingerprint) {
-        throw new WorktreeOperationError(409, "worktree state changed after preview; refresh before executing", "changed");
-      }
-      await this.manager.runChangeBatch(async () => {
-        try {
-          await this.deps.leftovers!.execute(request, built.affected, plan, removed);
-        } catch (error) {
-          if (error instanceof LeftoverRefusal) throw new WorktreeOperationError(409, error.message, "changed");
-          throw error;
-        }
-      }, true, this.deps.notifyChanged);
-      return { ok: true, action: request.action, message: this.successMessage(request.action) };
-    }
-    const observed = await this.observe();
-    const rebuilt = await this.buildPreview(held.preview.request, observed, operationId);
-    const currentFingerprint = previewFingerprint(rebuilt);
-    if (currentFingerprint !== held.fingerprint) {
+    const prepared = await this.prepare(held.preview.request, operationId);
+    if (previewFingerprint(prepared.built) !== held.fingerprint) {
       throw new WorktreeOperationError(409, "worktree state changed after preview; refresh before executing", "changed");
     }
     // publishOnSuccess covers legacy-only actions where no native manager method calls
     // publish(). Supplying the service publisher also coalesces native mutations through the
     // same content-free invalidation path instead of emitting once from each dependency.
     await this.manager.runChangeBatch(
-      () => this.dispatch(held.preview, acknowledgementSet, held.unverifiable, removed),
+      () => prepared.run(held, acknowledgementSet, removed),
       true,
       this.deps.notifyChanged,
     );

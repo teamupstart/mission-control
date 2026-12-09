@@ -81,7 +81,8 @@ import {
 import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
 import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { recordCompletionOutcome, type CompletionOutcomeStep } from "./outcome-ledger/record.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
 import { declaredBlockers, type BacklogBlocker } from "@shared/backlog.ts";
@@ -858,6 +859,29 @@ interface CompletionInput {
   joinCompletion?: { persist: () => void; publish: () => void };
   /** Auto-settlement must revalidate publication after archive I/O and state at the write. */
   finishGuard?: { verify: () => Promise<boolean>; current: () => boolean };
+}
+
+/**
+ * Compose the outcome ledger's completion write into a completion's join: it persists after the
+ * join's own state, inside the same transaction, and its after-commit step runs after the join
+ * publishes. The ledger write keeps its own SAVEPOINT, so it never fails the completion.
+ */
+function withOutcomeLedger(
+  join: CompletionInput["joinCompletion"],
+  updated: Task,
+  previous: Task,
+): NonNullable<CompletionInput["joinCompletion"]> {
+  let step: CompletionOutcomeStep | null = null;
+  return {
+    persist: () => {
+      join?.persist();
+      step = recordCompletionOutcome(updated, previous);
+    },
+    publish: () => {
+      join?.publish();
+      step?.afterCommit();
+    },
+  };
 }
 
 /**
@@ -2435,7 +2459,10 @@ export class TaskManager {
 
     const change = endManagedEpisode(episode.id);
     if (episode.taskId) this.autoCompleted.delete(episode.taskId);
-    if (change) this.registry.publishPersistedTask(change.updated, change.displaced);
+    if (change) {
+      this.registry.publishPersistedTask(change.updated, change.displaced);
+      change.afterCommit();
+    }
     try {
       for (const run of this.registry.workflowRunSummaries()) {
         if (run.sessionId === episode.sessionId && run.noteKey === episode.source.agentSessionId && activeWorkflowOwnsSession([run])) {
@@ -6790,7 +6817,7 @@ export class TaskManager {
     // session left open. It joins the completion's own transaction, so the task never reads done
     // while the resolution it carries is unrecorded, and a refused or failed write leaves both
     // the task and its open pull requests holding exactly as before.
-    const join = input.resolvesStackedPrs
+    const stated = input.resolvesStackedPrs
       ? {
           persist: () => {
             input.joinCompletion?.persist();
@@ -6808,6 +6835,10 @@ export class TaskManager {
       completedAt: now,
       updatedAt: now,
     };
+    // The outcome ledger joins the completion's transaction while its flag is on, so a
+    // completion that would otherwise take the plain `upsertTask` branch takes the joined one.
+    // Flag off adds no join, and every branch below is exactly as before.
+    const join = featureEnabled(OUTCOME_LEDGER_FLAG_ID) ? withOutcomeLedger(stated, updated, t) : stated;
     // One transaction records any return obligation and session closure with completion, so
     // an interruption cannot lose either. Historical done rows have no return obligation.
     // `publishPersistedTask` broadcasts what that transaction already wrote.

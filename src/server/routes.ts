@@ -20,6 +20,7 @@ import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFea
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
+import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
@@ -10321,6 +10322,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   );
 
   // ---- achievements ----
+
+  // --- The outcome ledger (FR-06): read-only outcome and lesson routes, behind its preview ---
+  registerOutcomeLedgerRoutes(app);
 
   // Behind the `achievements` preview. The operator's alone: agents see nothing about achievements,
   // so a caller carrying any mark of an agent is answered as if the route did not exist. Read

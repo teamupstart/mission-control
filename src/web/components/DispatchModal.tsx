@@ -2847,7 +2847,7 @@ function DispatchModal({
         ? await api.updateTask(mode.task.id, patch)
         : { ok: true }
       : mode.kind === "tour"
-        ? await mode.demo.dispatch(submitted.repoRoot.trim())
+        ? await mode.demo.dispatch(submitted.repoRoot.trim(), submitted.model)
         : await api.dispatch({
           repoRoot: submitted.repoRoot.trim(),
           extraRepoRoots: attachedRepoRoots(submitted),
@@ -3446,6 +3446,7 @@ function DispatchModal({
                 : kindBehavior.constraint}
           </span>
           {usesHarness && <ModelCatalogNotice agent={draft.agent} />}
+          {tourDemo && error && <p className="dispatch-error" role="alert">{error.message}</p>}
           {kindUnavailable && (
             <span className={`dispatch-workflow-warning${guidedDim}`}>
               This kind is available only when conductor is enabled for the selected repository.
@@ -3947,7 +3948,7 @@ function DispatchModal({
             standing in a modal and the grant is three navigations away; and it closes the form
             first, since the destination is a full page this dialog would otherwise sit over.
             The draft survives that close, so coming back finds the launch exactly as typed. */}
-        {error && (
+        {!tourDemo && error && (
           <p className="dispatch-error">
             {error.message}
             {errorFix && onOpenLaunchFix && (

@@ -1996,7 +1996,7 @@ export function App(): React.JSX.Element {
     });
   }, [workflowsRun, workflowsTourRepoRoot]);
 
-  const dispatchSeeWorkTourDemo = useCallback(async (repoRoot: string) => {
+  const dispatchSeeWorkTourDemo = useCallback(async (repoRoot: string, expectedModel: string) => {
     if (seeWorkTourTaskIdRef.current) {
       return {
         ok: true,
@@ -2005,7 +2005,7 @@ export function App(): React.JSX.Element {
     }
     const run = activeTourRef.current;
     if (!run) return { ok: false, error: "the tour is no longer active" };
-    const result = await api.startTourDemo("see-work", repoRoot);
+    const result = await api.startTourDemo("see-work", repoRoot, expectedModel);
     const taskId = result.task?.id ?? null;
     if (!result.ok || !taskId) {
       return { ok: false, error: result.error ?? "Mission Control did not return a demo task." };
@@ -3901,6 +3901,7 @@ export function App(): React.JSX.Element {
     dispatchOpen,
     dispatchBriefReady: seeWorkTourBriefReady,
     dispatchRepoReady: seeWorkTourRepoRoot !== null,
+    dispatchModel: seeWorkTourDispatchPreview?.model ?? null,
     completeOpen: Boolean(
       seeWorkDemoSession && completeSessionId === seeWorkDemoSession.id
     ),

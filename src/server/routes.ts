@@ -10707,7 +10707,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
   });
 
-  // The tour route family. Not a second dispatch API: the body chooses only a repository,
+  // The tour route family. The body chooses a repository and can verify the preview's model,
   // while `SERVER_TOURS` fixes the prompt, agent, model, kind, Workflow posture, and MCP tool
   // list of every task a tour may create. An unknown tour, or an operation a tour does not
   // declare, is refused here rather than falling through to general dispatch.
@@ -10724,8 +10724,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!resolved.ok) return c.json({ error: resolved.error }, 400);
 
     if (recipe.dispatch) await modelCatalogs?.ensureCodexCatalog();
+    const create = { ...recipe.create, repoRoot: resolved.repoRoot, extraRepoRoots: [] };
+    if (recipe.dispatch && parsed.data.expectedModel && parsed.data.expectedModel !== create.model) {
+      return c.json({
+        ok: false,
+        error: `The tour model changed to ${create.model}. Check the Model field before dispatching again.`,
+      }, 409);
+    }
     const task = tasks.create(
-      { ...recipe.create, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
+      create,
       undefined,
       MANUAL_DISPATCH_TASK_CREATE,
     );

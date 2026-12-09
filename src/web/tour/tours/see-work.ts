@@ -28,6 +28,7 @@ export interface SeeWorkTourRuntime {
   dispatchOpen: boolean;
   dispatchBriefReady: boolean;
   dispatchRepoReady: boolean;
+  dispatchModel: string | null;
   completeOpen: boolean;
   reviewPending: boolean;
   reviewOpen: boolean;
@@ -327,6 +328,7 @@ export const SEE_WORK_TOUR: TourDefinition<SeeWorkTourRuntime, SeeWorkTourNaviga
       runtime.dispatchOpen,
       runtime.dispatchBriefReady,
       runtime.dispatchRepoReady,
+      runtime.dispatchModel,
       runtime.completeOpen,
       runtime.reviewPending,
       runtime.reviewOpen,

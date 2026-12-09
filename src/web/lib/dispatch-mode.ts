@@ -46,7 +46,7 @@ export interface SeeWorkTourDispatchPreview {
   briefReady: boolean;
   repoRoot: string | null;
   model?: string;
-  dispatch: (repoRoot: string) => Promise<ActionResult & { task?: Task }>;
+  dispatch: (repoRoot: string, expectedModel: string) => Promise<ActionResult & { task?: Task }>;
 }
 
 const isRecord = (value: unknown): boolean =>

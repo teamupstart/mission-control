@@ -62,7 +62,14 @@ is on, the first time the registry records it for a session it is also written t
 `session_retro_corrections`, so a completion after a daemon restart, or after the session has
 gone, still sees it. Rows older than 180 days are deleted at daemon start. A session that flipped
 before the flag was on, and is gone by the time its task completes, reads `clean` unless a
-human-resolved review or resolved findings exist.
+human-resolved review or resolved findings exist. When a managed episode moves to a new session
+(receipt or transfer adoption), the correction row is copied to the new session in the same
+transaction.
+
+The completion write reads only the database, so it does not rescan the transcript. A correction
+typed within one scan interval (`MISSION_RETRO_SCAN_MS`, 10 seconds by default) of a completion
+made while the session is still live can read `clean`. A session that exits is scanned once more
+as it exits.
 
 ## The flag, and what it does not gate
 
@@ -269,7 +276,7 @@ Schema 121 in `src/server/db.ts`:
   `retro-pending`. Indexed on `(repo_root, completed_at)`, `(updated_at)` and `(task_id)`.
 - `task_outcome_lessons`: one row per memory file a retro changed, primary key
   `(outcome_id, repo_root, path)`, with every receipt column. Written only once a retro report
-  attaches to an outcome row, so `outcome_id` always names one.
+  attaches to an outcome row; a foreign key to `task_outcomes(id)` refuses an orphan.
 - `session_retro_corrections`: `session_id` and `observed_at`, the durable transcript-correction
   signal.
 

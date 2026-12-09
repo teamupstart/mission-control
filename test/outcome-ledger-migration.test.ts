@@ -78,7 +78,8 @@ test("task_outcomes enforces one row per completion and the outcome/reason pairi
   openDb().exec("DELETE FROM task_outcomes");
 });
 
-test("task_outcome_lessons keys on (outcome_id, repo_root, path) and checks change and state", () => {
+test("task_outcome_lessons keys on (outcome_id, repo_root, path), checks change and state, and refuses an orphan", () => {
+  insert({});
   const add = (values: Record<string, string | number>) => {
     const row = { outcome_id: "o-1", repo_root: "/r", path: ".agents/memory/a.md", change: "added", commit_sha: "c",
       review_id: "rv", state: "committed", recorded_at: 1, updated_at: 1, ...values };
@@ -90,7 +91,10 @@ test("task_outcome_lessons keys on (outcome_id, repo_root, path) and checks chan
   assert.throws(() => add({}), /UNIQUE|PRIMARY/);
   assert.throws(() => add({ path: "b.md", change: "renamed" }), /CHECK/);
   assert.throws(() => add({ path: "c.md", state: "merged" }), /CHECK/);
+  // The foreign key: a lesson always names an outcome row that exists.
+  assert.throws(() => add({ outcome_id: "no-such-outcome" }), /FOREIGN KEY/);
   openDb().exec("DELETE FROM task_outcome_lessons");
+  openDb().exec("DELETE FROM task_outcomes");
 });
 
 const ledgerSchema = () =>

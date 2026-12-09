@@ -21,8 +21,9 @@ const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts
 
 after(() => rmSync(home, { recursive: true, force: true }));
 afterEach(() => {
-  openDb().exec("DELETE FROM task_outcomes");
+  // Lessons first: their foreign key names the outcome rows.
   openDb().exec("DELETE FROM task_outcome_lessons");
+  openDb().exec("DELETE FROM task_outcomes");
 });
 
 const app = buildApp({ registry: new Registry(), reviews: {} as never, tasks: {} as never, queues: {} as never });

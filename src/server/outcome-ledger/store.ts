@@ -128,6 +128,18 @@ export function recordSessionRetroCorrection(sessionId: string, observedAt: numb
     .run(sessionId, observedAt);
 }
 
+/**
+ * Carry a session's correction signal to the session that takes over its managed episode (receipt
+ * or transfer adoption), so a completion recorded under the new session still sees it. Keeps the
+ * original observation time; a no-op when the old session has none or the new one already has one.
+ */
+export function carrySessionRetroCorrection(fromSessionId: string, toSessionId: string): void {
+  openDb()
+    .prepare(`INSERT OR IGNORE INTO session_retro_corrections (session_id, observed_at)
+      SELECT ?, observed_at FROM session_retro_corrections WHERE session_id = ?`)
+    .run(toSessionId, fromSessionId);
+}
+
 export function hasSessionRetroCorrection(sessionId: string): boolean {
   return Boolean(openDb().prepare(`SELECT 1 FROM session_retro_corrections WHERE session_id = ?`).get(sessionId));
 }

@@ -30,7 +30,7 @@ const { TOUR_DEMO_LABEL } = await import("../src/server/tours.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const LEDGER_TABLES = ["task_outcomes", "task_outcome_lessons", "session_retro_corrections"];
+const LEDGER_TABLES = ["task_outcome_lessons", "task_outcomes", "session_retro_corrections"];
 afterEach(() => {
   for (const table of LEDGER_TABLES) openDb().exec(`DELETE FROM ${table}`);
   openDb().exec("DROP TRIGGER IF EXISTS temp.outcome_ledger_fails");

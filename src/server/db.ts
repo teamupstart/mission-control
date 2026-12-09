@@ -6324,7 +6324,7 @@ function migrate(d: DatabaseSync): void {
   // second completion adds its own row; the task fields are snapshots, so a deleted task still
   // reads. `outcome` is null exactly while `reason` is `retro-pending`. `task_outcome_lessons`
   // holds one row per memory file a retro changed, written only once a report attaches to an
-  // outcome row, so `outcome_id` always names one. `session_retro_corrections` is the durable
+  // outcome row, and its foreign key refuses one that names no row. `session_retro_corrections` is the durable
   // transcript half of retro worthiness, pruned after 180 days. Enum CHECKs are built from the
   // shared contract, whose values are fixed. See `docs/outcome-ledger.md`.
   const sqlIn = (values: readonly string[]) => values.map((value) => `'${value}'`).join(", ");
@@ -6357,7 +6357,7 @@ function migrate(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_task_outcomes_updated ON task_outcomes(updated_at);
     CREATE INDEX IF NOT EXISTS idx_task_outcomes_task ON task_outcomes(task_id);
     CREATE TABLE IF NOT EXISTS task_outcome_lessons (
-      outcome_id        TEXT NOT NULL,
+      outcome_id        TEXT NOT NULL REFERENCES task_outcomes(id),
       repo_root         TEXT NOT NULL,
       path              TEXT NOT NULL,
       change            TEXT NOT NULL CHECK (change IN (${sqlIn(LESSON_CHANGES)})),

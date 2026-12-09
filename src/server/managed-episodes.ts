@@ -13,6 +13,8 @@ import { harnessFor } from "./harness/index.ts";
 import { recordManagedPrObservation, getTask, rebindWorkEpisodeSession, inTransaction, openDb, sessionWorkEpisodeFor, taskWorkEpisodeForTask, upsertTask } from "./db.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import { carrySessionRetroCorrection } from "./outcome-ledger/store.ts";
+import { OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ResumeSource } from "./harness/resume.ts";
 import type { StateOwnership } from "./state-ownership.ts";
 import { processBirth } from "./util/process-birth.ts";
@@ -393,6 +395,9 @@ function moveManagedEpisode(e: ManagedEpisode, successor: Session, nativeId: str
   const source = {...e.source, id: successor.id, runtime: successor.runtime, pid: successor.pid, startedAt: successor.startedAt};
   openDb().prepare(`UPDATE managed_episodes SET session_id=?,source=?,state=CASE WHEN disposition IS NULL THEN 'live' ELSE 'ending' END WHERE id=?`)
     .run(successor.id, JSON.stringify(source), e.id);
+  // The outcome ledger's durable correction signal follows the conversation to its new session,
+  // in this same transaction, so a completion before the next transcript scan is not read clean.
+  if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) carrySessionRetroCorrection(e.sessionId, successor.id);
   return changes;
 }
 

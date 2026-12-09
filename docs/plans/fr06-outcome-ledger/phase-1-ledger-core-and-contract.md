@@ -81,11 +81,12 @@ Run the other new test files the same way. Leave the full unit and E2E suites to
 
 ## 9. Downstream handoff
 
-Phase 2 may rely on: the three tables and their keys, `src/shared/outcome-ledger.ts` with its enums, the store functions, the classification module (to add `report` as its first rule), the evidence module, and the completion join. Do not change: enum values, response shapes, route paths, the `(task_id, completed_at)` key, or the SAVEPOINT rule. FR-05 may rely on section 6 of the plan exactly as merged here.
+Phase 2 may rely on: the three tables and their keys (this phase writes no `task_outcome_lessons` row; phase 2 writes them only when a report attaches to an outcome row, so `outcome_id` always names an existing row), `src/shared/outcome-ledger.ts` with its enums, the store functions, the classification module (to add `report` as its first rule), the evidence module, and the completion join, whose `persist` phase 2 extends and whose empty `publish` phase 3 may use for post-commit work. Do not change: enum values, response shapes, route paths, the `(task_id, completed_at)` key, or the SAVEPOINT rule. FR-05 may rely on section 6 of the plan exactly as merged here.
 
 ## 10. Cross-phase audit
 
 - Written first. It owns every contract schema, including the lesson fields phases 2 and 3 fill, so later phases never change a shape (plan 6.4.6).
 - `task_outcome_lessons` is created here with its full column set, including the receipt columns, so phase 3 adds no column to it. Phase 3's only schema change is `merge_commit_sha` on the pull request tracking tables.
 - Phase 2 adds `retro_outcome_reports` in its own migration, because nothing in this phase reads it.
+- Plan Validation round 1 asked how a lesson row gets an `outcome_id` when its report comes before completion. The `task_outcome_lessons` key stays `(outcome_id, repo_root, path)`. Phase 2 holds the lesson fields in the report until it attaches to an outcome row, so this phase's schema is unchanged.
 - Tour demo tasks are excluded here, a repository finding the plan did not name; phases 2 and 3 inherit the exclusion through the classification.

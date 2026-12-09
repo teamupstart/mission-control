@@ -35,6 +35,7 @@ Read on `main` at `f486081d5` (schema 120). Each finding is the reason for a cho
 | `complete_retro_no_change` shows the narrow-tool pattern: the caller is attributed by session evidence, the tool takes no task id, and there are a constant, a vocabulary list, a smoke map and a test | Phase 2's `report_retro_outcome` copies it |
 | Receipts and answer messages for `request_plan_decisions` already name the review id; a result that waited for its answer was not checked | Phase 2 confirms the waited result too, and adds the id if it is missing |
 | A post-merge follow-up targets its source task, but its lessons ride its own pull request | Phase 2 stores `reporter_task_id` so phase 3 can find the carrying pull request |
+| A lesson row keys on an outcome row, and the usual report is filed before completion writes one (found in Plan Validation, round 1) | Phase 2 holds a report's lesson fields in the report and writes lesson rows only when the report attaches to an outcome row |
 | The session poller does not ask `gh` for the merge commit; the Inspector stores it only for pull requests it watches | Phase 3 adds `mergeCommit` to the poller and stores it beside `merged_at` |
 | Squash and rebase merges do not keep the lesson commit as an ancestor | Phase 3 reads the file at the merge sha |
 
@@ -75,9 +76,9 @@ flowchart LR
 |---|---|---|
 | `src/shared/outcome-ledger.ts`: every enum, `TaskOutcome`, `LessonRecord`, the query and page schemas | Phase 1 | Only add new schemas in `contract:` commits (phase 2 adds `ReportRetroOutcomeSchema` and `RETRO_REPORT_RESULTS`); never change a field or an enum value |
 | `task_outcomes` with `UNIQUE (task_id, completed_at)`, and `task_outcome_lessons` with every receipt column | Phase 1 | Write the declared columns; add none to these tables |
-| The completion join, run in a SAVEPOINT | Phase 1 | Phase 2 extends the classification and the follow-up settlement inside it |
+| The completion join, run in a SAVEPOINT | Phase 1 | Phase 2 attaches a waiting report and writes its lesson rows inside it; phase 3 uses its post-commit `publish` |
 | `GET /api/outcomes`, `GET /api/outcomes/:id`, `GET /api/lessons`, and the read module's four functions | Phase 1 | Unchanged paths and signatures |
-| `report_retro_outcome`, `/mcp/retros/outcome`, `retro_outcome_reports` with `reporter_task_id` | Phase 2 | Phase 3 adds one refusal (a skipped lesson) and the approval-key check in `report.ts` |
+| `report_retro_outcome`, `/mcp/retros/outcome`, `retro_outcome_reports` with `reporter_task_id`, `lessons` and `outcome_id`, and the attach rule: lesson rows written only when a report attaches | Phase 2 | Phase 3 adds one refusal (a skipped lesson) and the approval-key check in `report.ts`, stores their results in the report's lesson fields, and queues publication for lessons attached after their pull request merged |
 | Lesson states only move forward; `published` only from `committed` | Phases 1 and 3 | The later gate and proof phases rely on it |
 | `merge_commit_sha` beside `merged_at` | Phase 3 | Later phases read it |
 

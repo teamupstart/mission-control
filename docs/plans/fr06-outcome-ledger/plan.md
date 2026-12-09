@@ -8,7 +8,7 @@
 | Base | `main` at `f486081d5`, database schema 120 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No outcome ledger, `task_outcomes` table or outcome route exists. |
 | Reused, not redesigned | The retro skill, the `.agents/memory` and `MEMORY.md` convention, the retro offer and its predicate, the post-merge follow-up, and `complete_retro_no_change`. This plan adds one step to the retro skill (report what happened) and one front matter key (`approval:`). |
 | Not done here | No code. The phase files beside this plan carry the implementation detail, and each phase is its own task. |
-| Revision | 2. Records the decisions submitted on 2026-12-09 in review `56467e10-e1de-4f1c-bb45-41b12201b098`: each of the six took the recommended option, and the phased implementation follow-up was chosen (section 9). Revision 1 was approved as filed. Revision 3 adds the phase files and `phased-plan.md`, and three findings from phasing: tour demo tasks get no row (4.2), the report records which task made it (4.1), and a report that commits a lesson the human skipped is refused (4.4). |
+| Revision | 2. Records the decisions submitted on 2026-12-09 in review `56467e10-e1de-4f1c-bb45-41b12201b098`: each of the six took the recommended option, and the phased implementation follow-up was chosen (section 9). Revision 1 was approved as filed. Revision 3 adds the phase files and `phased-plan.md`, and three findings from phasing: tour demo tasks get no row (4.2), the report records which task made it (4.1), and a report that commits a lesson the human skipped is refused (4.4). Revision 4 answers the first Plan Validation review: it states how a report filed before completion reaches the row completion writes, and how a reopened task's second completion keeps the two apart (4.1, 4.2, 4.3). |
 
 ## 1. The answer in brief
 
@@ -68,7 +68,7 @@ R1's per-lesson fields (path, content sha256, commit, pull request, merge sha, p
 | `work_pr_url`, `work_merged_at`, `work_merge_sha` | The task's own pull request as completion saw it (`primaryRepoPrForTask`), with the merge sha when known |
 | `recorded_at`, `settled_at`, `updated_at` | When the row was written, when its outcome stopped being null, and its last change |
 
-**`task_outcome_lessons`** (created in phase 1, written from phase 2), one row per memory file a retro changed. Primary key `(outcome_id, repo_root, path)`.
+**`task_outcome_lessons`** (created in phase 1, written from phase 2), one row per memory file a retro changed. Primary key `(outcome_id, repo_root, path)`. A row is written only when its report attaches to an outcome row (4.2), so `outcome_id` always names an existing `task_outcomes` row.
 
 | Column | Meaning |
 |---|---|
@@ -84,7 +84,7 @@ R1's per-lesson fields (path, content sha256, commit, pull request, merge sha, p
 
 **`session_retro_corrections`** (phase 1): `session_id` primary key, `observed_at`. Written when the registry records the transcript half of worthiness (`recordRetroCorrections`), so a completion after a restart or after the session has gone still sees it. The other two halves are already durable. Rows older than 180 days are deleted by the ledger's startup sweep. The `retro-human-interactions` plan said nothing about worthiness is persisted; this is the one deliberate change to that, because the ledger classifies at completion and a completion often happens after its session has gone.
 
-**`retro_outcome_reports`** (phase 2): the retro's report, keyed by `(task_id, episode_key)`, where `episode_key` is the episode id or `none`. It holds the result, the review id, the commits and the task that made the report (`reporter_task_id`, whose pull request carries the lessons), and it lets a report filed before completion (the usual case, when lessons ride the open work pull request) reach the row that completion writes.
+**`retro_outcome_reports`** (phase 2): one row per retro report. It holds the target `(task_id, episode_key)`, where `episode_key` is the episode id or `none`, and the task that made the report (`reporter_task_id`, whose pull request carries the lessons). It also holds the result, the review id, the commits and the lesson fields computed at report time (`lessons`, JSON). `outcome_id` stays null until the report attaches to an outcome row. A target has at most one unattached report, and an outcome row at most one report. This is how a report filed before completion (the usual case, when lessons ride the open work pull request) reaches the row that completion writes (4.2).
 
 ### 4.2 When a row is written, and what it says
 
@@ -119,7 +119,14 @@ What a report says, and how it settles the row (phase 2):
 | `nothing-to-propose` | No review | `no-lesson` | `nothing-to-propose` |
 | A follow-up called `complete_retro_no_change` with no report | No review | `no-lesson` | `no-change` |
 
-A report filed after completion settles the newest row for its task and episode when that row is `retro-pending` or `clean`; a real retro result is stronger evidence than the classification. It never replaces another report's outcome: an identical report is a no-op and a different one is refused with 409.
+A report attaches to exactly one completion row, and lesson rows are written only when it attaches, so every lesson row has a real `outcome_id`:
+
+- **Filed while the task is still running** (the usual case, while the work pull request is open), the report waits unattached, holding the lesson fields it computed. The next completion attaches it inside the completion join, settles the new row from it and writes its lesson rows, with no git read.
+- **Filed after completion,** it attaches at once to the newest row for its task and episode when that row is `retro-pending` or `clean`; a real retro result is stronger evidence than the classification.
+- **It never replaces another report:** an identical report is a no-op and a different one is refused with 409, whether the first is attached or still waiting. A done task with no row for the target (it completed while the flag was off), or whose newest row was already settled as `no-change`, refuses the report too.
+- **Reopen, then complete again:** the new completion writes a new row. The earlier report stays attached to the earlier row with its lessons, so the new row is classified from evidence and can take a report of its own.
+
+Until a report attaches, its lessons are visible through no route.
 
 Completions before the upgrade (or while the flag is off) have no row, and nothing is backfilled: historical retro results cannot be reconstructed honestly. The endpoints return only completions recorded after the flag was on.
 
@@ -130,7 +137,7 @@ A new MCP tool, `report_retro_outcome`, in the same narrow style as `complete_re
 1. **Picks the target row.** A post-merge follow-up targets its source task and episode through `retro_followups`. Any other session targets its own task and current work episode. A resident is refused.
 2. **Checks the review.** It belongs to the calling session, is a `plan-decisions` review, and is human-resolved (`isHumanResolvedReview`). Its status must match the result (dismissed for `dismissed`, answered for `committed` and `none-approved`).
 3. **Reads the commits itself.** For `committed`, each named sha (one to three) must exist in one of the task's worktrees and be reachable from that worktree's `HEAD`. The daemon lists the commit's changes under `.agents/memory/` (excluding `MEMORY.md`) and hashes each file's bytes at that commit. A `committed` report whose commits change no memory file is refused. The agent never supplies paths or hashes.
-4. **Records and settles.** It stores the report and the lesson rows (`state: committed`), and settles the row if completion has already written it (4.2).
+4. **Records and attaches.** It stores the report with its lesson fields, then attaches it as 4.2 says: at once when completion has already written the row, otherwise in the completion join. At attachment the row is settled and the lesson rows are written (`state: committed`).
 
 The skill's change is one step at the end, after the commit or the no-change decision: call `report_retro_outcome`, and treat a refusal (including "feature disabled") as non-fatal, since the commit and the pull request are unaffected. The post-merge follow-up still calls `complete_retro_no_change` afterwards for a no-change result. The tool is granted wherever `request_plan_decisions` is granted, because any session can be given a retro. Sessions launched before phase 2 lack the grant, so the agent sees a permission prompt or a refusal, and the row stays `retro-pending`.
 
@@ -368,7 +375,7 @@ Goal: retros settle rows as `lesson`, `no-lesson` or `dismissed`, with lesson ro
 - Confirm that every `request_plan_decisions` result and answer message gives the agent the review id; add it where one does not.
 - Add the last step to `skills/retro/SKILL.md` and name the tool in the post-merge intent in `src/server/retro.ts`.
 
-Exit: each report result settles the right row before and after completion; a follow-up settles its source row; a report with a foreign or Foreman-resolved review, an unreachable commit, or no memory change is refused; replays are no-ops; a different second report is 409.
+Exit: each report result settles the right row before and after completion; a report filed before completion has its lesson rows written by the completion that attaches it; a reopened task's second completion gets its own row and leaves the first row's lessons in place; a follow-up settles its source row; a report with a foreign or Foreman-resolved review, an unreachable commit, or no memory change is refused; replays are no-ops; a different second report is 409.
 
 ### 7.3 Phase 3: receipt
 

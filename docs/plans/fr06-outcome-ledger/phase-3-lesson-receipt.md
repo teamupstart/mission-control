@@ -9,7 +9,7 @@ Every lesson carries a receipt. The retro writes `approval: <review id>` into ea
 ## 2. Entry criteria and dependencies
 
 - Direct dependency: Phase 2 (retro outcome reporting) has merged.
-- Inherited: phase 1's tables and contract, including every receipt column on `task_outcome_lessons`. From phase 2: `retro_outcome_reports` with `reporter_task_id`, `report.ts`, and lesson rows in state `committed`.
+- Inherited: phase 1's tables and contract, including every receipt column on `task_outcome_lessons`. From phase 2: `retro_outcome_reports` with `reporter_task_id`, `lessons` and `outcome_id`; `report.ts`; and the attach rule, under which lesson rows (state `committed`) are written only when a report attaches to an outcome row.
 
 ## 3. Scope and non-goals
 
@@ -34,8 +34,8 @@ Read on `main` at `f486081d5`. Re-check against your base.
    - An answer that chose `skip`, with no free text, refuses the whole report with 409 naming the path. The human declined that lesson, so nothing from the report is written.
    - Any other answer, or free text, is approval.
    - No matching decision (a session that loaded the skill before step 1) records the lesson with `receipt_problem: no decision for this lesson`.
-3. **Approval key check.** For `added` and `updated` lessons, parse the front matter at the commit and store its `approval` value. The lesson reaches `committed` only when the value equals the report's review id. Otherwise it stays `approved` and `receipt_problem` records `missing approval key` or `approval key names another review`. A `removed` lesson needs only the commit check. A problem from step 2 also holds the lesson at `approved`.
-4. **Carrying pull request.** A lesson's carrying pull request is the one opened by the report's `reporter_task_id` work episode in the lesson's repository: the binding's `pr_url` for the task's primary repository, or the `work_episode_prs` row for an attached one. Set `pr_url` on the lesson as soon as it is known, at report time when the pull request already exists, otherwise when it merges.
+3. **Approval key check.** For `added` and `updated` lessons, parse the front matter at the commit and record its `approval` value. The results of steps 2 and 3 (`approval`, `state` and `receipt_problem`) are computed at report time and stored in the report's `lessons`. Phase 2's attach rule copies them onto the lesson rows when the report attaches. The lesson reaches `committed` only when the value equals the report's review id. Otherwise it stays `approved` and `receipt_problem` records `missing approval key` or `approval key names another review`. A `removed` lesson needs only the commit check. A problem from step 2 also holds the lesson at `approved`.
+4. **Carrying pull request.** A lesson's carrying pull request is the one opened by the report's `reporter_task_id` work episode in the lesson's repository: the binding's `pr_url` for the task's primary repository, or the `work_episode_prs` row for an attached one. Set `pr_url` on the lesson row when the row is written at attachment, if the pull request already exists, otherwise when it merges. At attachment, a lesson row has every phase 2 column plus `approval` and `receipt_problem`, and `pr_url` when the pull request exists. `merge_sha`, `published_at` and `published_sha256` stay null until publication.
 5. **Merge sha capture.** Add a nullable `merge_commit_sha` column, at the next schema number, to each table `markWorkEpisodeMerged` stamps. Add `mergeCommit` to both `gh` field lists in `src/server/pr.ts`, and parse `mergeCommit.oid` into the match as `mergeCommitSha`, null when absent. Pass it through the four registry call sites as an optional last argument to `markWorkEpisodeMerged`, and write it with `COALESCE` beside `merged_at`. The ledger falls back to the Inspector's `merge_commit_sha`.
 6. **Publication.** After `markWorkEpisodeMerged` returns true, the registry tells the ledger which pull request merged. The ledger queues an evaluation off the merge path, so the merge write never waits for git. For each `committed`, unpublished lesson that pull request carries:
    - with no merge sha known yet, leave the lesson for the sweep;
@@ -44,6 +44,8 @@ Read on `main` at `f486081d5`. Re-check against your base.
    - for `removed`, publish when the path is absent at the merge sha, and record `file still present at merge` when it is not.
 
    Reading the file, not checking ancestry, is what makes squash and rebase merges work.
+
+   A report that is still unattached has no lesson rows, so a merge seen first leaves nothing to publish. This is the in-session case, where the merge-driven completion attaches the report just after the merge stamp. The completion join's post-commit `publish` therefore queues one evaluation for the lessons it has just attached whose carrying pull request has already merged, and step 7's sweep covers any evaluation that was lost.
 7. **Restart-safe sweep.** At daemon start and then every 10 minutes (an unref timer), while the flag is on, evaluate up to 50 `committed`, unpublished lessons whose carrying pull request's binding has `merged_at`. A lesson whose merge sha is still unknown after 7 days records `merge commit unknown` and stops being swept. A pull request closed unmerged leaves its lessons `committed`.
 8. **Rows from before this phase.** Lessons recorded by phase 2 have `approval: null` and `state: committed`. They still reach `published` by steps 6 and 7, with `receipt_problem: recorded before approval keys`.
 9. **Docs.** In `docs/outcome-ledger.md`, describe the receipt: the states, what each check reads, the problems, and the meaning of publication. In `docs/repository-memory.md`, describe the `approval:` key and the slug decision ids. Note in the FR-05 contract section that `state`, `approval`, `prUrl`, `mergeSha`, `publishedAt` and `publishedSha256` are now filled.
@@ -52,7 +54,7 @@ Read on `main` at `f486081d5`. Re-check against your base.
 
 - **Schema:** nullable `merge_commit_sha` columns only. Existing merged rows keep null and the Inspector fallback covers what it watched.
 - **Contract:** no shape changes; phase 1 declared every field this phase fills. `state` gains its last value in use (`published`).
-- **States only move forward:** `approved` to `committed` happens only at report time. `published` happens only from `committed`.
+- **States only move forward:** whether a lesson is `approved` or `committed` is decided at report time and copied at attachment. A row never moves from `approved` to `committed` later, and `published` happens only from `committed`.
 - **Ungated:** the skill's `approval:` key and slug decision ids, the `mergeCommit` field the poller asks for, and storing it beside `merged_at`. Publication, the sweep and the report checks run only while the flag is on.
 
 ## 7. Tests and verification
@@ -104,5 +106,6 @@ They must not weaken a check or reuse a `receipt_problem` text for a different m
 
 - Uses only columns phase 1 declared on `task_outcome_lessons`, and adds no shape to `src/shared/outcome-ledger.ts`.
 - Relies on phase 2's `reporter_task_id`, added to phase 2 during this audit.
+- Plan Validation round 1: lesson rows appear only when phase 2 attaches a report. So the report-time checks store their results in the report's `lessons`, `pr_url` is set at attachment or at merge, and lessons attached after their merge are published from the completion join's `publish` or the sweep.
 - The phase 2 rule that refuses a report with no memory change is kept. This phase adds one more refusal, an explicitly skipped lesson, at the same place.
 - Lessons that phase 2 wrote as `committed` with no key are not demoted. That keeps the rule that states only move forward.

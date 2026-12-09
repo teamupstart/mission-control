@@ -140,10 +140,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Voice focus adds POST /api/voice/focus-requests/:id/claim and /complete, which answer 404 with Voice off.
   // Gemini Phase 3 lists `gemini-mcp-trust` in POST /api/setup/install's and
   // POST /api/setup/service's schema errors (no new route).
+  // Leftover checkouts add GET /api/worktrees/leftovers, which answers 404 with
+  // `leftover-checkouts` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 532);
+  assert.equal(others.length, 533);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "1c67cafe7ba42a40e1f40138d4b1f058bc2ef137c0be5ed180e3f1e19a21d997");
+    "303567d81255b3b8da282617672dcb0015f91f0b3dcc85d95e195b3f2fbafb34");
 });
 
 function sourceFiles(dir: string): string[] {

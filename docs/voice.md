@@ -3099,7 +3099,8 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
 - **A reply waits for dictation.** On every directive poll, and with a `POST /voice/listener/dictation`
   `{ open }` whenever it changes, the listener reports how many captures still hold dictation the
   daemon has not received: a hold whose microphone is open, and each released hold still decoding
-  or posting (`x-voice-dictation-open`). An Always-on microphone, open between messages, is never
+  or posting (`x-voice-dictation-open`). Each observation carries a sequence (`x-voice-dictation-seq`,
+  or `seq` in the report), so an older one, such as a poll retried after a 503, never replaces a newer. An Always-on microphone, open between messages, is never
   counted. While any is open, no spoken line of any purpose is handed
   to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
   by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops

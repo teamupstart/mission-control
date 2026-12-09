@@ -172,7 +172,7 @@ export class VoiceStateStore {
   private discardedKeyThrough = -1;
   private latestRelease?: string;
   /** What the capture owner last reported of dictation it has not posted yet, and since when. */
-  private dictation?: { owner: string; open: number; since: number };
+  private dictation?: { owner: string; open: number; since: number; seq?: number };
   private dictationExpiry?: ReturnType<typeof setTimeout>;
   // Heartbeat expiry transfers the lease but cannot close a previous owner's microphone.
   private grants?: CaptureGrants;
@@ -505,15 +505,18 @@ export class VoiceStateStore {
    * it has not posted: an open hold, or a released one still decoding or posting. A spoken reply is
    * not handed over while any is open, so playback can never cancel a message being dictated.
    */
-  noteDictation(owner: string | undefined, header: string | undefined): void {
+  noteDictation(owner: string | undefined, header: string | undefined, seqHeader?: string): void {
     if (header === undefined || !owner || !this.ownsCapture(owner)) return;
     const open = Number(header);
     if (!/^\d{1,4}$/u.test(header) || !Number.isSafeInteger(open)) return;
-    const was = this.dictationOpen();
+    const seq = seqHeader !== undefined && /^\d{1,15}$/u.test(seqHeader) ? Number(seqHeader) : undefined;
     const previous = this.dictation;
+    // Reports and polls race on separate requests: an older observation never replaces a newer one.
+    if (seq !== undefined && previous?.owner === owner && previous.seq !== undefined && seq < previous.seq) return;
+    const was = this.dictationOpen();
     const now = this.deps.now();
     const since = open > 0 && previous?.owner === owner && previous.open > 0 ? previous.since : now;
-    this.dictation = { owner, open, since };
+    this.dictation = { owner, open, since, ...(seq !== undefined && { seq }) };
     if (open === 0) clearTimeout(this.dictationExpiry);
     else if (since !== previous?.since || previous.open === 0) {
       // Bound the wait from when dictation opened, however often it is reported again, and then

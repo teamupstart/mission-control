@@ -206,7 +206,7 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
 
     enum ServiceError: Error { case http(Int) }
 
-    func request(_ route: String, revision: String? = nil, capture: CaptureTimes? = nil, body: Data? = nil, timeout: TimeInterval? = nil, localReleaseUs: Int64? = nil, dictationOpen: Int? = nil, allowObsolete: Bool = false) async throws -> Response {
+    func request(_ route: String, revision: String? = nil, capture: CaptureTimes? = nil, body: Data? = nil, timeout: TimeInterval? = nil, localReleaseUs: Int64? = nil, dictationOpen: (open: Int, seq: Int)? = nil, allowObsolete: Bool = false) async throws -> Response {
         var url = base.appending(path: route)
         if let revision { url.append(queryItems: [URLQueryItem(name: "revision", value: revision)]) }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? (body == nil || capture != nil ? 30 : 5))
@@ -218,7 +218,10 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
             req.setValue(String(getpid()), forHTTPHeaderField: "x-voice-capture-pid")
         }
         if let localReleaseUs { req.setValue(String(localReleaseUs), forHTTPHeaderField: "x-voice-local-release-us") }
-        if let dictationOpen { req.setValue(String(dictationOpen), forHTTPHeaderField: "x-voice-dictation-open") }
+        if let dictationOpen {
+            req.setValue(String(dictationOpen.open), forHTTPHeaderField: "x-voice-dictation-open")
+            req.setValue(String(dictationOpen.seq), forHTTPHeaderField: "x-voice-dictation-seq")
+        }
         if let capture {
             req.setValue(String(capture.startUs), forHTTPHeaderField: "x-voice-capture-start-host-us")
             req.setValue(String(capture.speechStartUs), forHTTPHeaderField: "x-voice-speech-start-host-us")
@@ -371,13 +374,16 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         for finish in pending { _ = await finish.value }
     }
 
-    /// `dictationOpen` tells the daemon how many captures still hold dictation it has not received,
-    /// so it hands a spoken reply over only once they are posted.
-    func directive(revision: String?, microphonePaused: Bool, dictationOpen: Int = 0) async throws -> Response {
+    /// `dictation` tells the daemon how many captures still hold dictation it has not received, so it
+    /// hands a spoken reply over only once they are posted. It is read again for every attempt, so a
+    /// retry never repeats an observation a newer report has replaced; its sequence orders them.
+    func directive(revision: String?, microphonePaused: Bool,
+                   dictation: @escaping @MainActor () -> (open: Int, seq: Int) = { (0, 0) }) async throws -> Response {
         var backoff = 100
         while true {
             try Task.checkCancellation()
-            do { return try await request("voice/listener/directive", revision: revision, dictationOpen: dictationOpen) }
+            let observed = await dictation()
+            do { return try await request("voice/listener/directive", revision: revision, dictationOpen: observed) }
             catch ServiceError.http(503) where microphonePaused {
                 try await Task.sleep(for: .milliseconds(backoff))
                 backoff = min(2000, backoff * 2)
@@ -389,11 +395,11 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
 
     /// Tells the daemon at once that dictation opened or settled, in order, without disturbing the
     /// directive long poll. Each poll repeats the count, so a lost report heals on the next one.
-    @MainActor func reportDictation(_ open: Int) {
+    @MainActor func reportDictation(_ open: Int, seq: Int) {
         let previous = dictationReport
         dictationReport = Task {
             await previous?.value
-            do { _ = try await request("voice/listener/dictation", body: JSONEncoder().encode(["open": open]), timeout: 5) }
+            do { _ = try await request("voice/listener/dictation", body: JSONEncoder().encode(["open": open, "seq": seq]), timeout: 5) }
             catch { fputs("Voice listener could not report open dictation.\n", stderr) }
         }
     }
@@ -570,6 +576,8 @@ protocol SegmentTranscriber {
     var heardSpeech: Bool { speechHeard.isSet }
     /// The phrases a released capture still holds for decoding or posting.
     var pendingPhrases = 0
+    /// An upload of this capture is in flight: it may already have reached the daemon.
+    var posting = false
 
     init(_ revision: String, daemon: Daemon, direct: Bool = false, held: Bool = false, openedAtUs: Int64 = uptimeUs()) {
         self.direct = direct
@@ -686,8 +694,12 @@ protocol SegmentTranscriber {
         let open = dictationOpen
         guard (open > 0) != reportedDictation else { return }
         reportedDictation = open > 0
-        daemon.reportDictation(open)
+        dictationSeq += 1
+        daemon.reportDictation(open, seq: dictationSeq)
     }
+
+    /// Counts the open-to-settled changes reported, so the daemon can drop an older observation.
+    private var dictationSeq = 0
     private var directivePoll: Task<Daemon.Response, Error>?
     private var pendingHello: Task<Void, Error>?
     private var captureLimit = CaptureLimit.legacy
@@ -851,7 +863,11 @@ protocol SegmentTranscriber {
             }
             latestPress = end
             batch.localReleaseUs = end
-            if draining.count >= 8 { discard(draining.removeFirst(), .queueFull, event: "decode-cancelled") }
+            if draining.count >= 8 {
+                // An upload already in flight may have arrived: say delivery is unconfirmed, not unsent.
+                let evicted = draining.removeFirst()
+                discard(evicted, evicted.posting ? .postFailed : .queueFull, event: "decode-cancelled")
+            }
             // Into `draining` before leaving `current`: open dictation never reads zero between the two.
             draining.append(batch)
             current = nil
@@ -918,8 +934,11 @@ protocol SegmentTranscriber {
             // A pause acknowledgement may retry while storage recovers. An active
             // microphone must close on failure, including a tap draining its last frames.
             let paused = current?.mic == nil && !draining.contains { $0.mic != nil }
-            let open = dictationOpen
-            let poll = Task { [revision] in try await daemon.directive(revision: revision, microphonePaused: paused, dictationOpen: open) }
+            let poll = Task { [revision, weak self] in
+                try await daemon.directive(revision: revision, microphonePaused: paused) { [weak self] in
+                    (self?.dictationOpen ?? 0, self?.dictationSeq ?? 0)
+                }
+            }
             directivePoll = poll
             let response = await poll.result
             directivePoll = nil
@@ -1115,6 +1134,8 @@ protocol SegmentTranscriber {
                             return
                         }
                         posting = true
+                        batch.posting = true
+                        defer { batch.posting = false }
                         let (data, http) = try await daemon.postUtterance(revision: batch.revision,
                             capture: (first.startedAtHostUs, onset, last.endedAt),
                             body: JSONEncoder().encode(words), localReleaseUs: batch.localReleaseUs)

@@ -699,6 +699,24 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     });
   }
 
+  it("evicting a hold whose upload is in flight says delivery is unconfirmed, not that it was not sent", async t => {
+    const peer = await armedPipe(t, "partial-hold");
+    peer.stallNextUpload();
+    const first = peer.start();
+    await until(() => peer.events.includes("holding audio"), "first hold");
+    peer.release(first);
+    await until(() => peer.uploads.length === 1, "first upload in flight");
+    // Eight more releases queue behind it; the ninth hold in draining evicts the oldest.
+    for (let index = 0; index < 8; index++) {
+      const press = peer.start();
+      await until(() => peer.events.filter(e => e === "holding audio").length === index + 2, "hold " + (index + 2));
+      peer.release(press);
+    }
+    await until(() => peer.drops.length === 1, "eviction report");
+    assert.equal(peer.drops[0]!.reason, "post-failed");
+    assert.equal(peer.drops[0]!.revision, `${peer.grant}:${first}`);
+  });
+
   it("a hold still held at its limit is cut by the deadline and reported as not sent", async t => {
     const peer = await armedPipe(t, "partial-hold", { holdLimitMs: 400 });
     const press = peer.start();

@@ -160,3 +160,15 @@ test("the dictation wait ends on time even while the listener keeps reporting it
   assert.equal(publishes.mock.callCount(), before + 1, "the timer armed when dictation opened fires at the bound");
   voiceStateStore.noteDictation(listenerId, "0");
 });
+
+test("an older dictation observation never replaces a newer one, whether it comes as a report or a poll header", async () => {
+  await post("/voice/listener/dictation", { open: 1, seq: 2 }, token);
+  assert.equal(voiceStateStore.dictationOpen(), true);
+  // A poll retried after a 503 still carries the observation it took before the press.
+  voiceStateStore.noteDictation(listenerId, "0", "1");
+  assert.equal(voiceStateStore.dictationOpen(), true, "a stale poll header does not settle the open hold");
+  await post("/voice/listener/dictation", { open: 0, seq: 1 }, token);
+  assert.equal(voiceStateStore.dictationOpen(), true, "a stale report does not settle it either");
+  await post("/voice/listener/dictation", { open: 0, seq: 3 }, token);
+  assert.equal(voiceStateStore.dictationOpen(), false, "the newer observation settles it");
+});

@@ -34,6 +34,7 @@ import {
   VOICE_CAPTURE_END_HEADER,
   VOICE_CAPTURE_START_HEADER,
   VOICE_DICTATION_OPEN_HEADER,
+  VOICE_DICTATION_SEQ_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_HELD_REVISION_HEADER,
@@ -440,7 +441,8 @@ export function registerVoiceRoutes(
     const refusal = directiveRefusal(c);
     if (refusal) return refusal;
     // Before the long poll: a spoken reply waits for the dictation this reports.
-    store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), c.req.header(VOICE_DICTATION_OPEN_HEADER));
+    store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), c.req.header(VOICE_DICTATION_OPEN_HEADER),
+      c.req.header(VOICE_DICTATION_SEQ_HEADER));
     const instance = c.req.header(VOICE_INSTANCE_HEADER);
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
@@ -481,9 +483,11 @@ export function registerVoiceRoutes(
   // The capture owner's dictation opened or settled, between directive polls. See `noteDictation`.
   app.post("/voice/listener/dictation", gate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    const parsed = await parseBody(c, z.object({ open: z.number().int().nonnegative().max(1000) }).strict(), { strict: true });
+    const parsed = await parseBody(c, z.object({ open: z.number().int().nonnegative().max(1000),
+      seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() }).strict(), { strict: true });
     if (!parsed.ok) return parsed.res;
-    store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), String(parsed.data.open));
+    store.noteDictation(c.req.header(VOICE_LISTENER_ID_HEADER), String(parsed.data.open),
+      parsed.data.seq === undefined ? undefined : String(parsed.data.seq));
     return c.json({ accepted: true });
   });
   app.post("/voice/listener/onset-check", gate, limitBody, async c => {

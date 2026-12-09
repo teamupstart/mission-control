@@ -2716,8 +2716,8 @@ export class Dispatcher {
    * free: if the paste reached the input box but the Enter did not, a second paste
    * concatenates onto the first and the agent reads its intent twice over. That is the
    * accepted cost - a garbled-but-visible prompt a human can fix beats a session that sits
-   * empty and calls itself `running`, and if neither attempt takes, the task now FAILS
-   * loudly instead of lying.
+   * empty and calls itself `running`. An unbounded run fails dispatch if neither attempt
+   * is acknowledged. A timed run keeps observing a submitted prompt after the last retry.
    *
    * None of this transfers to the wrap-up, whose instruction pushes: there a second
    * delivery is a second PR, so it never retries. See queue-apply's `auto-wrapup`.
@@ -2734,9 +2734,8 @@ export class Dispatcher {
   ): Promise<void> {
     liveRun.assertCanStart();
     const observation = new AbortController();
-    // Keep observing across the retry timeout. If drain closes admission, a prompt already
-    // submitted may still be ingested. The enclosing dispatch keeps drain open until this
-    // exact session acknowledges it, exits, or the operator settles the task.
+    // A retry timeout cannot rule out pickup. Keep the enclosing dispatch in flight until
+    // this session acknowledges the submission, leaves the registry, or the task settles.
     const submission = instrumented && liveRun.deadline !== null
       ? this.registry.waitForPromptAcceptedAtCwd(cwd, null, observation.signal, sessionId, task.id)
       : null;
@@ -2744,8 +2743,10 @@ export class Dispatcher {
     try {
       await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, () => { submitted = true; });
     } catch (error) {
-      if (!(error instanceof LiveRunDraining) || !submitted || !submission) throw error;
-      if (!await submission && this.stillDispatching(task.id)) this.requireLiveSession(sessionId);
+      if (!submitted || !submission) throw error;
+      if (await submission) return;
+      if (!(error instanceof LiveRunDraining)) throw error;
+      if (this.stillDispatching(task.id)) this.requireLiveSession(sessionId);
     } finally {
       observation.abort();
     }

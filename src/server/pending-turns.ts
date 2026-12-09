@@ -831,7 +831,7 @@ export class PendingTurnManager {
       sdkHandoff.ownershipUncertain = true;
     }
     this.removeTerminalDrainBoundaries(key, boundary =>
-      boundary.sessionId !== session.id || this.terminalBoundarySettled(session, boundary));
+      boundary.sessionId === session.id && this.terminalBoundarySettled(session, boundary));
     if (this.terminalDrainBoundaries.has(key)) {
       this.cancelIdleTimer(key);
       return;

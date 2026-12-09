@@ -2173,9 +2173,8 @@ async function processTarget(
   ) return false;
 
   const apply = () => applyQueueAction(actions, fresh, action, qcfg, Date.now());
-  // The daemon's delivery can refuse after we wrote `sending`. Own the whole
-  // worker exchange so timed shutdown waits for the refund, too.
-  const outcome = action.kind === "send" || action.kind === "resend"
+  // Keep the grant through a delivery's receipt or the refund of a refused send.
+  const outcome = action.kind === "send" || action.kind === "resend" || action.kind === "auto-wrapup"
     ? await runAdmittedForemanWork(client, apply)
     : await apply();
   if (outcome.kind === "sent") log(`${fresh.name}: sent item "${oneLine(outcome.item.intent)}"`);

@@ -459,6 +459,70 @@ test("a queued Foreman send holds daemon admission through its drain refund with
   assert.equal(readFileSync(fake.log, "utf8"), "", output);
 });
 
+test("automatic queue wrap-up holds daemon admission until its answer is saved", async t => {
+  const repo = tmp("foreman-drain-wrapup-");
+  const fake = mkFakeClaude({ fail: false });
+  const item: WorkItem = {
+    id: "completed-item", noteKey: "agent-1", seq: 0, intent: "Add retry handling.", state: "verified",
+    round: 1, baseSha: null, transcriptAnchor: null, gaps: [], sendAttempts: 1, verifyFailures: 0,
+    escalationReason: null, lastVerdict: null, approvedAt: null, proposedPayload: null,
+    recoveredAt: null, revision: 0, createdAt: 0, updatedAt: 0, sentAt: 0, completedAt: 1,
+  };
+  const queue = mkQueue(repo, { items: [item] });
+  const session = mkSession(repo, { queue: {
+    openCount: 0, totalCount: 1, inFlightState: null, inFlightIntent: null, round: 1,
+    blockingGaps: 0, verifiedCount: 1, escalatedCount: 0, drained: true,
+    wrapupAskedAt: null, wrapupAnswered: false, updatedAt: 0,
+  } });
+  const order: string[] = [];
+  let grant: ServerResponse | undefined;
+  let grantedId: string | undefined;
+  let expired = false;
+  const stub = await startStub((req, url, raw) => {
+    const path = url.pathname;
+    if (path === "/api/foreman/config") return { status: 200, json: cfg({
+      mode: "live", repoAllowlist: [repo], wrapupTriggers: ["drain"], wrapup: "pr",
+    }) };
+    if (path === "/api/foreman/heartbeat") {
+      const { liveWork } = JSON.parse(raw) as { liveWork?: { kind: string; id: string } };
+      if (!liveWork) return { status: 200, json: { leader: true, liveRun: expired ? "draining" : "live" } };
+      if (liveWork.kind === "acquire") {
+        if (expired) return { status: 409, json: { code: LIVE_RUN_DRAINING_CODE } };
+        order.push("acquire");
+        grantedId = liveWork.id;
+        return (_incoming, res) => {
+          grant = res;
+          res.writeHead(200, { [FOREMAN_LIVE_REMAINING_MS_HEADER]: "10000" });
+          res.write("\n");
+        };
+      }
+      order.push(liveWork.id === grantedId ? "release" : "unowned release");
+      grant?.end();
+      return { status: 204, json: null };
+    }
+    if (path === "/api/sessions") return { status: 200, json: [session] };
+    if (path === "/api/reviews" || path === "/api/queues") return { status: 200, json: [] };
+    if (path.endsWith("/goal")) return { status: 200, json: goalRecord };
+    if (path.endsWith("/queue") && req.method === "GET") return { status: 200, json: queue };
+    if (path.endsWith("/workflow-completion")) return { status: 200, json: { claimed: false, reason: "no_binding" } };
+    if (path.endsWith("/queue/wrapup/drain")) {
+      order.push("mark");
+      queue.wrapupAskedAt = Date.now();
+    }
+    if (path.endsWith("/inject")) {
+      order.push("inject");
+      expired = true;
+    }
+    if (path.endsWith("/queue/wrapup") && req.method === "PUT") order.push(grant ? "owned answer" : "unowned answer");
+    return { status: 200, json: null };
+  });
+  t.after(stub.close);
+  const output = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 15_000,
+    until: () => order.includes("release") || order.includes("unowned answer") });
+  assert.deepEqual(order, ["acquire", "mark", "inject", "owned answer", "release"], output);
+  assert.equal(readFileSync(fake.log, "utf8"), "", output);
+});
+
 test("a daemon blip on the queue read never double-fires a wrap-up, and never stalls triage", async () => {
   // The bug this pins: `client.queue()` used to coerce a throw to `null`, and `null` is
   // ALSO the honest answer for "this session has no queue". So a 500 on that one route

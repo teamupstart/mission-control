@@ -320,12 +320,12 @@ for the next daemon startup; expiry does not fail or complete it.
 
 Active turns and workflow executions finish, record their ordinary results and release
 resources. Ensemble finalizations already in progress save their results or recovery state.
-Foreman uses the daemon's deadline for model calls and queued deliveries. The
-daemon waits while Foreman records an admitted result or restores a refused delivery to its
+Foreman uses the daemon's deadline for model calls, queued deliveries and automatic queue wrap-up.
+The daemon waits while Foreman records an admitted result or restores a refused delivery to its
 prior queue state. A workflow check still preparing its checkout defers a dependency claim that has
-yet to begin. A queued or directly injected terminal prompt submitted before expiry can still
-await acknowledgement from its worker. During that wait the daemon keeps the worker and does
-not paste the prompt again.
+yet to begin. A terminal prompt submitted before expiry can still await acknowledgement from its
+worker. Initial task dispatch keeps observing that worker even after its last acknowledgement
+timeout, until the worker acknowledges the prompt, exits, or the operator settles the task.
 If the operator already started a turn in a terminal whose task prompt was deferred, the
 terminal and its checkout are kept. A failed cleanup can also leave a checkout on the queued
 task. Reclaim any retained terminal or checkouts before dispatching or assigning the task

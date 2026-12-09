@@ -289,6 +289,22 @@ test("a direct terminal turn can finish before paste returns", async (t) => {
   assert.equal(f.manager.hasInFlightTerminalWork(), false, "the already-completed turn cannot hold drain open");
 });
 
+test("a second terminal sharing the conversation cannot settle the submitting terminal's hold", async (t) => {
+  const owner = "direct-inject-shared-owner";
+  const other = "direct-inject-shared-other";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  assert.equal(f.registry.getSession(`terminal:${other}`)?.agentSessionId, f.key);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
 test("a confirmed direct paste refusal removes only its own hold", async (t) => {
   const name = "direct-inject-refused";
   const f = await directTimedTerminal(t, name);

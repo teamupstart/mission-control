@@ -404,7 +404,7 @@ test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd"
   assert.equal(await accepted, false, "someone else's prompt is not evidence about mine");
 });
 
-test("terminal turn-one delivery rechecks the deadline after readiness and before retrying a paste", async (t) => {
+test("terminal turn-one delivery respects expiry and retains submitted prompts after timeouts", async (t) => {
   const { configureLiveRun } = await import("../src/server/live-run.ts");
   configureLiveRun(60_000);
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
@@ -413,14 +413,14 @@ test("terminal turn-one delivery rechecks the deadline after readiness and befor
   t.mock.method(liveRun, "allowsStart", () => admitting);
   const session = mkSession({ state: "idle", cwd: CWD });
   let sends = 0;
-  let acknowledge!: () => void;
-  const acknowledgement = new Promise<boolean>(resolve => { acknowledge = () => resolve(true); });
-  let waiting = false;
+  let expireOnSend = true;
+  let acknowledge!: (accepted: boolean) => void;
+  let waits = 0;
   const registry = {
     getSession: () => session,
     waitForPromptAcceptedAtCwd: (_cwd: string, timeout: number | null) => {
-      if (timeout === null) return acknowledgement;
-      waiting = true;
+      if (timeout === null) return new Promise<boolean>(resolve => { acknowledge = resolve; });
+      waits++;
       return Promise.resolve(false);
     },
     setTaskProvisioningSource: () => {},
@@ -428,7 +428,7 @@ test("terminal turn-one delivery rechecks the deadline after readiness and befor
   const dispatcher = new Dispatcher(registry, undefined, {
     inject: async () => {
       sends++;
-      admitting = false;
+      if (expireOnSend) admitting = false;
       return { ok: true, pasted: true, submitVerified: true };
     },
   });
@@ -437,14 +437,23 @@ test("terminal turn-one delivery rechecks the deadline after readiness and befor
   }).deliverIntent.bind(dispatcher);
   await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
   assert.equal(sends, 0, "readiness completion cannot start a late task prompt");
-  admitting = true;
-  let finished = false;
-  const delivery = deliver(session.id, "work", CWD, true, mkTask()).then(() => { finished = true; });
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.equal(waiting, true, "the ordinary acknowledgement window elapsed");
-  assert.equal(finished, false, "dispatch ownership stays live while awaiting the submitted prompt");
-  assert.equal(sends, 1, "an unacknowledged paste is not retried after expiry");
-  acknowledge();
-  await delivery;
-  assert.equal(sends, 1);
+  for (const expectedAttempts of [1, 2]) {
+    sends = 0;
+    waits = 0;
+    admitting = true;
+    expireOnSend = expectedAttempts === 1;
+    let finished = false;
+    const delivery = deliver(session.id, "work", CWD, true, mkTask()).then(
+      () => { finished = true; },
+      (error: unknown) => { finished = true; return error; },
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(waits, expectedAttempts, "the ordinary acknowledgement windows elapsed");
+    assert.equal(sends, expectedAttempts, "retries stop at expiry or after the second attempt");
+    assert.equal(finished, false, "dispatch still owns the submitted prompt");
+    admitting = false;
+    acknowledge(true);
+    assert.equal(await delivery, undefined);
+    assert.equal(sends, expectedAttempts, "late acknowledgement does not trigger another paste");
+  }
 });

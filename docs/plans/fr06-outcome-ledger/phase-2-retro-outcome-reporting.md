@@ -9,7 +9,7 @@ A retro tells Mission Control what happened, and the ledger settles the task's r
 ## 2. Entry criteria and dependencies
 
 - Direct dependency: Phase 1 (ledger core, endpoints and contract) has merged.
-- Inherited: the tables, the shared contract and its enums, the store, the classification and evidence modules, and the completion join, all as phase 1 merged them.
+- Inherited, all as phase 1 merged them: the tables, the shared contract and its enums, the store, the classification and evidence modules, and `recordCompletionOutcome`, which both writers of `done` call.
 
 ## 3. Scope and non-goals
 
@@ -54,7 +54,7 @@ Read on `main` at `f486081d5`. Re-check against your base.
    - **Target task not done** (the usual in-session case, while the work pull request is open): keep the report unattached. An identical unattached report is a no-op; a different one is a 409, one report per completion.
 
    Lesson rows are written only at attachment, so every lesson row has a real `outcome_id`. Until then the lesson fields live only in the report's `lessons`, which no route serves. Each lesson row takes `state: committed`, with `approvedAt` and `committedAt` set to the report's `reported_at`, not the attachment time. In this phase a lesson row has `path`, `change`, `content_sha256`, `commit_sha`, `review_id`, `state`, `approved_at` and `committed_at`. The receipt columns (`approval`, `pr_url`, `merge_sha`, `published_at`, `published_sha256`, `receipt_problem`) stay null.
-9. **Completion attaches a waiting report.** Add `report` as the first rule of the classification. Inside the completion join, the ledger takes the unattached report for `(task, episode_key)`, if there is one, and settles the new row from it. It then writes its lesson rows from the report's `lessons`, with no git read since everything was computed at report time, and sets the report's `outcome_id` and `attached_at`. A reopened task that completes again gets a new row with no unattached report, so it is classified from evidence and can take a new report. The earlier report and its lessons stay with the earlier row. For a follow-up task's own completion, keep skipping its row. When it completes with the no-change outcome (`RETRO_NO_CHANGE_OUTCOME`) and its source row is still `retro-pending` with no report, settle the source row as `no-lesson`/`no-change`, inside the same join.
+9. **Completion attaches a waiting report.** Add `report` as the first rule of the classification. Inside `recordCompletionOutcome`, so for both writers of `done`, the ledger takes the unattached report for `(task, episode_key)`, if there is one, and settles the new row from it. It then writes its lesson rows from the report's `lessons`, with no git read since everything was computed at report time, and sets the report's `outcome_id` and `attached_at`. A reopened task that completes again gets a new row with no unattached report, so it is classified from evidence and can take a new report. The earlier report and its lessons stay with the earlier row. For a follow-up task's own completion, keep skipping its row. When it completes with the no-change outcome (`RETRO_NO_CHANGE_OUTCOME`) and its source row is still `retro-pending` with no report, settle the source row as `no-lesson`/`no-change`, inside the same join.
 10. **Review id check.** Confirm that the result of a `request_plan_decisions` call that waited for its answer names the review id, as receipts and answer messages already do. If it does not, add the id to that result text; this is additive.
 11. **Skill and intent.** In `skills/retro/SKILL.md`, add one step after "Commit it": call `report_retro_outcome` with the result, the review id and, for a commit, its sha. Treat any refusal, including "feature disabled", as information and not as a failure. A post-merge follow-up then calls `complete_retro_no_change` for a no-change result, as today. Name the tool in `postMergeRetroIntent`. Change nothing else in the skill.
 12. **Docs.** Add the report to `docs/outcome-ledger.md`. In `docs/repository-memory.md`, say that a retro reports its result to the ledger. List the tool wherever the MCP tool vocabulary is documented.
@@ -99,7 +99,7 @@ No UI changes, so no new e2e spec. Leave the full suites to CI.
 
 ## 9. Downstream handoff
 
-Phase 3 may rely on: `retro_outcome_reports` with `reporter_task_id` (whose pull request carries the lessons), `lessons` and `outcome_id`; the attach rule (lesson rows written only when a report attaches, at report time after completion or inside the completion join before it); lesson rows written in state `committed` with `review_id` and `commit_sha`, `report.ts` as the one place reports are checked, and the skill's report step. It must not change: the tool's name or input, the report results, the settle rules, or the refusal on no memory change.
+Phase 3 may rely on: `retro_outcome_reports` with `reporter_task_id` (whose pull request carries the lessons), `lessons` and `outcome_id`; the attach rule (lesson rows written only when a report attaches, at report time after completion, or inside `recordCompletionOutcome` before it); lesson rows written in state `committed` with `review_id` and `commit_sha`, `report.ts` as the one place reports are checked, and the skill's report step. It must not change: the tool's name or input, the report results, the settle rules, or the refusal on no memory change.
 
 ## 10. Cross-phase audit
 
@@ -107,5 +107,6 @@ Phase 3 may rely on: `retro_outcome_reports` with `reporter_task_id` (whose pull
 - `approvedAt` equals `committedAt` here, because there is no per-lesson approval check yet. Phase 3 adds that check at report time and keeps these timestamps.
 - The tour exclusion and the resident refusal match phase 1's classification.
 - Lesson rows written by this phase have no `approval` value. Phase 3 says how they reach `published`.
+- PR #2072 review: completion through the managed end route also runs `recordCompletionOutcome`, so step 9's attachment covers both writers of `done` with no extra hook.
 - Plan Validation round 1 found that lesson rows keyed on an outcome row that does not exist yet when the report precedes completion. Reports now carry `id`, `lessons` and `outcome_id`, and lesson rows are written only at attachment (steps 1, 8 and 9). The `task_outcome_lessons` key from phase 1 is unchanged.
 - `reporter_task_id` was added during the phase 3 audit: phase 3 finds a lesson's carrying pull request through the task that committed it, and a follow-up's target is its source task, so the target alone cannot name it.

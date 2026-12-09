@@ -27,7 +27,8 @@ Read on `main` at `f486081d5` (schema 120). Each finding is the reason for a cho
 
 | Finding | Consequence |
 |---|---|
-| `finishCompletion` is the only writer of `done` and already assembles a `join` that runs inside the completion's transaction | The ledger write joins it, in a SAVEPOINT so a ledger failure cannot block a completion (phase 1) |
+| Two places write `done`. `finishCompletion` already assembles a `join` inside the completion's transaction. `endManagedEpisodeInTransaction` (the managed end route) writes `done` in its own transaction (found in PR review) | Phase 1 has both call one shared ledger write, in a SAVEPOINT so a ledger failure cannot block a completion, with one after-commit step |
+| `retroSummary()` in `src/server/retro-worthiness.ts` is the one place the two worthiness halves are combined (found in PR review) | Phase 1's classification calls it rather than re-implementing it |
 | A completion with no episode, no worktree and no join takes a plain `registry.upsertTask` branch | With the flag on, that branch becomes the joined one; phase 1 tests that the persisted task and its event are unchanged |
 | The transcript half of retro worthiness is in memory only | Phase 1 persists it while the flag is on, because a completion often happens after its session has gone |
 | Tour demo tasks exist (`isTourDemoTask`), and achievements already exclude them | Phase 1 excludes them from the ledger; the plan did not name them |
@@ -45,7 +46,7 @@ Estimated non-test production lines, across shared contracts, migrations, server
 
 | Phase | Estimate | Main parts |
 |---|---|---|
-| 1 | 650 to 850 | Contract schemas (about 150), migration (about 60), store, classification, evidence and read module (about 350), completion join and registry signal (about 60), routes (about 60), flag and docs |
+| 1 | 650 to 850 | Contract schemas (about 150), migration (about 60), store, classification, evidence and read module (about 350), shared completion write for both writers of `done` and registry signal (about 70), routes (about 60), flag and docs |
 | 2 | 450 to 600 | Tool, route and schema (about 120), target, review and commit checks with git reads (about 250), settling and the no-change fallback (about 100), migration and skill text |
 | 3 | 350 to 500 | Poller field and merge stamp threading (about 80), migration (about 20), approval and front matter checks (about 80), publication and sweep (about 180), skill text |
 | Total | 1,450 to 1,950 | Assumes the existing helpers listed in each phase file are reused as found |
@@ -76,9 +77,10 @@ flowchart LR
 |---|---|---|
 | `src/shared/outcome-ledger.ts`: every enum, `TaskOutcome`, `LessonRecord`, the query and page schemas | Phase 1 | Only add new schemas in `contract:` commits (phase 2 adds `ReportRetroOutcomeSchema` and `RETRO_REPORT_RESULTS`); never change a field or an enum value |
 | `task_outcomes` with `UNIQUE (task_id, completed_at)`, and `task_outcome_lessons` with every receipt column | Phase 1 | Write the declared columns; add none to these tables |
-| The completion join, run in a SAVEPOINT | Phase 1 | Phase 2 attaches a waiting report and writes its lesson rows inside it; phase 3 uses its post-commit `publish` |
+| The shared completion write, called by both writers of `done`, run in a SAVEPOINT, with one after-commit step | Phase 1 | Phase 2 attaches a waiting report and writes its lesson rows inside it; phase 3 uses its after-commit step |
+| Worthiness reasons come from `retroSummary()` | Phase 1 | Never re-implemented in the ledger |
 | `GET /api/outcomes`, `GET /api/outcomes/:id`, `GET /api/lessons`, and the read module's four functions | Phase 1 | Unchanged paths and signatures |
-| `report_retro_outcome`, `/mcp/retros/outcome`, `retro_outcome_reports` with `reporter_task_id`, `lessons` and `outcome_id`, and the attach rule: lesson rows written only when a report attaches | Phase 2 | Phase 3 adds one refusal (a skipped lesson) and the approval-key check in `report.ts`, stores their results in the report's lesson fields, and queues publication for lessons attached after their pull request merged |
+| `report_retro_outcome`, `/mcp/retros/outcome`, `retro_outcome_reports` with `reporter_task_id`, `lessons` and `outcome_id`, and the attach rule: lesson rows written only when a report attaches | Phase 2 | Phase 3 adds one refusal (a lesson the human did not approve: any answer but `add` or a free-text rewrite) and the approval-key check in `report.ts`, stores their results in the report's lesson fields, and queues publication for lessons attached after their pull request merged |
 | Lesson states only move forward; `published` only from `committed` | Phases 1 and 3 | The later gate and proof phases rely on it |
 | `merge_commit_sha` beside `merged_at` | Phase 3 | Later phases read it |
 

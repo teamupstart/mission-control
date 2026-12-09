@@ -8,7 +8,7 @@
 | Base | `main` at `f486081d5`, database schema 120 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No outcome ledger, `task_outcomes` table or outcome route exists. |
 | Reused, not redesigned | The retro skill, the `.agents/memory` and `MEMORY.md` convention, the retro offer and its predicate, the post-merge follow-up, and `complete_retro_no_change`. This plan adds one step to the retro skill (report what happened) and one front matter key (`approval:`). |
 | Not done here | No code. The phase files beside this plan carry the implementation detail, and each phase is its own task. |
-| Revision | 2. Records the decisions submitted on 2026-12-09 in review `56467e10-e1de-4f1c-bb45-41b12201b098`: each of the six took the recommended option, and the phased implementation follow-up was chosen (section 9). Revision 1 was approved as filed. Revision 3 adds the phase files and `phased-plan.md`, and three findings from phasing: tour demo tasks get no row (4.2), the report records which task made it (4.1), and a report that commits a lesson the human skipped is refused (4.4). Revision 4 answers the first Plan Validation review: it states how a report filed before completion reaches the row completion writes, and how a reopened task's second completion keeps the two apart (4.1, 4.2, 4.3). |
+| Revision | 2. Records the decisions submitted on 2026-12-09 in review `56467e10-e1de-4f1c-bb45-41b12201b098`: each of the six took the recommended option, and the phased implementation follow-up was chosen (section 9). Revision 1 was approved as filed. Revision 3 adds the phase files and `phased-plan.md`, and three findings from phasing: tour demo tasks get no row (4.2), the report records which task made it (4.1), and a report that commits a lesson the human did not approve is refused (4.4). Revision 4 answers the first Plan Validation review: it states how a report filed before completion reaches the row completion writes, and how a reopened task's second completion keeps the two apart (4.1, 4.2, 4.3). Revision 5 fixes only the HTML pages. Revision 6 applies three PR review findings the operator approved on 2026-12-09. The managed end route is a second writer of `done` and shares the ledger write (2, 4.2). Approval means the `add` option or a free-text rewrite (4.4). Worthiness reuses `retroSummary()` (4.2). |
 
 ## 1. The answer in brief
 
@@ -28,7 +28,7 @@ Read on `main` at `f486081d5`, not assumed.
 | Worthiness storage | The transcript half is an in-memory flag (`Registry.retroCorrections`), lost on restart and reconstructed only for live sessions. The review half is durable (`hasHumanResolvedReview`). The findings half is durable (`inspector_comments`, through `loadInspectorInspection`). | `src/server/registry.ts`, `src/server/db.ts` |
 | Retro delivery | `POST /api/sessions/:id/retro` types the retro packet into a live session, creates or reuses a post-merge follow-up task (`retro_followups`), or files a backlog retro task for a dead session. | `src/server/retro.ts` |
 | Retro result | The skill asks with `request_plan_decisions` (one decision per memory), commits approved memories under `.agents/memory/`, and pushes. Mission Control is not told what happened, except that a post-merge follow-up with no approved change calls `complete_retro_no_change`. | `skills/retro/SKILL.md`, `TaskManager.completeRetroNoChange` |
-| Completion | Every completion goes through `TaskManager.runCompletion` and `finishCompletion`, which writes `done` and accepts a `joinCompletion` hook that runs inside the completion's transaction. | `src/server/tasks.ts` |
+| Completion | Two places write `done`. `TaskManager.finishCompletion`, which every `runCompletion` ends in, accepts a `joinCompletion` hook that runs inside the completion's transaction. `endManagedEpisodeInTransaction`, reached from the managed end route (`TaskManager.completeManagedEpisode` through `endManagedEpisode`), writes `done` inside its own transaction without `finishCompletion`. | `src/server/tasks.ts`, `src/server/managed-episodes.ts` |
 | Pull request tracking | Work episodes and their pull requests (`task_work_episode_bindings`, its historical table, `work_episode_prs`), the merge stamp (`markWorkEpisodeMerged`, `merged_at`), and the observed head (`pr_head_sha`). The session poller asks `gh` for `state` and `mergedAt` but not the merge commit. The Inspector stores `merge_commit_sha` for pull requests it watches. | `src/server/db.ts`, `src/server/pr.ts`, `inspector_prs` |
 | FR-05 | Every `/dispatch/*` route needs `x-harness-token`, is gated by `headless-mode`, and follows the home-session rules (7.2). The mod may not call `/api` routes. FR-05 v2 (12.2) names an endpoint to read the ledger and an endpoint for any harness to report a finish, with shapes "not designed yet". | FR-05 spec v24, `src/server/home-dispatch/routes.ts` |
 
@@ -88,7 +88,7 @@ R1's per-lesson fields (path, content sha256, commit, pull request, merge sha, p
 
 ### 4.2 When a row is written, and what it says
 
-The ledger write joins the completion through `CompletionInput.joinCompletion`, inside the transaction that writes `done`. The write runs in a SAVEPOINT: a ledger failure is logged and rolled back on its own and never blocks or rolls back the completion. Its evidence reads are synchronous database reads, with no git and no network.
+Both writers of `done` call one shared ledger write, inside the transaction that writes `done`. `finishCompletion` calls it through `CompletionInput.joinCompletion`. `endManagedEpisodeInTransaction` calls it directly after its task write. Each runs the write's after-commit step once its transaction commits. A completion that both writers touch in one transaction gets one row, because of the unique key. The write runs in a SAVEPOINT: a ledger failure is logged and rolled back on its own and never blocks or rolls back the completion. Its evidence reads are synchronous database reads, with no git and no network.
 
 Which completions get a row:
 
@@ -98,7 +98,7 @@ Which completions get a row:
 - Not a post-merge retro follow-up task (`retro_followups.retro_task_id`). Its report settles the source task's row instead (phase 2).
 - Not cancelled or failed tasks. FR-06's requirement is worded "at task completion", and the brief says "per task completion".
 
-The evidence is the same per-session evidence the dashboard offer uses, so the ledger and the offer agree:
+The evidence is the same per-session evidence the dashboard offer uses. It is combined by the same pure function, `retroSummary()` in `src/server/retro-worthiness.ts`, so the ledger and the offer cannot disagree about why a run is worth a retro. The ledger adds only its own exclusions and the report rule on top:
 
 - `corrections`: a `session_retro_corrections` row, the live registry flag, or `hasHumanResolvedReview(session)`.
 - `findings`: resolved findings on the completing episode's pull requests (primary and secondary), through `loadInspectorInspection`.
@@ -121,7 +121,7 @@ What a report says, and how it settles the row (phase 2):
 
 A report attaches to exactly one completion row, and lesson rows are written only when it attaches, so every lesson row has a real `outcome_id`:
 
-- **Filed while the task is still running** (the usual case, while the work pull request is open), the report waits unattached, holding the lesson fields it computed. The next completion attaches it inside the completion join, settles the new row from it and writes its lesson rows, with no git read.
+- **Filed while the task is still running** (the usual case, while the work pull request is open), the report waits unattached, holding the lesson fields it computed. The next completion attaches it inside the shared completion write, whichever writer of `done` runs it, settles the new row from it and writes its lesson rows, with no git read.
 - **Filed after completion,** it attaches at once to the newest row for its task and episode when that row is `retro-pending` or `clean`; a real retro result is stronger evidence than the classification.
 - **It never replaces another report:** an identical report is a no-op and a different one is refused with 409, whether the first is attached or still waiting. A done task with no row for the target (it completed while the flag was off), or whose newest row was already settled as `no-change`, refuses the report too.
 - **Reopen, then complete again:** the new completion writes a new row. The earlier report stays attached to the earlier row with its lessons, so the new row is classified from evidence and can take a report of its own.
@@ -137,7 +137,7 @@ A new MCP tool, `report_retro_outcome`, in the same narrow style as `complete_re
 1. **Picks the target row.** A post-merge follow-up targets its source task and episode through `retro_followups`. Any other session targets its own task and current work episode. A resident is refused.
 2. **Checks the review.** It belongs to the calling session, is a `plan-decisions` review, and is human-resolved (`isHumanResolvedReview`). Its status must match the result (dismissed for `dismissed`, answered for `committed` and `none-approved`).
 3. **Reads the commits itself.** For `committed`, each named sha (one to three) must exist in one of the task's worktrees and be reachable from that worktree's `HEAD`. The daemon lists the commit's changes under `.agents/memory/` (excluding `MEMORY.md`) and hashes each file's bytes at that commit. A `committed` report whose commits change no memory file is refused. The agent never supplies paths or hashes.
-4. **Records and attaches.** It stores the report with its lesson fields, then attaches it as 4.2 says: at once when completion has already written the row, otherwise in the completion join. At attachment the row is settled and the lesson rows are written (`state: committed`).
+4. **Records and attaches.** It stores the report with its lesson fields, then attaches it as 4.2 says: at once when completion has already written the row, otherwise in the shared completion write. At attachment the row is settled and the lesson rows are written (`state: committed`).
 
 The skill's change is one step at the end, after the commit or the no-change decision: call `report_retro_outcome`, and treat a refusal (including "feature disabled") as non-fatal, since the commit and the pull request are unaffected. The post-merge follow-up still calls `complete_retro_no_change` afterwards for a no-change result. The tool is granted wherever `request_plan_decisions` is granted, because any session can be given a retro. Sessions launched before phase 2 lack the grant, so the agent sees a permission prompt or a refusal, and the row stays `retro-pending`.
 
@@ -153,7 +153,7 @@ The retro writes `approval: <review id>` into each lesson's front matter, and us
 
 - **Publication means merge** (D2, answering FR-06 open question 1). A lesson on a pull request that closes unmerged stays `committed` and never `published`.
 - **The carrying pull request** is the source task's work pull request for an in-session retro, and the follow-up task's own pull request for a post-merge retro. Both are found through the existing episode bindings.
-- **A declined lesson refuses the report.** If the commit changes a lesson whose decision the human answered with `skip`, the whole report is refused and nothing is written.
+- **Only `add` or a free-text rewrite approves.** Every memory decision, including deletions and promotions, uses the option ids `add` and `skip`, labelled for what each does. If the commit changes a lesson whose decision the human answered any other way, the whole report is refused and nothing is written.
 - **`published` is reached only from `committed`.** A lesson held at `approved` by a receipt problem stays there after its merge, with the problem recorded.
 - **The merge sha.** Phase 3 adds `mergeCommit` to the `gh` fields `src/server/pr.ts` already requests, and stores it beside `merged_at` in the tables `markWorkEpisodeMerged` stamps. The Inspector's `merge_commit_sha` is the fallback. Without a merge sha a lesson is not marked `published`. The file at the merge sha is read after the existing origin fetch.
 - **Lessons recorded before phase 3** keep `state: committed` with `approval: null` and still reach `published` at their merge; their `receipt_problem` says `recorded before approval keys`.
@@ -177,7 +177,7 @@ A new preview flag, `outcome-ledger` (D4), gates the completion write, the `sess
 
 - The migrations, which create empty tables and, in phase 3, nullable `merge_commit_sha` columns.
 - In phase 2, the `report_retro_outcome` tool in the MCP server's list and in the launch grant, and the retro skill's new last step.
-- In phase 3, the `approval:` key and slug decision ids the skill writes, the `mergeCommit` field the pull request poller asks `gh` for, and storing it beside `merged_at`.
+- In phase 3, the `approval:` key, slug decision ids and `add`/`skip` option ids the skill writes, the `mergeCommit` field the pull request poller asks `gh` for, and storing it beside `merged_at`.
 
 ## 5. Ownership
 
@@ -350,7 +350,7 @@ One pull request per phase, to `main`, branched from `main`. A later phase waits
 |---|---|---|---|---|
 | 1. Ledger core, endpoints and contract | Flag, migration (`task_outcomes`, `task_outcome_lessons`, `session_retro_corrections`), completion write with `clean` and `retro-pending`, read module, `/api/outcomes` and `/api/lessons`, `src/shared/outcome-ledger.ts`, `docs/outcome-ledger.md` with section 6 | About a week | 2026-12-16 | Nothing |
 | 2. Retro reporting | `retro_outcome_reports`, `report_retro_outcome` (tool, route, schema, grant), lesson rows, settling from a report or from `complete_retro_no_change`, the retro skill's last step | About half a week | 2026-12-19 | Phase 1 |
-| 3. Receipt | `approval:` in front matter, slug decision ids, lesson states, merge sha capture, publication at merge | About half a week | 2026-12-23 | Phase 2 |
+| 3. Receipt | `approval:` in front matter, slug decision ids and `add`/`skip` option ids, lesson states, merge sha capture, publication at merge | About half a week | 2026-12-23 | Phase 2 |
 
 ### 7.1 Phase 1: ledger core, endpoints and contract
 
@@ -358,7 +358,7 @@ Goal: real `no-lesson` and `retro-pending` rows readable through the final contr
 
 - Register `outcome-ledger` in `src/shared/feature-flag-registry.ts` as a preview flag, off by default.
 - Add the migration at the next schema number and its upgrade test (fresh and upgraded databases).
-- Add `src/server/outcome-ledger/` (store, pure classification, read module) and join the write to `finishCompletion` through `joinCompletion`, in a SAVEPOINT. While the flag is on, a completion that today takes the plain `registry.upsertTask` branch (no episode, no worktree, no join) takes the joined transaction branch instead; a test asserts the published task and its events are unchanged. Flag off sets no join.
+- Add `src/server/outcome-ledger/` (store, a classification that reuses `retroSummary()`, read module). Call its one completion write from both writers of `done`, in a SAVEPOINT: `finishCompletion` through `joinCompletion`, and `endManagedEpisodeInTransaction` after its task write. While the flag is on, a completion that today takes the plain `registry.upsertTask` branch (no episode, no worktree, no join) takes the joined transaction branch instead; a test asserts the published task and its events are unchanged. Flag off sets no join.
 - Persist the transcript half of worthiness in `Registry.recordRetroCorrections`, while the flag is on.
 - Add the two read routes and `src/shared/outcome-ledger.ts` with every schema in section 6.
 - Write `docs/outcome-ledger.md` (behavior and the full contract) and link it from `docs/README.md`, `docs/repository-memory.md` and `docs/feature-flags.md`.
@@ -381,7 +381,7 @@ Exit: each report result settles the right row before and after completion; a re
 
 Goal: every lesson carries an approval receipt and a publication state.
 
-- Add `approval: <review id>` to the front matter in `skills/retro/SKILL.md` step 4, and make each memory's decision id its slug.
+- Add `approval: <review id>` to the front matter in `skills/retro/SKILL.md` step 4. Make each memory's decision id its slug, and give every memory decision the option ids `add` and `skip`.
 - Set `approved` and `committed` at report time with the checks in 4.4.
 - Capture the merge commit in `src/server/pr.ts` and store it beside `merged_at`, with its migration.
 - On a carrying pull request's merge, read each lesson at the merge sha and set `published`.

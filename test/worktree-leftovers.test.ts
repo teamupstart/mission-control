@@ -678,8 +678,36 @@ test("owners of every dead registration are read in one batch", async (t) => {
   }
   const view = await w.leftovers.inventory();
   assert.equal(view.registrations.length, 3);
-  // One read for the root listings, one for all three registrations.
-  assert.equal(reads, 2);
+  // The roots list nothing, so nothing is asked for them; all three registrations in one read.
+  assert.equal(reads, 1);
+});
+
+test("owner queries for many dead registrations stay within SQLite's parameter limit", async (t) => {
+  const chunks: number[] = [];
+  let claimed = "";
+  const w = world(t, {
+    managedOwned: (paths) => {
+      chunks.push(paths.length);
+      return new Set(paths.filter((path) => path === claimed));
+    },
+  });
+  // Each gitdir is spelled with a "." segment, so its checkout is asked about in two spellings:
+  // 500 registrations make 1000 paths, more than one query may bind.
+  const adminRoot = join(w.repo, ".git", "worktrees");
+  for (let index = 0; index < 500; index += 1) {
+    const admin = join(adminRoot, `r${String(index).padStart(3, "0")}`);
+    mkdirSync(admin, { recursive: true });
+    writeFileSync(join(admin, "gitdir"), `${join(w.root, "elsewhere")}/./r${index}/.git\n`);
+  }
+  claimed = join(w.root, "elsewhere", "r499");
+  const view = await w.leftovers.inventory();
+  assert.equal(view.registrations.length, 500);
+  assert.ok(chunks.every((size) => size <= 900), `chunks: ${chunks.join(",")}`);
+  // The roots list nothing, so nothing is asked for them; the registrations take two queries.
+  assert.equal(chunks.length, 2);
+  // An owner found in the last chunk still counts.
+  assert.equal(view.registrations.find((entry) => entry.path.endsWith("r499"))?.removable, false);
+  assert.equal(view.registrations.filter((entry) => entry.removable).length, 499);
 });
 
 test("a check that throws after the folder is set aside puts the folder back", async (t) => {

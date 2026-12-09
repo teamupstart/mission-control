@@ -63,6 +63,8 @@ import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
 
 /** How many entries each root is listed to. The census reads 100; leftovers can be many more. */
 const ENTRIES_PER_ROOT = 512;
+/** Paths per owner query, below the 999 parameters an SQLite build may allow in one statement. */
+const OWNER_QUERY_CHUNK = 900;
 /** A directory changed this recently may be a checkout being created right now. */
 export const LEFTOVER_SETTLE_MS = 10 * 60_000;
 /** How many entries a content walk visits before it refuses to vouch for a directory. */
@@ -442,8 +444,14 @@ export class WorktreeLeftovers {
     }
     for (const slot of this.deps.slots()) owned.add(canonicalWorktreePath(slot.path));
     const spellings = [...new Set(candidates.flatMap((path) => [path, canonicalWorktreePath(path)]))];
-    for (const path of this.deps.checkOwned(spellings)) owned.add(canonicalWorktreePath(path));
-    for (const path of this.deps.managedOwned(spellings)) owned.add(canonicalWorktreePath(path));
+    // The owner queries bind one SQL parameter per spelling: dead registrations across many
+    // repositories can name more paths than SQLite accepts in one statement, so they are asked
+    // in chunks.
+    for (let start = 0; start < spellings.length; start += OWNER_QUERY_CHUNK) {
+      const chunk = spellings.slice(start, start + OWNER_QUERY_CHUNK);
+      for (const path of this.deps.checkOwned(chunk)) owned.add(canonicalWorktreePath(path));
+      for (const path of this.deps.managedOwned(chunk)) owned.add(canonicalWorktreePath(path));
+    }
     return owned;
   }
 

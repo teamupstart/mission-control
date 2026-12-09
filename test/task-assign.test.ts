@@ -2058,6 +2058,39 @@ test("live expiry after a task prompt paste does not refuse its Enter", async (t
   assert.equal(r.getTask("t1")?.status, "running");
 });
 
+for (const pasted of [true, false]) {
+  test(`a terminal assignment ${pasted ? "keeps" : "releases"} timed-drain ownership when the paste ${pasted ? "lands" : "is refused"}`, async () => {
+    const { r, sessionId, clone } = setupInRepo(`mission-assign-retain-${pasted}-`);
+    r.upsertTask(mkTask({ repoRoot: clone }));
+    const retained: Array<{ sessionId: string; released: boolean }> = [];
+    const pendingTurns = {
+      invalidateForReset: async () => [],
+      finishReset: () => {},
+      retainTerminalSubmission: (id: string) => {
+        const entry = { sessionId: id, released: false };
+        retained.push(entry);
+        return () => { entry.released = true; };
+      },
+    };
+    const tasks = new TaskManager(r, undefined, undefined, pendingTurns);
+    const res = await tasks.assign("t1", sessionId, {
+      paneReady,
+      reset: cleanReset,
+      inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
+        assert.equal(beforeWrite?.("preflight"), null);
+        beforePaste?.("prepare");
+        assert.deepEqual(retained, [], "nothing is retained before the pane write");
+        beforePaste?.("write");
+        return pasted ? { ok: true, pasted: true, submitVerified: true }
+          : { ok: false, pasted: false, submitVerified: false, error: "pane_blocked" };
+      },
+    });
+    assert.equal(res.ok, pasted, res.error);
+    // A landed paste stays owned until pickup; a refused one has nothing left to drain.
+    assert.deepEqual(retained, [{ sessionId, released: !pasted }]);
+  });
+}
+
 test("an edit that lands during the handover's last pane probe is caught by the guard at delivery", async () => {
   setShaping(true);
   try {

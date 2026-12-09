@@ -1372,8 +1372,13 @@ export class TaskManager {
      * `homeName` means "keep the worktree", the safe direction.
      */
     private supervisor?: SdkSupervisor,
-    /** Coordinates claimed message delivery with every task-assignment reset. */
-    private pendingTurns?: PendingTurnResetBoundary,
+    /**
+     * Coordinates claimed message delivery with every task-assignment reset, and keeps a
+     * timed drain open for an assigned terminal turn until its pickup is observed.
+     */
+    private pendingTurns?: PendingTurnResetBoundary & {
+      retainTerminalSubmission?(sessionId: string, writeBoundaryAt: number): (() => void) | undefined;
+    },
     /**
      * The archive owner, when the daemon built one.
      *
@@ -6178,6 +6183,9 @@ export class TaskManager {
       // callback runs inside it, so neither is bound to resolve `{ ok: false }` rather than
       // reject; the dispatcher's seam guards the same risk the same way.
       let r: InjectResult;
+      // A terminal turn stays owned by the timed drain from the pane write until the
+      // agent's pickup is observed, as `/send` and `/inject` retain theirs.
+      let releaseSubmission: (() => void) | undefined;
       try {
         r = await inject(
           this.registry.getSession(s.id) ?? s,
@@ -6187,13 +6195,18 @@ export class TaskManager {
           // backlog task liable to paste the same prompt a second time on the next startup.
           (phase) => (phase !== "submit" && !liveRun.allowsStart() ? new LiveRunDraining().message : null)
             ?? taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
-          () => liveRun.assertCanStart(),
+          (phase) => {
+            liveRun.assertCanStart();
+            if (phase === "write") releaseSubmission = this.pendingTurns?.retainTerminalSubmission?.(s.id, Date.now());
+          },
         );
       } catch (err) {
+        releaseSubmission?.();
         discardScoutPromptBoundary(boundary);
         if (err instanceof LiveRunDraining) return { ok: false, error: err.message, scope: "session" };
         throw err;
       }
+      if (r.pasted === false) releaseSubmission?.();
       // The boundary is discarded on anything short of a VERIFIED submit, which is a wider
       // refusal than the task's own. `injectPrompt` returns `{ ok: true, submitVerified: false }`
       // on two reachable paths - a harness that renders no pending-paste placeholder, and a run

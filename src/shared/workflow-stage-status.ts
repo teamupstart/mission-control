@@ -13,7 +13,7 @@ import type {
   WorkflowRunDetail,
   WorkflowSubmission,
 } from "./workflow.ts";
-import { sessionActionContinuationReachesOnlyEnd } from "./workflow.ts";
+import { sessionActionContinuationReachesOnlyEnd, workflowRunIsOpen } from "./workflow.ts";
 import {
   SessionActionAttemptStateSchema,
   SessionActionCompletedOutputSchema,
@@ -813,6 +813,8 @@ export interface StageWalkMember {
   outcome: WorkflowCheckOutcome | null;
   /** How far the action got, when the member is a session action with an attempt. */
   actionState: SessionActionProgress | null;
+  /** The node's recorded status in this round, before it is folded into a chip. */
+  raw: string | undefined;
   status: PipelineStatus;
 }
 
@@ -865,6 +867,9 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   const graph = detail.version.graph;
   const attempts = latestAttemptsFor(detail, submission.id);
   const inherited = inheritedPasses(detail, submission);
+  // A continuation segment has no attempt for a check an earlier segment skipped, and a skip is
+  // not a pass to carry, so the nearest recorded outcome is read back from the earlier segment.
+  const inheritedOutcomes = inheritedAttempts(detail, submission);
   const personaNames = graph.nodes.flatMap((node) =>
     node.kind === "persona" && "persona" in node
       ? [{ id: node.persona.sourcePersonaId, name: node.persona.name }]
@@ -883,7 +888,8 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
       const nodeId = member.nodeId;
       const attempt = nodeId ? attempts.get(nodeId) : undefined;
       const carried = nodeId ? inherited.get(nodeId) ?? null : null;
-      const outcome = attempt ? checkOutcomeOf(attempt) : null;
+      const earlier = nodeId && !attempt && member.kind === "check" ? inheritedOutcomes.get(nodeId) : undefined;
+      const outcome = attempt ? checkOutcomeOf(attempt) : earlier ? checkOutcomeOf(earlier.attempt) : null;
       // Not gated on `waiting`: a blocked action is `state: "error"` and still has a progress.
       const actionState = member.kind === "session_action" && attempt
         ? sessionActionProgress(attempt)
@@ -895,6 +901,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
         carried,
         outcome,
         actionState,
+        raw: nodeId ? statuses[nodeId] : undefined,
         status: stageMemberStatus(member, nodeId ? statuses[nodeId] : undefined, carried, outcome, actionState),
       };
     });
@@ -924,13 +931,30 @@ export interface WorkflowStageProgress {
   current: number | null;
 }
 
+/**
+ * Whether a waiting stage still has a member that can run.
+ *
+ * A carried pass is resolved, so a stage that mixes one with a fresh pass is finished even
+ * though the fold reads it as waiting. A cancelled member can no longer execute, so it is not
+ * work either. A stage with no members keeps its old reading.
+ */
+function stageHasWorkLeft(stage: StageWalkStage): boolean {
+  if (stage.members.length === 0) return true;
+  return stage.members.some(({ status, raw }) =>
+    !(status.tone === "passed" || status.degraded || status.skipKind === "carried_pass" || raw === "cancelled"));
+}
+
 /** The latest round's stages for a surface with room for one segment per stage. */
 export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageProgress | null {
   const stages = walkWorkflowStages(detail)?.stages;
   if (!stages) return null;
   const active = stages.find((stage) => stage.status.tone === "failed" || stage.status.tone === "running");
-  const next = stages.find((stage) =>
-    stage.status.tone === "waiting" && !stage.status.degraded && stage.status.skipKind !== "carried_pass");
+  // A run that can no longer move has no stage still to run, whatever its stages read.
+  const next = workflowRunIsOpen(detail.run.status)
+    ? stages.find((stage) =>
+      stage.status.tone === "waiting" && !stage.status.degraded && stage.status.skipKind !== "carried_pass"
+      && stageHasWorkLeft(stage))
+    : undefined;
   return {
     stages: stages.map((stage) => ({ name: stage.name, tone: stage.status.tone })),
     current: (active ?? next)?.index ?? null,

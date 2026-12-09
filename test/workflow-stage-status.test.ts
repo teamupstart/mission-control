@@ -64,3 +64,52 @@ test("The daemon's stage tones are the dashboard's, wherever the dashboard draws
   }
   assert.ok(compared >= 2, "the comparison ran on real stage lists");
 });
+
+/** A finished round split into a first segment and a continuation that re-ran only `rerun`. */
+function continuation(rerun: ReadonlySet<string>, patchFirst: (nodeId: string) => object = () => ({})) {
+  const detail = ladderDetail("gate");
+  const first = detail.submissions[0]!;
+  const next = { ...first, id: "continuation", segment: 1, parentSubmissionId: first.id };
+  detail.attempts = detail.attempts.flatMap((attempt) => {
+    const patched = { ...attempt, ...patchFirst(attempt.nodeId) };
+    return rerun.has(attempt.nodeId)
+      ? [patched, { ...attempt, id: attempt.id + "-again", submissionId: next.id }]
+      : [patched];
+  });
+  detail.submissions = [first, next];
+  return detail;
+}
+
+test("A continuation recovers the outcome of a check the earlier segment skipped", () => {
+  const detail = continuation(STAGE_THREE, (nodeId) => nodeId === LADDER_NODE.typecheck
+    ? { output: { status: "skipped", slot: "typecheck", command: [], exitCode: null, output: "", truncatedBytes: 0, note: "none configured" } }
+    : {});
+  const walk = walkWorkflowStages(detail);
+  const typecheck = walk?.stages?.[0]?.members.find((member) => member.member.nodeId === LADDER_NODE.typecheck);
+  assert.equal(typecheck?.outcome?.status, "skipped");
+  assert.equal(typecheck?.status.skipKind, "unconfigured_check");
+});
+
+test("A stage mixing a carried pass with a fresh pass is finished, not the stage the run is on", () => {
+  const detail = continuation(new Set([LADDER_NODE.evidence, LADDER_NODE.docs]));
+  const progress = workflowStageProgress(detail);
+  assert.equal(progress?.stages[2]?.tone, "waiting");
+  assert.equal(progress?.current, null);
+});
+
+test("A stage whose queued reviewers were cancelled is not the stage the run is on", () => {
+  const detail = ladderDetail("reviewing");
+  detail.attempts = detail.attempts.map((attempt) => attempt.nodeId === LADDER_NODE.evidence
+    || attempt.nodeId === LADDER_NODE.docs
+    ? { ...attempt, state: "cancelled" as const, verdict: null }
+    : attempt);
+  assert.equal(workflowStageProgress(detail)?.current, null);
+});
+
+test("A run that can no longer move has no stage still to run", () => {
+  const detail = ladderDetail("reviewing");
+  detail.attempts = detail.attempts.filter((attempt) => !STAGE_THREE.has(attempt.nodeId));
+  assert.equal(workflowStageProgress(detail)?.current, 2);
+  detail.run = { ...detail.run, status: "cancelled" };
+  assert.equal(workflowStageProgress(detail)?.current, null);
+});

@@ -1205,6 +1205,7 @@ the utterance and the word is ordinary speech.
 | Announce inbox questions (preview) | Spoken replies | `spokenReplies.inboxQuestions` | on |
 | Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
 | Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
+| Always say the agent's call sign (preview) | Spoken replies | `spokenReplies.sayCallSign` | off |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
 
@@ -1451,7 +1452,8 @@ from another resident run remain silent.
 
 An eligible answer plays at most once. It uses the responder's takeaway of up to
 two sentences and 25 words, or “My reply is ready.” if the takeaway is missing,
-unsafe, or over budget. The source mute, Voice mute, call detection, **Speak replies
+unsafe, or over budget. With [**Always say the agent's call sign**](#saying-the-call-sign-preview)
+on, the speaker's call sign comes first. The source mute, Voice mute, call detection, **Speak replies
 aloud**, and availability of that speaker's downloaded voice all apply at handoff.
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
@@ -1558,6 +1560,45 @@ The manager also applies the
 spoken-line budget to every producer's rendered line before synthesis and again before handoff,
 dropping a line over it rather than cropping it. The review and report owners are each handed
 their announcer when they are constructed.
+
+### Saying the call sign (preview)
+
+**Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits above
+**Direct answers** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+preview is on. Turned on, every line a session or resident speaks starts with its call sign, so you always
+know who is talking. It covers every producer: direct answers and their fallback, Work started,
+Completion acknowledgment, and inbox question, decision form and report announcements.
+
+| Line | Off | On |
+| --- | --- | --- |
+| Direct answer | "CI passed on the branch." | "Finch: CI passed on the branch." |
+| Fallback or Completion acknowledgment | "My reply is ready." | "Finch: My reply is ready." |
+| Work started | "I’m on it." | "Finch: I’m on it." |
+| Inbox question | "I need your answer in the inbox: Release date." | "Finch: I need your answer in the inbox: Release date." |
+| Report | "I published “Build status” in your inbox." | "Finch: I published “Build status” in your inbox." |
+
+The form is always `<call sign>: <line>`. The colon adds no word except the name, a speech voice
+reads it as a short pause, and unlike "Finch, CI passed." it cannot sound like you addressing
+the agent.
+
+The name is the one the [roster](#who-can-be-addressed) knows the speaker by: a session's task
+call sign, or a resident's reference name, else its profile name. A session that speaks as a
+resident says the resident's name. A task title is never a spoken name, so a session whose task
+has no call sign, or whose call sign another agent now answers to, speaks its line unchanged.
+Mission Control never invents a name.
+
+The daemon adds the name at playback, in the speech manager that every producer's line passes
+through (`src/server/voice/speech.ts`), and the agent is never told about the setting. The
+spoken-line budget of two sentences and 25 words applies to the line before the name is added,
+so the name never counts against the agent's takeaway. A line that already starts with the name,
+as a whole word in any case, is not prefixed again. The name is spoken in the speaker's own
+voice, as part of the same line. Only the audio and the spoken line the speech manager prepares
+change: the written final answer, its receipt and digest verification, and the dashboard's copy
+of the reply stay exactly as the agent wrote them. Like the rest of the line, the spoken words
+are never stored or logged.
+
+The choice is made when a line's audio is prepared. Turning the switch on or off applies from the
+next line and never stops a line that is already prepared or playing.
 
 ### Signed Mac playback checklist
 

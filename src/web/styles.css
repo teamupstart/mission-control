@@ -44878,6 +44878,9 @@ button.vi { cursor: pointer; }
 .voice-spoken-replies .settings-select { max-width: 100%; min-width: 0; }
 .voice-spoken-replies .voice-model-progress { flex: 1 1 180px; }
 .voice-spoken-replies .settings-hint { margin: 4px 10px 8px; }
+/* The Inbox announcements subgroup label gets the space a settings group has above its own,
+   instead of sitting tight under the row before it. */
+.voice-inbox-announcements { margin-top: 14px; }
 
 .voice-settings { container-type: inline-size; }
 

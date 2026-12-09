@@ -129,6 +129,7 @@ export class InboxAnnouncer {
       eventKey,
       priority: "background",
       voice: { engine: "neural", id: entry.speaker.voiceId },
+      speaker: entry.speaker.sourceKey,
       valid: () => this.valid(entry),
       render: () => this.render(entry),
       handedOff: () => { entry.handedTopic = this.topic(entry); },

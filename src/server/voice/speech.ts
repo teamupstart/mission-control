@@ -7,7 +7,7 @@ import {
 import { verifySupervisorReport, type SupervisorReportState } from "./supervisor-auth.ts";
 import { announcementName, SpeechHolds, SUPERVISOR_DIRECTORY, type Hold } from "./speech-holds.ts";
 import type { AnnouncementClaims } from "./announcement-claims.ts";
-import { boundedSpokenLine } from "@shared/voice-announcements.ts";
+import { boundedSpokenLine, withCallSign } from "@shared/voice-announcements.ts";
 
 export interface VoiceSynthesizer {
   synthesize(text: string, voice: VoiceSpeechVoice, signal?: AbortSignal): Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
@@ -36,6 +36,11 @@ interface SpeechDeps {
    * A waiting announcement keeps its place and starts at `resume()`, if it is still valid.
    */
   holdAnnouncements?(): boolean;
+  /**
+   * The call sign to say before a speaker's line, or null for none: null unless the operator
+   * turned on "Always say the agent's call sign" and the speaker has a name on the roster.
+   */
+  callSign?(speaker: string): string | null;
 }
 
 /**
@@ -55,6 +60,11 @@ export interface AnnouncementJob {
   priority: "interactive" | "background";
   /** The speaker's exact built-in voice. Never replaced by the global or a system voice. */
   voice: VoiceSpeechVoice;
+  /**
+   * Who speaks: the speaker's source key (`session:<id>` or `resident:<profile id>`). The manager
+   * reads the speaker's call sign from it, so no producer adds or forgets the name itself.
+   */
+  speaker: string;
   /** Apply live opt-outs to the producer's queued decision before evaluating it. */
   refreshPolicy?(): void;
   /** Whether it may still be heard. A superseded start may finish once its audio reached the listener. */
@@ -62,7 +72,8 @@ export interface AnnouncementJob {
   /**
    * The line as current policy renders it (privacy, the latest title). The manager speaks it only
    * within the shared budget (`boundedSpokenLine`: two sentences, 25 words) and drops a line over
-   * it without cropping, so a producer that wants a fallback renders the fallback itself.
+   * it without cropping, so a producer that wants a fallback renders the fallback itself. The
+   * speaker's call sign is the manager's to add, after that budget: never render it here.
    */
   render(): string;
   /** Check ownership before handoff and before serving the first audio fetch. Pending withholds audio. */
@@ -71,9 +82,14 @@ export interface AnnouncementJob {
   handedOff?(): void;
 }
 
-/** The line an announcement may speak now, or null when its rendered line is over budget. */
-function spokenLine(announcement: AnnouncementJob): string | null {
-  return boundedSpokenLine(announcement.render());
+/**
+ * The line an announcement speaks: the producer's rendered line within the shared budget, then
+ * the call sign before it. Null when the rendered line is over budget. The budget is checked
+ * before the name is added, so the name never counts against the speaker's own words.
+ */
+function spokenLine(announcement: AnnouncementJob, callSign: string | null): string | null {
+  const line = boundedSpokenLine(announcement.render());
+  return line === null ? null : withCallSign(line, callSign);
 }
 
 interface HandoffClock {
@@ -98,6 +114,12 @@ interface Playback {
   started?: boolean;
   /** The holder fetched this job's audio or reported it started: it may have been heard. */
   delivered?: boolean;
+  /**
+   * The call sign the prepared audio says, decided when its line was last synthesized. Later
+   * checks compare against it, so turning the setting on or off never stops a line already
+   * prepared or playing; it applies from the next line.
+   */
+  callSign?: string | null;
 }
 
 const MAX_PENDING_JOBS = 2;
@@ -352,6 +374,10 @@ export class VoiceSpeechManager {
     for (const item of sorted) this.jobs.set(item.job.id, item);
   }
 
+  private callSign(announcement: AnnouncementJob): string | null {
+    return this.deps.callSign?.(announcement.speaker) ?? null;
+  }
+
   /** Recheck every announcement after a policy change: drop what is no longer eligible. */
   revalidate() {
     for (const item of this.items()) {
@@ -359,7 +385,7 @@ export class VoiceSpeechManager {
       if (!announcement || item.job.state === "stopping") continue;
       announcement.refreshPolicy?.();
       // Handed-off audio cannot be rebuilt: stop it if its words no longer match policy.
-      const stale = item.hold && spokenLine(announcement) !== item.job.text;
+      const stale = item.hold && spokenLine(announcement, item.callSign ?? null) !== item.job.text;
       if (!announcement.valid(item.delivered) || stale) this.stop(item.job.id);
     }
   }
@@ -406,7 +432,9 @@ export class VoiceSpeechManager {
       for (let attempt = 1; ; attempt++) {
         if (announcement) {
           // The shared budget, for every producer: an over-budget line is dropped, never cropped.
-          const line = spokenLine(announcement);
+          // The call sign is this one choke point's too, so every producer's line carries it.
+          item.callSign = this.callSign(announcement);
+          const line = spokenLine(announcement, item.callSign);
           if (line === null) return this.finish(item, "stopped");
           job.text = line;
         }
@@ -418,7 +446,7 @@ export class VoiceSpeechManager {
           delete item.synthesis;
           announcement?.refreshPolicy?.();
           // A policy change during synthesis (private mode, a newer title) rebuilds the line once.
-          if (announcement && announcement.valid() && spokenLine(announcement) !== job.text && attempt < ANNOUNCEMENT_ATTEMPTS) continue;
+          if (announcement && announcement.valid() && spokenLine(announcement, this.callSign(announcement)) !== job.text && attempt < ANNOUNCEMENT_ATTEMPTS) continue;
           item.wav = audio.wav;
           job.durationMs = audio.durationMs;
           break;
@@ -452,7 +480,7 @@ export class VoiceSpeechManager {
         current.voice.id !== job.voice.id) return this.finish(item, "failed");
     if (announcement) {
       announcement.refreshPolicy?.();
-      if (!announcement.valid() || spokenLine(announcement) !== job.text) return this.finish(item, "stopped");
+      if (!announcement.valid() || spokenLine(announcement, item.callSign ?? null) !== job.text) return this.finish(item, "stopped");
       const ready = announcement.checkHandoff?.();
       if (ready === "pending") {
         // Continue at the next page without synthesizing again or extending the preparation deadline.

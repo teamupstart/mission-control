@@ -41,10 +41,12 @@ import type { Context } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR } from "./config.ts";
+import { CHECK_WORKTREES_DIR, HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR, WORKTREES_DIR } from "./config.ts";
+import { measureLeftoverBytes, WorktreeLeftovers } from "./worktrees/leftovers.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
-import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
@@ -90,7 +92,7 @@ import { PendingTurnManager } from "./pending-turns.ts";
 import { AfterWorkSkills, wireAfterWorkSkills } from "./shaping/after-work.ts";
 import { runtimePromptInjector } from "./sdk/deliver.ts";
 import { startAgentsShadow } from "./discovery/agents-shadow.ts";
-import { CheckLeaseManager } from "./workflows/check-lease.ts";
+import { CheckLeaseManager, CheckLeaseStore } from "./workflows/check-lease.ts";
 import { CheckRuntime } from "./workflows/check-runtime.ts";
 import { WorkflowCommandArtifactService } from "./workflows/command-artifacts.ts";
 import { startPrPoller } from "./pr.ts";
@@ -149,7 +151,8 @@ import {
 } from "./worktrees/legacy-treehouse.ts";
 import { WorktreeOperationsService } from "./worktrees/operations.ts";
 import { nativeWorktreeOwnerReferenced } from "./worktrees/owners.ts";
-import { HarnessModelCatalogService } from "./harness/model-catalog-service.ts";
+import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderModelCatalog } from "./harness/model-catalog-service.ts";
+import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
@@ -506,6 +509,7 @@ const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
 const personas = new PersonaManager(registry);
+const modelCatalogs = configureDaemonModelCatalogs(() => personas.refreshExecution());
 // Shares the Persona manager's store handle, so both catalogs and the workflow family are
 // read through one connection and one transaction boundary.
 const sessionActions = new SessionActionManager(registry, personas.store);
@@ -598,6 +602,23 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
     onWorktreesChanged();
   },
   trimIdleSelection: (status) => currentIdleSelection(status),
+  // Settings > Worktrees > Leftover checkouts. Ownership is read from the same rows every other
+  // removal is driven by; local files go through the archive library's checkout preservation.
+  leftovers: new WorktreeLeftovers({
+    roots: { task: WORKTREES_DIR, check: CHECK_WORKTREES_DIR },
+    tasks: () => registry.listTasks(),
+    // A returned lease is history: its tree was confirmed back. Every other state still names
+    // the path, `lost` included, which another token holds.
+    checkOwned: (paths) => new Set([...new CheckLeaseStore().statesForPaths(paths)]
+      .filter(([, state]) => state !== "returned").map(([path]) => path)),
+    managedOwned: (paths) => managedCheckoutPathsAmong(paths),
+    pools: () => worktrees.store.pools(),
+    slots: () => worktrees.store.slots(),
+    occupancy: (paths) => inspectWorktreeOccupancy(paths),
+    archives,
+    diskBytes: measureLeftoverBytes,
+    notifyChanged: () => registry.emitWorktreesChanged(),
+  }),
 });
 // Assigned below. The Workflow binding guard reaches it through this reference, and the reference
 // is safe because the guard fires only at bind time - long after `ensembles` is constructed. This
@@ -729,16 +750,21 @@ ensembles = new EnsembleManager(registry, undefined, {
   tasks: new TaskManagerGateway(tasks, registry),
   review: {
     scheduler: reviewScheduler,
-    resolveExecution: (guidance, pins) => {
+    resolveExecution: async (guidance, pins) => {
       const cfg = getLlmConfig();
-      return resolveEvaluatorExecution(guidance, pins, {
+      const deps = {
         appRunner: llmRunnerChoice(cfg),
         personaEnvModel: envVar(WORKFLOW_PERSONA_MODEL_ENV) ?? null,
         jobRunner: llmJobRunner("ensemble-comparison", cfg),
-        jobModel: (runnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
+        jobModel: (runnerId: LlmRunnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
         jobEffort: cfg.efforts?.["ensemble-comparison"],
         available: liveLlmRunnerAvailable,
-      });
+      };
+      const execution = resolveEvaluatorExecution(guidance, pins, deps);
+      const catalog = ensureProviderModelCatalog(execution.runnerId);
+      if (!catalog) return execution;
+      await catalog;
+      return resolveEvaluatorExecution(guidance, pins, { ...deps, codexModels: codexProviderModelIds() });
     },
     runModel: (runnerId, prompt, opts) =>
       llmRunner(runnerId).run(prompt, {
@@ -946,10 +972,6 @@ const keepAwake = new KeepAwakeManager({
 });
 registry.setKeepAwakeStatus(keepAwake.status());
 
-
-// One in-memory owner for live Pi discovery, freshness, and last-success fallback. It is
-// deliberately not persisted and is shared by every dashboard request through the route.
-const modelCatalogs = new HarnessModelCatalogService();
 
 // The only external writer for public product reports. Screenshot locators resolve through
 // the daemon-owned upload store and require a stable gh release with first-party attachments.

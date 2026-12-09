@@ -3954,6 +3954,8 @@ export interface LlmProviderView {
  */
 export interface LlmStatus {
   runner: ResolvedLlmRunner;
+  /** Visible ids from the daemon's successful Codex catalog probe. */
+  codexModelIds?: string[];
   /** The resolved wire transport for tool-less Claude calls in every process. */
   claudeTransport: ClaudeTransport;
   /** The same, for Codex. `exec` spawns the CLI; `sdk` drives it through the typed SDK. */

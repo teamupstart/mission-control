@@ -393,11 +393,10 @@ with Treehouse itself after confirming their current owner. Do not convert them 
 delete their directories behind Treehouse's bookkeeping. See
 [Legacy Treehouse compatibility](worktrees-and-checks.md#legacy-treehouse-compatibility).
 
-**Settings > Worktrees > Treehouse** shows the same provider reading with its exact
-classification. An exact row offers a preview-first Return only when durable owner identity,
-cleanliness, and empty occupancy all agree. Unverifiable, foreign, and unreadable rows show
-remediation instead of a Force button. Treehouse can be removed after that section reports no
-durable legacy rows and you have separately reviewed every foreign lease.
+Settings no longer lists these rows. An exact row still returns through its owning task or
+check, and unverifiable, foreign, and unreadable rows have no Force button. Treehouse can be
+removed only after `GET /api/worktrees` reports an empty `legacy.items` list (no durable
+Mission Control lease remains) and you have separately reviewed every foreign lease.
 
 ## A Worktrees action says the preview is stale
 

@@ -16,8 +16,10 @@ const { openDb } = await import("../src/server/db.ts");
 const { VOICE_SPEECH_NEURAL_VOICES } = await import("../src/shared/voice-models.ts");
 const { VOICE_CONFIG_DEFAULTS, applyVoiceConfigPatch, VoiceConfigPatchSchema, VoiceConfigSchema } = await import("../src/shared/voice.ts");
 const {
-  SPEAKER_VOICE_IDS, boundedSpokenLine, inboxAnnouncementLine, speechSafeTopic, VOICE_SPOKEN_REPLIES_FLAG,
+  SPEAKER_VOICE_IDS, boundedSpokenLine, inboxAnnouncementLine, speakerCallSign, speechSafeTopic, VOICE_SPOKEN_REPLIES_FLAG, withCallSign,
 } = await import("../src/shared/voice-announcements.ts");
+const { DIRECT_ANSWER_FALLBACK, directAnswerLine } = await import("../src/shared/voice-direct-answers.ts");
+type SpokenName = import("../src/shared/voice-names.ts").SpokenName;
 const { ResidentIdentitySectionSchema } = await import("../src/shared/residents.ts");
 const { SpeakerStore } = await import("../src/server/voice/speakers.ts");
 const { InboxAnnouncer } = await import("../src/server/voice/announcements.ts");
@@ -65,16 +67,16 @@ test("the speaker voices are the Supertonic 3 catalog, and a resident revision w
 });
 
 test("the inbox switches start on, private announcements off, and older configs parse with those defaults", () => {
-  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false });
+  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false });
   assert.deepEqual(VoiceConfigSchema.parse({ speech: { playback: true } }).spokenReplies, VOICE_CONFIG_DEFAULTS.spokenReplies);
   const patched = applyVoiceConfigPatch(VOICE_CONFIG_DEFAULTS, { spokenReplies: { reports: false } });
-  assert.deepEqual(patched.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false });
+  assert.deepEqual(patched.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false });
 });
 
 test("spoken reply patches validate the same fields as saved settings and leave omitted fields alone", () => {
   const settings = {
     workStarted: true, completionAcknowledgment: true, directAnswers: false, scope: "explicit", intent: "invitations",
-    inboxQuestions: false, reports: false, privateAnnouncements: true,
+    inboxQuestions: false, reports: false, privateAnnouncements: true, sayCallSign: true,
   } satisfies VoiceConfig["spokenReplies"];
   const saved = VoiceConfigSchema.parse({ spokenReplies: settings });
   assert.deepEqual(saved.spokenReplies, settings);
@@ -91,6 +93,71 @@ test("spoken reply patches validate the same fields as saved settings and leave 
   const unknown = { spokenReplies: { futureOption: true } };
   assert.equal(VoiceConfigPatchSchema.safeParse(unknown).success, false);
   assert.deepEqual(VoiceConfigSchema.parse(unknown).spokenReplies, VOICE_CONFIG_DEFAULTS.spokenReplies);
+});
+
+test("saying the call sign starts off, and a config stored before it existed reads it as off", () => {
+  assert.equal(VOICE_CONFIG_DEFAULTS.spokenReplies.sayCallSign, false);
+  // Every field an older build wrote, without the new one: it parses, keeps them, and stays off.
+  const older = { workStarted: true, completionAcknowledgment: true, directAnswers: false, scope: "explicit", intent: "invitations",
+    inboxQuestions: false, reports: false, privateAnnouncements: true } as const;
+  const read = VoiceConfigSchema.parse({ spokenReplies: older });
+  assert.deepEqual(read.spokenReplies, { ...older, sayCallSign: false });
+  assert.equal(applyVoiceConfigPatch(read, { spokenReplies: { sayCallSign: true } }).spokenReplies.sayCallSign, true);
+});
+
+// ---- the speaker's call sign ----
+
+const wordsLine = (n: number) => Array.from({ length: n }, (_, i) => "word" + String(i)).join(" ") + ".";
+
+test("the call sign goes first in the colon form, once, and a speaker without one says the line unchanged", () => {
+  assert.equal(withCallSign("CI passed on the branch.", "Finch"), "Finch: CI passed on the branch.");
+  assert.equal(withCallSign("I’m on it.", "Pied Piper"), "Pied Piper: I’m on it.");
+  assert.equal(withCallSign("CI passed.", "  Pied   Piper "), "Pied Piper: CI passed.", "stored spacing is said as one name");
+  for (const none of [null, undefined, "", "   "]) assert.equal(withCallSign("CI passed.", none), "CI passed.");
+  // A line that already starts with the name, in any case or after an opening quote, is not doubled.
+  for (const already of ["Finch here. CI passed.", "finch: CI passed.", "FINCH, CI passed.", "“Finch” is done.", "Finch."]) {
+    assert.equal(withCallSign(already, "Finch"), already, already);
+  }
+  assert.equal(withCallSign("Pied   Piper here.", "Pied Piper"), "Pied   Piper here.");
+  // A name that itself opens with punctuation matches the line as written, and still only once.
+  assert.equal(withCallSign("(Finch): CI passed.", "(Finch)"), "(Finch): CI passed.");
+  assert.equal(withCallSign("CI passed.", "(Finch)"), "(Finch): CI passed.");
+  assert.equal(withCallSign("“Atlas” here.", "“Atlas”"), "“Atlas” here.");
+  // Only the whole name counts: a longer word, or the name later in the line, still takes the prefix.
+  assert.equal(withCallSign("Finchley merged.", "Finch"), "Finch: Finchley merged.");
+  assert.equal(withCallSign("Ask Finch later.", "Finch"), "Finch: Ask Finch later.");
+});
+
+test("the fallback and every producer's line take the call sign, which never counts against the takeaway budget", () => {
+  assert.equal(withCallSign(DIRECT_ANSWER_FALLBACK, "Finch"), "Finch: My reply is ready.");
+  assert.equal(withCallSign(directAnswerLine(wordsLine(30)), "Finch"), "Finch: My reply is ready.", "an over-budget takeaway falls back first");
+  const full = directAnswerLine(wordsLine(25));
+  assert.equal(full, wordsLine(25), "the agent's own 25 words fit the budget");
+  assert.equal(withCallSign(full, "Finch"), "Finch: " + wordsLine(25), "and the name is added after it, uncounted");
+  assert.equal(withCallSign("I’m on it.", "Finch"), "Finch: I’m on it.");
+  assert.equal(withCallSign(inboxAnnouncementLine("question", "Release date", false), "Finch"), "Finch: I need your answer in the inbox: Release date.");
+  assert.equal(withCallSign(inboxAnnouncementLine("decisions", "Launch plan", false), "Finch"), "Finch: I need your decisions in the inbox: Launch plan.");
+  assert.equal(withCallSign(inboxAnnouncementLine("report", "Build status", true), "Finch"), "Finch: I published a report in your inbox.");
+});
+
+test("a speaker's call sign is its roster name: a resident's reference or profile name, a session's task call sign, never a title", () => {
+  const entry = (patch: Partial<SpokenName>) => ({
+    key: "task:t-1", name: "Finch", kind: "session" as const, sessionId: "s-1", state: "running" as const, ...patch,
+  });
+  const roster = [
+    entry({ key: "resident:p-1", name: "Atlas", kind: "resident", sessionId: "s-9" }),
+    entry({ key: "task:t-old", name: "Wren", sessionId: "s-2", state: "not-running" }),
+    entry({ key: "task:t-2", name: "Heron", sessionId: "s-2" }),
+    entry({}),
+  ];
+  assert.equal(speakerCallSign("session:s-1", roster), "Finch");
+  assert.equal(speakerCallSign("resident:p-1", roster), "Atlas");
+  assert.equal(speakerCallSign("session:s-2", roster), "Heron", "the running task's name wins over a stale entry");
+  // A resident's run session speaks as the resident, so its own session key has no name to say.
+  assert.equal(speakerCallSign("session:s-9", roster), null);
+  assert.equal(speakerCallSign("session:untitled", roster), null, "a session whose task has no call sign has nothing to say");
+  assert.equal(speakerCallSign("resident:p-2", roster), null);
+  for (const malformed of ["", "session:", ":s-1", "task:t-1"]) assert.equal(speakerCallSign(malformed, roster), null, malformed);
 });
 
 // ---- speaker identity ----
@@ -420,9 +487,14 @@ test("a session sharing a resident run's task speaks as itself; only the run's b
   f.announcer.questionFiled(f.review("q-resident", { sessionId: "s-resident" }), []);
   f.announcer.questionFiled(f.review("q-other", { sessionId: "s-other" }), []);
   assert.deepEqual(f.opened.map(job => job.voice.id), ["supertonic-3/M5", f.speakers.voice("session:s-other")]);
+  // The speech manager reads each line's call sign from this key, so the names follow the voices.
+  f.announcer.reportPosted(f.report("r-resident", { sessionId: "s-resident", taskId: "task-shared" }));
+  assert.deepEqual(f.opened.map(job => job.speaker), ["resident:finch", "session:s-other", "resident:finch"]);
+  // Inbox lines never carry the name themselves: the manager adds it once, after the budget.
+  assert.equal(f.opened[0]!.render(), "I need your answer in the inbox: Release date.");
   // The resident's live mute silences only the resident's session.
   f.speakers.setMuted("resident:finch", true);
-  assert.deepEqual(f.opened.map(job => job.valid()), [false, true]);
+  assert.deepEqual(f.opened.map(job => job.valid()), [false, true, false]);
 });
 
 test("a question replaced before its line played is announced in its place; one replaced after it played stays quiet", () => {

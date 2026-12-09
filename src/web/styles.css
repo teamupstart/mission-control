@@ -631,10 +631,6 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   color: var(--dim);
 }
 
-.wt-group-diagnostic {
-  margin-top: 0;
-}
-
 /* Loading, empty, and unavailable each get copy. A group head over nothing is the one
    thing this pane is not allowed to render. */
 .wt-state {
@@ -1204,27 +1200,7 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 
 .wt-quarantine-meta time { color: var(--muted); }
 
-/* ---- Treehouse ---- */
-.wt-legacy-totals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  list-style: none;
-  margin: 10px 0;
-  padding: 0;
-}
-
-.wt-legacy-totals li {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  color: var(--muted);
-  font-size: 11px;
-  padding: 5px 9px;
-}
-
-.wt-legacy-totals b { color: var(--fg); margin-right: 3px; }
-
+/* ---- Leftover checkout rows ---- */
 .wt-legacy-list {
   display: grid;
   gap: 9px;
@@ -44902,6 +44878,9 @@ button.vi { cursor: pointer; }
 .voice-spoken-replies .settings-select { max-width: 100%; min-width: 0; }
 .voice-spoken-replies .voice-model-progress { flex: 1 1 180px; }
 .voice-spoken-replies .settings-hint { margin: 4px 10px 8px; }
+/* The Inbox announcements subgroup label gets the space a settings group has above its own,
+   instead of sitting tight under the row before it. */
+.voice-inbox-announcements { margin-top: 14px; }
 
 .voice-settings { container-type: inline-size; }
 
@@ -45514,3 +45493,35 @@ button.vi { cursor: pointer; }
   .achievement-celebration-track .level-rail-fill,
   .achievement-celebration-track .level-station.is-current .level-dot { animation: none; }
 }
+
+/* ---- Settings > Worktrees > Leftover checkouts (preview). Rows reuse the legacy list. ---- */
+.wt-leftover-summary {
+  color: var(--muted);
+  font-size: 11.5px;
+  margin: 8px 0 10px;
+}
+
+.wt-leftover-summary strong { color: var(--fg); }
+
+.wt-leftover-registrations {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.wt-leftover-registrations li {
+  color: var(--dim);
+  font-size: 11px;
+  margin-top: 3px;
+}
+
+.wt-leftover-registrations code { margin-left: 0; }
+
+.wt-leftover-registrations .wt-leftover-prune {
+  margin-left: 6px;
+  min-height: 0;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.wt-empty-ordinals { margin-top: 6px; }

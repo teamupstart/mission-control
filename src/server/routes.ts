@@ -16,7 +16,7 @@ import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
-import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
+import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -364,6 +364,7 @@ import {
 import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
 import {
   HEADLESS_MODE_FLAG_ID,
+  LEFTOVER_CHECKOUTS_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -644,7 +645,7 @@ import {
 } from "@shared/organizations.ts";
 import {
   getInspectorConfig,
-  inspectorExecution,
+  liveInspectorExecution,
   setInspectorConfig,
 } from "./inspector/config.ts";
 import { grantInspectorReviews, inspectorReviewAllowance } from "./inspector/review-allowance.ts";
@@ -2248,10 +2249,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
     try {
       const taskRows = registry.listTasks();
-      const [inventory, disposable] = await Promise.all([
-        worktreeOperations.inventory(), disposableWorktreeCensus(taskRows),
+      const [inventory, disposable, leftovers] = await Promise.all([
+        worktreeOperations.inventory(), disposableWorktreeCensus(taskRows), worktreeOperations.leftoverInventory(),
       ]);
-      return c.json({ ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable });
+      return c.json({
+        ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable,
+        ...(leftovers && { leftovers }),
+      });
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+
+  // Leftover checkouts alone, for Settings > Storage's overview: no native pool observation.
+  app.get("/api/worktrees/leftovers", async (c) => {
+    if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
+    const disabled = disabledFeatureResponse(c, LEFTOVER_CHECKOUTS_FLAG_ID);
+    if (disabled) return disabled;
+    try {
+      const leftovers = await worktreeOperations.leftoverInventory();
+      return leftovers ? c.json(leftovers) : c.json({ error: "leftover checkouts are unavailable" }, 503);
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
@@ -2643,9 +2661,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(manager.list(raw === "true"));
   });
-  app.get("/api/personas/defaults", (c) => {
+  app.get("/api/personas/defaults", async (c) => {
     const manager = personaManager();
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
+    await modelCatalogs?.ensureCodexCatalog();
     return c.json(manager.defaults());
   });
   /**
@@ -8256,7 +8275,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     return c.json(applyForemanSettings(parsed.data));
   });
-  app.get("/api/foreman/status", (c) => c.json(foremanStatus(registry)));
+  app.get("/api/foreman/status", async (c) => {
+    await modelCatalogs?.ensureCodexCatalog();
+    return c.json(foremanStatus(registry));
+  });
   app.post("/api/foreman/health", async (c) => {
     const parsed = await parseBody(c, ForemanHealthReportSchema);
     if (!parsed.ok) return parsed.res;
@@ -8748,8 +8770,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // for the reason `ForemanStatus.models` documents: the env layer is invisible to the
   // browser, so a panel showing `config || default` would confidently print a model a
   // `MISSION_INSPECTOR_MODEL` in the daemon's environment is overriding.
-  app.get("/api/inspector/status", (c) => {
-    const { model, runner } = inspectorExecution();
+  app.get("/api/inspector/status", async (c) => {
+    const { model, runner } = await liveInspectorExecution();
     return c.json({ model, runner } satisfies InspectorStatus);
   });
 
@@ -8806,7 +8828,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // confidently print a model a `MISSION_GOAL_MODEL` in the daemon's environment is
   // overriding. The Foreman worker reads its runner off this route too - it is a separate
   // process and never touches the DB.
-  app.get("/api/llm/status", (c) => c.json(llmStatus() satisfies LlmStatus));
+  app.get("/api/llm/status", async (c) => {
+    await modelCatalogs?.ensureCodexCatalog();
+    return c.json(llmStatus() satisfies LlmStatus);
+  });
 
   // --- Shipping: YOLO mode, which merges the clean ones ---
   //
@@ -10700,7 +10725,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
   });
 
-  // The tour route family. Not a second dispatch API: the body chooses only a repository,
+  // The tour route family. The body chooses a repository and can verify the preview's model,
   // while `SERVER_TOURS` fixes the prompt, agent, model, kind, Workflow posture, and MCP tool
   // list of every task a tour may create. An unknown tour, or an operation a tour does not
   // declare, is refused here rather than falling through to general dispatch.
@@ -10716,8 +10741,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
     if (!resolved.ok) return c.json({ error: resolved.error }, 400);
 
+    if (recipe.dispatch) await modelCatalogs?.ensureCodexCatalog();
+    const create = { ...recipe.create, repoRoot: resolved.repoRoot, extraRepoRoots: [] };
+    if (recipe.dispatch && parsed.data.expectedModel && parsed.data.expectedModel !== create.model) {
+      return c.json({
+        ok: false,
+        error: `The tour model changed to ${create.model}. Check the Model field before dispatching again.`,
+      }, 409);
+    }
     const task = tasks.create(
-      { ...recipe.create, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
+      create,
       undefined,
       MANUAL_DISPATCH_TASK_CREATE,
     );

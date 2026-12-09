@@ -14,7 +14,7 @@ import { boundedRecord, partialPatch } from "./zod-shapes.ts";
 import { SESSION_PAUSE_MODES, SESSION_PAUSE_REASONS } from "./pause.ts";
 import { PlanPublicationContextSchema } from "./plan-publication.ts";
 import { WRAPUP_MODES, WRAPUP_TRIGGERS } from "./queue.ts";
-import { WORKTREE_INVENTORY_LIMITS } from "./worktrees.ts";
+import { WORKTREE_INVENTORY_LIMITS, parseLeftoverCheckoutId } from "./worktrees.ts";
 import { STACK_DEPTH_LIMITS } from "./stacking.ts";
 import { HOOK_BACKGROUND_TASKS_MAX, HOOK_SUBAGENT_TEXT_MAX } from "./hook-subagents.mjs";
 import {
@@ -1667,12 +1667,12 @@ export const WORKFLOWS_TOUR_PREVIEW_INTENT = [
 /**
  * A tour's one deliberately narrow dispatch input.
  *
- * The browser chooses an existing repository, while the daemon owns every other launch
- * property. Keeping model, prompt, tools, and outcome off this body prevents a temporary
- * product-tour route from becoming a second general-purpose dispatcher.
+ * The browser chooses an existing repository. The optional expected model checks that the
+ * preview is current; the daemon still owns the actual model and other launch properties.
  */
 export const TourDispatchSchema = z.object({
   repoRoot: z.string().min(1),
+  expectedModel: ModelIdSchema.optional(),
 });
 export type TourDispatch = z.infer<typeof TourDispatchSchema>;
 
@@ -4077,6 +4077,24 @@ export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
       slotIds: z.array(WorktreeStableIdSchema).min(1).max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
     })
     .strict(),
+  // Settings > Worktrees > Leftover checkouts: directories, registrations and pool folders no
+  // owner holds. Each is named by its stable id, never by a path the browser supplies.
+  z
+    .object({
+      action: z.literal("removeLeftovers"),
+      entries: z
+        .array(z.string().refine((id) => parseLeftoverCheckoutId(id) !== null, "not a leftover checkout id"))
+        .min(1)
+        .max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("pruneRegistrations"),
+      registrationIds: z.array(WorktreeStableIdSchema).min(1).max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
+    })
+    .strict(),
+  z.object({ action: z.literal("removeEmptyOrdinals"), poolId: WorktreeStableIdSchema }).strict(),
 ]);
 
 export const WorktreeActionExecuteSchema = z
@@ -4096,6 +4114,7 @@ export const WorktreeActionExecuteSchema = z
           "legacy-unverifiable",
           "foreign",
           "unverifiable",
+          "local-files",
         ]),
       )
       .max(16),

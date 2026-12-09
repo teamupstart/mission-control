@@ -11943,6 +11943,21 @@ export interface RetentionClaimInput {
   early?: boolean;
 }
 
+/**
+ * The paths, of those given, that a managed session's checkout or an open managed return names.
+ * Settings > Worktrees > Leftover checkouts treats every one of them as owned.
+ */
+export function managedCheckoutPathsAmong(paths: readonly string[]): Set<string> {
+  if (paths.length === 0) return new Set();
+  const d = openDb();
+  const marks = paths.map(() => "?").join(",");
+  const rows = [
+    ...d.prepare(`SELECT path FROM managed_episode_checkouts WHERE path IN (${marks})`).all(...paths),
+    ...d.prepare(`SELECT path FROM managed_return_intents WHERE state='authorized' AND path IN (${marks})`).all(...paths),
+  ];
+  return new Set(rows.map((row) => String(row.path)));
+}
+
 /** An authorized, unsettled managed removal still owns this exact path. */
 export function managedRemovalPendingAt(path: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM managed_return_intents WHERE path=? AND state='authorized' AND provider='git'").get(path);

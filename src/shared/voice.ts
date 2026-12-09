@@ -104,6 +104,8 @@ const spokenReplyFields = {
   inboxQuestions: z.boolean(),
   reports: z.boolean(),
   privateAnnouncements: z.boolean(),
+  /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
+  sayCallSign: z.boolean(),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
@@ -114,6 +116,7 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   inboxQuestions: spokenReplyFields.inboxQuestions.default(true),
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
+  sayCallSign: spokenReplyFields.sayCallSign.default(false),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);

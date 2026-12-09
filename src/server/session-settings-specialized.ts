@@ -191,6 +191,7 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         ["inboxQuestions", "Announce inbox questions aloud"],
         ["reports", "Announce reports aloud"],
         ["privateAnnouncements", "Private inbox announcements"],
+        ["sayCallSign", "Always say the agent's call sign"],
       ] as const).map(([id, label]) => field("voice", `spokenReplies.${id}`, "voice-spoken-replies", {
         label, available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG),
       })),

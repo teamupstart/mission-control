@@ -30,6 +30,8 @@ import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId } fr
 import { z } from "zod";
 import {
   ForemanConfigSchema,
+  HARNESS_MODEL_CATALOG_LIMITS,
+  ModelIdSchema,
   InspectorConfigSchema,
   InspectorFindingsResponseSchema,
   InspectorInspectionSchema,
@@ -119,6 +121,7 @@ export interface ForemanLlmSelection {
   claudeTransport: ClaudeTransport;
   codexTransport: CodexTransport;
   geminiTransport: GeminiTransport;
+  codexModelIds?: string[];
   /**
    * The providers the daemon would run new work on right now. A role whose own or group
    * provider is missing here is walked past, exactly as the daemon walks past it, so a
@@ -1009,12 +1012,15 @@ export class ForemanClient implements ForemanActions {
       claudeTransport?: string;
       codexTransport?: string;
       geminiTransport?: string;
+      codexModelIds?: unknown;
       runners?: unknown;
     }>("/api/llm/status");
     const id = status?.runner?.id;
     const transport = status?.claudeTransport;
     const codex = status?.codexTransport;
     const gemini = status?.geminiTransport;
+    const codexModelIds = z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices)
+      .safeParse(status?.codexModelIds).data;
     return {
       runner: id && isLlmRunnerId(id) ? id : DEFAULT_LLM_RUNNER_ID,
       claudeTransport: transport && isClaudeTransport(transport)
@@ -1029,6 +1035,7 @@ export class ForemanClient implements ForemanActions {
         ? gemini
         : foremanGeminiTransportFallback(),
       availableRunners: availableRunnersFromStatus(status?.runners),
+      ...(codexModelIds && { codexModelIds }),
     };
   }
 

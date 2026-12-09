@@ -14,7 +14,7 @@ before(() => ensureNativeStateLockAddon());
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function harness(t: test.TestContext, options: { failFirst?: number; hold?: () => boolean; runTimers?: boolean } = {}) {
+function harness(t: test.TestContext, options: { failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null } = {}) {
   const home = tempDir("speech-announcements-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const { instance, proof } = fixtureVoiceSupervisor();
@@ -29,7 +29,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
     handedOff(key: string) { return this.handed.includes(key); } };
   const manager = new VoiceSpeechManager({
     directory: join(home, "voice"), now: Date.now, changed() {},
-    ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold,
+    ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold, callSign: options.callSign,
     target: (purpose, voice) => purpose === "announcement"
       ? voice && ready.has(voice.id) ? { instance, voice } : null
       : { instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } },
@@ -48,7 +48,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
 function job(eventKey: string, voiceId: string, overrides: Partial<AnnouncementJob> & { text?: string } = {}): AnnouncementJob & { handoffs: number } {
   const state = { handoffs: 0 };
   return Object.assign(state, {
-    eventKey, priority: "background" as const, voice: { engine: "neural" as const, id: voiceId },
+    eventKey, priority: "background" as const, voice: { engine: "neural" as const, id: voiceId }, speaker: "session:s-1",
     valid: () => true, render: () => overrides.text ?? `Line for ${eventKey}.`,
     handedOff: () => { state.handoffs++; },
     ...overrides,
@@ -157,7 +157,7 @@ test("a work start with a pending native handoff fails at its original preparati
   assert.equal(manager.audio(start.id, instance), undefined);
 });
 
-async function deliveredWork(t: test.TestContext, requestId: string) {
+async function deliveredWork(t: test.TestContext, requestId: string, options: Parameters<typeof harness>[1] = {}) {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
   const { voiceStateStore } = await import("../src/server/voice/state.ts");
@@ -166,7 +166,7 @@ async function deliveredWork(t: test.TestContext, requestId: string) {
   const { bindWrittenReply, stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
   const { admitWrittenAnswer, admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
   const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
-  const playback = harness(t);
+  const playback = harness(t, options);
   const { manager } = playback;
   for (const id of ["voice", "voice-spoken-replies"] as const) {
     applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
@@ -193,7 +193,7 @@ async function deliveredWork(t: test.TestContext, requestId: string) {
     assert.equal(bindWrittenReply(identity, message), requestId);
     admitWrittenAnswer(registry, sessionId, requestId, "receipt");
   }
-  return { ...playback, answer, finalKey: `final:session:${sessionId}:${requestId}`, queueVerifiedFinal, setVoiceConfig,
+  return { ...playback, answer, sessionId, finalKey: `final:session:${sessionId}:${requestId}`, queueVerifiedFinal, setVoiceConfig,
     startWork: () => admitWorkStart(registry, sessionId, identity, requestId) };
 }
 
@@ -356,6 +356,92 @@ test("the manager enforces the spoken-line budget for every producer: over budge
   assert.equal(growing?.state, "stopped");
   assert.equal(manager.speak(instance), null);
   assert.deepEqual(synthesized.map(entry => entry.text), [words(25), "Short answer."]);
+});
+
+test("the manager puts the speaker's call sign before every producer's line, after the budget and never twice", async t => {
+  const names: Record<string, string> = { "session:s-1": "Finch", "resident:atlas": "Atlas" };
+  const asked: string[] = [];
+  const { manager, instance, synthesized, finishSynthesis } = harness(t, { callSign: speaker => {
+    asked.push(speaker);
+    return names[speaker] ?? null;
+  } });
+  const words = (n: number) => Array.from({ length: n }, (_, i) => "word" + String(i)).join(" ") + ".";
+  const play = async (opened: ReturnType<typeof manager.open>) => {
+    await finishSynthesis();
+    if (opened?.state === "ready") manager.event(opened.id, instance, "ended", "finished");
+    return opened;
+  };
+  const session = await play(manager.open("announcement", "", null, job("report:r-1", "supertonic-3/F1", { text: "I published “Build status” in your inbox." })));
+  assert.equal(session?.text, "Finch: I published “Build status” in your inbox.");
+  const resident = await play(manager.open("announcement", "", null, job("final:resident:atlas:req", "supertonic-3/M2",
+    { speaker: "resident:atlas", priority: "interactive", text: "My reply is ready." })));
+  assert.equal(resident?.text, "Atlas: My reply is ready.");
+  // The agent's own 25 words fit; the name is added after the check and is not counted.
+  const full = await play(manager.open("announcement", "", null, job("final:s:full", "supertonic-3/F1", { text: words(25) })));
+  assert.equal(full?.text, "Finch: " + words(25));
+  const over = await play(manager.open("announcement", "", null, job("final:s:over", "supertonic-3/F1", { text: words(26) })));
+  assert.equal(over?.state, "stopped", "an over-budget line is still dropped, name or not");
+  const already = await play(manager.open("announcement", "", null, job("start:s:already", "supertonic-3/F1", { text: "Finch here, on it." })));
+  assert.equal(already?.text, "Finch here, on it.");
+  const unnamed = await play(manager.open("announcement", "", null, job("report:r-2", "supertonic-3/F3", { speaker: "session:untitled", text: "I published a report in your inbox." })));
+  assert.equal(unnamed?.text, "I published a report in your inbox.", "a speaker without a call sign gets none invented");
+  assert.deepEqual(synthesized.map(entry => entry.text), [
+    "Finch: I published “Build status” in your inbox.", "Atlas: My reply is ready.", "Finch: " + words(25),
+    "Finch here, on it.", "I published a report in your inbox.",
+  ]);
+  assert.ok(asked.every(speaker => speaker in names || speaker === "session:untitled"), "the manager asks with the job's own speaker");
+});
+
+test("turning the call sign on or off applies from the next line and never stops a line already prepared or playing", async t => {
+  let on = false;
+  const { manager, instance, synthesized, finishSynthesis } = harness(t, { callSign: () => on ? "Finch" : null });
+  const first = manager.open("announcement", "", null, job("question:q-1", "supertonic-3/F1", { text: "I need your answer in the inbox." }));
+  await finishSynthesis();
+  assert.equal(first?.state, "ready");
+  on = true;
+  manager.revalidate();
+  manager.event(first!.id, instance, "started");
+  manager.revalidate();
+  assert.equal(first?.state, "speaking", "the prepared words stand");
+  assert.equal(first?.text, "I need your answer in the inbox.");
+  manager.event(first!.id, instance, "ended", "finished");
+  // A change during synthesis rebuilds the line once, as any other policy change does.
+  const second = manager.open("announcement", "", null, job("question:q-2", "supertonic-3/F1", { text: "I need your decisions in the inbox." }));
+  on = false;
+  await finishSynthesis();
+  await finishSynthesis();
+  assert.equal(second?.state, "ready");
+  assert.equal(second?.text, "I need your decisions in the inbox.");
+  assert.deepEqual(synthesized.map(entry => entry.text), [
+    "I need your answer in the inbox.", "Finch: I need your decisions in the inbox.", "I need your decisions in the inbox.",
+  ]);
+});
+
+test("work started and a direct answer reach synthesis with the session's call sign", async t => {
+  const named = (sessionId: string) => (speaker: string) => speaker === `session:${sessionId}` ? "Finch" : null;
+  const work = await deliveredWork(t, "named-work", { callSign: named("sdk:queued-final") });
+  assert.equal(work.startWork(), true);
+  const start = work.manager.live;
+  assert.ok(start);
+  await work.finishSynthesis();
+  assert.equal(start.text, "Finch: I’m on it.");
+  work.manager.event(start.id, work.instance, "ended", "finished");
+  work.queueVerifiedFinal();
+  const final = work.manager.live;
+  assert.ok(final);
+  await work.finishSynthesis();
+  assert.equal(final.text, "Finch: A signing key is missing.");
+  assert.deepEqual(work.synthesized.map(entry => entry.text), ["Finch: I’m on it.", "Finch: A signing key is missing."]);
+});
+
+test("a completion acknowledgment speaks the prefixed fallback line", async t => {
+  const fallback = await deliveredWork(t, "named-fallback", { callSign: speaker => speaker === "session:sdk:queued-final" ? "Finch" : null });
+  fallback.setVoiceConfig({ spokenReplies: { directAnswers: false } });
+  fallback.queueVerifiedFinal();
+  const final = fallback.manager.live;
+  assert.ok(final);
+  await fallback.finishSynthesis();
+  assert.equal(final.text, "Finch: My reply is ready.");
 });
 
 test("a refused repeat with the waiting queue full evicts nothing", async t => {

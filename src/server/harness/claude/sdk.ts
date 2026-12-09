@@ -1489,6 +1489,16 @@ function withArtifactTool(env: Record<string, string | undefined>): Record<strin
 }
 
 /**
+ * The unchecked action stays refused; this only stops 2.1.337 failing the turn, which ends the session.
+ * Set in every mode because a session can switch into `auto` after launch. An operator's value wins.
+ */
+function withUncheckedActionsKept(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  return env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR === undefined
+    ? { ...env, CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR: "1" }
+    : env;
+}
+
+/**
  * The task's advisor pin as session environment: `off` sets the one switch that also beats
  * an inherited user setting. Inherit (`null`) and a model pin leave the env as it was.
  */
@@ -1805,7 +1815,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // value and is not a new decision.
       const env = withWorkUnit(
         withAgentTraceContext(
-          withAdvisorEnv(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) }), opts.advisorModel),
+          withAdvisorEnv(withUncheckedActionsKept(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) })), opts.advisorModel),
           opts.traceContext,
         ),
         opts.workUnitId,

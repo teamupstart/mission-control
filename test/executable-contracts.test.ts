@@ -189,6 +189,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/workflows/persona-workload/git.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved Git reads closed argv against a verified sparse view through a private bare wrapper" },
   ],
+  "src/server/workflows/persona-workload/node-runtime.ts": [
+    { operation: "execFile", command: "runtime.command", contract: "current-runtime", reason: "the repository reviewer starts Mission Control's own runtime once, with only the confined PATH and its run-as-Node variable, before leasing a checkout" },
+  ],
   "src/server/workflows/persona-workload/providers.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved provider CLI verifies its build and isolated MCP inventory before one SDK workload" },
   ],

@@ -25,7 +25,7 @@ import { Tooltip } from "./Tooltip.tsx";
  * Deliberately does not name the model: the id is already sitting in the input directly
  * above (as the placeholder, when the box is empty), and printing it twice inside 60px
  * reads as two facts when it is one. What an empty greyed box genuinely cannot tell you
- * is which of two very different things it means - a shipped default, or an env var set
+ * is which of two very different things it means - the default, or an env var set
  * outside the app that silently outranks anything you type here. That is this line's
  * whole job.
  *
@@ -38,7 +38,7 @@ export function modelSourceNote(
   if (!resolved || resolved.source === "config") return null;
   return resolved.source === "env"
     ? `From ${envVar} in the daemon's environment.`
-    : "Shipped default.";
+    : "Default model.";
 }
 
 /**

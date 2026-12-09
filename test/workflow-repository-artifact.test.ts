@@ -9405,7 +9405,7 @@ for (const ticketState of ["a new lease", "an inherited ticket"] as const) {
       requiredCapability: "repository_evidence_v1",
     };
     const launch = () => supervisor.runProvider({ request, binary: process.execPath, cwd: f.root,
-      env: {}, signal, mcp: { command: process.execPath, args: [], env: {} } }, process.execPath, worker);
+      env: {}, signal, mcp: { command: process.execPath, args: [], env: {} } }, { command: process.execPath, env: {} }, worker);
 
     const provider = launch();
     try {
@@ -9423,7 +9423,7 @@ for (const ticketState of ["a new lease", "an inherited ticket"] as const) {
     const fs = (await import("node:fs/promises")).default;
     const ticket = withdrawnDirectory(path).replace(/\.removing$/, "");
     async function tryLaunchDuringCleanup() {
-      await assert.rejects(launch(), /Repository provider worker did not return a complete result/);
+      await assert.rejects(launch(), /Repository provider worker did not finish/);
       assert.equal(authorizations, 2, "both launches reached the supervisor gate");
       assert.equal(existsSync(launched), false);
       throw Object.assign(new Error("interrupted before withdrawal"), { code: "EIO" });
@@ -9459,6 +9459,78 @@ for (const ticketState of ["a new lease", "an inherited ticket"] as const) {
       assert.equal(storage.hasCharge(path), false);
     `, f.root, workloadId, path]);
     assert.deepEqual(readdirSync(dirname(path)), []);
+  });
+}
+
+async function runFixtureProvider(t: TestContext, body: string, env: Record<string, string> = {},
+  runtimeEnv: Record<string, string> = {}) {
+  const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { workloadId } = supervisorLease(f);
+  t.after(() => f.store.confirmLocalRepositoryCleanup(workloadId));
+  const worker = join(f.root, "fixture-provider.mjs");
+  writeFileSync(worker, body);
+  const request: PersonaWorkloadRequest = {
+    version: 1, workloadId, attemptId: randomUUID(), submissionId: randomUUID(), idempotencyKey: randomUUID(),
+    accounting: { callId: workloadId, runId: randomUUID(), purpose: "inspector_review", attempt: 1 },
+    execution: { provider: "claude", model: "fixture" }, prompt: "", images: [],
+    artifact: { locator: "fixture", digest: "0".repeat(64) }, policy: { version: 1, operations: [...REPOSITORY_OPERATION_IDS] },
+    budgets: REPOSITORY_DEFAULT_BUDGETS, deadline: Date.now() + 30_000, cancellationGeneration: 0,
+    requiredCapability: "repository_evidence_v1",
+  };
+  const supervisor = new LocalRepositoryWorkloadOwnership(f.store, () => true);
+  const error = await supervisor.runProvider({ request, binary: process.execPath, cwd: f.root,
+    env: { PATH: "/usr/bin:/bin", HOME: f.root, ...env },
+    signal: new AbortController().signal, mcp: { command: process.execPath, args: [], env: {} } }, { command: process.execPath, env: runtimeEnv }, worker)
+    .then(() => assert.fail("a failing worker must not return a verdict"), (e: Error) => e);
+  assert.equal(f.store.repositoryLocalOwner(workloadId)?.group_pid, null, "the exited worker's group was confirmed empty");
+  return error;
+}
+
+test("a provider worker that fails before replying reports its own error line with credentials redacted", async t => {
+  const secret = "sk-fixture-" + randomUUID();
+  // The shape a version-manager shim prints when it starts without the operator's HOME.
+  const error = await runFixtureProvider(t, `
+    process.stderr.write("mise ERROR node is not a valid shim (token " + process.env.ANTHROPIC_API_KEY + ")\\n");
+    process.stderr.write("mise ERROR Run with --verbose for more information\\n");
+    process.exit(1);
+  `, { ANTHROPIC_API_KEY: secret });
+  assert.equal(error.message,
+    "Repository provider worker exited with code 1 before returning a result: mise ERROR node is not a valid shim (token [redacted])");
+  assert.equal(error.message.includes(secret), false);
+});
+
+test("a stderr tail cut inside a credential never reports the credential's surviving suffix", async t => {
+  const secret = "sk-" + "s".repeat(97) + "TAILOFSECRET" + "t".repeat(88);
+  // 100 bytes, then the secret, then one line long enough that the 8 KiB ring cuts mid-secret.
+  const error = await runFixtureProvider(t, `
+    const secret = process.env.ANTHROPIC_API_KEY;
+    process.stderr.write("x".repeat(100) + secret + "\\n" + "y".repeat(${8 * 1024 - 101}));
+    process.exit(1);
+  `, { ANTHROPIC_API_KEY: secret });
+  assert.match(error.message, /^Repository provider worker exited with code 1 before returning a result: y+…$/);
+  assert.equal(error.message.includes("TAILOFSECRET"), false);
+});
+
+test("the runtime's run-as-Node variable reaches the provider worker through the check supervisor", async t => {
+  // The supervisor strips ELECTRON_RUN_AS_NODE from what it starts. Without it the bundled
+  // Electron helper starts as an application, so the worker reports only when the variable arrived.
+  const error = await runFixtureProvider(t, `
+    if (process.env.ELECTRON_RUN_AS_NODE !== "1") { process.stderr.write("ERROR started without ELECTRON_RUN_AS_NODE\\n"); process.exit(1); }
+    process.stdout.write(JSON.stringify({ status: "failed", code: "provider_unavailable", diagnostic: "worker ran as Node.js" }));
+  `, { ELECTRON_RUN_AS_NODE: "1" }, { ELECTRON_RUN_AS_NODE: "1" });
+  assert.equal(error.message, "worker ran as Node.js");
+});
+
+for (const [label, reply, cause] of [
+  ["malformed JSON", '{"status":"completed",', "the reply is not JSON"],
+  ["JSON outside the result schema", '{"status":"finished","verdict":"pass"}',
+    "the reply does not match the worker result contract at status (invalid_union)"],
+] as const) {
+  test(`a provider worker that exits 0 with ${label} reports an unreadable result and why`, async t => {
+    const error = await runFixtureProvider(t, `process.stdout.write(${JSON.stringify(reply)});`);
+    assert.equal(error.message, `Repository provider worker returned an unreadable result: ${cause}`);
   });
 }
 

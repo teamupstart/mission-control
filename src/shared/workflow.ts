@@ -915,20 +915,15 @@ export interface WorkflowSubmissionEvidenceCoverage {
   coverage: WorkflowEvidenceCoverageClaim[];
 }
 
-const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
-  claude: "claude-sonnet-5-5",
-  codex: providerModelDefault("codex", "balanced"),
-  gemini: providerModelDefault("gemini", "balanced"),
-};
-
 export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
 
 /** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
-export function workflowPersonaModelSpec(runner: LlmRunnerId): ModelChoiceSpec {
+export function workflowPersonaModelSpec(runner: LlmRunnerId, codexModels?: readonly string[]): ModelChoiceSpec {
   return {
     label: "Workflow Persona",
     envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-    fallback: WORKFLOW_PERSONA_DEFAULTS[runner],
+    // oxlint-disable-next-line repository/agent-comparison -- Personas have their own Claude fallback.
+    fallback: runner === "claude" ? "claude-sonnet-5-5" : providerModelDefault(runner, "balanced", codexModels),
     blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
   };
 }

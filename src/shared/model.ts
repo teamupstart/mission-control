@@ -225,13 +225,35 @@ export function modelBelongsToAnotherHarness(agent: AgentType, modelId: string):
   );
 }
 
-/** Provider-compatible shipped defaults for Mission Control's own model calls. */
+/** Codex versions use dotted numeric components, with omitted components equal to zero. */
+function newestSolModel(ids: readonly string[]): string | undefined {
+  let newest: { id: string; version: bigint[] } | undefined;
+  for (const id of ids) {
+    const match = /^gpt-(\d+(?:\.\d+)*)-sol$/.exec(id);
+    if (!match) continue;
+    const version = match[1]!.split(".").map(BigInt);
+    if (newest) {
+      const length = Math.max(version.length, newest.version.length);
+      let index = 0;
+      while (index < length && (version[index] ?? 0n) === (newest.version[index] ?? 0n)) index++;
+      if ((version[index] ?? 0n) <= (newest.version[index] ?? 0n)) continue;
+    }
+    newest = { id, version };
+  }
+  return newest?.id;
+}
+
+const SHIPPED_CODEX_SOL = newestSolModel(MODEL_CATALOG.codex.map(({ id }) => id))!;
+
+/** Provider-compatible defaults for Mission Control's own model calls. */
 export function providerModelDefault(
   provider: LlmRunnerId,
   tier: "deep" | "balanced" | "cheap",
+  /** Visible ids from the Codex account catalog, when available. */
+  codexModels?: readonly string[],
 ): string {
   if (provider === "codex") {
-    return tier === "cheap" ? "gpt-6-luna" : "gpt-6.2-sol";
+    return tier === "cheap" ? "gpt-6-luna" : newestSolModel(codexModels ?? []) ?? SHIPPED_CODEX_SOL;
   }
   if (provider === "gemini") {
     return tier === "deep" ? "gemini-2.5-pro" : tier === "balanced" ? "gemini-2.5-flash" : "gemini-2.5-flash-lite";
@@ -309,9 +331,10 @@ export function guardProviderModel(
    * substitute lands in the same class as the choice it is replacing.
    */
   tier: "deep" | "balanced" | "cheap" = "cheap",
+  codexModels?: readonly string[],
 ): GuardedProviderModel {
   const asked = modelId.trim();
-  if (!asked) return { id: providerModelDefault(provider, tier), unsupported: null };
+  if (!asked) return { id: providerModelDefault(provider, tier, codexModels), unsupported: null };
   if (MODEL_CATALOG[provider].some((choice) => choice.id === asked)) {
     return { id: asked, unsupported: null };
   }
@@ -319,7 +342,7 @@ export function guardProviderModel(
     (other) => other !== provider && MODEL_CATALOG[other].some((choice) => choice.id === asked),
   );
   if (!belongsElsewhere) return { id: asked, unsupported: null };
-  return { id: providerModelDefault(provider, tier), unsupported: asked };
+  return { id: providerModelDefault(provider, tier, codexModels), unsupported: asked };
 }
 
 /**

@@ -17,6 +17,7 @@ export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
+export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

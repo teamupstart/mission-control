@@ -142,6 +142,7 @@ import type {
   WorktreeActionRequest,
   WorktreeActionSubmitResult,
   WorktreeInventory,
+  WorktreeLeftoversView,
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
 import type {
@@ -376,6 +377,10 @@ export async function fetchHarnessModelCatalogs(
 }
 export const fetchWorktrees = (signal?: AbortSignal) =>
   fetchJsonWithSignal<WorktreeInventory>("/api/worktrees", signal);
+
+/** Settings > Worktrees > Leftover checkouts alone, for Storage's overview. Null when unavailable. */
+export const fetchWorktreeLeftovers = (signal?: AbortSignal) =>
+  fetchJsonWithSignal<WorktreeLeftoversView>("/api/worktrees/leftovers", signal);
 
 async function fetchJsonWithSignal<T>(path: string, signal?: AbortSignal): Promise<T | null> {
   try {
@@ -2392,10 +2397,10 @@ export const api = {
    * model, kind, Workflow, MCP posture - is fixed by the named tour's server-side recipe, so
    * these stay one narrow doorway per tour rather than a second general dispatcher.
    */
-  startTourDemo: (tourId: TourId, repoRoot: string) =>
+  startTourDemo: (tourId: TourId, repoRoot: string, expectedModel: string) =>
     post<ActionResult & { task?: Task }>(
       `/api/tours/${encodeURIComponent(tourId)}/dispatch`,
-      { repoRoot },
+      { repoRoot, expectedModel },
     ),
   /** Launch the fixed conversation a tour uses when it starts on an empty fleet. */
   startTourPreview: (tourId: TourId, repoRoot: string) =>

@@ -27,6 +27,7 @@ import { PERSONA_WORKLOAD_PROMPT_CHARS } from "../src/shared/repository-access.t
 import { REVIEW_LIMITS } from "../src/shared/review.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { HostSuspendClock } from "../src/server/host-suspend.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 import { withProcessEnv } from "./helpers/process-env.ts";
 
@@ -5963,6 +5964,7 @@ for (const { id, description, query, severity } of [
   { id: "local-inspector-saved-severity", description: "uses the saved minor threshold to fail before Pull Request", query: true, severity: "minor" },
   { id: "local-inspector-revoked", description: "does not dispatch if Commands permission is revoked while waiting for a review slot", query: false, severity: "major" },
   { id: "local-inspector-retention", description: "spends the allowance after review and blocks a skip retry when retention failed", query: true, severity: "major" },
+  { id: "local-inspector-live-sol", description: "waits for live Codex discovery before dispatching the inherited model", query: true, severity: "major" },
 ] as const) {
   test(`Local Inspector ${description}`, async t => {
     const { execFileSync } = await import("node:child_process");
@@ -5975,7 +5977,8 @@ for (const { id, description, query, severity } of [
     const { InspectorConfigPatchSchema, WorkflowCheckOutcomeSchema } = await import("../src/shared/protocol.ts");
     const prior = InspectorConfigPatchSchema.parse(getInspectorConfig());
     applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
-    setInspectorConfig({ enabled: true, localReview: true, runner: "codex", model: "gpt-5.6-sol" });
+    const liveCatalog = id === "local-inspector-live-sol" ? await installCodexCatalog(t) : null;
+    setInspectorConfig({ enabled: true, localReview: true, runner: "codex", model: liveCatalog ? "" : "gpt-5.6-sol" });
     t.after(() => {
       setInspectorConfig(prior);
       applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
@@ -6064,6 +6067,7 @@ for (const { id, description, query, severity } of [
           providerCalls++;
           assert.equal(request.accounting.purpose, "inspector_review");
           assert.equal(request.execution.provider, "codex");
+          if (liveCatalog) assert.equal(request.execution.model, LIVE_CODEX_SOL);
           assert.equal(request.persona, undefined);
           assert.equal(store.hasActiveRepositoryClaim(request.submissionId), true);
           let next = 0;
@@ -6118,6 +6122,20 @@ for (const { id, description, query, severity } of [
     t.after(async () => { await engine.stop(); });
     engine.start();
     engine.activateSubmission(first);
+    if (liveCatalog) {
+      try {
+        await waitFor(() => liveCatalog.probes() > 0);
+        assert.equal(providerCalls, 0);
+        liveCatalog.release();
+        await waitFor(() => store.getRun(runId)?.status === "waiting_for_session");
+        assert.equal(providerCalls, 1);
+        assert.equal(store.runExportDetail(runId)?.llmCalls?.find(call => call.purpose === "inspector_review")?.model, LIVE_CODEX_SOL);
+        assert.equal(liveCatalog.probes(), 1);
+      } finally {
+        liveCatalog.release();
+      }
+      return;
+    }
     if (severity === "minor") {
       await waitFor(() => store.latestAttemptForNode(first, "inspect")?.state === "completed");
       const outcome = WorkflowCheckOutcomeSchema.parse(store.latestAttemptForNode(first, "inspect")?.output);
@@ -6198,3 +6216,95 @@ for (const { id, description, query, severity } of [
     assert.match(JSON.stringify(store.latestAttemptForNode(third, "inspect")?.output), /"status":"passed"/);
   });
 }
+
+const LIVE_CODEX_SOL = "gpt-6.10-sol";
+
+async function installCodexCatalog(t: TestContext) {
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { configureDaemonModelCatalogs } = await import("../src/server/harness/model-catalog-service.ts");
+  const { promise: catalogReady, resolve: release } = deferred();
+  const models = HARNESSES.codex.models;
+  const liveChoice = { ...models.shipped[0]!, id: LIVE_CODEX_SOL, label: "GPT-6.10 Sol" };
+  const originalDiscover = models.discover;
+  let probes = 0;
+  models.discover = async () => {
+    probes++;
+    await catalogReady;
+    return { ok: true, choices: [liveChoice] };
+  };
+  const catalog = configureDaemonModelCatalogs(() => {});
+  t.after(async () => {
+    release();
+    await catalog.stop();
+    models.discover = originalDiscover;
+  });
+  return { probes: () => probes, release };
+}
+
+async function testPersonaWhileDiscovering(t: TestContext, action: "none" | "disable" | "stop"): Promise<void> {
+  const pinnedModel = "gpt-6-sol";
+  const catalog = await installCodexCatalog(t);
+  const id = `persona-live-sol-${action}`;
+  const submissionId = `submission-${id}`;
+  const executionGraph = overrideGraph();
+  for (const node of executionGraph.nodes) {
+    if (node.kind !== "persona") continue;
+    node.persona = { ...node.persona, model: null };
+    if (node.executionOverride) node.executionOverride = { runner: "codex", model: pinnedModel };
+  }
+  const store = seedSubmission(id, executionGraph);
+  const launches: Array<{ runner: LlmRunnerId; model: string | undefined }> = [];
+  const engine = new WorkflowEngine(store, undefined, {
+    concurrency: 3,
+    runnerFor: capturingRunner(launches),
+  });
+  await withProcessEnv({
+    MISSION_WORKFLOW_PERSONA_MODEL: undefined,
+    FLEET_WORKFLOW_PERSONA_MODEL: undefined,
+    HARNESS_WORKFLOW_PERSONA_MODEL: undefined,
+  }, async () => {
+    engine.start();
+    try {
+      engine.activateSubmission(submissionId);
+      await waitFor(() => catalog.probes() > 0);
+      await waitFor(() => store.latestAttemptForNode(submissionId, "overrides")?.state === "completed");
+      assert.deepEqual(launches, [{ runner: "codex", model: pinnedModel }]);
+      assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model ?? null, null);
+
+      if (action === "stop") {
+        const stopping = engine.stop();
+        catalog.release();
+        await stopping;
+        assert.deepEqual(launches, [{ runner: "codex", model: pinnedModel }]);
+        assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.state, "queued");
+        assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model ?? null, null);
+        return;
+      }
+      if (action === "disable") {
+        store.setRunDisabledNodes(`run-${id}`, ["inherits"], [], Date.now());
+      }
+      catalog.release();
+      await waitFor(() => store.getRun(`run-${id}`)?.status === "completed");
+      assert.deepEqual(launches, [
+        { runner: "codex", model: pinnedModel },
+        ...(action === "disable" ? [] : [{ runner: "codex", model: LIVE_CODEX_SOL }]),
+      ]);
+      assert.equal(store.latestAttemptForNode(submissionId, "overrides")?.model, pinnedModel);
+      assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model, action === "disable" ? null : LIVE_CODEX_SOL);
+      assert.equal(catalog.probes(), 1);
+    } finally {
+      catalog.release();
+      await engine.stop();
+    }
+  });
+}
+
+// Install the process-owned daemon catalog after the other engine fixtures have finished.
+test("a Codex Persona waits for live Sol before claim and launch while a pinned node runs",
+  (t) => testPersonaWhileDiscovering(t, "none"));
+
+test("a Persona disabled while Codex discovery is pending is skipped before launch",
+  (t) => testPersonaWhileDiscovering(t, "disable"));
+
+test("a Persona awaiting Codex discovery stays queued when the engine stops",
+  (t) => testPersonaWhileDiscovering(t, "stop"));

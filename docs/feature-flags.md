@@ -10,6 +10,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
 [Achievements](achievements.md) (`achievements`) and
+[Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
 [Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) as previews.
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.

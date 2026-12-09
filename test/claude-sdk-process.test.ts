@@ -54,7 +54,24 @@ lines.on("close", () => { writeFileSync("drained", "stdin closed"); process.exit
   assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
 });
 
-test("failed Claude query construction stops its child and waits for close before rejecting", { timeout: 10_000 }, async t => {
+// SDK 0.3.333 defaults to stdin delivery, which an operator's Claude Code older than 2.1.326 cannot read.
+test("a session's MCP servers reach Claude Code on argv, and a launch without servers names no delivery", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const capture = (({ options }: { options?: Record<string, unknown> }) => {
+    seen.push(options ?? {});
+    return {};
+  }) as unknown as Parameters<typeof startClaudeQuery>[1];
+  const base = {cwd: "/fixture", pathToClaudeCodeExecutable: "/fake/claude", env: {}, abortController: new AbortController(),
+    canUseTool: async () => ({behavior: "deny" as const, message: "fixture"}), settingSources: [], hooks: {}, includePartialMessages: false};
+  const mcpServers = {"mission-control": {type: "stdio", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {}}};
+  await startClaudeQuery({prompt: (async function* () {})(), options: {...base, mcpServers}}, capture);
+  await startClaudeQuery({prompt: (async function* () {})(), options: base}, capture);
+  assert.equal(seen[0]!.mcpServersDelivery, "argv");
+  assert.deepEqual(seen[0]!.mcpServers, mcpServers);
+  assert.equal("mcpServersDelivery" in seen[1]!, false);
+});
+
+test("failed Claude query construction stops its child and waits for close before rejecting",{ timeout: 10_000 }, async t => {
   const root = tempDir("mission-sdk-construction-");
   const failure = new Error("construction failed after spawn");
   let stopRequests = 0;

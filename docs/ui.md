@@ -1470,8 +1470,12 @@ transcript goes; it stops early only if loading older messages fails or stops mo
 With the **Resident names on cards** preview (`resident-card-names`) on, **Settings → Display →
 Board card** offers the **Resident name with call sign** checkboxes. What they do to a resident's
 card is described under [Finding a resident](residents.md#finding-a-resident). The section's
-preview card answers to the call sign "Scout" while the preview is on, so it redraws as you check
-a style; it draws Expanding chip already expanded, because a preview cannot be pointed at.
+preview card follows the same voice rule as the Board: while voice can hear you it answers to the
+call sign "Scout", so it redraws as you check a style, and it draws Expanding chip already
+expanded, because a preview cannot be pointed at. While voice is not listening (off, muted or
+unavailable) the preview keeps its own title and adds no name, as a real resident card does, and
+with a style checked the setting says so. In **Drawer** placement the setting says it applies only
+in Board and Console.
 
 ## Call sign on cards
 

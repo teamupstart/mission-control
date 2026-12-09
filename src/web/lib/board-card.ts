@@ -262,7 +262,7 @@ export const RESIDENT_CARD_NAME_SETTING = {
   flag: RESIDENT_CARD_NAMES_FLAG_ID,
   label: "Resident name with call sign",
   description:
-    "Also show a resident's profile name on its card while the card is titled by the call sign it answers to. The call sign stays the title. Turn on either style, or both.",
+    "Also show a resident's profile name on its card while voice is listening and the card is titled by the call sign it answers to. The call sign stays the title. Turn on either style, or both.",
   options: RESIDENT_CARD_NAME_STYLES.map((id) => ({ id, ...RESIDENT_CARD_NAME_COPY[id] })),
 } as const;
 

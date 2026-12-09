@@ -15,6 +15,7 @@ import {
 } from "./config.ts";
 import { allLlmRunners } from "./index.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
 
 // What the app's offline work will actually spawn as, assembled for the one route that
 // reports it.
@@ -33,6 +34,7 @@ export function llmStatus(cfg: LlmConfig = getLlmConfig()): LlmStatus {
   const envValues = Object.fromEntries(
     jobs.map((job) => [job, envVar(LLM_JOB_SPECS[job].envKey)]),
   ) as Partial<Record<LlmJobId, string | undefined>>;
+  const codexModelIds = codexProviderModelIds();
   return {
     runner: llmRunnerChoice(cfg),
     // Foreman reads this resolved value over HTTP. It cannot read app_config, and resolving
@@ -41,6 +43,7 @@ export function llmStatus(cfg: LlmConfig = getLlmConfig()): LlmStatus {
     claudeTransport: claudeTransportChoice(cfg),
     codexTransport: codexTransportChoice(cfg),
     geminiTransport: geminiTransportChoice(cfg),
+    ...(codexModelIds && { codexModelIds }),
     // Each job against ITS provider, which is no longer one answer for all five.
     models: Object.fromEntries(Object.entries(
       resolveLlmJobModels(cfg.models, envValues, (job) => llmJobRunner(job, cfg).id),

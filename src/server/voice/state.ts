@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { stateDir } from "../../shared/harness-runtime.mjs";
 import { askAloudPossible, focusLinePossible, resolveSpeechVoice, type VoiceSpeechCatalog } from "@shared/voice-speech.ts";
+import { speakerCallSign } from "@shared/voice-announcements.ts";
 import { VoiceSpeechManager, type VoiceSynthesizer } from "./speech.ts";
 import { TranscriptPreview } from "./transcript.ts";
 import { CaptureGrants } from "./capture-grants.ts";
@@ -199,6 +200,8 @@ export class VoiceStateStore {
       claims: this.deps.announcementClaims,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk",
+      // "Always say the agent's call sign": the name the roster knows the speaker by, or nothing.
+      callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
       target: (purpose, voice) => {
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;

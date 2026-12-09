@@ -361,13 +361,31 @@ test("an embedded session opts in to the Artifact tool, unless the operator set 
   // tab's Publish request reaches a session that has no tool to carry it out.
   const plain = fakeDeps();
   await claudeSdkSpec(plain.deps).launch(launchOpts());
-  assert.deepEqual((await plain.started).options.env, { PATH: "/usr/bin", CLAUDE_CODE_ARTIFACT: "1" });
+  assert.deepEqual((await plain.started).options.env,
+    { PATH: "/usr/bin", CLAUDE_CODE_ARTIFACT: "1", CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR: "1" });
 
   // An operator's explicit off stays off.
   const off = fakeDeps();
   off.deps.env = () => ({ PATH: "/usr/bin", CLAUDE_CODE_ARTIFACT: "0" });
   await claudeSdkSpec(off.deps).launch(launchOpts());
   assert.equal((await off.started).options.env.CLAUDE_CODE_ARTIFACT, "0");
+});
+
+// The unchecked action stays refused either way; 2.1.337 also fails the turn, which would end the session.
+test("an embedded session keeps running past an unchecked auto-mode action, unless the operator set it", async () => {
+  const plain = fakeDeps();
+  await claudeSdkSpec(plain.deps).launch(launchOpts({ permissionMode: "auto" }));
+  assert.equal((await plain.started).options.env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR, "1");
+
+  // Set outside `auto` too: a running session can switch into it, and the environment is fixed at launch.
+  const manual = fakeDeps();
+  await claudeSdkSpec(manual.deps).launch(launchOpts({ permissionMode: "default" }));
+  assert.equal((await manual.started).options.env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR, "1");
+
+  const operator = fakeDeps();
+  operator.deps.env = () => ({ PATH: "/usr/bin", CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR: "0" });
+  await claudeSdkSpec(operator.deps).launch(launchOpts({ permissionMode: "auto" }));
+  assert.equal((await operator.started).options.env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR, "0");
 });
 
 test("secondary worktrees reach the driver as additionalDirectories, and only when there are any", async () => {

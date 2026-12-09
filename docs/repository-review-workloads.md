@@ -594,22 +594,29 @@ The isolated provider environment accepts `OPENAI_API_KEY` for Codex or
 `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` for Claude. The repository MCP receives
 a separate environment with its descriptor and the configured Node executable.
 
-The provider worker and the repository MCP run on the Node.js binary behind the located
-`node`, not on the located path itself. That path is often a version-manager shim (mise,
-asdf, Volta), and a shim picks its version from the operator's HOME, configuration and
-PATH, none of which the confined launch carries: HOME is the private workspace and PATH is
-`/usr/bin:/bin`. Before leasing a checkout, the daemon runs the located `node` with the
-operator's environment to report `process.execPath`, resolves that path through symlinks,
-and starts the result once with only `PATH=/usr/bin:/bin`. A runtime that cannot be
-resolved, or cannot start confined, fails the attempt with a message that names the
-executable and the first error line it printed.
+The provider worker and the repository MCP run on Mission Control's own runtime, never on a
+Node.js the operator installed. In the application that is the bundled Electron helper,
+which runs as Node.js only with `ELECTRON_RUN_AS_NODE=1`; under `npm run dev` it is the
+daemon's own Node.js. The bundles are built for that runtime, so no local install, version,
+version-manager shim or PATH order changes which Node.js reviews a change, and the executable
+locator is never asked for `node` on this path. The runtime's variables join the worker's
+environment, so env-node launchers that resolve the private `bin/node` link inherit them,
+and they are passed explicitly to the repository MCP, which starts from `env -i`. Without
+its variable the helper starts as an application and waits instead of exiting, so before
+leasing a checkout the daemon starts the runtime once with only `PATH=/usr/bin:/bin` and
+those variables. A runtime that cannot start there fails the attempt with a message that
+names it and the first error line it printed.
 
 When the worker itself fails, the attempt names the cause: it could not start, it was
 killed or timed out, it exited with a nonzero code, its reply exceeded the limit, it
 returned nothing, or it returned an unreadable result. Exit failures carry the worker's
-first error line from stderr. Every launch value other than PATH, HOME, CODEX_HOME,
-CLAUDE_CONFIG_DIR and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is redacted from that line,
-so a provider credential cannot reach the run record or the daemon log.
+first error line from stderr, chosen by the same rule as the runtime check. An unreadable
+result says whether the reply was JSON and, if it was, lists the failing field paths and
+issue codes of the result contract without their values. Every launch value other than
+PATH, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC and
+ELECTRON_RUN_AS_NODE is redacted from that line, so a provider credential cannot reach the
+run record or the daemon log.
+
 
 Claude has no built-in tools or settings sources, uses strict launch-only MCP configuration,
 and permits only the eight repository names. Its initialization inventory is checked.

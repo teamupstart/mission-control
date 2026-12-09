@@ -9405,7 +9405,7 @@ for (const ticketState of ["a new lease", "an inherited ticket"] as const) {
       requiredCapability: "repository_evidence_v1",
     };
     const launch = () => supervisor.runProvider({ request, binary: process.execPath, cwd: f.root,
-      env: {}, signal, mcp: { command: process.execPath, args: [], env: {} } }, process.execPath, worker);
+      env: {}, signal, mcp: { command: process.execPath, args: [], env: {} } }, { command: process.execPath, env: {} }, worker);
 
     const provider = launch();
     try {
@@ -9462,7 +9462,8 @@ for (const ticketState of ["a new lease", "an inherited ticket"] as const) {
   });
 }
 
-async function runFixtureProvider(t: TestContext, body: string, env: Record<string, string> = {}) {
+async function runFixtureProvider(t: TestContext, body: string, env: Record<string, string> = {},
+  runtimeEnv: Record<string, string> = {}) {
   const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
   const storage = new RepositoryArtifactStorage();
   const f = fixture(t, "sha1", storage);
@@ -9481,7 +9482,7 @@ async function runFixtureProvider(t: TestContext, body: string, env: Record<stri
   const supervisor = new LocalRepositoryWorkloadOwnership(f.store, () => true);
   const error = await supervisor.runProvider({ request, binary: process.execPath, cwd: f.root,
     env: { PATH: "/usr/bin:/bin", HOME: f.root, ...env },
-    signal: new AbortController().signal, mcp: { command: process.execPath, args: [], env: {} } }, process.execPath, worker)
+    signal: new AbortController().signal, mcp: { command: process.execPath, args: [], env: {} } }, { command: process.execPath, env: runtimeEnv }, worker)
     .then(() => assert.fail("a failing worker must not return a verdict"), (e: Error) => e);
   assert.equal(f.store.repositoryLocalOwner(workloadId)?.group_pid, null, "the exited worker's group was confirmed empty");
   return error;
@@ -9500,13 +9501,24 @@ test("a provider worker that fails before replying reports its own error line wi
   assert.equal(error.message.includes(secret), false);
 });
 
-for (const [label, reply] of [
-  ["malformed JSON", '{"status":"completed",'],
-  ["JSON outside the result schema", '{"status":"finished","verdict":"pass"}'],
+test("the runtime's run-as-Node variable reaches the provider worker through the check supervisor", async t => {
+  // The supervisor strips ELECTRON_RUN_AS_NODE from what it starts. Without it the bundled
+  // Electron helper starts as an application, so the worker reports only when the variable arrived.
+  const error = await runFixtureProvider(t, `
+    if (process.env.ELECTRON_RUN_AS_NODE !== "1") { process.stderr.write("ERROR started without ELECTRON_RUN_AS_NODE\\n"); process.exit(1); }
+    process.stdout.write(JSON.stringify({ status: "failed", code: "provider_unavailable", diagnostic: "worker ran as Node.js" }));
+  `, { ELECTRON_RUN_AS_NODE: "1" }, { ELECTRON_RUN_AS_NODE: "1" });
+  assert.equal(error.message, "worker ran as Node.js");
+});
+
+for (const [label, reply, cause] of [
+  ["malformed JSON", '{"status":"completed",', "the reply is not JSON"],
+  ["JSON outside the result schema", '{"status":"finished","verdict":"pass"}',
+    "the reply does not match the worker result contract at status (invalid_union)"],
 ] as const) {
-  test(`a provider worker that exits 0 with ${label} reports an unreadable result`, async t => {
+  test(`a provider worker that exits 0 with ${label} reports an unreadable result and why`, async t => {
     const error = await runFixtureProvider(t, `process.stdout.write(${JSON.stringify(reply)});`);
-    assert.equal(error.message, "Repository provider worker returned an unreadable result");
+    assert.equal(error.message, `Repository provider worker returned an unreadable result: ${cause}`);
   });
 }
 

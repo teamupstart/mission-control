@@ -11,11 +11,13 @@ import { workflowLog } from "../log.ts";
 import type { WorkflowStore } from "../store.ts";
 import type { WorkflowRepositoryArtifactService } from "../repository-artifact/service.ts";
 import { RepositoryCapabilityError, type RepositoryProviderLaunch } from "./providers.ts";
+import { stderrErrorLine, type RepositoryNodeRuntime } from "./node-runtime.ts";
+import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 
 const WORKER_STDERR_BYTES = 8 * 1024;
-const WORKER_DETAIL_CHARS = 300;
+const WORKER_REPLY_ISSUES = 5;
 /** Launch variables that carry no credential. Every other value is redacted from diagnostics. */
-const PUBLIC_LAUNCH_KEYS = new Set(["PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
+const PUBLIC_LAUNCH_KEYS = new Set(["PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ELECTRON_RUN_AS_NODE"]);
 
 export function redactLaunchValues(text: string, env: Record<string, string | undefined>) {
   let out = text;
@@ -24,11 +26,20 @@ export function redactLaunchValues(text: string, env: Record<string, string | un
   return out;
 }
 
-/** The line that names the failure: a launcher's or runtime's own error line, else the first line. */
-function stderrDetail(stderr: string) {
-  const lines = stderr.split("\n").map(l => l.trim()).filter(Boolean);
-  const line = lines.find(l => /\berror\b/i.test(l)) ?? lines[0] ?? "";
-  return line.length > WORKER_DETAIL_CHARS ? `${line.slice(0, WORKER_DETAIL_CHARS)}…` : line;
+/**
+ * Why a clean exit's reply cannot be read. Names whether it was JSON and, when it was, the
+ * failing field paths and issue codes of the result contract - never the values, which can
+ * carry model output. A daemon and `provider.mjs` built from different contracts show up here.
+ */
+export function repositoryWorkerReplyIssue(text: string): string | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return "the reply is not JSON"; }
+  const reported = PersonaWorkloadResultSchema.safeParse(parsed);
+  if (reported.success) return null;
+  const issues = reported.error.issues;
+  const listed = issues.slice(0, WORKER_REPLY_ISSUES).map(i => `${i.path.map(String).join(".") || "(root)"} (${i.code})`);
+  const more = issues.length > WORKER_REPLY_ISSUES ? ` and ${issues.length - WORKER_REPLY_ISSUES} more` : "";
+  return `the reply does not match the worker result contract at ${listed.join(", ")}${more}`;
 }
 
 /**
@@ -38,7 +49,7 @@ function stderrDetail(stderr: string) {
  */
 export function repositoryWorkerFailure(result: CheckExecutionResult, reply: { text: string; truncatedBytes: number },
   stderr: string, limitBytes: number): string | null {
-  const detail = stderrDetail(stderr);
+  const detail = stderrErrorLine(stderr);
   const withDetail = (message: string) => detail ? `${message}: ${detail}` : message;
   if (result.kind === "unavailable") return "Repository provider worker could not start: its Node.js runtime was not found";
   if (result.kind !== "exited") {
@@ -64,13 +75,21 @@ export class LocalRepositoryWorkloadOwnership {
     if (!changed.changes) throw new Error("Missing repository workload owner");
   }
 
-  async runProvider(launch: RepositoryProviderLaunch, node: string, bundle: string) {
+  /**
+   * The check supervisor removes `ELECTRON_RUN_AS_NODE` from what it starts, so operator
+   * commands never run Electron as Node.js by accident. The worker is ours and needs it, so the
+   * runtime's variables go on its own argv through `env`, where nothing between here and the
+   * worker can drop them; the worker passes them on to the provider and its MCP child.
+   */
+  async runProvider(launch: RepositoryProviderLaunch, node: RepositoryNodeRuntime, bundle: string) {
+    const variables = Object.entries(node.env).map(([key, value]) => `${key}=${value}`);
+    const command = variables.length ? [FIXED_OS_EXECUTABLES.env, ...variables, node.command, bundle] : [node.command, bundle];
     const id = launch.request.workloadId;
     const replyLimit = WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes + 64 * 1024;
     const reply = new TailRing(replyLimit);
     const errors = new TailRing(WORKER_STDERR_BYTES);
     const outcome = await spawnCheckProcess({
-      attemptId: id, command: [node, bundle], cwd: launch.cwd, env: launch.env, signal: launch.signal,
+      attemptId: id, command, cwd: launch.cwd, env: launch.env, signal: launch.signal,
       interruptionReason: "Repository reviewer was cancelled",
       timeoutMs: Math.max(1, launch.request.deadline - Date.now()),
       input: JSON.stringify({ request: launch.request, binary: launch.binary, mcp: launch.mcp }),
@@ -96,11 +115,9 @@ export class LocalRepositoryWorkloadOwnership {
     };
     const failure = repositoryWorkerFailure(outcome.result, replied, stderr, replyLimit);
     if (failure) fail(failure);
-    let parsed: unknown;
-    try { parsed = JSON.parse(replied.text); } catch { parsed = undefined; }
-    const reported = PersonaWorkloadResultSchema.safeParse(parsed);
-    if (!reported.success) return fail("Repository provider worker returned an unreadable result");
-    const result = reported.data;
+    const unreadable = repositoryWorkerReplyIssue(replied.text);
+    if (unreadable) fail(`Repository provider worker returned an unreadable result: ${unreadable}`);
+    const result = PersonaWorkloadResultSchema.parse(JSON.parse(replied.text));
     const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
     if (result.status === "completed") return { verdict: result.result.verdict, ...accounting };
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };

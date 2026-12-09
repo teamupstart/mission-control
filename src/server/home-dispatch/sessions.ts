@@ -5,6 +5,7 @@ import { HOST, PORT } from "../config.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { parseBody } from "../http-body.ts";
 import { resolveRepoRoot } from "../repos.ts";
+import { autoTrustRepository } from "./trust.ts";
 import { SERVICE_VERSION } from "../version.ts";
 import {
   HOME_DISPATCH_MIN_MOD_API,
@@ -16,6 +17,8 @@ import { dispatchBannerPlain } from "@shared/home-dispatch-banner.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { MODV2_KEYS_FLAG_ID, MODV2_LAUNCHER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -282,6 +285,7 @@ function upsertHomeSession(
       alreadyOffered: existing?.launcherOfferedAt != null,
       promptSetting: launcherPromptSetting(),
       registeredHomeSession: true,
+      menuEnabled: featureEnabled(MODV2_LAUNCHER_FLAG_ID),
     });
     if (!existing) {
       db.prepare(
@@ -317,6 +321,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const written = upsertHomeSession(deps, body, repoRoot, Date.now());
   if ("refusal" in written) return c.json({ error: written.refusal.reason }, written.refusal.status);
   const { created, offered } = written;
+  const trust = autoTrustRepository(repoRoot);
   const counts = sessionCounts(deps, repoRoot, body.sessionId);
   const global = registrationGlobal(deps, repoRoot, body.sessionId);
   const answer: HomeSessionRegistrationAnswer = {
@@ -324,6 +329,8 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     repoRoot,
     created,
     offerLauncher: offered,
+    launcherMenu: featureEnabled(MODV2_LAUNCHER_FLAG_ID),
+    keyboardShortcuts: featureEnabled(MODV2_KEYS_FLAG_ID),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,
@@ -340,6 +347,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
           }),
         }
       : {}),
+    ...(trust ? { trust } : {}),
   };
   return c.json(answer);
 };

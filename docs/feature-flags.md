@@ -2,7 +2,7 @@
 
 The flag core stores one set of operator choices for this machine. The registry includes
 [Bug Fix Inspector](residents.md#built-in-residents),
-**Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Claude Code launcher](headless-mode.md) (`modv2-launcher`), [Claude Code keyboard shortcuts](headless-mode.md) (`modv2-keys`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Voice addressing](voice.md) (`voice`),
@@ -82,6 +82,21 @@ retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is igno
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.
+
+**Claude Code launcher** (`modv2-launcher`) adds the v2 mod's first menu and its `start_dispatch`
+tool. It needs Headless mode, because both reach the daemon through `/dispatch/*`. The daemon reads
+it at registration: it offers the menu to a client that sends `launcherMenu: true` only while the
+flag is on, and answers `launcherMenu` with the flag's state, so the mod registers the tool only
+then. Turning it off takes effect at the next session start; a tool already registered in a running
+session stays until that session ends. v1's dialog launcher is not affected.
+
+**Claude Code keyboard shortcuts** (`modv2-keys`) adds the v2 mod's `ctrl+x` shortcuts, which open
+the inbox pane, the launcher, and a numbered session or resident. It needs Headless mode. The daemon
+answers `keyboardShortcuts` with the flag's state at registration and on every inbox read, so the
+pane follows a toggle on its next poll. While it is off the mod's
+shortcut commands say so and run nothing, and the pane draws no keycaps and keeps Running in its
+most recently changed order. A command reads the
+flag again when it runs, so a toggle applies to the next keypress.
 
 **Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them
@@ -280,6 +295,8 @@ authority require an operator. Each new feature flag declares its session policy
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
+| `modv2-launcher` | preview | The v2 mod's first menu (`offerLauncher` for a `launcherMenu` client), the registration answer's `launcherMenu`, and with it the mod's `start_dispatch` tool | [The v2 mod's launcher](headless-mode.md) |
+| `modv2-keys` | preview | The v2 mod's `ctrl+x` shortcut commands, the pane's keycaps and launch order, and the registration answer's `keyboardShortcuts` | [Keyboard shortcuts](headless-mode.md) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |

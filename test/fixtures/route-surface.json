@@ -180,7 +180,7 @@
   "GET /api/workflows/:id/versions": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/workflows/:id/versions/:version": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/workflows/:id/versions/:version/export": "503 {\"error\":\"Workflow manager unavailable\"}",
-  "GET /api/workflows/config": "200 {\"checkCommands\":[],\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
+  "GET /api/workflows/config": "200 {\"autoTrustRepos\":true,\"checkCommands\":[],\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
   "GET /api/workflows/status": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/workflows/test-evidence-audit": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/worktrees": "503 {\"error\":\"worktree operations unavailable\"}",
@@ -191,6 +191,7 @@
   "GET /dispatch/inbox": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/readiness": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/residents": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "GET /dispatch/tasks/:taskId/launch-context": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/tasks/:taskId/transcript": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/tasks/:taskId/transcript/stream": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /events": "200 stream",
@@ -547,6 +548,6 @@
   "PUT /api/voice/speakers/mute": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice-spoken-replies\"}",
   "PUT /api/workflow-commands/:slot": "503 {\"error\":\"Command catalog unavailable\"}",
   "PUT /api/workflows/:id/round-limit": "503 {\"error\":\"Workflow manager unavailable\"}",
-  "PUT /api/workflows/config": "200 {\"checkCommands\":[],\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
+  "PUT /api/workflows/config": "200 {\"autoTrustRepos\":true,\"checkCommands\":[],\"checksEnabled\":true,\"kindWorkflowDefaults\":{},\"liveEnabled\":true,\"repoAllowlist\":[],\"retention\":{\"completedRunDays\":30,\"maxCompletedRuns\":1000,\"rawEvidenceDays\":30},\"retentionMode\":\"age-only\",\"skipPassedJudges\":true}",
   "PUT /api/worktrees/config": "503 {\"error\":\"worktree operations unavailable\"}"
 }

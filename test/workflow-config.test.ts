@@ -469,7 +469,7 @@ test("damaged retention preserves workflow authorization before and after repair
   t.after(() => setAppConfig(APP_CONFIG_ENTRIES.workflows, before ?? {}));
   const preferences = {
     liveEnabled: true, checksEnabled: false, repoAllowlist: ["/trusted"],
-    skipPassedJudges: false, kindWorkflowDefaults: { ship: "saved-workflow" },
+    skipPassedJudges: false, autoTrustRepos: false, kindWorkflowDefaults: { ship: "saved-workflow" },
   };
   const retention = { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: -1 };
   setAppConfig(APP_CONFIG_ENTRIES.workflows, { ...preferences, retention });
@@ -579,4 +579,16 @@ test("judge passes default on for old policies, preserve explicit off and reject
   assert.equal(WorkflowConfigSchema.safeParse({ skipPassedJudges: "yes" }).success, false);
   setWorkflowPolicy({ skipPassedJudges: true });
   assert.equal(getWorkflowPolicy().skipPassedJudges, true);
+});
+
+test("auto-trust defaults on, upgrades included, and an explicit off sticks", () => {
+  // A blob written before the field existed: the operator chose on for upgrades too.
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: ["/repo"], checksEnabled: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, true);
+  assert.equal(WorkflowConfigSchema.parse({}).autoTrustRepos, true);
+  setWorkflowPolicy({ autoTrustRepos: false });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, false);
+  assert.equal(WorkflowConfigSchema.safeParse({ autoTrustRepos: "yes" }).success, false);
+  setWorkflowPolicy({ autoTrustRepos: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, true);
 });

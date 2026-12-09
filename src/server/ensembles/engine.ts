@@ -16,7 +16,6 @@ import {
   type EnsembleBarrierSpec,
   type EnsembleDecision,
   type EnsembleDecisionPolicy,
-  type EnsembleEvaluatorGuidance,
   type EnsembleEvaluatorPolicy,
   type EnsembleFinalizationProgress,
   type EnsembleJson,
@@ -44,8 +43,6 @@ import { finalizerFor, type FinalizePlan } from "./finalizers/index.ts";
 import {
   reviewDriverFor,
   type ReviewDriver,
-  type ReviewExecution,
-  type ReviewExecutionPins,
   type ReviewOutcome,
   type ReviewPersist,
   type ReviewRuntime,
@@ -65,7 +62,7 @@ export interface EnsembleReviewDeps {
   /** The daemon-owned ceiling shared with Workflow review and compaction. */
   scheduler: ReviewScheduler;
   /** Resolve runner+model at attempt time from the explicit pins / guidance overrides / app ladder. */
-  resolveExecution: (guidance: EnsembleEvaluatorGuidance, pins: ReviewExecutionPins) => ReviewExecution;
+  resolveExecution: ReviewRuntime["resolveExecution"];
   /** The bound, tool-less provider call. Tests inject a fake instead of a real model. */
   runModel: ReviewRuntime["runModel"];
   /** Whether this runner enforces the supplied JSON Schema at the provider boundary. */

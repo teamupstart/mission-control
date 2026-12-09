@@ -138,7 +138,7 @@ async function raiseTourReview(daemon: DaemonHandle): Promise<string> {
   return ((await response.json()) as { id: string }).id;
 }
 
-test("the tour dispatches Terra, pauses for a real review, reaches Idle, and completes", async ({
+test("the tour dispatches the live Sol default, pauses for a review, and completes", async ({
   dashboard,
   daemon,
 }) => {
@@ -287,7 +287,10 @@ test("the tour dispatches Terra, pauses for a real review, reaches Idle, and com
     /\[Mission Control See the work tour demo\]/,
   );
   await expect(dispatchDialog.getByRole("combobox", { name: "Agent" })).toBeVisible();
-  await expect(dispatchDialog.getByRole("combobox", { name: "Model" })).toBeVisible();
+  const model = dispatchDialog.getByRole("combobox", { name: "Model" });
+  await expect(model).toHaveValue("gpt-6-sol");
+  await expect(model.locator("option:checked")).toHaveText("gpt-6-sol");
+  await expect(model).toBeDisabled();
   await dialog.getByRole("button", { name: "Choose after work" }).click();
 
   dialog = step(dashboard, "Choose what follows");
@@ -321,6 +324,13 @@ test("the tour dispatches Terra, pauses for a real review, reaches Idle, and com
   await expect(dialog).toContainText("Step 9 of 14");
   await expectTourColumnHeaderForeground(dashboard, /^working$/i);
   await expect(dashboard.getByText("Tour demo", { exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const sessions = await api<Array<{ configuredModel?: string | null; task?: { title: string } }>>(
+      daemon,
+      "/api/sessions",
+    );
+    return sessions.find((session) => session.task?.title === "Tour demo")?.configuredModel;
+  }).toBe("gpt-6-sol");
 
   const review = raiseTourReview(daemon);
   await dialog.getByRole("button", { name: "Next" }).click();

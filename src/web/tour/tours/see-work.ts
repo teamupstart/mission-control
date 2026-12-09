@@ -200,7 +200,7 @@ const STEPS: readonly Step[] = [
     targets: [{ target: "see-work:demo-task" }],
     ready: (context) => context.runtime.sessionId !== null && context.element !== null,
     fallback: () =>
-      "Mission Control is scheduling the Terra task and waiting for its session to join the Board. You can still go Back or Exit the tour.",
+      "Mission Control is scheduling the Codex task and waiting for its session to join the Board. You can still go Back or Exit the tour.",
   }),
   demoTileStop({
     id: "needs-you",

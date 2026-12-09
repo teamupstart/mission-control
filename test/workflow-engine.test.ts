@@ -27,6 +27,7 @@ import { PERSONA_WORKLOAD_PROMPT_CHARS } from "../src/shared/repository-access.t
 import { REVIEW_LIMITS } from "../src/shared/review.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { HostSuspendClock } from "../src/server/host-suspend.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 import { withProcessEnv } from "./helpers/process-env.ts";
 
@@ -6198,3 +6199,68 @@ for (const { id, description, query, severity } of [
     assert.match(JSON.stringify(store.latestAttemptForNode(third, "inspect")?.output), /"status":"passed"/);
   });
 }
+
+// Install the process-owned daemon catalog after the other engine fixtures have finished.
+test("a Codex Persona waits for live Sol before claim and launch while a pinned node runs", async (t) => {
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { configureDaemonModelCatalogs } = await import("../src/server/harness/model-catalog-service.ts");
+  const pinnedModel = "gpt-6-sol";
+  const liveModel = "gpt-6.10-sol";
+  const { promise: catalogReady, resolve: releaseCatalog } = deferred();
+  const models = HARNESSES.codex.models;
+  const liveChoice = { ...models.shipped[0]!, id: liveModel, label: "GPT-6.10 Sol" };
+  const originalDiscover = models.discover;
+  let probes = 0;
+  models.discover = async () => {
+    probes++;
+    await catalogReady;
+    return { ok: true, choices: [liveChoice] };
+  };
+  t.after(() => {
+    models.discover = originalDiscover;
+  });
+  const catalog = configureDaemonModelCatalogs(() => {});
+
+  const id = "persona-live-sol";
+  const submissionId = `submission-${id}`;
+  const executionGraph = overrideGraph();
+  for (const node of executionGraph.nodes) {
+    if (node.kind !== "persona") continue;
+    node.persona = { ...node.persona, model: null };
+    if (node.executionOverride) node.executionOverride = { runner: "codex", model: pinnedModel };
+  }
+  const store = seedSubmission(id, executionGraph);
+  const launches: Array<{ runner: LlmRunnerId; model: string | undefined }> = [];
+  const engine = new WorkflowEngine(store, undefined, {
+    concurrency: 3,
+    runnerFor: capturingRunner(launches),
+  });
+  await withProcessEnv({
+    MISSION_WORKFLOW_PERSONA_MODEL: undefined,
+    FLEET_WORKFLOW_PERSONA_MODEL: undefined,
+    HARNESS_WORKFLOW_PERSONA_MODEL: undefined,
+  }, async () => {
+    engine.start();
+    try {
+      engine.activateSubmission(submissionId);
+      await waitFor(() => probes > 0);
+      await waitFor(() => store.latestAttemptForNode(submissionId, "overrides")?.state === "completed");
+      assert.deepEqual(launches, [{ runner: "codex", model: pinnedModel }]);
+      assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model ?? null, null);
+
+      releaseCatalog();
+      await waitFor(() => store.getRun(`run-${id}`)?.status === "completed");
+      assert.deepEqual(launches, [
+        { runner: "codex", model: pinnedModel },
+        { runner: "codex", model: liveModel },
+      ]);
+      assert.equal(store.latestAttemptForNode(submissionId, "overrides")?.model, pinnedModel);
+      assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model, liveModel);
+      assert.equal(probes, 1);
+    } finally {
+      releaseCatalog();
+      await engine.stop();
+      await catalog.stop();
+    }
+  });
+});

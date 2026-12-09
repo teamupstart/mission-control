@@ -149,7 +149,8 @@ import {
 } from "./worktrees/legacy-treehouse.ts";
 import { WorktreeOperationsService } from "./worktrees/operations.ts";
 import { nativeWorktreeOwnerReferenced } from "./worktrees/owners.ts";
-import { HarnessModelCatalogService } from "./harness/model-catalog-service.ts";
+import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderModelCatalog } from "./harness/model-catalog-service.ts";
+import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
@@ -506,6 +507,7 @@ const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
 const personas = new PersonaManager(registry);
+const modelCatalogs = configureDaemonModelCatalogs(() => personas.refreshExecution());
 // Shares the Persona manager's store handle, so both catalogs and the workflow family are
 // read through one connection and one transaction boundary.
 const sessionActions = new SessionActionManager(registry, personas.store);
@@ -729,16 +731,21 @@ ensembles = new EnsembleManager(registry, undefined, {
   tasks: new TaskManagerGateway(tasks, registry),
   review: {
     scheduler: reviewScheduler,
-    resolveExecution: (guidance, pins) => {
+    resolveExecution: async (guidance, pins) => {
       const cfg = getLlmConfig();
-      return resolveEvaluatorExecution(guidance, pins, {
+      const deps = {
         appRunner: llmRunnerChoice(cfg),
         personaEnvModel: envVar(WORKFLOW_PERSONA_MODEL_ENV) ?? null,
         jobRunner: llmJobRunner("ensemble-comparison", cfg),
-        jobModel: (runnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
+        jobModel: (runnerId: LlmRunnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
         jobEffort: cfg.efforts?.["ensemble-comparison"],
         available: liveLlmRunnerAvailable,
-      });
+      };
+      const execution = resolveEvaluatorExecution(guidance, pins, deps);
+      const catalog = ensureProviderModelCatalog(execution.runnerId);
+      if (!catalog) return execution;
+      await catalog;
+      return resolveEvaluatorExecution(guidance, pins, { ...deps, codexModels: codexProviderModelIds() });
     },
     runModel: (runnerId, prompt, opts) =>
       llmRunner(runnerId).run(prompt, {
@@ -946,10 +953,6 @@ const keepAwake = new KeepAwakeManager({
 });
 registry.setKeepAwakeStatus(keepAwake.status());
 
-
-// One in-memory owner for live Pi discovery, freshness, and last-success fallback. It is
-// deliberately not persisted and is shared by every dashboard request through the route.
-const modelCatalogs = new HarnessModelCatalogService();
 
 // The only external writer for public product reports. Screenshot locators resolve through
 // the daemon-owned upload store and require a stable gh release with first-party attachments.

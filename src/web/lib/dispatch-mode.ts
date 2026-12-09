@@ -45,6 +45,7 @@ export interface SeeWorkTourDispatchPreview {
   id: string;
   briefReady: boolean;
   repoRoot: string | null;
+  model?: string;
   dispatch: (repoRoot: string) => Promise<ActionResult & { task?: Task }>;
 }
 

@@ -67,6 +67,7 @@ import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { canonicalOnlyCitations, frozenPersonaCitations, restorePersonaManifest } from "./persona-citations.ts";
 import { buildPersonaPrompt, directCitationCorrection, fitPersonaCorrection, personaCorrectionFits, PRE_LABEL_RETRY_GUIDANCE } from "./prompt.ts";
 import { resolvePersonaExecution, resolveWorkflowNodeExecution } from "./personas.ts";
+import { ensureProviderModelCatalog } from "../harness/model-catalog-service.ts";
 import { type WorkflowStore, type WorkflowRunMetadata, workflowJson } from "./store.ts";
 import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
 import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, recoverClippedPersonaVerdictMiss, verdictRequestedChanges } from "./verdict.ts";
@@ -1215,12 +1216,16 @@ export class WorkflowEngine {
         }
       }
     }
-    // ONE resolution, read before the claim and reused for the claim record, the runner
-    // lookup, the launch and every LLM call this attempt bills. A second call here would be a
-    // second chance for a live default to change between the record and the spawn. It is
-    // reached only once the skip above has declined to reuse an earned pass: a skipped judge
-    // spawns nothing, so it must resolve nothing.
-    const execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+    // Finalize execution before the claim and reuse it for the record, the launch and
+    // every call this attempt bills. A skipped judge never probes a catalog.
+    let execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+    const catalog = execution.model.source === "default"
+      ? ensureProviderModelCatalog(execution.runner.id)
+      : undefined;
+    if (catalog) {
+      await catalog;
+      execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+    }
     const effort = execution.effort?.level ?? null;
     // Still run at the provider default - a CLI would reject the level - but never silently:
     // the dropped level is recorded on the attempt, which the run detail prints, and logged.

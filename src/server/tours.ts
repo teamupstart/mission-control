@@ -4,6 +4,7 @@ import {
   WORKFLOWS_TOUR_PREVIEW_INTENT,
 } from "@shared/protocol.ts";
 import { providerModelDefault } from "@shared/model.ts";
+import { codexProviderModelIds } from "./harness/model-catalog-service.ts";
 import type { Task } from "@shared/types.ts";
 import type { MissionMcpRequirement } from "./mission-mcp.ts";
 import type { CreateTaskInput } from "./tasks.ts";
@@ -55,7 +56,9 @@ const SEE_WORK_DEMO: TourTaskRecipe = {
     intent: SEE_WORK_TOUR_DEMO_INTENT,
     kind: "ship",
     agent: "codex",
-    model: providerModelDefault("codex", "balanced"),
+    get model() {
+      return providerModelDefault("codex", "balanced", codexProviderModelIds());
+    },
     workflowId: null,
     grillFirst: false,
     backlog: true,

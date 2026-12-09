@@ -135,6 +135,7 @@ import { dropMessageDrafts } from "./lib/drafts.ts";
 import { dropHistory } from "./lib/transcript-history.ts";
 import { useNotifier } from "./useNotifier.ts";
 import { useForeman } from "./useForeman.ts";
+import { providerModelDefault } from "@shared/model.ts";
 import { useCost } from "./useCost.ts";
 import { useLlm } from "./useLlm.ts";
 import { useAlertSettings } from "./lib/alertSettings.ts";
@@ -3832,6 +3833,7 @@ export function App(): React.JSX.Element {
         id: seeWorkRun.id,
         briefReady: seeWorkTourBriefReady,
         repoRoot: seeWorkTourRepoRoot,
+        model: providerModelDefault("codex", "balanced", llm.status?.codexModelIds),
         dispatch: dispatchSeeWorkTourDemo,
       }
     : null;

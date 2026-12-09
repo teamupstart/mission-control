@@ -253,7 +253,7 @@ function freshTourDispatchDraft(preview: SeeWorkTourDispatchPreview): DispatchDr
     title: "Tour demo",
     kind: "ship",
     agent: "codex",
-    model: providerModelDefault("codex", "balanced"),
+    model: preview.model ?? providerModelDefault("codex", "balanced"),
     workflowId: null,
   };
 }
@@ -763,6 +763,7 @@ function DispatchDraftOwner({
     const nextDraft = tourSlot?.id === tourDemo.id
       ? {
           ...tourSlot.draft,
+          model: tourDemo.model ?? tourSlot.draft.model,
           ...(tourDemo.repoRoot && !tourSlot.draft.repoRoot.trim()
             ? { repoRoot: tourDemo.repoRoot }
             : {}),
@@ -3361,24 +3362,28 @@ function DispatchModal({
             </div>
             <label className={`field${guidedDim}`}>
               <span className="field-label">Model</span>
-              <Tooltip label={managedPipeline
-                ? "The Engineer host uses this harness's configured default; Conductor owns downstream model selection"
-                : "Pin the model this task's agent launches with, overriding the harness default"}>
+              <Tooltip label={tourDemo
+                ? "The model this tour launches with"
+                : managedPipeline
+                  ? "The Engineer host uses this harness's configured default; Conductor owns downstream model selection"
+                  : "Pin the model this task's agent launches with, overriding the harness default"}>
                 <select
                   className="field-input"
                   value={draft.model}
-                  disabled={!usesHarness}
+                  disabled={!usesHarness || Boolean(tourDemo)}
                   onChange={(e) => update({ model: e.target.value })}
                 >
-                  <option value="">
-                    {defaultModelOptionLabel(draft.agent, draft.kind, defaults, resolveModels)}
-                  </option>
-                  {/* The draft's own id is folded in, for the same reason the Settings picker
-                      folds in the stored default: reopening a shelved task can seed this from a
-                      row naming a model this build's catalog doesn't list, and an unlisted value
-                      renders the select on nothing - reading as "Default" over a task that is
-                      pinned, and saving as one on the next edit. */}
-                  <ModelCatalogOptions catalog={resolveModels(draft.agent, draft.model)} />
+                  {tourDemo ? (
+                    <option value={draft.model}>{draft.model}</option>
+                  ) : (
+                    <>
+                      <option value="">
+                        {defaultModelOptionLabel(draft.agent, draft.kind, defaults, resolveModels)}
+                      </option>
+                      {/* Keep a shelved task's pinned model visible even if it left the catalog. */}
+                      <ModelCatalogOptions catalog={resolveModels(draft.agent, draft.model)} />
+                    </>
+                  )}
                 </select>
               </Tooltip>
             </label>

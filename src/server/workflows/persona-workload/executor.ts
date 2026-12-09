@@ -25,6 +25,9 @@ import type {
 } from "./contracts.ts";
 import { REPOSITORY_PROVIDERS, repositoryProviderError, type RepositoryProvider } from "./providers.ts";
 
+/** The only PATH any repository reviewer process starts with. Probes import it so they test what runs. */
+export const REPOSITORY_CONFINED_PATH = "/usr/bin:/bin";
+
 interface Job {
   request: PersonaWorkloadRequest;
   /** The owning dispatch's sinks. A replay observer cannot replace them. */
@@ -39,6 +42,8 @@ export interface LocalPersonaWorkloadExecutorOptions {
   materializer: RepositoryArtifactMaterializer;
   repositoryMcpBundle: string;
   nodeBinary: string;
+  /** Variables `nodeBinary` needs to run as Node.js, such as `ELECTRON_RUN_AS_NODE`. */
+  nodeEnvironment?: Readonly<Record<string, string>>;
   gitBinary: string;
   providerBinary: (provider: "claude" | "codex") => Promise<string>;
   /** After registration the durable owner removes this home once its process group is empty. */
@@ -244,7 +249,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           job.controller.abort();
         });
       }, 50);
-      let providerPath = "/usr/bin:/bin";
+      const nodeEnvironment = this.options.nodeEnvironment ?? {};
+      let providerPath = REPOSITORY_CONFINED_PATH;
       if (isAbsolute(this.options.nodeBinary)) {
         // Resolve env-node launchers without exposing every executable next to the host's Node.
         const bin = join(root, "bin");
@@ -254,6 +260,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       }
       const env = {
         ...auth,
+        ...nodeEnvironment,
         HOME: cwd,
         CODEX_HOME: privateHome,
         CLAUDE_CONFIG_DIR: cwd,
@@ -273,7 +280,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           command: FIXED_OS_EXECUTABLES.env,
           args: [
             "-i",
-            "PATH=/usr/bin:/bin",
+            `PATH=${REPOSITORY_CONFINED_PATH}`,
+            ...Object.entries(nodeEnvironment).map(([key, value]) => `${key}=${value}`),
             `REPOSITORY_MCP_DESCRIPTOR=${descriptor}`,
             this.options.nodeBinary,
             this.options.repositoryMcpBundle,

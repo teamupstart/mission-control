@@ -1,4 +1,4 @@
-import { POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
@@ -6,14 +6,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorktreesConfigPatch } from "@shared/protocol.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
 import type {
+  DeadWorktreeRegistrationView,
+  EmptyPoolOrdinalView,
+  LeftoverCheckoutKind,
   NativeWorktreeSlotView,
   WorktreeActionPreview,
   WorktreeActionRequest,
+  WorktreeLeftoversView,
   WorktreeOperationView,
   WorktreeRepositoryView,
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
-import { worktreeRetryRequest } from "@shared/worktrees.ts";
+import { leftoverRootsComplete, worktreeRetryRequest } from "@shared/worktrees.ts";
 import type { WorktreesState } from "../useWorktrees.ts";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import { relativeTime } from "../lib/format.ts";
@@ -47,6 +51,9 @@ const ACTION_VERBS: Record<WorktreeActionRequest["action"], string> = {
   destroy: "Destroy",
   legacyReturn: "Legacy return",
   trimIdle: "Remove idle",
+  removeLeftovers: "Remove leftovers",
+  pruneRegistrations: "Prune registrations",
+  removeEmptyOrdinals: "Remove empty folders",
 };
 
 /**
@@ -385,10 +392,13 @@ function PoolRow({
   updateConfig,
   pendingBySlot,
   selected,
+  emptyOrdinals,
   onSelect,
   onAction,
 }: {
   repo: WorktreeRepositoryView;
+  /** Empty `<pool>/<n>/` folders no slot row names; null while Leftover checkouts is off. */
+  emptyOrdinals: readonly EmptyPoolOrdinalView[] | null;
   overridden: boolean;
   updateConfig: (patch: WorktreesConfigPatch) => Promise<void>;
   pendingBySlot: ReadonlyMap<string, WorktreeOperationView>;
@@ -533,7 +543,21 @@ function PoolRow({
                 <button className="btn btn-danger" type="button" onClick={(event) => onAction({ action: "destroy", target: { kind: "pool", poolId: repo.id } }, event.currentTarget)}>Destroy fixed pool set</button>
               </Tooltip>
             )}
+            {emptyOrdinals && emptyOrdinals.length > 0 && (
+              <Tooltip label="Preview removing the empty slot folders in this pool that no slot record names">
+                <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "removeEmptyOrdinals", poolId: repo.id }, event.currentTarget)}>
+                  Remove {emptyOrdinals.length} empty {emptyOrdinals.length === 1 ? "folder" : "folders"}
+                </button>
+              </Tooltip>
+            )}
           </div>
+          {emptyOrdinals && emptyOrdinals.length > 0 && (
+            <p className="settings-hint wt-empty-ordinals">
+              Empty slot {emptyOrdinals.length === 1 ? "folder" : "folders"} no slot record names:{" "}
+              {emptyOrdinals.map((entry) => entry.ordinal).join(", ")}.{" "}
+              {emptyOrdinals.length === 1 ? "It holds nothing and was left behind by a removed slot." : "They hold nothing and were left behind by removed slots."}
+            </p>
+          )}
           <div className="wt-slot-scroll" role="region" aria-label={`${repo.name} native slot details`} tabIndex={0}>
             <div className="wt-slots">
               {repo.slots.slice(0, slotLimit).map((slot) => (
@@ -580,6 +604,15 @@ function dialogTitle(request: WorktreeActionRequest): string {
     const count = request.slotIds.length;
     return `Remove ${count} idle ${count === 1 ? "slot" : "slots"}`;
   }
+  if (request.action === "removeLeftovers") {
+    const count = request.entries.length;
+    return `Remove ${count} leftover ${count === 1 ? "checkout" : "checkouts"}`;
+  }
+  if (request.action === "pruneRegistrations") {
+    const count = request.registrationIds.length;
+    return `Prune ${count} dead ${count === 1 ? "registration" : "registrations"}`;
+  }
+  if (request.action === "removeEmptyOrdinals") return "Remove empty slot folders";
   if (request.action === "destroy" && request.target.kind === "slots") {
     const count = request.target.slotIds.length;
     return `Destroy ${count} selected ${count === 1 ? "worktree" : "worktrees"}`;
@@ -661,6 +694,152 @@ export function ActionDialog({
         <footer className="modal-foot"><Tooltip label="Cancel without changing the worktree"><button className="btn btn-ghost" type="button" onClick={onClose} disabled={busy}>Cancel</button></Tooltip><Tooltip label="Queue this exact preview; it is rechecked against current state and runs in the background"><button data-dialog-default className="btn btn-danger" type="button" disabled={busy || changed || !preview.allowed || !acknowledged} onClick={() => onExecute(currentAcks)}>{busy ? "Queueing…" : "Execute"}</button></Tooltip></footer>
       </div>
     </Overlay>
+  );
+}
+
+const LEFTOVER_KIND_LABELS: Record<LeftoverCheckoutKind, string> = {
+  empty: "empty folder",
+  residue: "not a Git checkout",
+  orphaned: "orphaned checkout",
+  "unknown-repository": "unknown repository",
+  registered: "still registered",
+  unreadable: "unreadable",
+};
+
+function leftoverSize(leftovers: WorktreeLeftoversView): string {
+  const removable = leftovers.entries.filter((entry) => entry.removable).length;
+  if (removable === 0) return "nothing to remove";
+  if (leftovers.unmeasured === removable) return "size not measured yet";
+  return leftovers.unmeasured > 0 ? `at least ${bytes(leftovers.bytes)}` : bytes(leftovers.bytes);
+}
+
+/**
+ * Directories, Git registrations and pool folders that no task, check, slot or managed session
+ * owns, so no row-driven cleanup ever removes them. Every action here builds the same server
+ * preview as any other cleanup and runs on the same queue; nothing is deleted from this list.
+ */
+/** Settings > Worktrees > Leftover checkouts. Exported for its markup test. */
+export function LeftoverCheckouts({
+  leftovers,
+  pendingPaths,
+  onAction,
+}: {
+  leftovers: WorktreeLeftoversView;
+  pendingPaths: ReadonlySet<string>;
+  onAction: (request: WorktreeActionRequest, trigger: HTMLButtonElement) => void;
+}): React.JSX.Element {
+  const removable = leftovers.entries.filter((entry) => entry.removable && !pendingPaths.has(entry.path));
+  // A request names at most BULK_SELECTION_LIMIT targets; a longer list goes in batches.
+  const batch = removable.slice(0, BULK_SELECTION_LIMIT);
+  const unreadable = (["task", "check"] as const).filter((root) => leftovers.roots[root] === "unreadable");
+  const registrations = new Map<string, DeadWorktreeRegistrationView[]>();
+  for (const entry of leftovers.registrations) {
+    registrations.set(entry.repository, [...(registrations.get(entry.repository) ?? []), entry]);
+  }
+  // Absence is reported only from roots read to the end: a truncated or unreadable root may hide some.
+  const nothing = leftovers.entries.length === 0 && leftovers.registrations.length === 0 && leftoverRootsComplete(leftovers);
+  return (
+    <section className="wt-group" data-anchor="worktrees/leftovers" aria-label="Leftover checkouts">
+      <div className="settings-section-head wt-group-head">
+        <div>
+          <h4>Leftover checkouts</h4>
+          <p className="wt-group-note">Folders, checkouts and Git registrations that no task, check or slot owns, so nothing else removes them.</p>
+        </div>
+        {removable.length > 1 && (
+          <Tooltip label={removable.length > batch.length
+            ? `Preview removing the first ${batch.length} removable leftover checkouts as one fixed set; the rest follow in later batches`
+            : "Preview removing every removable leftover checkout listed here as one fixed set"}>
+            <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "removeLeftovers", entries: batch.map((entry) => entry.id) }, event.currentTarget)}>
+              {removable.length > batch.length ? `Preview removing ${batch.length} of ${removable.length}` : `Preview removing all ${removable.length}`}
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      <p className="settings-hint">
+        Only checkouts and registrations in repositories Mission Control knows about are cleaned
+        here. Repositories it does not know about, such as a renamed old clone, are listed but
+        never touched. Files that no commit holds are archived to the library, and the archive
+        verified, before a checkout is removed.
+      </p>
+      <p className="wt-leftover-summary">
+        <strong>{leftovers.entries.length}</strong> {leftovers.entries.length === 1 ? "leftover folder" : "leftover folders"} ({leftoverSize(leftovers)})
+        {" · "}<strong>{leftovers.registrations.length}</strong> dead {leftovers.registrations.length === 1 ? "registration" : "registrations"}
+        {leftovers.owned > 0 && <>{" · "}{leftovers.owned} owned by a task or check, cleaned with it</>}
+      </p>
+      {(leftovers.roots.task === "truncated" || leftovers.roots.check === "truncated") && (
+        <p className="settings-hint">Only the first entries of a crowded folder are listed. Remove some and refresh to see the rest.</p>
+      )}
+      {unreadable.length > 0 && (
+        <p className="settings-hint">
+          The {unreadable.map((root) => root === "task" ? "task worktrees" : "check worktrees").join(" and ")} folder could not be read, so leftovers in it are not listed.
+        </p>
+      )}
+      {nothing && <p className="settings-hint">Nothing left over. Every folder and registration here has an owner that cleans it.</p>}
+      {leftovers.entries.length > 0 && (
+        <div className="wt-legacy-list" role="list" aria-label="Leftover folders">
+          {leftovers.entries.map((entry) => {
+            const pending = pendingPaths.has(entry.path);
+            return (
+              <article role="listitem" className={`wt-legacy-row${entry.removable ? "" : " wt-legacy-blocked"}`} key={entry.id} aria-label={`Leftover ${entry.name}`}>
+                <div>
+                  <StateChip label={LEFTOVER_KIND_LABELS[entry.kind]} tone={entry.removable ? "attention" : "neutral"} />
+                  {pending && <StateChip label="removal queued" tone="working" />}
+                  <code>{entry.path}</code>
+                  <p>
+                    {entry.root === "check" ? "Check worktree" : "Task worktree"}
+                    {entry.repository ? ` · ${entry.repository}` : ""}
+                    {" · "}{entry.diskBytes === null ? "size not measured yet" : bytes(entry.diskBytes)}
+                  </p>
+                  {entry.note && <p>{entry.note}</p>}
+                </div>
+                {entry.removable && !pending && (
+                  <Tooltip label="Preview removing this leftover, archiving any files no commit holds first">
+                    <button className="btn btn-ghost" type="button" aria-label={`Preview removing ${entry.name}`} onClick={(event) => onAction({ action: "removeLeftovers", entries: [entry.id] }, event.currentTarget)}>Preview removal</button>
+                  </Tooltip>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+      {registrations.size > 0 && (
+        <div className="wt-legacy-list" role="list" aria-label="Dead worktree registrations">
+          {[...registrations].map(([repository, entries]) => {
+            const prunable = entries.filter((entry) => entry.removable);
+            const pruneBatch = prunable.slice(0, BULK_SELECTION_LIMIT);
+            return (
+              <article role="listitem" className="wt-legacy-row" key={repository} aria-label={`Dead registrations in ${repository}`}>
+                <div>
+                  <StateChip label={`${entries.length} dead ${entries.length === 1 ? "registration" : "registrations"}`} tone="attention" />
+                  <code>{repository}</code>
+                  <ul className="wt-leftover-registrations">
+                    {entries.map((entry) => (
+                      <li key={entry.id}>
+                        <code>{entry.path}</code>{entry.note ? <span> · {entry.note}</span> : null}
+                        {entry.removable && (
+                          <Tooltip label="Preview dropping only this dead entry from the repository's Git worktree list">
+                            <button className="btn btn-ghost wt-leftover-prune" type="button" aria-label={`Preview pruning ${entry.path}`} onClick={(event) => onAction({ action: "pruneRegistrations", registrationIds: [entry.id] }, event.currentTarget)}>Prune</button>
+                          </Tooltip>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                {prunable.length > 0 && (
+                  <Tooltip label={prunable.length > pruneBatch.length
+                    ? `Preview dropping the first ${pruneBatch.length} of these dead entries from the repository's Git worktree list; the rest follow in later batches`
+                    : "Preview dropping these dead entries from the repository's Git worktree list"}>
+                    <button className="btn btn-ghost" type="button" aria-label={`Preview prune in ${repository}`} onClick={(event) => onAction({ action: "pruneRegistrations", registrationIds: pruneBatch.map((entry) => entry.id) }, event.currentTarget)}>
+                      {prunable.length > pruneBatch.length ? `Preview prune of ${pruneBatch.length} of ${prunable.length}` : "Preview prune"}
+                    </button>
+                  </Tooltip>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -761,6 +940,11 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
     setChosen(change.next);
     setRefused(change.refused);
   }
+  const leftoversEnabled = useFeatureFlag(LEFTOVER_CHECKOUTS_FLAG_ID);
+  const leftovers = leftoversEnabled ? inventory?.leftovers ?? null : null;
+  const pendingPaths = useMemo(() => new Set(operations
+    .filter((operation) => operation.state !== "failed")
+    .flatMap((operation) => operation.targets.map((target) => target.path))), [operations]);
   const config = inventory?.config;
   const exactLegacy = inventory?.legacy.items.filter((item) => item.classification === "ownedExact") ?? [];
   const legacyBlocked = inventory?.legacy.items.filter((item) => item.classification !== "ownedExact") ?? [];
@@ -858,8 +1042,10 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
             <p><strong>No pools yet.</strong> Mission Control creates one the first time something needs a checkout in a repository.</p>
           </div>
         )}
-        <div className="wt-pools">{inventory?.repositories.map((repo) => <PoolRow key={repo.id} repo={repo} overridden={Boolean(inventory.config.repositories[repo.commonDirectory])} updateConfig={state.updateConfig} pendingBySlot={pendingBySlot} selected={selected} onSelect={select} onAction={request} />)}</div>
+        <div className="wt-pools">{inventory?.repositories.map((repo) => <PoolRow key={repo.id} repo={repo} overridden={Boolean(inventory.config.repositories[repo.commonDirectory])} updateConfig={state.updateConfig} pendingBySlot={pendingBySlot} selected={selected} emptyOrdinals={leftovers ? leftovers.emptyOrdinals.filter((entry) => entry.poolId === repo.id && !pendingPaths.has(entry.path)) : null} onSelect={select} onAction={request} />)}</div>
       </section>
+
+      {leftovers && <LeftoverCheckouts leftovers={leftovers} pendingPaths={pendingPaths} onAction={request} />}
 
       <section className="wt-group" data-anchor="worktrees/policy">
         <div className="settings-section-head wt-group-head">

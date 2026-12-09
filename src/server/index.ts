@@ -41,10 +41,12 @@ import type { Context } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR } from "./config.ts";
+import { CHECK_WORKTREES_DIR, HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR, WORKTREES_DIR } from "./config.ts";
+import { measureLeftoverBytes, WorktreeLeftovers } from "./worktrees/leftovers.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
-import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
@@ -90,7 +92,7 @@ import { PendingTurnManager } from "./pending-turns.ts";
 import { AfterWorkSkills, wireAfterWorkSkills } from "./shaping/after-work.ts";
 import { runtimePromptInjector } from "./sdk/deliver.ts";
 import { startAgentsShadow } from "./discovery/agents-shadow.ts";
-import { CheckLeaseManager } from "./workflows/check-lease.ts";
+import { CheckLeaseManager, CheckLeaseStore } from "./workflows/check-lease.ts";
 import { CheckRuntime } from "./workflows/check-runtime.ts";
 import { WorkflowCommandArtifactService } from "./workflows/command-artifacts.ts";
 import { startPrPoller } from "./pr.ts";
@@ -598,6 +600,23 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
     onWorktreesChanged();
   },
   trimIdleSelection: (status) => currentIdleSelection(status),
+  // Settings > Worktrees > Leftover checkouts. Ownership is read from the same rows every other
+  // removal is driven by; local files go through the archive library's checkout preservation.
+  leftovers: new WorktreeLeftovers({
+    roots: { task: WORKTREES_DIR, check: CHECK_WORKTREES_DIR },
+    tasks: () => registry.listTasks(),
+    // A returned lease is history: its tree was confirmed back. Every other state still names
+    // the path, `lost` included, which another token holds.
+    checkOwned: (paths) => new Set([...new CheckLeaseStore().statesForPaths(paths)]
+      .filter(([, state]) => state !== "returned").map(([path]) => path)),
+    managedOwned: (paths) => managedCheckoutPathsAmong(paths),
+    pools: () => worktrees.store.pools(),
+    slots: () => worktrees.store.slots(),
+    occupancy: (paths) => inspectWorktreeOccupancy(paths),
+    archives,
+    diskBytes: measureLeftoverBytes,
+    notifyChanged: () => registry.emitWorktreesChanged(),
+  }),
 });
 // Assigned below. The Workflow binding guard reaches it through this reference, and the reference
 // is safe because the guard fires only at bind time - long after `ensembles` is constructed. This

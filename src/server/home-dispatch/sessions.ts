@@ -321,7 +321,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const written = upsertHomeSession(deps, body, repoRoot, Date.now());
   if ("refusal" in written) return c.json({ error: written.refusal.reason }, written.refusal.status);
   const { created, offered } = written;
-  const trust = autoTrustRepository(repoRoot);
+  const trust = autoTrustRepository(repoRoot, undefined, created);
   const counts = sessionCounts(deps, repoRoot, body.sessionId);
   const global = registrationGlobal(deps, repoRoot, body.sessionId);
   const answer: HomeSessionRegistrationAnswer = {

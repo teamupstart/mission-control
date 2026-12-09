@@ -474,6 +474,24 @@ test("registration auto-trusts the session's repository once, and says so only t
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, [root], "no duplicate entry");
 });
 
+test("re-registering an existing session never restores a repository the operator removed", async () => {
+  const { setWorkflowPolicy, getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [], autoTrustRepos: true });
+  const first = await (await register(registration({ sessionId: "revoke-1" }))).json();
+  assert.equal(first.trust.autoTrusted, true);
+
+  // The operator takes the repository back while auto-trust stays on.
+  setWorkflowPolicy({ repoAllowlist: [] });
+  const retry = await (await register(registration({ sessionId: "revoke-1" }))).json();
+  assert.equal(retry.created, false);
+  assert.deepEqual(retry.trust, { repoTrusted: false, autoTrusted: false, liveEnabled: true });
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, [], "a retry or a poll after a restart grants nothing");
+
+  // A different, new session in the same repository is a first registration and trusts it again.
+  const fresh = await (await register(registration({ sessionId: "revoke-2" }))).json();
+  assert.equal(fresh.trust.autoTrusted, true);
+});
+
 test("auto-trust leaves the allowlist alone when it is off, and never turns Live delivery back on", async () => {
   const { setWorkflowPolicy, getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [], autoTrustRepos: false });

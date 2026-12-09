@@ -121,8 +121,15 @@ export function getWorkflowPolicyForBackup() {
  */
 function keepPreFieldCommandConsent(blob: unknown): unknown {
   if (!blob || typeof blob !== "object" || Array.isArray(blob)) return blob ?? {};
-  if (Object.prototype.hasOwnProperty.call(blob, "checksEnabled")) return blob;
-  return { ...(blob as Record<string, unknown>), checksEnabled: false };
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(blob, key);
+  const held: Record<string, unknown> = {};
+  if (!has("checksEnabled")) held.checksEnabled = false;
+  // The same rule for auto-trust: it ships on for a fresh install, which has no stored policy and
+  // so no allowlist the operator chose. A stored policy without the key predates it, and its
+  // allowlist was the trust boundary that operator set by hand; opening Claude Code in another
+  // repository must not widen it until they turn the setting on, and Settings asks before it does.
+  if (!has("autoTrustRepos")) held.autoTrustRepos = false;
+  return Object.keys(held).length === 0 ? blob : { ...(blob as Record<string, unknown>), ...held };
 }
 
 /** A creator's explicit choice (a workflow or `null`) wins; an omitted one takes the kind's row. */

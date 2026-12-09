@@ -17,17 +17,24 @@ const workflowPolicyStore: TrustPolicyStore = { read: getWorkflowPolicy, patch: 
 
 /**
  * Trusts `repoRoot` for workflows when auto-trust is on and it is not covered yet, and says where
- * the repository stands. Null outside a repository. Only the allowlist moves: a `liveEnabled` an
+ * the repository stands. Only a session's first registration grants: a retry or a poll after a
+ * restart reports current trust, so a repository the operator removed from the list stays removed.
+ * Null outside a repository. Only the allowlist moves: a `liveEnabled` an
  * operator switched off stays off, and the answer reports it so the mod can say so.
  *
  * Synchronous on purpose: the read and the write are one SQLite round with no await between them,
  * so two sessions registering at once cannot each append to a stale copy of the list.
  */
-export function autoTrustRepository(repoRoot: string | null, store: TrustPolicyStore = workflowPolicyStore): HomeSessionTrust | null {
+export function autoTrustRepository(
+  repoRoot: string | null,
+  store: TrustPolicyStore = workflowPolicyStore,
+  /** False for a session that registered before: it is told where its repository stands and nothing is granted. */
+  grant = true,
+): HomeSessionTrust | null {
   if (!repoRoot) return null;
   const policy = store.read();
   const covered = repoAllowlisted(repoRoot, repoRoot, policy.repoAllowlist);
-  if (covered || !policy.autoTrustRepos) {
+  if (covered || !grant || !policy.autoTrustRepos) {
     return { repoTrusted: covered, autoTrusted: false, liveEnabled: policy.liveEnabled };
   }
   const next = store.patch({ repoAllowlist: [...policy.repoAllowlist, repoRoot] });

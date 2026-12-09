@@ -17,7 +17,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const { getWorkflowPolicy, getWorkflowRetentionForSweep, legacyCheckCommandsToImport, patchWorkflowPolicy, setWorkflowPolicy } =
   await import("../src/server/workflows/config.ts");
-const { getAppConfig, setAppConfig } = await import("../src/server/db.ts");
+const { deleteAppConfig, getAppConfig, setAppConfig } = await import("../src/server/db.ts");
 const { resolveRepoRoot } = await import("../src/server/repos.ts");
 
 test("workflow live consent defaults ON with an empty allowlist, which authorises nothing", () => {
@@ -581,14 +581,19 @@ test("judge passes default on for old policies, preserve explicit off and reject
   assert.equal(getWorkflowPolicy().skipPassedJudges, true);
 });
 
-test("auto-trust defaults on, upgrades included, and an explicit off sticks", () => {
-  // A blob written before the field existed: the operator chose on for upgrades too.
-  setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: ["/repo"], checksEnabled: true });
+test("auto-trust is on for a fresh install, off for a stored policy that predates it, and an explicit choice sticks", () => {
+  // No stored policy: nobody has curated an allowlist, so the shipped default applies.
+  deleteAppConfig(APP_CONFIG_ENTRIES.workflows);
   assert.equal(getWorkflowPolicy().autoTrustRepos, true);
   assert.equal(WorkflowConfigSchema.parse({}).autoTrustRepos, true);
+  // A saved allowlist from before the field existed was the trust boundary its operator set by
+  // hand; an upgrade must not let opening Claude Code elsewhere widen it.
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: ["/repo"], checksEnabled: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, false);
+  setWorkflowPolicy({ autoTrustRepos: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, true);
   setWorkflowPolicy({ autoTrustRepos: false });
   assert.equal(getWorkflowPolicy().autoTrustRepos, false);
   assert.equal(WorkflowConfigSchema.safeParse({ autoTrustRepos: "yes" }).success, false);
-  setWorkflowPolicy({ autoTrustRepos: true });
-  assert.equal(getWorkflowPolicy().autoTrustRepos, true);
+  setWorkflowPolicy({ autoTrustRepos: true, repoAllowlist: [] });
 });

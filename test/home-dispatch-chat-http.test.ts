@@ -191,6 +191,32 @@ test("launch context: read under the transcript's rule, standing instructions fr
   assert.equal((await get("/dispatch/tasks/lc-mine/launch-context")).status, 400);
 });
 
+test("launch context: a recorded launch turn is found among later turns and cut into the skill and the contract", async () => {
+  const { appendRepoTaskSkills, repoTaskSkillPath } = await import("../src/server/instructions/repo-task-skill.ts");
+  const h = await homeIn("lc-pop");
+  const sdkId = "sdk:lc-pop";
+  const request = "Fix a bug";
+  const contract = "## Task kind contract: Fix a bug\nReproduce first.";
+  const skillBody = "# Ship\n\nOpen the PR when the checks pass.";
+  const record = { included: [{ repo: h.repo, kind: "ship" as const, path: repoTaskSkillPath("ship"), bytes: skillBody.length, truncated: false }], skipped: [] };
+  const prompt = appendRepoTaskSkills("## Repository manifest\n- r: /w (primary)\n\n---\n" + request + "\n\n" + contract, {
+    kind: "ship", multiRepo: false, blocks: [{ repo: h.repo, body: skillBody }], contributingWorktreePaths: [], record,
+  });
+  // The launch turn, then a later exchange: the route must find the launch turn by its marker, not take the first or last turn.
+  transcribedWorker("lc-pop", h.repo, sdkId, userLine("l1", prompt) + turnLine("a1", "On it.") + userLine("l2", "Also check the docs."));
+  assert.ok(registry.recordLaunchTurn(sdkId, prompt, request), "the launch turn was recorded");
+  registry.recordStandingInstructions(sdkId, { text: "Never use an em dash.", mechanism: "claude-append-system-prompt", sources: [] }, record);
+
+  const res = await sdkApp.request("/dispatch/tasks/lc-pop/launch-context?session=" + h.sessionId, { headers });
+  assert.equal(res.status, 200, await res.clone().text());
+  const byId = Object.fromEntries(HomeDispatchLaunchContextSchema.parse(await res.json()).sections.map((x) => [x.id, x]));
+  assert.equal(byId.skill!.state, "sent");
+  assert.equal(byId.skill!.text, skillBody, "the skill is read back as delivered");
+  // The request is replaced where it stood as a block, never inside the contract's own heading.
+  assert.equal(byId.contract!.text, "## Repository manifest\n- r: /w (primary)\n\n---\n[your request, shown above]\n\n" + contract);
+  assert.doesNotMatch(byId.contract!.text!, /Also check the docs/);
+});
+
 test("send: only a home session, only its own tasks, only a worker that can take a message, and never over 8,000 characters", async () => {
   const h = await homeIn("send");
   const other = await homeIn("send-other");

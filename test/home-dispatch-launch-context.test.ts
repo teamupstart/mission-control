@@ -103,6 +103,23 @@ test("the cut holds for turn one as Claude's parser stores it: trimmed, with lon
   assert.equal(section(context, "contract").text, `${MANIFEST}${REQUEST_PLACEHOLDER}\n\n${CONTRACT}`.replace(/\n{3,}/g, "\n\n"));
 });
 
+test("a request that also occurs in the contract's heading is replaced where it stood, not in the contract", () => {
+  const request = "Fix a bug";
+  const turn = `${MANIFEST}${request}\n\n${CONTRACT}`;
+  const context = composeLaunchContext(input({ turn, request, skills: null, shaping: { enabled: false, summary: null, delivered: null } }));
+  assert.equal(section(context, "contract").text, `${MANIFEST}${REQUEST_PLACEHOLDER}\n\n${CONTRACT}`);
+});
+
+test("a shaped launch still shows its delivered context after Task shaping is turned off", async () => {
+  const { shapingOf } = await import("../src/server/home-dispatch/launch-context.ts");
+  const task = { id: "t-shaped", sessionId: "w-1", shaping: shaping({ sessionId: "w-1", deliveryId: "d-1" }), shapingDelivery: "d-1" } as never;
+  const flags = await import("../src/server/feature-flags/index.ts");
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "task-shaping", enabled: false }).ok, true);
+  const off = shapingOf(task);
+  assert.equal(off.enabled, true, "a recorded delivery is reported even with the flag off");
+  assert.equal(off.summary?.entries, 1);
+});
+
 test("a spoken request's line at the very end is neither the skill nor the contract", () => {
   const spoken = withRequestLine(composedTurn(), "req-1", null);
   const context = composeLaunchContext(input({ turn: spoken }));

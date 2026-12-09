@@ -1,7 +1,7 @@
 import type { Context, Handler, Hono } from "hono";
 import type { HomeDispatchLaunchContext, HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts";
 import { HomeDispatchTranscriptQuerySchema } from "@shared/home-dispatch.ts";
-import { announcedSkills, currentShaping, shapingCountsLabel, shapingDegradedReason, splitShapedTurn, type TaskShaping } from "@shared/shaping.ts";
+import { announcedSkills, currentShaping, shapingCountsLabel, shapingDegradedReason, splitShapedTurn, withCurrentShaping, type TaskShaping } from "@shared/shaping.ts";
 import type { RepoTaskSkillRecord, RepoTaskSkillSkipped, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import type { Task, TaskKind, TranscriptMessage } from "@shared/types.ts";
 import { parseRequestLine } from "@shared/voice-direct-answers.ts";
@@ -9,7 +9,6 @@ import { getTaskShapingText } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { repoTaskSkillHeading, repoTaskSkillLead, repoTaskSkillPath } from "../instructions/repo-task-skill.ts";
 import { launchPresentationFor, resolveLaunchMarker } from "../launch-presentation.ts";
-import { taskShapingForReads } from "../shaping/reads.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { utf8Bytes } from "../util/utf8.ts";
 import { resolveCaller } from "./caller.ts";
@@ -69,6 +68,28 @@ function cutLast(text: string, part: string, replacement = ""): string | null {
   return null;
 }
 
+/**
+ * `text` with the operator's request replaced, found by where the composer puts it: as its own
+ * block, starting a line and ending one, not as words inside a heading. Dispatch composes the
+ * request between the repository manifest and the kind's contract, so a request such as "Fix a
+ * bug" also occurs inside "## Task kind contract: Fix a bug", and the last occurrence of the
+ * bytes is the contract's. Only when no occurrence stands as a block does it fall back to the
+ * last one, which keeps a turn the parser reshaped readable.
+ */
+function cutRequest(text: string, request: string, replacement: string): string | null {
+  const forms = new Set([request, request.trim(), request.replace(/\n{3,}/g, "\n\n").trim()]);
+  for (const form of forms) {
+    if (!form) continue;
+    for (let at = text.lastIndexOf(form); at !== -1; at = at === 0 ? -1 : text.lastIndexOf(form, at - 1)) {
+      const end = at + form.length;
+      const startsLine = at === 0 || text[at - 1] === "\n";
+      const endsLine = end === text.length || text[end] === "\n";
+      if (startsLine && endsLine) return text.slice(0, at) + replacement + text.slice(end);
+    }
+  }
+  return cutLast(text, request, replacement);
+}
+
 function cutTurn(input: LaunchContextInput, turn: string): TurnParts {
   // A spoken request's line is the very last thing in the turn: it is neither a skill nor a contract.
   let rest = parseRequestLine(turn)?.words ?? turn;
@@ -97,7 +118,7 @@ function cutTurn(input: LaunchContextInput, turn: string): TurnParts {
   // A harness without an out-of-band channel carries the standing block in turn one; it has its
   // own section, so it is not repeated under Mission Control.
   if (input.standing?.mechanism === "prompt-prefix" && input.standing.text) rest = cutLast(rest, input.standing.text) ?? rest;
-  if (input.request) rest = cutLast(rest, input.request, REQUEST_PLACEHOLDER) ?? rest;
+  if (input.request) rest = cutRequest(rest, input.request, REQUEST_PLACEHOLDER) ?? rest;
   return { skill, context, rest: rest.trim() };
 }
 
@@ -231,10 +252,12 @@ async function inProcess(app: Hono, c: Context, path: string): Promise<Response>
   return app.request(path, { method: "GET", headers: { host: c.req.header("host") ?? "127.0.0.1" } });
 }
 
-function shapingOf(task: Task): LaunchContextInput["shaping"] {
-  if (!featureEnabled("task-shaping")) return { enabled: false, summary: null, delivered: null };
-  const summary = currentShaping(taskShapingForReads(task));
-  return { enabled: true, summary, delivered: summary ? getTaskShapingText(task.id)?.text ?? null : null };
+export function shapingOf(task: Task): LaunchContextInput["shaping"] {
+  // The record of what this launch delivered, whatever the flag says now: turning Task shaping off
+  // hides the record from ordinary reads, but the text is still in turn one and still was sent.
+  const summary = currentShaping(withCurrentShaping(task));
+  if (!summary) return { enabled: featureEnabled("task-shaping"), summary: null, delivered: null };
+  return { enabled: true, summary, delivered: getTaskShapingText(task.id)?.text ?? null };
 }
 
 /**

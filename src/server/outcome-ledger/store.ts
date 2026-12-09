@@ -402,27 +402,42 @@ export function insertRetroReport(report: RetroReport): void {
     );
 }
 
-/** The one report waiting for a completion of this target, if any. */
+/** The one open report (unattached, unretired) waiting for a completion of this target, if any. */
 export function unattachedRetroReport(taskId: string, episodeKey: string): RetroReport | null {
   const row = openDb()
-    .prepare(`SELECT * FROM retro_outcome_reports WHERE task_id = ? AND episode_key = ? AND outcome_id IS NULL`)
+    .prepare(`SELECT * FROM retro_outcome_reports
+      WHERE task_id = ? AND episode_key = ? AND outcome_id IS NULL AND retired_at IS NULL`)
     .get(taskId, episodeKey) as unknown as RetroReportRow | undefined;
   return row ? toReport(row) : null;
 }
 
 /**
  * The waiting report a completion of this task takes: the one filed under the completion's own
- * episode, else the newest waiting report for the task. The fallback covers an episode that
- * rolled over after the report was filed (a rebind to a new work episode while the task ran):
- * the report was filed for this task's next completion, which this is, so it is not left
- * unattached with its lessons unrecorded.
+ * episode, else the newest open report for the task. The fallback covers an episode that rolled
+ * over after the report was filed (a rebind to a new work episode while the task ran): the
+ * report was filed for this task's next completion, which this is. Only open reports count,
+ * because the completion that takes one retires the rest (`retireWaitingRetroReports`), so a
+ * report from an earlier completion cycle never settles a later one.
  */
 export function waitingRetroReportForCompletion(taskId: string, episodeKey: string): RetroReport | null {
   const row = openDb()
-    .prepare(`SELECT * FROM retro_outcome_reports WHERE task_id = ? AND outcome_id IS NULL
+    .prepare(`SELECT * FROM retro_outcome_reports WHERE task_id = ? AND outcome_id IS NULL AND retired_at IS NULL
       ORDER BY (episode_key = ?) DESC, reported_at DESC, id DESC LIMIT 1`)
     .get(taskId, episodeKey) as unknown as RetroReportRow | undefined;
   return row ? toReport(row) : null;
+}
+
+/**
+ * Close the cycle a completion ended: retire the task's other open reports, those it did not
+ * take. They stay stored, for the record, but can no longer attach or block a new report.
+ * Returns how many were retired.
+ */
+export function retireWaitingRetroReports(taskId: string, takenId: string, at: number): number {
+  const result = openDb()
+    .prepare(`UPDATE retro_outcome_reports SET retired_at = ?, updated_at = ?
+      WHERE task_id = ? AND id <> ? AND outcome_id IS NULL AND retired_at IS NULL`)
+    .run(at, at, taskId, takenId);
+  return Number(result.changes);
 }
 
 /** The report attached to an outcome row, if any. */
@@ -436,7 +451,8 @@ export function retroReportForOutcome(outcomeId: string): RetroReport | null {
 /** Mark a stored, unattached report attached to an outcome row. Returns whether it changed. */
 export function markRetroReportAttached(reportId: string, outcomeId: string, at: number): boolean {
   const result = openDb()
-    .prepare(`UPDATE retro_outcome_reports SET outcome_id = ?, attached_at = ?, updated_at = ? WHERE id = ? AND outcome_id IS NULL`)
+    .prepare(`UPDATE retro_outcome_reports SET outcome_id = ?, attached_at = ?, updated_at = ?
+      WHERE id = ? AND outcome_id IS NULL AND retired_at IS NULL`)
     .run(outcomeId, at, at, reportId);
   return Number(result.changes) > 0;
 }

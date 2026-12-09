@@ -6395,8 +6395,10 @@ function migrate(d: DatabaseSync): void {
   // whose session made it (the follow-up), whose pull request carries the lessons. `commits` and
   // `lessons` are JSON, computed by the daemon at report time; nothing serves them until the
   // report attaches. `outcome_id` is null until the report attaches to a `task_outcomes` row,
-  // and that is when the lesson rows are written. A target has at most one unattached report, an
-  // outcome row at most one report.
+  // and that is when the lesson rows are written. `retired_at` is set on the task's other waiting
+  // reports when a completion takes one: that completion ended their cycle, so a later completion
+  // never takes them. A target has at most one open (unattached, unretired) report, an outcome
+  // row at most one report.
   d.exec(`
     CREATE TABLE IF NOT EXISTS retro_outcome_reports (
       id                TEXT PRIMARY KEY,
@@ -6411,11 +6413,13 @@ function migrate(d: DatabaseSync): void {
       outcome_id        TEXT REFERENCES task_outcomes(id),
       reported_at       INTEGER NOT NULL,
       attached_at       INTEGER,
+      retired_at        INTEGER,
       updated_at        INTEGER NOT NULL,
-      CHECK ((outcome_id IS NULL) = (attached_at IS NULL))
+      CHECK ((outcome_id IS NULL) = (attached_at IS NULL)),
+      CHECK (outcome_id IS NULL OR retired_at IS NULL)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_unattached
-      ON retro_outcome_reports(task_id, episode_key) WHERE outcome_id IS NULL;
+      ON retro_outcome_reports(task_id, episode_key) WHERE outcome_id IS NULL AND retired_at IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_outcome ON retro_outcome_reports(outcome_id);
   `);
 

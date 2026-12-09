@@ -12,6 +12,7 @@ import {
   insertTaskOutcome,
   markRetroReportAttached,
   newestTaskOutcomeRow,
+  retireWaitingRetroReports,
   retroReportForOutcome,
   settleTaskOutcome,
   waitingRetroReportForCompletion,
@@ -88,6 +89,8 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): void
       if (inserted && waiting) {
         insertReportLessons(id, waiting, now);
         markRetroReportAttached(waiting.id, id, now);
+        // This completion ends the cycle the other open reports were filed in.
+        retireWaitingRetroReports(task.id, waiting.id, now);
       }
     } else if (verdict.skip === "retro-followup" && task.outcome === RETRO_NO_CHANGE_OUTCOME) {
       settleSourceWithoutReport(task, now);

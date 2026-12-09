@@ -127,7 +127,10 @@ the completion it describes:
   `done`, takes the report inside the same ledger write: the new row settles from it and the
   lesson rows are written under it, with no git read. If the task was rebound to a new work
   episode after the report, the completion takes the task's newest waiting report instead, so
-  a rollover does not strand it. A report for the completion's own episode always wins.
+  a rollover does not strand it. A report for the completion's own episode always wins. The
+  completion that takes a report retires the task's other waiting reports, because it ended the
+  cycle they were filed in: a retired report is kept but never settles a later completion and
+  never blocks a new report.
 - **Filed after completion,** it settles the row of the task's current completion
   (`(task_id, completed_at)`) at once when that row is `retro-pending` or `clean`, and writes
   the lesson rows. An older completion's row is never settled in its place.
@@ -376,8 +379,9 @@ Schemas 121 and 122 in `src/server/db.ts`:
 - `retro_outcome_reports` (schema 122): one row per report, with its target
   `(task_id, episode_key)` (`episode_key` is the episode id or `none`), the session and the task
   that made it (`reporter_task_id`, the follow-up for a post-merge retro), its result, review,
-  resolved commits and lesson fields as JSON, and `outcome_id` once it attaches. A partial unique
-  index allows one waiting report per target, and a unique index one report per outcome row.
+  resolved commits and lesson fields as JSON, `outcome_id` once it attaches, and `retired_at` once
+  a completion took a different report for the task. A partial unique index allows one open
+  (unattached, unretired) report per target, and a unique index one report per outcome row.
 
 `src/server/outcome-ledger/` owns them: `store.ts` (the SQL), `classify.ts` (pure),
 `evidence.ts`, `record.ts` (the completion write), `report.ts` (the report checks), `git.ts`

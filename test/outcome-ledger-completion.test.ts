@@ -520,6 +520,23 @@ test("a report for the completion's own episode wins over one left under an earl
   assert.equal(row!.reason, "committed", "the exact episode match, though older");
   const attached = openDb().prepare("SELECT id FROM retro_outcome_reports WHERE outcome_id IS NOT NULL").all() as Array<{ id: string }>;
   assert.deepEqual(attached.map((r) => r.id), ["report-current"]);
+  const retired = openDb().prepare("SELECT id FROM retro_outcome_reports WHERE retired_at IS NOT NULL").all() as Array<{ id: string }>;
+  assert.deepEqual(retired.map((r) => r.id), ["report-old"], "the completion closes the cycle the other report was filed in");
+
+  // Reopen and complete again with no new report: the retired report settles nothing.
+  registry.upsertTask({ ...getTask("rollover-2")!, status: "running", completedAt: null, outcome: null });
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await tasks.complete("rollover-2", "again");
+  const [second] = rowsFor("rollover-2");
+  assert.equal(second!.reason, "clean", "classified from evidence, not from the earlier cycle's report");
+  assert.deepEqual(second!.lessons, []);
+
+  // A new report for the same episode key is not blocked by the retired one, and settles its own row.
+  registry.upsertTask({ ...getTask("rollover-2")!, status: "running", completedAt: null, outcome: null });
+  waitingReport("rollover-2", "ep-old", { id: "report-third", result: "nothing-to-propose", reviewId: null, commits: [], lessons: [] });
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await tasks.complete("rollover-2", "third");
+  assert.equal(rowsFor("rollover-2")[0]!.reason, "nothing-to-propose");
 });
 
 /** A done source task with a `retro-pending` row, and its post-merge follow-up, running. */

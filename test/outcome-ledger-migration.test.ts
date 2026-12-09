@@ -48,7 +48,7 @@ test("an upgraded database gains the four empty ledger tables and schema 122", (
   assert.deepEqual(columns("session_retro_corrections"), ["session_id", "observed_at"]);
   assert.deepEqual(columns("retro_outcome_reports"), [
     "id", "task_id", "episode_key", "session_id", "reporter_task_id", "review_id", "result", "commits", "lessons",
-    "outcome_id", "reported_at", "attached_at", "updated_at",
+    "outcome_id", "reported_at", "attached_at", "retired_at", "updated_at",
   ]);
   const indexes = (d.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('task_outcomes', 'task_outcome_lessons', 'session_retro_corrections', 'retro_outcome_reports') AND name LIKE 'idx_%'").all() as Array<{ name: string }>)
     .map((r) => r.name).sort();
@@ -119,6 +119,10 @@ test("retro_outcome_reports allows one waiting report per target and one report 
   assert.throws(() => report({ id: "r-6", episode_key: "ep-6", result: "maybe" }), /CHECK/);
   assert.throws(() => report({ id: "r-7", episode_key: "ep-7", outcome_id: "o-1" }), /CHECK/, "attached needs attached_at");
   assert.throws(() => report({ id: "r-8", episode_key: "ep-8", outcome_id: "no-such-outcome", attached_at: 2 }), /FOREIGN KEY/);
+  // A retired report is out of the waiting index, so its target can take a new one; it is never attached.
+  openDb().prepare("UPDATE retro_outcome_reports SET retired_at = 3 WHERE id = 'r-1'").run();
+  report({ id: "r-9" });
+  assert.throws(() => openDb().prepare("UPDATE retro_outcome_reports SET retired_at = 3 WHERE id = 'r-4'").run(), /CHECK/, "attached and retired");
   openDb().exec("DELETE FROM retro_outcome_reports");
   openDb().exec("DELETE FROM task_outcomes");
 });

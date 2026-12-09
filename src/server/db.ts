@@ -13,6 +13,7 @@ import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.t
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
+import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
@@ -414,7 +415,9 @@ let db: DatabaseSync | undefined;
 // 119: `achievement_pr_observations`, the per-pull-request CI and Inspector observations the live
 //      craft achievements read, written only by the achievements store while the flag is on.
 // 120: `worktree_slots.setup_stale`, set when the ignored-file sweep moves output out of a slot.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 120;
+// 121: the outcome ledger (`task_outcomes`, `task_outcome_lessons`, `session_retro_corrections`),
+//      three new empty tables written only while the `outcome-ledger` flag is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 121;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6313,6 +6316,74 @@ function migrate(d: DatabaseSync): void {
       first_observed_at       INTEGER NOT NULL,
       updated_at              INTEGER NOT NULL
     );
+  `);
+
+  // The outcome ledger (schema 121, `src/server/outcome-ledger/`, the one writer), written only
+  // while the `outcome-ledger` flag is on. `task_outcomes` holds one row per task completion,
+  // keyed `(task_id, completed_at)` so a replayed completion adds nothing and a reopened task's
+  // second completion adds its own row; the task fields are snapshots, so a deleted task still
+  // reads. `outcome` is null exactly while `reason` is `retro-pending`. `task_outcome_lessons`
+  // holds one row per memory file a retro changed, written only once a report attaches to an
+  // outcome row, and its foreign key refuses one that names no row. `session_retro_corrections` is the durable
+  // transcript half of retro worthiness, pruned after 180 days. Enum CHECKs are built from the
+  // shared contract, whose values are fixed. See `docs/outcome-ledger.md`.
+  const sqlIn = (values: readonly string[]) => values.map((value) => `'${value}'`).join(", ");
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS task_outcomes (
+      id              TEXT PRIMARY KEY,
+      task_id         TEXT NOT NULL,
+      completed_at    INTEGER NOT NULL,
+      episode_id      TEXT,
+      session_id      TEXT,
+      repo_root       TEXT NOT NULL,
+      task_title      TEXT NOT NULL,
+      task_kind       TEXT NOT NULL,
+      origin_surface  TEXT CHECK (origin_surface IS NULL OR origin_surface IN (${sqlIn(OUTCOME_ORIGINS)})),
+      outcome         TEXT CHECK (outcome IS NULL OR outcome IN (${sqlIn(TASK_OUTCOMES)})),
+      reason          TEXT NOT NULL CHECK (reason IN (${sqlIn(OUTCOME_REASONS)})),
+      retro_reasons   TEXT NOT NULL DEFAULT '[]',
+      review_id       TEXT,
+      retro_task_id   TEXT,
+      work_pr_url     TEXT,
+      work_merged_at  INTEGER,
+      work_merge_sha  TEXT,
+      recorded_at     INTEGER NOT NULL,
+      settled_at      INTEGER,
+      updated_at      INTEGER NOT NULL,
+      UNIQUE (task_id, completed_at),
+      CHECK ((outcome IS NULL) = (reason = 'retro-pending'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_outcomes_repo_completed ON task_outcomes(repo_root, completed_at);
+    CREATE INDEX IF NOT EXISTS idx_task_outcomes_updated ON task_outcomes(updated_at);
+    CREATE INDEX IF NOT EXISTS idx_task_outcomes_task ON task_outcomes(task_id);
+    CREATE TABLE IF NOT EXISTS task_outcome_lessons (
+      outcome_id        TEXT NOT NULL REFERENCES task_outcomes(id),
+      repo_root         TEXT NOT NULL,
+      path              TEXT NOT NULL,
+      change            TEXT NOT NULL CHECK (change IN (${sqlIn(LESSON_CHANGES)})),
+      content_sha256    TEXT,
+      commit_sha        TEXT NOT NULL,
+      review_id         TEXT NOT NULL,
+      state             TEXT NOT NULL CHECK (state IN (${sqlIn(LESSON_STATES)})),
+      approval          TEXT,
+      pr_url            TEXT,
+      merge_sha         TEXT,
+      published_at      INTEGER,
+      published_sha256  TEXT,
+      receipt_problem   TEXT,
+      approved_at       INTEGER,
+      committed_at      INTEGER,
+      recorded_at       INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL,
+      PRIMARY KEY (outcome_id, repo_root, path)
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_outcome_lessons_repo_updated ON task_outcome_lessons(repo_root, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_task_outcome_lessons_updated ON task_outcome_lessons(updated_at);
+    CREATE TABLE IF NOT EXISTS session_retro_corrections (
+      session_id   TEXT PRIMARY KEY,
+      observed_at  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_retro_corrections_observed ON session_retro_corrections(observed_at);
   `);
 
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:

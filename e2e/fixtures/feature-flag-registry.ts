@@ -16,6 +16,7 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
+export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 

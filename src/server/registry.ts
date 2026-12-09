@@ -4,8 +4,9 @@ import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffR
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { INBOX_TITLE_BAR_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
+import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
 import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
@@ -409,7 +410,7 @@ import { readStackStanding } from "./stacking/delivery.ts";
 import { stackBrokenReason, type StackStanding } from "@shared/stacking.ts";
 import type { InspectorPr as StackRow } from "@shared/types.ts";
 import { parsePrUrl } from "./inspector/github.ts";
-import { retroSummary } from "./retro-worthiness.ts";
+import { retroSummary } from "./retro-summary.ts";
 import { pruneDelegatedTurns } from "./delegated-turns.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
@@ -12529,12 +12530,30 @@ export class Registry extends EventEmitter {
   recordRetroCorrections(sessionId: string): void {
     if (this.retroCorrections.has(sessionId)) return;
     this.retroCorrections.add(sessionId);
+    // The outcome ledger classifies at completion, which often comes after the session has
+    // gone or the daemon has restarted, so while its flag is on the first flip is also kept
+    // durably. Write-only from here: the offer above never reads it back.
+    if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) {
+      try {
+        recordSessionRetroCorrection(sessionId, Date.now());
+      } catch (err) {
+        console.error("[outcome-ledger] could not record a retro correction for", sessionId, err);
+      }
+    }
     const s = this.sessions.get(sessionId);
     if (!s) return;
     const next: Session = { ...s, retro: this.retroSummaryFor(s) };
     if (sessionEqual(s, next)) return;
     this.sessions.set(sessionId, next);
     this.emitSession(next);
+  }
+
+  /**
+   * Whether this daemon has seen this session's human steer it. Read-only, for the outcome
+   * ledger, which is handed it once at daemon start (`setLiveRetroCorrections`).
+   */
+  hasRetroCorrections(sessionId: string): boolean {
+    return this.retroCorrections.has(sessionId);
   }
 
   /**

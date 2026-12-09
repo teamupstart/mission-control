@@ -75,7 +75,7 @@ export const geminiHooks: HookSpec = {
   workCycleSignal,
   promptText: geminiPromptText,
   submittedPromptText: geminiPromptText,
-  // Gemini submits no harness-authored scaffolding prompts.
+  // Gemini CLI injects no scaffolding into a prompt, so no prompt is scaffolding only.
   isScaffoldingOnlyPrompt: () => false,
   subagentSignals,
 };

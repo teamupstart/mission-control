@@ -359,6 +359,25 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
   or an approval arrives as data, including what is being asked and the exact rows to offer,
   which the session detail renders directly.
 
+  The Claude Agent SDK runs the operator's own Claude Code (`MISSION_CLAUDE_BIN`, or `claude`
+  on `PATH`), not the copy bundled inside the SDK package. Its MCP servers therefore reach that
+  CLI on `--mcp-config` (`mcpServersDelivery: "argv"`), which every Claude Code build reads.
+  Since SDK 0.3.333 the SDK's default sends them over stdin in the initialize request instead,
+  and the SDK ends any session whose Claude Code is older than 2.1.326. Mission Control keeps
+  the command-line form because that command line holds no secret: the daemon token reaches the
+  Mission server as the path of an owner-only file, and each resident MCP credential as a
+  single-use ticket in such a file.
+
+  An embedded Claude session also starts with `CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=1`
+  unless the operator set that variable. When auto mode cannot run its safety check on an
+  action, for example during a classifier outage, Claude Code refuses that action and never runs
+  it unchecked; it lists the refusal in the turn's `permission_denials` with
+  `auto_mode_unchecked`, and the agent sees the denial. Since Claude Code 2.1.337 such a turn
+  also ends with `is_error: true` and the SDK's query throws, which ends the embedded session.
+  The variable removes only that error, so the session keeps going as it did on earlier builds,
+  and the action stays refused. It is set in every permission mode because a running session can
+  switch into `auto`, and the environment is fixed at launch; outside `auto` it has no effect.
+
 Human messages from either conversation composer first enter Mission Control's **editable
 outbox**, on both runtimes. The full message appears as a `You · queued` turn instead of a
 count or a hidden driver queue. Press <kbd>↑</kbd> in an empty composer, or choose **Edit**,

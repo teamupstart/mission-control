@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import test, { afterEach, type TestContext } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
@@ -1491,6 +1493,43 @@ test("an escaping link deep inside a large install still quarantines with every 
   assert.equal(readlinkSync(join(path, "node_modules/pkg-4/lib/escape")), outside);
   assert.equal(readFileSync(join(path, "node_modules/pkg-5/lib/file-249.js"), "utf8"), "module.exports = 249;");
   assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "check output");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("a deadline crossed while the post-reset sweep reads the last kept directory quarantines with nothing to move", async (t) => {
+  // Return sweeps before reset, then again after it. The post-reset pass has no
+  // collision scan and nothing to move, and that read's regular files cost no visit,
+  // so the deadline must still be checked once the enumeration itself returns.
+  const { path, manager, lease } = await fixture();
+  installPackages(path, "node_modules", 1, 50);
+  rmSync(join(path, "node_modules/.bin"), { recursive: true });
+  const realNow = Date.now;
+  let reads = 0;
+  let crossed = false;
+  const readdir = fsPromises.readdir;
+  t.mock.method(fsPromises, "readdir", async (...args: Parameters<typeof readdir>) => {
+    const names = await readdir(...args);
+    if (String(args[0]).endsWith("/node_modules/pkg-0/lib") && ++reads === 2) {
+      crossed = true;
+      // The clock passes the 30-second deadline once, during this read.
+      const skew = 31_000;
+      let clock = 0;
+      t.mock.method(Date, "now", () => realNow() + (clock++ === 0 ? skew : 0));
+    }
+    return names;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = await manager.release(lease);
+  assert.equal(crossed, true);
+  assert.equal(reads, 2);
+  assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+  assert.match(result.reason, /Ignored entry inventory exceeded its observation budget/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "node_modules/pkg-0/lib/file-49.js"), "utf8"), "module.exports = 49;");
   assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
 });
 

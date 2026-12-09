@@ -9501,6 +9501,18 @@ test("a provider worker that fails before replying reports its own error line wi
   assert.equal(error.message.includes(secret), false);
 });
 
+test("a stderr tail cut inside a credential never reports the credential's surviving suffix", async t => {
+  const secret = "sk-" + "s".repeat(97) + "TAILOFSECRET" + "t".repeat(88);
+  // 100 bytes, then the secret, then one line long enough that the 8 KiB ring cuts mid-secret.
+  const error = await runFixtureProvider(t, `
+    const secret = process.env.ANTHROPIC_API_KEY;
+    process.stderr.write("x".repeat(100) + secret + "\\n" + "y".repeat(${8 * 1024 - 101}));
+    process.exit(1);
+  `, { ANTHROPIC_API_KEY: secret });
+  assert.match(error.message, /^Repository provider worker exited with code 1 before returning a result: y+…$/);
+  assert.equal(error.message.includes("TAILOFSECRET"), false);
+});
+
 test("the runtime's run-as-Node variable reaches the provider worker through the check supervisor", async t => {
   // The supervisor strips ELECTRON_RUN_AS_NODE from what it starts. Without it the bundled
   // Electron helper starts as an application, so the worker reports only when the variable arrived.

@@ -19,6 +19,16 @@ const WORKER_REPLY_ISSUES = 5;
 /** Launch variables that carry no credential. Every other value is redacted from diagnostics. */
 const PUBLIC_LAUNCH_KEYS = new Set(["PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ELECTRON_RUN_AS_NODE"]);
 
+/**
+ * The retained stderr tail with whole lines only. A tail that was cut can begin inside a
+ * credential, whose surviving suffix no redaction can recognize, so its first line is dropped.
+ */
+export function wholeStderrLines(captured: { text: string; truncatedBytes: number }) {
+  if (!captured.truncatedBytes) return captured.text;
+  const newline = captured.text.indexOf("\n");
+  return newline < 0 ? "" : captured.text.slice(newline + 1);
+}
+
 export function redactLaunchValues(text: string, env: Record<string, string | undefined>) {
   let out = text;
   for (const [key, value] of Object.entries(env))
@@ -108,7 +118,7 @@ export class LocalRepositoryWorkloadOwnership {
     const supervisor = outcome.supervisor;
     if (supervisor) this.clearEmptyGroup(id, supervisor.pid, supervisor.identity);
     const replied = reply.read();
-    const stderr = redactLaunchValues(errors.read().text, launch.env);
+    const stderr = redactLaunchValues(wholeStderrLines(errors.read()), launch.env);
     const fail = (message: string): never => {
       workflowLog("warn", { event: "repository_provider_worker_failed", call: id, message });
       throw new Error(message);

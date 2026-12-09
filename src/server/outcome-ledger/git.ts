@@ -33,14 +33,20 @@ export type MemoryCommitRead =
  *   did not exist before the first of them and does after the last, `removed` for the reverse,
  *   `updated` when it existed throughout; a file added and removed again is no lesson. Its commit
  *   is the last one that touched it, and its hash is of the bytes there.
- * - A file over `LESSON_FILE_MAX_BYTES`, an unknown or unreachable sha, and commits that change
- *   no memory file at all refuse the whole read.
+ * - A file over `LESSON_FILE_MAX_BYTES`, an unknown or unreachable sha, a merge commit, two
+ *   commits in one repository that are not on one line of history, and commits that change no
+ *   memory file at all refuse the whole read.
  */
 export async function readMemoryCommits(checkouts: readonly MemoryCheckout[], claims: readonly string[]): Promise<MemoryCommitRead> {
   const resolved: Array<ReportCommit & { checkout: MemoryCheckout }> = [];
   for (const claim of claims) {
     const found = await resolveReachable(checkouts, claim);
     if (!found.ok) return found;
+    // A merge commit's own diff is empty to `diff-tree` and ambiguous against its parents; the
+    // retro commits memory directly, so the commit that changed the files is the one to name.
+    const parents = await parentCount(found.checkout.path, found.sha);
+    if (parents === null) return { ok: false, error: `could not read commit ${claim}` };
+    if (parents > 1) return { ok: false, error: `commit ${claim} is a merge commit; name the commit that changed the memory files` };
     if (!resolved.some((entry) => entry.repoRoot === found.checkout.repoRoot && entry.sha === found.sha)) {
       resolved.push({ repoRoot: found.checkout.repoRoot, sha: found.sha, checkout: found.checkout });
     }
@@ -48,10 +54,10 @@ export async function readMemoryCommits(checkouts: readonly MemoryCheckout[], cl
 
   const lessons: LessonDraft[] = [];
   for (const checkout of uniqueCheckouts(resolved.map((entry) => entry.checkout))) {
-    const shas = await ancestryOrder(checkout.path, resolved.filter((entry) => entry.checkout === checkout).map((entry) => entry.sha));
-    if (!shas) return { ok: false, error: `could not read the commit history in ${checkout.repoRoot}` };
+    const ordered = await ancestryOrder(checkout.path, resolved.filter((entry) => entry.checkout === checkout).map((entry) => entry.sha));
+    if (!ordered.ok) return { ok: false, error: `${ordered.error} in ${checkout.repoRoot}` };
     const touched = new Map<string, { first: ChangeStatus; last: ChangeStatus; commit: string; blob: string }>();
-    for (const sha of shas) {
+    for (const sha of ordered.shas) {
       const changes = await memoryChanges(checkout.path, sha);
       if (!changes) return { ok: false, error: `could not list the changes of commit ${sha}` };
       for (const change of changes) {
@@ -100,19 +106,32 @@ async function resolveReachable(
   };
 }
 
-/** Oldest first. Commits all reachable from one HEAD are ordered by how many of the others they descend from. */
-async function ancestryOrder(path: string, shas: string[]): Promise<string[] | null> {
-  if (shas.length < 2) return shas;
+/**
+ * Oldest first. The commits in one repository must form one line of history: each pair is
+ * ancestor and descendant. Two siblings (say, both sides of a merge) have no order, so which one's
+ * version of a file is "the last" would depend on the order the claims were listed in. That is
+ * refused rather than guessed.
+ */
+async function ancestryOrder(path: string, shas: string[]): Promise<{ ok: true; shas: string[] } | { ok: false; error: string }> {
+  if (shas.length < 2) return { ok: true, shas };
   const below = new Map(shas.map((sha) => [sha, 0]));
-  for (const a of shas) {
-    for (const b of shas) {
-      if (a === b) continue;
-      const result = await run("git", ["-C", path, "merge-base", "--is-ancestor", a, b], { timeoutMs: GIT_TIMEOUT_MS });
-      if (result.code === 0) below.set(b, (below.get(b) ?? 0) + 1);
-      else if (result.code !== 1) return null;
+  for (let i = 0; i < shas.length; i += 1) {
+    for (let j = i + 1; j < shas.length; j += 1) {
+      const [a, b] = [shas[i]!, shas[j]!];
+      const forward = await isAncestor(path, a, b);
+      const backward = forward === false ? await isAncestor(path, b, a) : false;
+      if (forward === null || backward === null) return { ok: false, error: "could not read the commit history" };
+      if (forward) below.set(b, below.get(b)! + 1);
+      else if (backward) below.set(a, below.get(a)! + 1);
+      else return { ok: false, error: `commits ${a} and ${b} are on different lines of history; name commits from one branch` };
     }
   }
-  return [...shas].sort((a, b) => below.get(a)! - below.get(b)!);
+  return { ok: true, shas: [...shas].sort((a, b) => below.get(a)! - below.get(b)!) };
+}
+
+async function isAncestor(path: string, ancestor: string, descendant: string): Promise<boolean | null> {
+  const result = await run("git", ["-C", path, "merge-base", "--is-ancestor", ancestor, descendant], { timeoutMs: GIT_TIMEOUT_MS });
+  return result.code === 0 ? true : result.code === 1 ? false : null;
 }
 
 type ChangeStatus = "A" | "M" | "D";
@@ -120,6 +139,12 @@ type ChangeStatus = "A" | "M" | "D";
 /** Regular files only: a symlink or submodule under the memory directory is not a lesson. */
 const REGULAR_FILE = /^100(644|755)$/;
 
+/**
+ * One commit's changes to memory files, judged by whether a regular file is there before and
+ * after, not by git's status letter. A type change counts both ways: a regular file replaced by a
+ * symlink is a removal, and a symlink replaced by a regular file is an addition. Only a
+ * single-parent or root commit is diffed here; `readMemoryCommits` refuses a merge first.
+ */
 async function memoryChanges(path: string, sha: string): Promise<Array<{ path: string; status: ChangeStatus; blob: string }> | null> {
   const out = await git(path, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-commit-id", "--root", sha, "--", `${MEMORY_DIR}/`]);
   if (out === null) return null;
@@ -129,17 +154,22 @@ async function memoryChanges(path: string, sha: string): Promise<Array<{ path: s
     const meta = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([A-Z])\d*$/.exec(fields[i]!);
     const file = fields[i + 1]!;
     if (!meta || !file.startsWith(`${MEMORY_DIR}/`) || file === MEMORY_INDEX_PATH) continue;
-    const [, srcMode, dstMode, , dstBlob, letter] = meta;
-    if (letter === "D") {
-      if (REGULAR_FILE.test(srcMode!)) changes.push({ path: file, status: "D", blob: "" });
-    } else if (letter === "A" || letter === "M" || letter === "T") {
-      if (!REGULAR_FILE.test(dstMode!)) continue;
-      // A type change into a regular file is new content at a path that may not have held a file.
-      const status: ChangeStatus = letter === "A" || (letter === "T" && !REGULAR_FILE.test(srcMode!)) ? "A" : "M";
-      changes.push({ path: file, status, blob: dstBlob! });
-    }
+    const [, srcMode, dstMode, , dstBlob] = meta;
+    // An absent side has mode 000000, which is not a regular file.
+    const before = REGULAR_FILE.test(srcMode!);
+    const after = REGULAR_FILE.test(dstMode!);
+    if (before && after) changes.push({ path: file, status: "M", blob: dstBlob! });
+    else if (after) changes.push({ path: file, status: "A", blob: dstBlob! });
+    else if (before) changes.push({ path: file, status: "D", blob: "" });
   }
   return changes;
+}
+
+/** The commit's parent count: 0 for a root commit, 2 or more for a merge. Null when git cannot say. */
+async function parentCount(path: string, sha: string): Promise<number | null> {
+  const out = await git(path, ["rev-list", "--parents", "-n", "1", sha]);
+  if (out === null) return null;
+  return out.trim().split(/\s+/).length - 1;
 }
 
 function netChange(first: ChangeStatus, last: ChangeStatus): LessonChange | null {

@@ -500,6 +500,14 @@ export function newestTaskOutcomeRow(taskId: string, episodeKey?: string): Outco
   return row ? { id: row.id, reason: row.reason as OutcomeReason, episodeId: row.episode_id } : null;
 }
 
+/** The row of one exact completion, `(task_id, completed_at)`, the table's unique key. */
+export function taskOutcomeRowForCompletion(taskId: string, completedAt: number): OutcomeRowHead | null {
+  const row = openDb()
+    .prepare(`SELECT id, reason, episode_id FROM task_outcomes WHERE task_id = ? AND completed_at = ?`)
+    .get(taskId, completedAt) as { id: string; reason: string; episode_id: string | null } | undefined;
+  return row ? { id: row.id, reason: row.reason as OutcomeReason, episodeId: row.episode_id } : null;
+}
+
 function toReport(row: RetroReportRow): RetroReport {
   return {
     id: row.id,

@@ -1797,6 +1797,9 @@ server.registerTool(
   },
 );
 
+/** How long `report_retro_outcome` waits for the daemon, which reads up to three commits from git. */
+const RETRO_REPORT_DEADLINE_MS = 120_000;
+
 /** What `report_retro_outcome` answers while the `outcome-ledger` preview is off. Not an error. */
 const RETRO_REPORT_LEDGER_OFF =
   "The outcome ledger is off in this Mission Control, so there is nothing to record. " +
@@ -1841,8 +1844,10 @@ server.registerTool(
         .describe("The memory commit shas, only for a committed result"),
     },
   },
-  async ({ result, reviewId, commits }) => {
+  async ({ result, reviewId, commits }, extra) => {
     try {
+      // Bounded and cancellable. The daemon's git reads are each bounded too, so this deadline
+      // covers several of them. Retrying after an abort is safe: an identical report replays.
       const res = await http("/mcp/retros/outcome", "POST", {
         env: ENV,
         sessionId: SESSION_ID,
@@ -1850,7 +1855,7 @@ server.registerTool(
         result,
         ...(reviewId === undefined ? {} : { reviewId }),
         ...(commits === undefined ? {} : { commits }),
-      });
+      }, false, untilCancelledOr(extra.signal, RETRO_REPORT_DEADLINE_MS));
       if (!res.ok) {
         const text = await res.text();
         // The ledger is a preview, while this tool and the skill's step are not gated. With the

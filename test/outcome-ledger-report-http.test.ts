@@ -298,3 +298,51 @@ test("a post-merge follow-up settles its source task's row, with its own commit 
   assert.deepEqual({ ...stored }, { task_id: source.id, episode_key: "ep-source", reporter_task_id: "followup-retro" });
   assert.deepEqual(listTaskOutcomes({ task: "followup-retro" }).outcomes, [], "the follow-up has no row of its own");
 });
+
+test("a done task's report settles only its current completion, never an older row", async (t) => {
+  const f = setup(t);
+  const caller = runningTask(f, "current-only");
+  await f.tasks.complete("current-only", "first");
+  const first = rowFor("current-only");
+  // Reopened, then completed again while the ledger was off: the current completion has no row.
+  f.registry.upsertTask({ ...f.registry.getTask("current-only")!, status: "running", completedAt: null, outcome: null });
+  overrideFeatureFlag(t, OUTCOME_LEDGER_FLAG_ID, false);
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await f.tasks.complete("current-only", "second");
+  overrideFeatureFlag(t, OUTCOME_LEDGER_FLAG_ID, true);
+  const res = await report(f, caller, { result: "nothing-to-propose" });
+  assert.equal(res.status, 409);
+  assert.match(String(res.body.error), /while the outcome ledger was off/);
+  assert.deepEqual(rowFor("current-only"), first, "the earlier completion's row is untouched");
+  assert.equal(reportCount(), 0);
+});
+
+test("a post-merge follow-up settles its source episode's row even while the source is running again", async (t) => {
+  const f = setup(t);
+  const source = mkTask({ id: "reopened-source", title: "Source", status: "running", completedAt: null, repoRoot: "/fake/source" });
+  f.registry.upsertTask(source);
+  insertTaskOutcome({
+    id: "row-reopened", taskId: source.id, completedAt: 5_000, episodeId: "ep-merged", sessionId: null, repoRoot: source.repoRoot,
+    taskTitle: source.title, taskKind: "ship", origin: null, outcome: null, reason: "retro-pending", retroReasons: ["corrections"],
+    reviewId: null, retroTaskId: null, workPrUrl: null, workMergedAt: null, workMergeSha: null, recordedAt: 5_000,
+  });
+  const followup = runningTask(f, "reopened-retro");
+  reserveRetroFollowup({ sourceTaskId: source.id, sourceEpisodeId: "ep-merged", sourceSessionId: "s", retroTaskId: "reopened-retro", now: Date.now() });
+  const reviewId = review("rv-reopened", "sdk:reopened-retro");
+  const res = await report(f, followup, { result: "none-approved", reviewId });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.outcomeId, "row-reopened", "attached at once, not left waiting for a later completion");
+  assert.equal(rowFor(source.id).reason, "none-approved");
+  const waiting = (openDb().prepare("SELECT COUNT(*) AS n FROM retro_outcome_reports WHERE outcome_id IS NULL").get() as { n: number }).n;
+  assert.equal(waiting, 0);
+});
+
+test("a follow-up whose source's merged completion was not recorded is refused", async (t) => {
+  const f = setup(t);
+  f.registry.upsertTask(mkTask({ id: "unrecorded-source", status: "done", completedAt: 5_000, repoRoot: "/fake/source" }));
+  const followup = runningTask(f, "unrecorded-retro");
+  reserveRetroFollowup({ sourceTaskId: "unrecorded-source", sourceEpisodeId: "ep-x", sourceSessionId: "s", retroTaskId: "unrecorded-retro", now: Date.now() });
+  const res = await report(f, followup, { result: "nothing-to-propose" });
+  assert.equal(res.status, 409);
+  assert.match(String(res.body.error), /merged completion was not recorded/);
+});

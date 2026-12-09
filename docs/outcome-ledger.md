@@ -105,8 +105,11 @@ hash. `src/server/outcome-ledger/report.ts` is the one place a report is checked
    `git diff-tree --no-renames`, so a rename is a removal plus an addition, and skips
    `MEMORY.md`. Each file becomes a lesson: `added`, `updated` or `removed`, judged from before the
    first named commit to after the last, with the sha256 of its bytes at the last commit that
-   touched it. A file larger than 256 KiB, an unknown or unreachable sha, or commits that change
-   no memory file refuse the report. The daemon only reads git; it never commits.
+   touched it. A file is judged by whether a regular file is there, so one replaced by a
+   symlink is `removed`. The report is refused by any of these: a file larger than 256 KiB, an
+   unknown or unreachable sha, a merge commit, two commits in one repository that are not on one
+   line of history (their order, and so which version of a file is the last, would be a guess),
+   or commits that change no memory file. The daemon only reads git; it never commits.
 
 A refused report is 409 with the reason. The skill treats a refusal as information: the commit
 and the pull request are unaffected. With the preview off, the route's 404 is the expected
@@ -118,15 +121,21 @@ as an error, and the skill says nothing about it, so a retro outside the preview
 The usual retro runs while the work pull request is still open, so its report arrives before
 the completion it describes:
 
-- **Filed before completion,** the report waits, holding the lesson fields it computed. The
-  next completion of that task and episode, through either writer of `done`, takes it inside
-  the same ledger write: the new row settles from the report and the lesson rows are written
-  under it, with no git read.
-- **Filed after completion,** it settles the newest row for its target at once when that row
-  is `retro-pending` or `clean`, and writes the lesson rows.
+- **Filed before completion,** the report waits, holding the lesson fields it computed. It waits
+  under the work episode bound when it is stored, which is read inside the write lock and is
+  the episode the task's next completion records. That completion, through either writer of
+  `done`, takes the report inside the same ledger write: the new row settles from it and the
+  lesson rows are written under it, with no git read.
+- **Filed after completion,** it settles the row of the task's current completion
+  (`(task_id, completed_at)`) at once when that row is `retro-pending` or `clean`, and writes
+  the lesson rows. An older completion's row is never settled in its place.
+- **A post-merge follow-up never waits.** It settles the row of its source's merged episode,
+  even if the source task has since been reopened, and is refused when that completion was not
+  recorded.
 - **One report per completion.** An identical report is a no-op (`replayed: true`); a different
-  one is 409, whether the first is waiting or attached. A done task with no row (it completed
-  while the flag was off), or whose row is already settled by a retro, refuses the report.
+  one is 409, whether the first is waiting or attached. A done task whose current completion has
+  no row (it completed while the flag was off), or whose row is already settled by a retro,
+  refuses the report.
 - **Reopen, then complete again:** the new completion writes a new row. The earlier report and
   its lessons stay with the earlier row, and the new row is classified from evidence and can
   take a report of its own.

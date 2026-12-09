@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { rmSync, symlinkSync } from "node:fs";
 import { test } from "node:test";
 import { join } from "node:path";
 import { checkoutAt, memoryRepo, sha256 } from "./helpers/memory-repo.ts";
@@ -100,6 +101,43 @@ test("the hash is of the file's exact bytes, including bytes that are not UTF-8"
   const sha = repo.commit("bytes", { [`${MEMORY}/bytes.md`]: bytes });
   const read = await readMemoryCommits([{ repoRoot: repo.root, path: repo.root }], [sha]);
   assert.equal(read.ok && read.lessons[0]?.contentSha256, sha256(bytes));
+});
+
+test("commits on two lines of history and merge commits are refused, whatever the claim order", async () => {
+  const repo = memoryRepo("ledger-git-siblings-");
+  const checkouts = [{ repoRoot: repo.root, path: repo.root }];
+  repo.commit("base", { [`${MEMORY}/shared.md`]: "base\n" });
+  repo.git("checkout", "-q", "-b", "left");
+  const left = repo.commit("left", { [`${MEMORY}/shared.md`]: "left\n" });
+  repo.git("checkout", "-q", "main");
+  const right = repo.commit("right", { [`${MEMORY}/shared.md`]: "right\n" });
+  repo.git("merge", "-q", "--no-edit", "-X", "ours", "left");
+  const merge = repo.git("rev-parse", "HEAD");
+  for (const claims of [[left, right], [right, left]]) {
+    assert.match(errorOf(await readMemoryCommits(checkouts, claims)), /different lines of history/, claims.join(","));
+  }
+  assert.match(errorOf(await readMemoryCommits(checkouts, [merge])), /is a merge commit/);
+  assert.match(errorOf(await readMemoryCommits(checkouts, [right, merge])), /is a merge commit/);
+  // Each side on its own is still a lesson.
+  assert.equal((await readMemoryCommits(checkouts, [right])).ok, true);
+});
+
+test("a regular memory file replaced by a symlink is a removal, and the reverse an addition", async () => {
+  const repo = memoryRepo("ledger-git-symlink-");
+  const checkouts = [{ repoRoot: repo.root, path: repo.root }];
+  repo.commit("base", { [`${MEMORY}/kept.md`]: "v1\n", [`${MEMORY}/target.txt`]: "t\n" });
+  const updated = repo.commit("update", { [`${MEMORY}/kept.md`]: "v2\n" });
+  rmSync(join(repo.root, MEMORY, "kept.md"));
+  symlinkSync("target.txt", join(repo.root, MEMORY, "kept.md"));
+  repo.git("add", `${MEMORY}/kept.md`);
+  const linked = repo.commit("replace with a symlink", {});
+  const read = await readMemoryCommits(checkouts, [updated, linked]);
+  assert.deepEqual(read.ok && read.lessons.map((l) => [l.path, l.change, l.contentSha256, l.commit]), [[`${MEMORY}/kept.md`, "removed", null, linked]]);
+
+  rmSync(join(repo.root, MEMORY, "kept.md"));
+  const restored = repo.commit("a regular file again", { [`${MEMORY}/kept.md`]: "v3\n" });
+  const back = await readMemoryCommits(checkouts, [restored]);
+  assert.deepEqual(back.ok && back.lessons.map((l) => [l.change, l.contentSha256]), [["added", sha256("v3\n")]]);
 });
 
 function errorOf(read: Awaited<ReturnType<typeof readMemoryCommits>>): string {

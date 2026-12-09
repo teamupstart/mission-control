@@ -15,6 +15,7 @@ import {
   newestTaskOutcomeRow,
   retroReportForOutcome,
   settleTaskOutcome,
+  taskOutcomeRowForCompletion,
   unattachedRetroReport,
   type LessonDraft,
   type OutcomeRowHead,
@@ -54,15 +55,15 @@ export type RetroReportOutcome =
 
 interface Target {
   task: Task;
-  episodeKey: string;
-  /** Set for a post-merge follow-up: the source episode must match exactly. */
+  /** A post-merge follow-up's source episode; the row must be that episode's, exactly. */
+  episodeKey: string | null;
   followup: boolean;
 }
 
 /** Where a report goes right now: onto a completed row, or waiting for the next completion. */
 type Placement =
   | { kind: "attach"; row: OutcomeRowHead }
-  | { kind: "wait" }
+  | { kind: "wait"; episodeKey: string }
   | { kind: "replay"; report: RetroReport }
   | { kind: "refuse"; error: string };
 
@@ -104,7 +105,7 @@ export async function reportRetroOutcome(claims: RetroReportClaims): Promise<Ret
     const report: RetroReport = {
       id: randomUUID(),
       taskId: current.task.id,
-      episodeKey: placement.kind === "attach" ? episodeKeyOf(placement.row.episodeId) : current.episodeKey,
+      episodeKey: placement.kind === "attach" ? episodeKeyOf(placement.row.episodeId) : placement.episodeKey,
       sessionId: claims.sessionId,
       reporterTaskId: reporter.id,
       reviewId: claims.reviewId,
@@ -135,14 +136,12 @@ export async function reportRetroOutcome(claims: RetroReportClaims): Promise<Ret
 }
 
 /**
- * Which completion a report belongs to. A post-merge follow-up reports for its source task's
- * merged episode; any other task for itself and its current work episode, or `none`.
+ * Whose completion a report belongs to. A post-merge follow-up reports for its source task's
+ * merged episode; any other task for itself (`placementFor` picks the completion).
  */
 function targetOf(reporter: Task): ({ ok: true } & Target) | { ok: false; status: 404; error: string } {
   const relation = retroFollowupForTask(reporter.id);
-  if (!relation) {
-    return { ok: true, task: reporter, episodeKey: episodeKeyOf(taskWorkEpisodeForTask(reporter.id)?.episodeId ?? null), followup: false };
-  }
+  if (!relation) return { ok: true, task: reporter, episodeKey: null, followup: false };
   const source = getTask(relation.sourceTaskId);
   if (!source) return { ok: false, status: 404, error: "the source task of this retro follow-up no longer exists" };
   return { ok: true, task: source, episodeKey: episodeKeyOf(relation.sourceEpisodeId), followup: true };
@@ -177,20 +176,39 @@ function checkReview(claims: RetroReportClaims): string | null {
   return null;
 }
 
+/**
+ * Which completion row the report settles, or whether it waits for one. Read from the database
+ * each time it is called, so the call inside the write lock sees the state the report is stored
+ * against.
+ *
+ * - A post-merge follow-up never waits. Its target is a completion that already happened, the
+ *   source's merged episode, so it settles that episode's row. When that completion was not
+ *   recorded (the ledger was off), the report is refused, even if the source task has since
+ *   been reopened: a later completion of the source is a different completion.
+ * - Any other task that is done settles the row of its current completion, matched on
+ *   `(task, completedAt)`. An older row is never settled in its place, so a completion recorded
+ *   while the ledger was off refuses the report.
+ * - Any other task that is not done waits. It waits under the episode bound now, inside the
+ *   lock, which is the episode the task's next completion records.
+ */
 function placementFor(target: Target, identical: (report: RetroReport) => boolean): Placement {
-  if (target.task.status !== "done") {
-    const waiting = unattachedRetroReport(target.task.id, target.episodeKey);
-    if (!waiting) return { kind: "wait" };
+  if (!target.followup && target.task.status !== "done") {
+    const episodeKey = episodeKeyOf(taskWorkEpisodeForTask(target.task.id)?.episodeId ?? null);
+    const waiting = unattachedRetroReport(target.task.id, episodeKey);
+    if (!waiting) return { kind: "wait", episodeKey };
     return identical(waiting)
       ? { kind: "replay", report: waiting }
       : { kind: "refuse", error: "this completion already has a different retro report waiting for it" };
   }
-  // A done task: its newest completion row. A follow-up's must be the source's merged episode.
-  const row = newestTaskOutcomeRow(target.task.id, target.followup ? target.episodeKey : undefined);
+  const row = target.followup
+    ? newestTaskOutcomeRow(target.task.id, target.episodeKey ?? "none")
+    : target.task.completedAt === null ? null : taskOutcomeRowForCompletion(target.task.id, target.task.completedAt);
   if (!row) {
     return {
       kind: "refuse",
-      error: "this task completed while the outcome ledger was off, so there is no recorded completion for the report to settle",
+      error: target.followup
+        ? "the source task's merged completion was not recorded (the outcome ledger was off), so there is no row for the report to settle"
+        : "this task completed while the outcome ledger was off, so there is no recorded completion for the report to settle",
     };
   }
   const attached = retroReportForOutcome(row.id);

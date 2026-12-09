@@ -272,7 +272,8 @@ itself, so pass nothing else.
 Call it before `complete_retro_no_change`, which a post-merge follow-up still calls afterwards
 for a no-change result. If it answers that the outcome ledger is off, say nothing about it. Any
 other refusal is information, not a failure: the commit and the pull request are unaffected, so
-say it in one line and stop.
+say it in one line and carry on. A post-merge follow-up with a no-change result still calls
+`complete_retro_no_change` after a refusal.
 
 ## What not to do
 

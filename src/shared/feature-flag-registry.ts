@@ -68,6 +68,13 @@ export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
  */
 export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 
+/**
+ * The one owner of the Outcome ledger preview's id. Gates the completion write, the durable
+ * retro-correction signal and the read routes; `src/shared/outcome-ledger.ts` re-exports it for
+ * the FR-05 contract. See `docs/outcome-ledger.md`.
+ */
+export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
@@ -285,6 +292,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["achievements", "levels", "goals", "progress"],
+  },
+  {
+    id: OUTCOME_LEDGER_FLAG_ID,
+    label: "Outcome ledger",
+    description: "Record a learning outcome for every finished task, for headless mode and other harnesses to read.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change whether task outcomes are recorded.",
+    keywords: ["ledger", "retro", "lesson", "outcome", "learning"],
   },
   {
     id: GEMINI_INTEGRATION_FLAG_ID,

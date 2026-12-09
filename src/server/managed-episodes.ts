@@ -12,6 +12,9 @@ import { AGENT_TYPES, managedEndDisposition, type ManagedEpisodeView, type Sessi
 import { harnessFor } from "./harness/index.ts";
 import { recordManagedPrObservation, getTask, rebindWorkEpisodeSession, inTransaction, openDb, sessionWorkEpisodeFor, taskWorkEpisodeForTask, upsertTask } from "./db.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
+import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import { carrySessionRetroCorrection } from "./outcome-ledger/store.ts";
+import { OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ResumeSource } from "./harness/resume.ts";
 import type { StateOwnership } from "./state-ownership.ts";
 import { processBirth } from "./util/process-birth.ts";
@@ -209,7 +212,10 @@ export function endManagedEpisodeInTransaction(id: string) {
   openDb().prepare("UPDATE managed_episode_checkouts SET end_requested_at=?,end_session_id=? WHERE episode_id=?").run(now, e.sessionId, id);
   if (!task || (task.status === "done" && e.deliveryOutcome) || providerOwnsTaskCompletion(task.kind)) return null;
   const updated: Task = { ...task, status: "done", outcome: disposition, error: null, completedAt: now, updatedAt: now };
-  return { updated, displaced: upsertTask(updated) };
+  const displaced = upsertTask(updated);
+  // The second writer of `done` shares the one ledger write, in this same transaction.
+  recordCompletionOutcome(updated, task);
+  return { updated, displaced };
 }
 
 export function validateEpisodeResume(e: ManagedEpisode): void {
@@ -389,6 +395,9 @@ function moveManagedEpisode(e: ManagedEpisode, successor: Session, nativeId: str
   const source = {...e.source, id: successor.id, runtime: successor.runtime, pid: successor.pid, startedAt: successor.startedAt};
   openDb().prepare(`UPDATE managed_episodes SET session_id=?,source=?,state=CASE WHEN disposition IS NULL THEN 'live' ELSE 'ending' END WHERE id=?`)
     .run(successor.id, JSON.stringify(source), e.id);
+  // The outcome ledger's durable correction signal follows the conversation to its new session,
+  // in this same transaction, so a completion before the next transcript scan is not read clean.
+  if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) carrySessionRetroCorrection(e.sessionId, successor.id);
   return changes;
 }
 

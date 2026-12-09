@@ -122,7 +122,12 @@ test("verified scout delivery retains its owned generation through restart until
   assert.equal(managedEpisode(enrolled.id)?.receipt, receipt.id);
   joinEpisodeLauncher(enrolled.id, receipt.id);
   const successor = mkSession({ ...session, id: "scout-successor", runtime: "terminal" });
+  // The outcome ledger's durable correction signal follows the conversation to its new session.
+  applyFeatureFlagIntent({ kind: "flag", id: "outcome-ledger", enabled: true });
+  openDb().prepare("INSERT INTO session_retro_corrections (session_id, observed_at) VALUES (?, ?)").run(session.id, 4242);
+  const correction = (id: string) => openDb().prepare("SELECT observed_at FROM session_retro_corrections WHERE session_id=?").get(id)?.observed_at;
   assert.equal(adoptManagedReceipt(successor, receipt.home, { pid: 123, startMs: 1001 }), null);
+  assert.equal(correction(successor.id), undefined, "a refused adoption carries nothing");
   assert.equal(managedEpisode(enrolled.id)?.sessionId, session.id);
   assert.equal(getTask(task.id)?.sessionId, session.id);
   assert.equal(managedEpisode(enrolled.id)?.receipt, receipt.id);
@@ -130,6 +135,8 @@ test("verified scout delivery retains its owned generation through restart until
   assert.equal(adoption?.changes.at(-1)?.updated.status, "done");
   assert.equal(adoption?.changes.at(-1)?.updated.completedAt, done?.completedAt);
   assert.equal(getTask(task.id)?.sessionId, successor.id);
+  assert.equal(correction(successor.id), 4242, "the adoption carried the correction with its observation time");
+  applyFeatureFlagIntent({ kind: "flag", id: "outcome-ledger", enabled: false });
   endManagedEpisode(enrolled.id);
   assert.equal(managedEpisode(enrolled.id)?.disposition, "Completed");
   assert.equal(getTask(task.id)?.outcome, "Verified scout report");

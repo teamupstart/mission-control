@@ -15,7 +15,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -99,6 +99,8 @@ import { startPrPoller } from "./pr.ts";
 import { reobserveInspectorPr, startInspector } from "./inspector/worker.ts";
 import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
 import { startRetroWorthinessPoller } from "./retro-worthiness.ts";
+import { setLiveRetroCorrections } from "./outcome-ledger/evidence.ts";
+import { pruneSessionRetroCorrections } from "./outcome-ledger/store.ts";
 import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
@@ -273,6 +275,16 @@ try {
   console.error("[residents] could not install the built-in resident profiles:", error);
 }
 const registry = new Registry();
+// The outcome ledger reads the live transcript-correction flag at completion, from either
+// writer of `done`, and keeps its durable correction rows for 180 days.
+setLiveRetroCorrections((sessionId) => registry.hasRetroCorrections(sessionId));
+if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) {
+  try {
+    pruneSessionRetroCorrections(Date.now());
+  } catch (error) {
+    console.error("[outcome-ledger] could not prune retro corrections:", error);
+  }
+}
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);

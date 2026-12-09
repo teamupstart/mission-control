@@ -223,7 +223,9 @@ have completed before absence can start a clock.
 The observer issues claims through `TaskManager`'s shared repository cleanup queue. The
 manager revalidates ownership, the claim, occupancy, Git registration, changed files and
 publication before calling the provider, and at the destructive boundary under the native
-slot lock where applicable. Git fallback removes without force and keeps local branches.
+slot lock where applicable. Git fallback moves ignored files to evidence under the cleanup
+reservation when the sweep is enabled, then requires a strict clean status. It removes without
+force and keeps local branches.
 Archives must settle before teardown. Explicit cleanup and check-lease release retain their
 existing ownership paths. See the [retention policy](../worktrees-and-checks.md#task-worktree-retention)
 and [configuration reference](../configuration.md#task-worktree-retention).

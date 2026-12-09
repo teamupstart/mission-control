@@ -1300,7 +1300,8 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   const transient = await acquire("transient quarantine");
   const dirty = await acquire("dirty quarantine");
   const legacy = await acquire("legacy quarantine");
-  for (const lease of [transient, dirty, legacy]) {
+  const retiredGo = await acquire("retired Go quarantine");
+  for (const lease of [transient, dirty, legacy, retiredGo]) {
     expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, {
       data: { leaseId: lease.leaseId },
     })).ok()).toBe(true);
@@ -1320,13 +1321,17 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
       quarantine_reason = 'available slot HEAD moved outside an allocator transition',
       quarantine_category = NULL, quarantined_at = NULL
       WHERE last_released_lease_id = ? AND state = 'available'`).run(legacy.leaseId).changes)).toBe(1);
+    const goReason = `Pool contamination in ${retiredGo.path}: 1 ignored Go source file(s): "scratch.go"`;
+    expect(Number(db.prepare(`UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
+      quarantine_reason = ?, quarantine_category = 'state', quarantined_at = ?
+      WHERE last_released_lease_id = ? AND state = 'available'`).run(goReason, threeHoursAgo, retiredGo.leaseId).changes)).toBe(1);
   });
   // The other is real: the next acquire screens the dirty idle slot, quarantines it as a
   // positively bad fact, and grants a fresh slot instead.
   writeFileSync(join(dirty.path, "unfinished.txt"), "someone's work\n");
   const quarantinedFrom = Date.now();
   const fresh = await acquire("granted beside the quarantines");
-  expect([transient.path, dirty.path, legacy.path]).not.toContain(fresh.path);
+  expect([transient.path, dirty.path, legacy.path, retiredGo.path]).not.toContain(fresh.path);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const pool = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
@@ -1335,6 +1340,13 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   const transientRow = pool.locator(".wt-slot", { hasText: transient.path });
   const dirtyRow = pool.locator(".wt-slot", { hasText: dirty.path });
   const legacyRow = pool.locator(".wt-slot", { hasText: legacy.path });
+  const retiredGoRow = pool.locator(".wt-slot", { hasText: retiredGo.path });
+  const retiredGoStatus = retiredGoRow.getByText("Reconcile returns it once re-proven", { exact: true });
+  await expect(retiredGoStatus).toBeVisible();
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await retiredGoRow.locator(".wt-quarantine-meta").screenshot({ path: `${EVIDENCE}retired-go-recovery-status.png` });
+  }
 
   // The legacy row says the time was not recorded, beside its reason, rather than inventing one.
   await expect(legacyRow.getByText("quarantined", { exact: true })).toBeVisible();
@@ -1375,6 +1387,7 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   // The transient one is re-proven and back; its quarantine record goes with it.
   await expect(transientRow.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   await expect(transientRow.locator(".wt-quarantine")).toHaveCount(0);
+  await expect(retiredGoRow.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   // The dirty one stays, and observing it again did not move the moment it entered.
   await expect(dirtyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(dirtyRow.locator("time")).toHaveAttribute("datetime", new Date(dirtyAt).toISOString());

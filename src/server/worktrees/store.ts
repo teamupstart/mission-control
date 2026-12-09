@@ -89,16 +89,25 @@ export function quarantineRecoverable(category: string | null): boolean {
   return (RECOVERABLE_QUARANTINE_CATEGORIES as readonly string[]).includes(category ?? "");
 }
 
+/** Historical Go scans stored a state quarantine with this exact diagnostic prefix. */
+export function legacyGoQuarantine(slot: Pick<WorktreeSlotRow, "path" | "quarantineCategory" | "quarantineReason">): boolean {
+  if (slot.quarantineCategory !== "state" && slot.quarantineCategory !== null) return false;
+  const prefix = `Pool contamination in ${slot.path}: `;
+  const reason = slot.quarantineReason;
+  return !!reason?.startsWith(prefix) && /^[1-9]\d* ignored Go source file\(s\): /.test(reason.slice(prefix.length));
+}
+
 /**
  * Whether reconciliation could ever return this quarantined slot to `available` on its own: a
- * recoverable category AND no active lease identity at all, which `recoverQuarantined` also
- * requires. A slot quarantined while it held a lease - a leased slot whose owner lookup did not
+ * recoverable category or eligible legacy Go quarantine, with no active lease identity.
+ * The recovery transition requires the same. A slot quarantined while it held a lease - a leased slot whose owner lookup did not
  * answer, or a legacy reservation stranded by an unanswered recheck - keeps that lease until
  * its owner returns it or an operator destroys it, so it is never promised a recovery.
  */
 export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
-  "quarantineCategory" | "activeLeaseId" | "activeOwnerKind" | "activeOwnerKey">): boolean {
-  return quarantineRecoverable(slot.quarantineCategory) &&
+  "path" | "quarantineReason" | "quarantineCategory" | "activeLeaseId" | "activeOwnerKind" | "activeOwnerKey">,
+  allowLegacyGo = false): boolean {
+  return (quarantineRecoverable(slot.quarantineCategory) || (allowLegacyGo && legacyGoQuarantine(slot))) &&
     slot.activeLeaseId === null && slot.activeOwnerKind === null && slot.activeOwnerKey === null;
 }
 
@@ -567,26 +576,30 @@ export class WorktreeStore {
    * active lease, and only at the HEAD the allocator last recorded for it. Release history is
    * kept, so a late return of the last lease still answers `alreadyReleased`.
    */
-  recoverQuarantined(slotId: string, version: number, head: string, now: number): WorktreeSlotRow | null {
-    return this.completeQuarantineRecovery(slotId, version, head, now, false);
+  recoverQuarantined(slotId: string, version: number, head: string, now: number, allowLegacyGo = false): WorktreeSlotRow | null {
+    const slot = allowLegacyGo ? this.slot(slotId) : null;
+    return this.completeQuarantineRecovery(slotId, version, head, now, false, slot && legacyGoQuarantine(slot) ? slot : null);
   }
 
-  /** Only the token-authorized operator path may lift the category restriction. */
+  /** The token-authorized operator path may recover any category after the safety proof. */
   recoverQuarantinedForOperator(slotId: string, version: number, head: string, now: number): WorktreeSlotRow | null {
     return this.completeQuarantineRecovery(slotId, version, head, now, true);
   }
 
-  private completeQuarantineRecovery(slotId: string, version: number, head: string, now: number, operator: boolean): WorktreeSlotRow | null {
-    const categories = operator ? [] : RECOVERABLE_QUARANTINE_CATEGORIES;
+  private completeQuarantineRecovery(slotId: string, version: number, head: string, now: number, operator: boolean, legacyGo: WorktreeSlotRow | null = null): WorktreeSlotRow | null {
+    const categories = RECOVERABLE_QUARANTINE_CATEGORIES;
+    const quarantineMatch = legacyGo ? "AND quarantine_category IS ? AND quarantine_reason = ?"
+      : `AND quarantine_category IN (${categories.map(() => "?").join(", ")})`;
+    const quarantineArgs = legacyGo ? [legacyGo.quarantineCategory, legacyGo.quarantineReason] : categories;
     const changed = this.db.prepare(
       `UPDATE worktree_slots SET state = 'available', version = version + 1,
          quarantine_reason = NULL, quarantine_category = NULL, quarantined_at = NULL,
          last_error = NULL, updated_at = ?
        WHERE id = ? AND state = 'quarantined' AND version = ?
-         ${operator ? "" : `AND quarantine_category IN (${categories.map(() => "?").join(", ")})`}
+         ${operator ? "" : quarantineMatch}
          AND current_head_sha = ?
          AND active_lease_id IS NULL AND active_owner_kind IS NULL AND active_owner_key IS NULL`,
-    ).run(now, slotId, version, ...categories, head);
+    ).run(now, slotId, version, ...(operator ? [] : quarantineArgs), head);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 

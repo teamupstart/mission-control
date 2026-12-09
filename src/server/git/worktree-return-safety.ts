@@ -1,4 +1,5 @@
-import { lstat, realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, opendir, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { run } from "../util/exec.ts";
 import { isolatedGitEnvironment } from "./worktree-tree.ts";
@@ -71,6 +72,40 @@ async function submoduleBlocker(path: string, gitDir: string, index: string[]): 
   return null;
 }
 
+export interface IgnoredReturnInventory {
+  roots: readonly string[];
+  fileListDigest: string;
+}
+
+async function ignoredFileListDigest(path: string, fileList: string): Promise<string> {
+  const digest = createHash("sha256").update(fileList);
+  // Git still lists ignored nested repositories as directories without --directory.
+  const nested = fileList.split("\0").filter((entry) => entry.endsWith("/"));
+  if (!nested.length) return digest.digest("hex");
+  const root = await realpath(path);
+  const pending = nested.map((entry) => entry.slice(0, -1));
+  const entries: string[] = [];
+  const deadline = Date.now() + 30_000;
+  for (const parent of pending) {
+    if (Date.now() >= deadline || parent.split("/").some((part) => !part || part === "." || part === "..")) {
+      throw new Error("Invalid ignored inventory directory");
+    }
+    const directory = join(root, parent);
+    if (await realpath(directory) !== directory) throw new Error("Indirect ignored inventory directory");
+    for await (const child of await opendir(directory)) {
+      if (entries.length >= 250_000 || Date.now() >= deadline || child.name.includes("\uFFFD")) {
+        throw new Error("Incomplete ignored inventory");
+      }
+      const entry = `${parent}/${child.name}`;
+      entries.push(entry);
+      if (child.isDirectory()) pending.push(entry);
+    }
+  }
+  digest.update("\0");
+  for (const entry of entries.sort()) digest.update(entry).update("\0");
+  return digest.digest("hex");
+}
+
 export interface ReturnBlockerOptions {
   fetch?: boolean;
   execute?: typeof run;
@@ -78,11 +113,11 @@ export interface ReturnBlockerOptions {
   expectedBranch?: string | null;
   readActivity?: ReadReturnActivity;
   /**
-   * `allow` only for a native pool slot. Its return resets and cleans without `-x`, so ignored
-   * dependency and build caches survive it and are the warm state the pool exists to keep. A
-   * disposable checkout has no such policy and keeps `block`, the default.
+   * `allow` for a native slot whose provider handles ignored files separately.
    */
   ignoredFiles?: "block" | "allow";
+  /** Disposable retention preflight only. The deletion guard must still block ignored files. */
+  captureIgnored?: (inventory: IgnoredReturnInventory) => string | null;
   /**
    * A commit some other evidence proves published, such as the recorded head of a merged pull
    * request whose branch was deleted. It stands in for reachability from `origin` only when it
@@ -97,7 +132,7 @@ export interface ReturnBlockerOptions {
   localWork?: "block" | "preserved";
 }
 
-/** Every uncertain read retains the checkout. Ignored files have no cache-disposal policy. */
+/** Every uncertain read retains the checkout. */
 export async function worktreeReturnBlocker(
   path: string,
   options: ReturnBlockerOptions = {},
@@ -142,10 +177,14 @@ export async function worktreeReturnBlocker(
     const status = await git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
       "--untracked-files=all", ...(options.ignoredFiles === "allow" ? [] : ["--ignored=matching"]),
       "--ignore-submodules=none"]);
-    if (status.code !== 0 || status.outcomeUnknown || status.overflowed) return "working tree could not be read";
+    if (status.code !== 0 || status.outcomeUnknown || status.overflowed ||
+        (options.captureIgnored && (status.stderr || !status.stdout.endsWith("\0")))) {
+      return "working tree could not be read";
+    }
     const records = status.stdout.split("\0").filter(Boolean);
-    if (options.localWork !== "preserved" && records.some((record) => !record.startsWith("# "))) {
-      return options.ignoredFiles === "allow"
+    if (options.localWork !== "preserved" && records.some((record) =>
+      !record.startsWith("# ") && !(options.captureIgnored && record.startsWith("! ")))) {
+      return options.ignoredFiles === "allow" || options.captureIgnored
         ? "checkout has uncommitted or untracked work"
         : "checkout has uncommitted, untracked or ignored work";
     }
@@ -174,7 +213,22 @@ export async function worktreeReturnBlocker(
       return "checkout Git metadata could not be verified";
     }
     const submodules = disposable ? await submoduleBlocker(path, gitDir, index) : null;
-    return submodules ?? await operationBlocker(git, gitDir);
+    const operation = submodules ?? await operationBlocker(git, gitDir);
+    if (operation || !options.captureIgnored) return operation;
+    const roots = records.filter((record) => record.startsWith("! ")).map((record) => record.slice(2).replace(/\/$/, ""));
+    // Keep the collapsed roots for rename, but detect new descendants under an unchanged root.
+    let fileList = "";
+    if (roots.length > 0) {
+      const listed = await git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
+      if (listed.code !== 0 || listed.outcomeUnknown || listed.overflowed || listed.stderr ||
+          listed.stdout.includes("\uFFFD") || (listed.stdout && !listed.stdout.endsWith("\0"))) {
+        return "ignored checkout inventory could not be verified";
+      }
+      fileList = listed.stdout;
+    }
+    const fileListDigest = await ignoredFileListDigest(path, fileList).catch(() => null);
+    return fileListDigest === null ? "ignored checkout inventory could not be verified"
+      : options.captureIgnored({ roots, fileListDigest });
   } catch {
     return "checkout safety could not be verified";
   }

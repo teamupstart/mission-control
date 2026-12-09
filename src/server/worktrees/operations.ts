@@ -52,6 +52,7 @@ import {
   type NativePoolStatus,
   type NativeSlotStatus,
 } from "./manager.ts";
+import { ignoredSweepMode } from "./native-lease-return.ts";
 import { depsCutOff, quarantineAutoRecoverable, type WorktreeSlotRow } from "./store.ts";
 import {
   inspectWorktreeOccupancy,
@@ -514,7 +515,7 @@ export class WorktreeOperationsService {
             ...(entry.slot.state === "returning" && entry.slot.returnCleanupIgnored !== null && { returnCleanupPending: true as const }),
             quarantinedAt: entry.slot.quarantinedAt,
             quarantineRecoverable: entry.slot.state === "quarantined"
-              ? !orphaned && quarantineAutoRecoverable(entry.slot)
+              ? !orphaned && quarantineAutoRecoverable(entry.slot, ignoredSweepMode() === "enforce")
               : null,
             diagnostic: compact(entry.slot.lastError),
             orphaned,

@@ -65,7 +65,10 @@ The other half of the rule is what a row's own Provider select does: because it 
 about exactly that row, changing it sends that row's model back to *Inherit* unless the new
 provider offers the same id, and the row says what it reset.
 
-Codex's shipped deep and balanced fallbacks use `gpt-6.2-sol`; cheap jobs use `gpt-6-luna`.
+Codex deep and balanced calls inherit the highest-versioned visible Sol in the signed-in
+account's model catalog. When discovery fails or the catalog offers no visible Sol, they
+use the highest-versioned Sol in the built-in catalog. Saved models and environment
+overrides retain precedence. Cheap jobs use `gpt-6-luna`.
 Claude's deep, balanced, and cheap fallbacks use Opus 5.5, Sonnet 5, and Haiku 4.5. Gemini's use
 `gemini-2.5-pro`, `gemini-2.5-flash`, and `gemini-2.5-flash-lite`. Saved
 model choices remain pinned to the exact id the operator selected.

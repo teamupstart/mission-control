@@ -1667,12 +1667,12 @@ export const WORKFLOWS_TOUR_PREVIEW_INTENT = [
 /**
  * A tour's one deliberately narrow dispatch input.
  *
- * The browser chooses an existing repository, while the daemon owns every other launch
- * property. Keeping model, prompt, tools, and outcome off this body prevents a temporary
- * product-tour route from becoming a second general-purpose dispatcher.
+ * The browser chooses an existing repository. The optional expected model checks that the
+ * preview is current; the daemon still owns the actual model and other launch properties.
  */
 export const TourDispatchSchema = z.object({
   repoRoot: z.string().min(1),
+  expectedModel: ModelIdSchema.optional(),
 });
 export type TourDispatch = z.infer<typeof TourDispatchSchema>;
 

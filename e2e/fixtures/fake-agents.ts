@@ -88,8 +88,8 @@ export function piSdkModelsPath(home: string): string {
   return join(home, "fake-pi-sdk-models.json");
 }
 
-/** The two outcomes the Codex catalog probe drives, from its own control file. */
-export type FakeCodexCatalogMode = "success" | "failure";
+/** The Codex catalog probe's response, controlled independently of session launches. */
+export type FakeCodexCatalogMode = "success" | "new-sol" | "failure";
 
 /** Where the Codex fake reads its per-request `model/list` behavior. */
 export function codexCatalogControlPath(home: string): string {

@@ -267,7 +267,7 @@ function observeModel<T>(
 ): Promise<T> {
   const runner = roleRunnerIds[role];
   return workerHealth.observe({
-    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner).id, session,
+    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id, session,
   }, run);
 }
 /** Per-session cooldown so a flapping marker can't trigger back-to-back reviews. */
@@ -493,7 +493,10 @@ async function main(): Promise<void> {
     // request carries both facts, and a transient failure retains both last-known values.
     const llmSelection = await client.llmSelection().catch(() => null);
     // Before the role resolution below, which walks past any provider missing from it.
-    if (llmSelection) availableRunners = llmSelection.availableRunners;
+    if (llmSelection) {
+      availableRunners = llmSelection.availableRunners;
+      codexModelIds = llmSelection.codexModelIds;
+    }
     // PER ROLE. The app-wide rung is whatever the daemon last told us; the two above it -
     // the role's own provider and Foreman's group-level one - are read straight off the
     // config this pass already fetched. When the daemon cannot answer, this role's previous
@@ -511,7 +514,7 @@ async function main(): Promise<void> {
     ) as Record<ForemanModelRole, LlmRunnerId>;
     for (const role of FOREMAN_MODEL_ROLES) {
       const runner = roleRunnerIds[role];
-      const model = resolveForemanModel(role, cfg, process.env, runner).id;
+      const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
       workerHealth.useModel(role, runner, model);
       if (role === "review") workerHealth.useModel("ship-recovery", runner, model);
     }
@@ -736,7 +739,7 @@ async function syncBacklogPlanner(
   cfg: ForemanConfig,
   runner: LlmRunnerId,
 ): Promise<void> {
-  const identity = { runner, model: backlogModel(cfg, runner) };
+  const identity = { runner, model: backlogModel(cfg, runner, codexModelIds) };
   const changed = backlogPlanner.setIdentity(identity);
   if (changed === "changed") {
     lastBacklogNote = "";
@@ -3654,7 +3657,7 @@ function roleEffort(
 
 function roleModelOptions(cfg: ForemanConfig, role: ForemanModelRole): [string, LlmRunnerId, ThinkingLevel?] {
   const runner = roleRunnerIds[role];
-  const model = resolveForemanModel(role, cfg, process.env, runner).id;
+  const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
   return [model, runner, roleEffort(cfg, role, runner, model)];
 }
 
@@ -3685,6 +3688,7 @@ let geminiTransport: GeminiTransport = foremanGeminiTransportFallback();
  * the daemon has answered, a preview provider is not assumed to be on.
  */
 let availableRunners: LlmRunnerId[] = visibleLlmRunners(false);
+let codexModelIds: readonly string[] | undefined;
 
 /**
  * Adapt the daemon client to the cheap tier's read-only dependency surface.

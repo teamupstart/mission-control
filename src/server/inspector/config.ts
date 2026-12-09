@@ -14,6 +14,7 @@ import { InspectorConfigSchema } from "@shared/protocol.ts";
 import type { InspectorConfig, InspectorConfigPatch } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
+import { codexProviderModelIds, ensureProviderModelCatalog } from "../harness/model-catalog-service.ts";
 
 // The Inspector's config: a schema-validated blob over the `app_config` KV, so a new
 // key needs no migration - Zod's defaults are applied on every read, and a blob written
@@ -88,7 +89,7 @@ export function inspectorModel(
   cfg: InspectorConfig = getInspectorConfig(),
   runner = inspectorRunner(cfg).id,
 ): ResolvedInspectorModel {
-  return resolveInspectorModel(cfg, envVar(INSPECTOR_MODEL_ENV), runner);
+  return resolveInspectorModel(cfg, envVar(INSPECTOR_MODEL_ENV), runner, codexProviderModelIds());
 }
 
 /**
@@ -107,6 +108,11 @@ export function inspectorExecution(
   const effort =
     resolveLlmEffort(runner.id, model.id, inspectorEffortChoice(cfg.effort, call)).level ?? undefined;
   return { runner, model, effort };
+}
+
+export async function liveInspectorExecution(cfg: InspectorConfig = getInspectorConfig(), call: InspectorCall = "review") {
+  await ensureProviderModelCatalog(inspectorRunner(cfg).id);
+  return inspectorExecution(cfg, call);
 }
 
 /**

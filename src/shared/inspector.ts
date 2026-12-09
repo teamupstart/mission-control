@@ -213,12 +213,13 @@ export function resolveInspectorModel(
   cfg: Pick<InspectorConfig, "model"> | null | undefined,
   envValue: string | null | undefined,
   runner: LlmRunnerId = "claude",
+  codexModels?: readonly string[],
 ): ResolvedInspectorModel {
   const chosen = resolveModelChoice(
     {
       ...INSPECTOR_MODEL_SPEC,
       // oxlint-disable-next-line repository/agent-comparison -- The Inspector has a pinned Claude model fallback.
-      fallback: runner === "claude" ? INSPECTOR_MODEL_SPEC.fallback : providerModelDefault(runner, "deep"),
+      fallback: runner === "claude" ? INSPECTOR_MODEL_SPEC.fallback : providerModelDefault(runner, "deep", codexModels),
     },
     cfg?.model,
     envValue,
@@ -231,7 +232,7 @@ export function resolveInspectorModel(
   // provider/model pair that cannot exist is the least acceptable place to find out. `deep`
   // because a pull-request review is a deep call: substituting a cheap model for a refused
   // pair would quietly downgrade the review rather than refuse it.
-  const guarded = guardProviderModel(runner, chosen.id, "deep");
+  const guarded = guardProviderModel(runner, chosen.id, "deep", codexModels);
   return {
     id: guarded.id,
     // A substituted id came from the provider default, not from the layer that asked for the

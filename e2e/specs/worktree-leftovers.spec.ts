@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { WorktreeActionPreview, WorktreeInventory } from "../../src/shared/worktrees.ts";
@@ -183,4 +183,29 @@ test("the group, its pool control and Storage's link stay hidden while the previ
   await dashboard.getByRole("button", { name: "Refresh" }).first().click();
   await expect(dashboard.getByRole("region", { name: "Leftover checkouts" }).getByRole("listitem", { name: "Leftover attempt-hidden" })).toBeVisible();
   expect(existsSync(residue)).toBe(true);
+});
+
+test("a root that cannot be read is never reported as nothing left over", async ({ dashboard, daemon }) => {
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "leftover-checkouts", enabled: true },
+  })).ok()).toBe(true);
+  const checks = join(daemon.home, "check-worktrees");
+  mkdirSync(checks, { recursive: true });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const group = dashboard.getByRole("region", { name: "Leftover checkouts" });
+  await expect(group.getByText(/Nothing left over/)).toBeVisible();
+
+  chmodSync(checks, 0o000);
+  try {
+    await dashboard.getByRole("button", { name: "Refresh" }).first().click();
+    await expect(group.getByText("The check worktrees folder could not be read, so leftovers in it are not listed.")).toBeVisible();
+    await expect(group.getByText(/Nothing left over/)).toHaveCount(0);
+
+    await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
+    await dashboard.getByRole("button", { name: /Measure (now|again)/ }).click();
+    const categories = dashboard.getByRole("table", { name: "What is in the state directory" });
+    await expect(categories.getByRole("row", { name: /Disposable and check worktrees/ })).toContainText("Not fully listed");
+  } finally {
+    chmodSync(checks, 0o755);
+  }
 });

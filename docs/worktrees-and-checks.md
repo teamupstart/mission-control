@@ -701,8 +701,9 @@ What is listed, all of it read without Git:
     that a known repository still registers as a worktree is still registered too: remove it
     with `git worktree remove` in that repository.
 
-  When `worktrees/` or `check-worktrees/` itself cannot be read, the group says so instead of
-  reporting nothing left over, because the folders in it are not listed.
+  When `worktrees/` or `check-worktrees/` itself cannot be read, or holds more folders than are
+  listed, the group says so and never reports nothing left over, because some folders in it are
+  not listed.
 
   A folder whose modification time is less than ten minutes old is not offered yet, because a
   checkout being created looks the same for a moment. Sizes come from a background `du`, one

@@ -353,6 +353,11 @@ export interface WorktreeLeftoversView {
   unmeasured: number;
 }
 
+/** Whether every root was read to its end, so an empty listing means nothing is left over. */
+export function leftoverRootsComplete(leftovers: Pick<WorktreeLeftoversView, "roots">): boolean {
+  return Object.values(leftovers.roots).every((state) => state === "complete" || state === "absent");
+}
+
 export type WorktreeActionRequest =
   | { action: "recover"; slotId: string }
   | { action: "return"; slotId: string }

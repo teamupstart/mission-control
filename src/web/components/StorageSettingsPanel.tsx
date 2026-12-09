@@ -25,7 +25,7 @@ import {
 } from "@shared/storage-limits.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import type { WorktreeLeftoversView } from "@shared/worktrees.ts";
+import { leftoverRootsComplete, type WorktreeLeftoversView } from "@shared/worktrees.ts";
 import { fetchWorktreeLeftovers } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { formatBytes, relativeTime, untilTime } from "../lib/format.ts";
@@ -473,7 +473,11 @@ function useLeftoverSummary(enabled: boolean, revision: number | string): Worktr
 export function leftoverReclaimable(leftovers: WorktreeLeftoversView): string {
   const removable = leftovers.entries.filter((entry) => entry.removable).length;
   // A listed leftover nothing may remove (an unknown repository, a recent change) still exists.
-  if (removable === 0) return leftovers.entries.length > 0 ? "No removable leftovers" : "No leftovers";
+  if (removable === 0) {
+    // A truncated or unreadable root may hide leftovers, so none listed is not none at all.
+    if (!leftoverRootsComplete(leftovers)) return "Not fully listed";
+    return leftovers.entries.length > 0 ? "No removable leftovers" : "No leftovers";
+  }
   const count = `${removable} ${removable === 1 ? "leftover" : "leftovers"}`;
   if (leftovers.unmeasured === removable) return `${count}, not measured yet`;
   return `${leftovers.unmeasured > 0 ? "at least " : ""}${formatBytes(leftovers.bytes)} in ${count}`;

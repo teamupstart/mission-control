@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { DeadWorktreeRegistrationView, LeftoverCheckoutView, WorktreeLeftoversView } from "../src/shared/worktrees.ts";
+import type {
+  DeadWorktreeRegistrationView, LeftoverCheckoutView, WorktreeActionRequest, WorktreeLeftoversView,
+} from "../src/shared/worktrees.ts";
 import { leftoverReclaimable } from "../src/web/components/StorageSettingsPanel.tsx";
 import { LeftoverCheckouts } from "../src/web/components/WorktreeSettingsPanel.tsx";
 import { BULK_SELECTION_LIMIT } from "../src/web/lib/worktree-selection.ts";
@@ -33,6 +35,25 @@ function render(leftovers: WorktreeLeftoversView, onAction = () => {}): string {
   return renderToStaticMarkup(createElement(LeftoverCheckouts, { leftovers, pendingPaths: new Set<string>(), onAction }));
 }
 
+/** The request each button with a visible label sends, found by walking the rendered element tree. */
+function requestsByLabel(leftovers: WorktreeLeftoversView): Map<string, WorktreeActionRequest> {
+  const sent = new Map<string, WorktreeActionRequest>();
+  const walk = (node: ReactNode): void => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!isValidElement(node)) return;
+    const props = node.props as { children?: ReactNode; onClick?: (event: unknown) => void; "aria-label"?: string };
+    if (node.type === "button" && props.onClick) {
+      const label = props["aria-label"] ?? renderToStaticMarkup(createElement("span", null, props.children)).replace(/<[^>]+>/g, "");
+      props.onClick({ currentTarget: {} });
+      sent.set(label, last!);
+    }
+    walk(props.children);
+  };
+  let last: WorktreeActionRequest | undefined;
+  walk(LeftoverCheckouts({ leftovers, pendingPaths: new Set<string>(), onAction: (request) => { last = request; } }));
+  return sent;
+}
+
 test("bulk previews name at most one request's worth, and each dead registration has its own prune", () => {
   const count = BULK_SELECTION_LIMIT + 2;
   const html = render(view({
@@ -43,20 +64,40 @@ test("bulk previews name at most one request's worth, and each dead registration
   assert.match(html, new RegExp(`Preview prune of ${BULK_SELECTION_LIMIT} of ${count}`));
   assert.equal(html.match(/aria-label="Preview pruning \/elsewhere\/r\d+"/g)?.length, count);
 
+  const sent = requestsByLabel(view({
+    entries: Array.from({ length: count }, (_, index) => entry(index)),
+    registrations: Array.from({ length: count }, (_, index) => registration(index)),
+  }));
+  const first = (prefix: string) => Array.from({ length: BULK_SELECTION_LIMIT }, (_, index) => `${prefix}${index}`);
+  assert.deepEqual(sent.get(`Preview removing ${BULK_SELECTION_LIMIT} of ${count}`), {
+    action: "removeLeftovers", entries: first("task/t"),
+  });
+  assert.deepEqual(sent.get("Preview prune in /repo"), { action: "pruneRegistrations", registrationIds: first("reg") });
+  assert.deepEqual(sent.get(`Preview pruning /elsewhere/r${count - 1}`), {
+    action: "pruneRegistrations", registrationIds: [`reg${count - 1}`],
+  });
+
   const few = render(view({ entries: [entry(1), entry(2)], registrations: [registration(1)] }));
   assert.match(few, /Preview removing all 2/);
   assert.match(few, />Preview prune</);
 });
 
-test("an unreadable root is reported, never as nothing left over", () => {
+test("an unreadable or truncated root is reported, never as nothing left over", () => {
   const html = render(view({ roots: { task: "unreadable", check: "complete" } }));
   assert.match(html, /The task worktrees folder could not be read, so leftovers in it are not listed\./);
   assert.doesNotMatch(html, /Nothing left over/);
+  // Every listed folder was owned, so the truncated listing carries no entries at all.
+  const crowded = render(view({ roots: { task: "truncated", check: "complete" }, owned: 512 }));
+  assert.match(crowded, /Only the first entries of a crowded folder are listed/);
+  assert.doesNotMatch(crowded, /Nothing left over/);
   assert.match(render(view()), /Nothing left over/);
+  assert.match(render(view({ roots: { task: "absent", check: "absent" } })), /Nothing left over/);
 });
 
 test("Storage separates leftovers nothing may remove from no leftovers at all", () => {
   assert.equal(leftoverReclaimable(view()), "No leftovers");
+  assert.equal(leftoverReclaimable(view({ roots: { task: "truncated", check: "complete" } })), "Not fully listed");
+  assert.equal(leftoverReclaimable(view({ roots: { task: "complete", check: "unreadable" } })), "Not fully listed");
   assert.equal(leftoverReclaimable(view({ entries: [entry(1, { kind: "unknown-repository", removable: false })] })), "No removable leftovers");
   assert.equal(leftoverReclaimable(view({ entries: [entry(1)], bytes: 4096 })), "4.0 KiB in 1 leftover");
 });

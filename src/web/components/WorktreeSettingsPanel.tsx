@@ -17,7 +17,7 @@ import type {
   WorktreeRepositoryView,
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
-import { worktreeRetryRequest } from "@shared/worktrees.ts";
+import { leftoverRootsComplete, worktreeRetryRequest } from "@shared/worktrees.ts";
 import type { WorktreesState } from "../useWorktrees.ts";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import { relativeTime } from "../lib/format.ts";
@@ -736,7 +736,8 @@ export function LeftoverCheckouts({
   for (const entry of leftovers.registrations) {
     registrations.set(entry.repository, [...(registrations.get(entry.repository) ?? []), entry]);
   }
-  const nothing = leftovers.entries.length === 0 && leftovers.registrations.length === 0 && unreadable.length === 0;
+  // Absence is reported only from roots read to the end: a truncated or unreadable root may hide some.
+  const nothing = leftovers.entries.length === 0 && leftovers.registrations.length === 0 && leftoverRootsComplete(leftovers);
   return (
     <section className="wt-group" data-anchor="worktrees/leftovers" aria-label="Leftover checkouts">
       <div className="settings-section-head wt-group-head">

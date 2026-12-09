@@ -319,12 +319,12 @@ export class PendingTurnManager {
   private readonly knownKeys = new Map<string, string>();
   private readonly steerScans = new Map<string, SteerReceiptScan>();
   /**
-   * Spoken rows recalled into a composer, by their old turn id: the words the operator said and
-   * the conversation they were queued for. Sending those words back unchanged is still the
+   * Spoken rows recalled into a composer, by their old turn id: the conversation each was queued
+   * for and when it was recalled. Sending the recalled draft, edited or not, is still the
    * operator's voice request (`submitRecalled`). Tab-scoped like the draft that holds the id, so
-   * a restart forgets them and the words go out typed.
+   * a restart forgets them and the draft goes out typed.
    */
-  private readonly recalledSpoken = new Map<string, { noteKey: string; words: string; at: number }>();
+  private readonly recalledSpoken = new Map<string, { noteKey: string; at: number }>();
   private steerTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribe: (() => void) | null = null;
   private started = false;
@@ -651,7 +651,7 @@ export class PendingTurnManager {
     const recalled = recallPendingTurn(key, id, revision, heldVoiceTurn);
     if (recalled) {
       if (recalled.spokenWords !== undefined) {
-        this.rememberRecalledSpoken(recalled.id, key, recalled.spokenWords);
+        this.rememberRecalledSpoken(recalled.id, key);
         this.registry.voiceRouter?.settleSpoken(recalled.id, "cancelled");
       }
       this.registry.refreshPendingTurns(key);
@@ -659,12 +659,12 @@ export class PendingTurnManager {
     return recalled;
   }
 
-  private rememberRecalledSpoken(id: string, noteKey: string, words: string): void {
+  private rememberRecalledSpoken(id: string, noteKey: string): void {
     const now = this.deps.now();
     for (const [turnId, entry] of this.recalledSpoken) {
       if (now - entry.at > RECALLED_SPOKEN_TTL_MS) this.recalledSpoken.delete(turnId);
     }
-    this.recalledSpoken.set(id, { noteKey, words, at: now });
+    this.recalledSpoken.set(id, { noteKey, at: now });
     // Oldest first: a Map iterates in insertion order.
     for (const turnId of this.recalledSpoken.keys()) {
       if (this.recalledSpoken.size <= RECALLED_SPOKEN_LIMIT) break;

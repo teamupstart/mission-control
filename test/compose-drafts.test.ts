@@ -97,6 +97,12 @@ test("a recalled-row marker lives exactly as long as the draft's text", () => {
   markDraftRecalled("s1", "reply", "voice:capture-3");
   clearDraft("s1", "reply");
   assert.equal(readDraftRecalled("s1", "reply"), undefined, "a send clears it");
+  // Every restore sets or clears the mark: a typed row restored over a spoken one carries none.
+  writeDraft("s1", "send", "what failed?");
+  markDraftRecalled("s1", "send", "voice:capture-5");
+  writeDraft("s1", "send", "typed queued words");
+  markDraftRecalled("s1", "send", undefined);
+  assert.equal(readDraftRecalled("s1", "send"), undefined, "a typed restore clears an earlier spoken mark");
   // Marking a box with no draft records nothing.
   markDraftRecalled("s2", "send", "voice:capture-4");
   assert.equal(readDraftRecalled("s2", "send"), undefined);

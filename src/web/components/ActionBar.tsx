@@ -270,7 +270,7 @@ export function ActionBar({
         restore: (text) => {
           input.value = text;
           writeDraft(session.id, "send", text, recalledCommandDraft(text, latestEditable.answerCommand ?? (latestEditable.answerChoice === false ? false : undefined)), latestEditable.answerChoice === true);
-          if (latestEditable.spokenWords !== undefined) markDraftRecalled(session.id, "send", latestEditable.id);
+          markDraftRecalled(session.id, "send", latestEditable.spokenWords !== undefined ? latestEditable.id : undefined);
           setChecked(latestEditable.answerChoice === true);
           input.focus();
           input.setSelectionRange(text.length, text.length);

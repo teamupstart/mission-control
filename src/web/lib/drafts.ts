@@ -65,10 +65,16 @@ export function writeDraft(sessionId: string, kind: DraftKind, text: string, pas
   else drafts.delete(keyOf(sessionId, kind));
 }
 
-/** Mark the draft as recalled from a queued row. Call after the recalled text is written. */
-export function markDraftRecalled(sessionId: string, kind: DraftKind, turnId: string): void {
+/**
+ * Set or clear which queued row the draft was recalled from. Every restore calls this with the
+ * row's id when it was spoken and `undefined` otherwise, so a mark never outlives the words it
+ * describes. Call after the recalled text is written.
+ */
+export function markDraftRecalled(sessionId: string, kind: DraftKind, turnId: string | undefined): void {
   const draft = drafts.get(keyOf(sessionId, kind));
-  if (draft) draft.recalled = turnId;
+  if (!draft) return;
+  if (turnId) draft.recalled = turnId;
+  else delete draft.recalled;
 }
 
 /** The queued row this draft was recalled from, if it still holds text. */

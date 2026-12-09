@@ -1379,7 +1379,7 @@ export function TranscriptPanel({
       restore: (text) => {
         input.value = text;
         writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)) ?? null);
-        if (turn.spokenWords !== undefined) markDraftRecalled(sessionId, "reply", turn.id);
+        markDraftRecalled(sessionId, "reply", turn.spokenWords !== undefined ? turn.id : undefined);
         input.focus();
         input.setSelectionRange(text.length, text.length);
       },

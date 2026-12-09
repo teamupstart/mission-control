@@ -3336,7 +3336,10 @@ Submitting resolves the review as answered, so the agent unblocks with one tool 
 real answers, `→ Chat about it` under each moved question, and an instruction not to decide the
 moved questions or ask them again, to act on the other answers only where they stand alone, and
 to explain each moved question in its next message before ending its turn. The dialog closes
-and the cursor lands in the session's message box. The conversation's record of the answer
+and the cursor lands in the session's message box. In the attention inbox a submit that moves
+questions to chat is settled like any other: the inbox moves on to the next item and closes only
+when nothing is left (see [Moving on](attention-and-alerts.md#unified-split-inbox)), so open the
+conversation yourself to read the agent's explanation. The conversation's record of the answer
 marks each moved question **Moved to chat** rather than **No option chosen**. The structured
 answer carries `chat: true` on each moved decision. A product-issue confirmation moved to chat
 publishes nothing and returns `outcome=cancelled reason=chat published=false`.

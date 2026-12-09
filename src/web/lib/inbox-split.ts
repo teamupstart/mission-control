@@ -243,17 +243,16 @@ export function inboxSplitTabCounts(entries: readonly InboxSplitEntry[]): Record
 }
 
 /**
- * The entry to select once `gone` has left the list: the one that followed it, or failing that
- * the one before it, or null when nothing is left. `previous` is the list as it was before `gone`
- * left, and `present` the list now. Followers are tried in their old order, so answering several
- * things that leave together still lands on the first one still there.
+ * The entry to select once `gone` has left the list: the one that followed it, or, when it was
+ * the last, the top of the list, or null when nothing is left. `previous` is the list as it was
+ * before `gone` left, and `present` the list now, both in the order the operator sees. Followers
+ * are tried in their old order, so answering several things that leave together still lands on
+ * the first one still there.
  */
 export function successorKey(previous: readonly string[], gone: string, present: readonly string[]): string | null {
   const still = new Set(present);
   const at = previous.indexOf(gone);
-  if (at < 0) return present[0] ?? null;
-  for (let i = at + 1; i < previous.length; i += 1) if (still.has(previous[i]!)) return previous[i]!;
-  for (let i = at - 1; i >= 0; i -= 1) if (still.has(previous[i]!)) return previous[i]!;
+  if (at >= 0) for (let i = at + 1; i < previous.length; i += 1) if (still.has(previous[i]!)) return previous[i]!;
   return present[0] ?? null;
 }
 
@@ -392,6 +391,8 @@ export interface SplitSelectionChange {
   movedOn: boolean;
   /** The row now selected is not on the current tab, so the view should show All. */
   showAll: boolean;
+  /** The selected row left and nothing at all is left in the inbox, on any tab. */
+  emptied: boolean;
 }
 
 /**
@@ -400,7 +401,9 @@ export interface SplitSelectionChange {
  * The dashboard opening a report the list holds, by a notification click or because a
  * notification's report has just loaded, selects that report's row, so the pane shows what was
  * asked for. Then a selected row that has left (settled) hands over to its successor in `drawn`,
- * the list as last drawn; and an empty selection takes the first row.
+ * the list as last drawn (`successorKey`); when it was the last row its tab listed and other rows
+ * remain, the top row of All, so the inbox moves on rather than showing an empty tab; and an empty
+ * selection takes the first row.
  */
 export function nextSplitSelection(
   current: SplitSelection,
@@ -431,15 +434,21 @@ export function nextSplitSelection(
     }
   }
   const keys = listed.map((entry) => entry.key);
+  let emptied = false;
   if (selected !== null && !keys.includes(selected)) {
     selected = successorKey(drawn, selected, keys);
+    if (selected === null && all.length > 0) {
+      selected = all[0]!.key;
+      showAll = true;
+    }
     movedOn = selected !== null;
+    emptied = all.length === 0;
     changed = true;
   } else if (selected === null && keys.length > 0) {
     selected = keys[0]!;
     changed = true;
   }
-  return changed ? { selection: { selected, seenOpenReportId: openReportId }, movedOn, showAll } : null;
+  return changed ? { selection: { selected, seenOpenReportId: openReportId }, movedOn, showAll, emptied } : null;
 }
 
 /**

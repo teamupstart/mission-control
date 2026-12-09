@@ -1,6 +1,6 @@
 import type { SpokenName } from "./voice-names.ts";
 import { VOICE_COMMON_WORDS } from "./voice-common-words.ts";
-import { heardForm, matchHeardName, nearHeardNames, VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames } from "./voice-heard-words.ts";
 import { relayedAt, spokenWords, VOICE_ADDRESS_WINDOW_WORDS } from "./voice-routing.ts";
 
 /**
@@ -194,7 +194,7 @@ function parseFocusAt(text: string, words: readonly Located[], verb: VerbAt, ros
   return {
     command: "focus",
     prefix: text.slice(0, verbWord.index),
-    leadOnlyFillers: lead.every((w) => VOICE_PREFIX_FILLERS.has(w.normalized) || VOICE_PREFIX_OPENERS.has(w.normalized)),
+    leadOnlyFillers: lead.every((w) => isPrefixFillerOrOpener(w.normalized)),
     nameText,
     match: match.kind === "none" ? { kind: "unknown" }
       : match.kind === "near" || match.candidates.length > 1 ? { kind: "ask", candidates: match.candidates }

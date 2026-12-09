@@ -1,9 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dashboardSpecs, allPanels, makeDashboard, recordingRules } from './dashboards.ts';
+import { launchRuleTests } from './launch-fixture.ts';
 const outputs = new Map<string, string>();
 for (const spec of dashboardSpecs) outputs.set(`observability/grafana/dashboards/${spec.uid}.json`, JSON.stringify(makeDashboard(spec), null, 2) + '\n');
 // JSON is valid YAML; no additional YAML serializer or build dependency is needed.
 outputs.set('observability/prometheus/cohorts.yml', JSON.stringify(recordingRules(), null, 2) + '\n');
+outputs.set('observability/prometheus/launches.test.yml', JSON.stringify(launchRuleTests(), null, 2) + '\n');
 outputs.set('observability/grafana/panel-manifest.json', JSON.stringify(dashboardSpecs.map((s) => ({
   uid: s.uid, question: s.title, panels: allPanels(s).map((p, i) => ({ id: i + 2, ...p,
     filters: ['environment', 'installation', ...(p.filter && ['runs', 'reviews', 'tasks'].includes(p.filter) ? [`${p.filter}_axis`, `${p.filter}_slice`] : [])],

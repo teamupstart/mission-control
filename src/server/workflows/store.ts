@@ -6165,6 +6165,7 @@ export class WorkflowStore {
           bindingHasOtherRun: Boolean(row.binding_has_other_run),
           recoverableInspectorFeedback: this.recoverableInspectorFeedback(run) !== null,
           recoverableSessionAction: this.recoverableLostSessionAction(run) !== null,
+          redeliverableSessionAction: this.recoverableRefusedSessionAction(run) !== null,
         }),
         // `MAX(s.round)` and never a count of submissions: a repair round may now hold
         // several evidence segments, so counting rows would inflate the number the repair
@@ -10402,6 +10403,87 @@ export class WorkflowStore {
       }, input.now);
       return this.mustAttempt(input.attemptId);
     });
+  }
+
+  /** The refused session-action packet a blocked run may send again on operator authority, or null.
+   * A refusal proves nothing was typed, so one more send of the same row cannot deliver it twice. */
+  recoverableRefusedSessionAction(
+    run: WorkflowRunMetadata,
+  ): { attempt: WorkflowNodeAttempt; delivery: WorkflowDelivery } | null {
+    if (run.status !== "blocked") return null;
+    if (!["session_action_blocked", "delivery_refused", "delivery_blocked"].includes(run.currentPhase)) return null;
+    const detail = run.gateState && !Array.isArray(run.gateState) && typeof run.gateState === "object"
+      ? run.gateState : null;
+    const submission = this.latestSubmissionIdentity(run.id);
+    const binding = this.getBinding(run.bindingId);
+    // Only Live sends a re-armed packet; Preview offers no send to answer with.
+    if (!submission || binding?.state !== "active" || !binding.sessionId || binding.deliveryMode !== "live") return null;
+    for (const attempt of this.listAttempts(submission.id)) {
+      if (!attempt.sessionAction || this.latestAttemptForNode(submission.id, attempt.nodeId)?.id !== attempt.id) continue;
+      const parsed = SessionActionAttemptStateSchema.safeParse(attempt.output);
+      if (!parsed.success || !parsed.data.deliveryId) continue;
+      const blockedByRefusal = attempt.state === "error" && parsed.data.blocked?.code === "delivery_refused";
+      if (attempt.state !== "waiting" && !blockedByRefusal) continue;
+      if (run.currentPhase === "session_action_blocked"
+        ? detail?.attemptId !== attempt.id || detail.code !== "delivery_refused"
+        : typeof detail?.deliveryId === "string" && detail.deliveryId !== parsed.data.deliveryId) continue;
+      const delivery = this.getDelivery(parsed.data.deliveryId);
+      if (delivery?.state !== "refused" || delivery.nodeAttemptId !== attempt.id) continue;
+      // The prepared packet's skill prefix no longer matches its library: these bytes can never send.
+      if (delivery.error === "required_skill_invocation_stale") continue;
+      if (delivery.sessionId !== binding.sessionId || delivery.noteKey !== binding.noteKey) continue;
+      if (this.listDeliveriesForAttempt(attempt.id).some((other) => other.id !== delivery.id
+        && ["prepared", "sending", "delivered", "uncertain"].includes(other.state))) continue;
+      return { attempt, delivery };
+    }
+    return null;
+  }
+
+  /** Return a refused action to `awaiting_send` and its same packet row to `prepared`, in one
+   * transaction, so a stop right after it leaves a packet startup recovery offers exactly once. */
+  rearmRefusedSessionAction(input: {
+    runId: string;
+    deliveryId: string;
+    requestId: string | null;
+    now: number;
+  }): { attempt: WorkflowNodeAttempt; delivery: WorkflowDelivery } | null {
+    return this.mutate(() => {
+      const run = this.getRun(input.runId);
+      const found = run ? this.recoverableRefusedSessionAction(run) : null;
+      if (!run || !found || found.delivery.id !== input.deliveryId) return null;
+      const state = SessionActionAttemptStateSchema.parse(found.attempt.output);
+      const reopened = this.db.prepare(
+        `UPDATE workflow_node_attempts
+            SET state = 'waiting', error = NULL, finished_at = NULL, output_json = ?, updated_at = ?
+          WHERE id = ? AND state IN ('waiting', 'error')`,
+      ).run(JSON.stringify({
+        ...state, wait: "awaiting_send", anchor: null, blocked: null, sessionMissingSince: null,
+      } satisfies SessionActionAttemptState), input.now, found.attempt.id);
+      const prepared = this.db.prepare(
+        `UPDATE workflow_deliveries SET state = 'prepared', error = NULL, updated_at = ?
+          WHERE id = ? AND state = 'refused'`,
+      ).run(input.now, found.delivery.id);
+      if (Number(reopened.changes) !== 1 || Number(prepared.changes) !== 1) {
+        throw new Error("A refused session action changed while it was being re-armed");
+      }
+      this.setRunState(run.id, "waiting_for_action", "session_action", {
+        nodeId: found.attempt.nodeId,
+        attemptId: found.attempt.id,
+        deliveryId: found.delivery.id,
+        ...(found.attempt.sessionAction ? { action: found.attempt.sessionAction.name } : {}),
+      }, input.now);
+      this.appendEvent(run.id, "session_action_redelivery_armed", {
+        attemptId: found.attempt.id,
+        nodeId: found.attempt.nodeId,
+        deliveryId: found.delivery.id,
+        priorError: found.delivery.error,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+      }, input.now);
+      return { attempt: this.mustAttempt(found.attempt.id), delivery: this.mustDelivery(found.delivery.id) };
+    }, (result) => result ? [
+      { kind: "attempt", id: result.attempt.id, now: input.now },
+      { kind: "delivery", id: result.delivery.id, now: input.now },
+    ] : null);
   }
 
   private mustAttempt(id: string): WorkflowNodeAttempt {

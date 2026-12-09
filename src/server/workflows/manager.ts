@@ -615,6 +615,8 @@ interface PublicationReadback {
  */
 const WORKFLOW_SESSION_ACTION_SESSION_GRACE_MS = 10 * 60_000;
 const SESSION_ACTION_DECISIONS_STALE = "session_action_operator_decisions_stale";
+/** The write guard's answer once the runtime is stopping: an interruption, never a refusal. */
+const WORKFLOW_RUNTIME_STOPPING = "workflow_runtime_stopping";
 
 /**
  * The recovery half of a recoverable `session_lost` block's stored detail.
@@ -980,6 +982,8 @@ export class WorkflowManager {
   private readonly queuedDeliveries = new Set<string>();
   /** Prepared packets held because their session is paused, re-offered when it resumes. */
   private readonly pausedDeliveries = new Set<string>();
+  /** Set when `stop()` begins: no packet starts a write after that, and none is refused by it. */
+  private stopping = false;
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly queues: QueueManager;
   private readonly inject: typeof injectPrompt;
@@ -1147,6 +1151,7 @@ export class WorkflowManager {
   }
 
   start(): void {
+    this.stopping = false;
     if (!this.inspectionUnsubscribe) {
       this.inspectorConfigUnsubscribe = this.registry.onInspectorConfigChanged(rows => {
         this.scheduleInspectorConfigChange(rows);
@@ -1261,6 +1266,9 @@ export class WorkflowManager {
   }
 
   async stop(): Promise<void> {
+    // Synchronously, before any await: daemon shutdown tears session drivers down while this
+    // promise is still pending, and a write begun then would be refused for good.
+    this.stopping = true;
     await this.localPlans?.stop();
     for (const cancel of this.transferWaiters) cancel();
     this.unsubscribe?.();
@@ -3282,7 +3290,7 @@ export class WorkflowManager {
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
     const existingEvent = this.store.listEvents(run.id).find((event) =>
       (event.kind === "manual_infrastructure_retry" || event.kind === "manual_command_retry"
-        || event.kind === "session_action_rechecked") &&
+        || event.kind === "session_action_rechecked" || event.kind === "session_action_redelivery_armed") &&
       event.payload &&
       !Array.isArray(event.payload) &&
       typeof event.payload === "object" &&
@@ -3311,6 +3319,19 @@ export class WorkflowManager {
           ok: false,
           reason: "not_infrastructure_failure",
           message: "This action is no longer blocked on its session",
+        };
+      }
+      return { ok: true, value: { run: this.store.getRun(run.id) ?? run, submission } };
+    }
+    // A refused action packet is sent again in place: nothing was typed, so one more send
+    // cannot deliver it twice, and no round is spent. See `recoverableRefusedSessionAction`.
+    const refused = this.store.recoverableRefusedSessionAction(run);
+    if (refused && (!input.nodeAttemptId || input.nodeAttemptId === refused.attempt.id)) {
+      if (!this.redeliverRefusedSessionAction(run.id, refused.delivery.id, input.requestId, now)) {
+        return {
+          ok: false,
+          reason: "not_infrastructure_failure",
+          message: "This action's packet is no longer waiting to be sent again",
         };
       }
       return { ok: true, value: { run: this.store.getRun(run.id) ?? run, submission } };
@@ -4515,6 +4536,14 @@ export class WorkflowManager {
         current: delivery,
       };
     }
+    // Refused before anything is recorded, so the same request can be retried after the restart.
+    if (this.stopping) {
+      return {
+        ok: false,
+        reason: "session_unavailable",
+        message: "Mission Control is restarting; retry this delivery once it is back",
+      };
+    }
     const targeted = this.store.confirmDeliveryRetryTarget(
       delivery.id,
       input.expectedSessionId,
@@ -4527,6 +4556,19 @@ export class WorkflowManager {
         reason: "conflict",
         message: "The workflow attachment changed; refresh before confirming this retry target",
         current: this.store.getBinding(run.bindingId),
+      };
+    }
+    // A blocked action is re-armed with its packet first. Retrying the packet alone is refused
+    // as `session_action_not_waiting`, which used to park the run where nothing could clear it.
+    const actionAttempt = delivery.kind === "session_action" && delivery.nodeAttemptId
+      ? this.store.getAttempt(delivery.nodeAttemptId) : null;
+    if (delivery.kind === "session_action" && actionAttempt?.state !== "waiting"
+      && !this.store.rearmRefusedSessionAction({ runId: run.id, deliveryId: delivery.id, requestId: input.requestId, now })) {
+      return {
+        ok: false,
+        reason: "invalid_delivery_state",
+        message: "This action's packet cannot be sent again from here; use the run's recovery actions instead",
+        current: this.store.getDelivery(delivery.id) ?? targeted,
       };
     }
     await this.deliverPrepared(delivery.id, true);
@@ -8464,6 +8506,8 @@ export class WorkflowManager {
     const delivery = this.store.getDelivery(deliveryId);
     if (!delivery || transferForNote(delivery.noteKey)) return;
     if (delivery.state !== "prepared" && !(explicitRetry && delivery.state === "refused")) return;
+    // Left `prepared` for the next daemon, whose recovery offers it once. See `stop()`.
+    if (this.stopping) return;
     // As on restart, retain obsolete Inspector packets unsent. A sibling hold or pause can
     // outlive the failed head; releasing it must not inject old feedback or block the new review.
     if (delivery.kind === "inspector_feedback" && !this.inspectorFeedbackIsCurrent(delivery)) {
@@ -8568,11 +8612,15 @@ export class WorkflowManager {
     let clientMessageId: string | undefined;
     let terminalSubmit: ReturnType<typeof terminalSubmissionBoundary> = null;
     let competingSend = false;
+    let guardRefused = false;
     let stopObservingSends: (() => void) | undefined;
     const reserveAtWrite: PromptWriteGuard = (phase, receiptTarget) => {
       const block = this.deliveryBlock(sending, expectedPane)
         ?? (sending.kind === "inspector_feedback" && !this.inspectorFeedbackIsCurrent(sending)
           ? "inspector_feedback_superseded" : null);
+      if (block) guardRefused = true;
+      // A stop that began after the claim still stops the first write; a pasted packet keeps its Enter.
+      if (!block && this.stopping && phase !== "submit" && !receipt) return WORKFLOW_RUNTIME_STOPPING;
       if (block || phase === "preflight") return block;
       if (phase === "submit") {
         terminalSubmit = receipt ? terminalSubmissionBoundary(sessionMessages(this.registry.getSession(session.id)!)) : null;
@@ -8645,13 +8693,19 @@ export class WorkflowManager {
         // authorship on file, and the cost of being wrong that way is one suppressed retype.
         // Only a reservation this send made: a refused one recorded nothing, and releasing would
         // give back an earlier reservation of the same text.
-        const requeue = result.error === "inspector_feedback_superseded" || result.error === PAUSED_SESSION_REASON;
+        // Shutdown tearing the driver down is an interruption; a pane or guard refusal stays one.
+        const interrupted = this.stopping && !result.paneBlocked && !guardRefused && attributionRefused === null;
+        const requeue = interrupted || result.error === "inspector_feedback_superseded"
+          || result.error === PAUSED_SESSION_REASON;
         const reason = result.paneBlocked ? "pane_blocked" : (result.error ?? "delivery_refused");
         const refused = this.store.finishDeliverySend(sending.id, requeue ? "prepared" : "refused",
           requeue ? null : reason, Date.now(), receipt?.id);
         if (receipt) noteDiscardedWorkflowReceipt(sending.noteKey);
         if (result.pasted === false && receipt && attributionRefused === null) releaseInjection(session.id, sending.payload);
         if (requeue) {
+          if (refused && interrupted) {
+            this.store.appendEvent(sending.runId, "delivery_interrupted", { deliveryId: sending.id, reason });
+          }
           if (refused && result.error === PAUSED_SESSION_REASON) {
             this.pausedDeliveries.add(sending.id);
             if (!this.registry.getSession(sending.sessionId)?.pause) this.offerResumedDeliveries(sending.sessionId);
@@ -10029,6 +10083,16 @@ export class WorkflowManager {
   private lostSessionReturned(binding: WorkflowBinding): boolean {
     const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
     return Boolean(session && session.state !== "exited" && noteKeyFor(session) === binding.noteKey);
+  }
+
+  /** Re-arm a refused action packet and offer it once through the ordinary send path. */
+  private redeliverRefusedSessionAction(runId: string, deliveryId: string, requestId: string | null, now: number): boolean {
+    const rearmed = this.store.rearmRefusedSessionAction({ runId, deliveryId, requestId, now });
+    if (!rearmed) return false;
+    this.publishRun(runId);
+    const binding = this.store.getBinding(this.store.getRun(runId)?.bindingId ?? "");
+    if (binding?.deliveryMode === "live") this.schedulePreparedDelivery(deliveryId);
+    return true;
   }
 
   private reopenLostSessionAction(

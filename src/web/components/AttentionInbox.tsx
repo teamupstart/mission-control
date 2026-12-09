@@ -26,7 +26,6 @@ import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { AgentDot, EnsembleProgressDots } from "./session-bits.tsx";
 import { ReviewCard } from "./ReviewModal.tsx";
-import { requestComposerFocus } from "../lib/composer-focus.ts";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
@@ -494,6 +493,8 @@ export function AttentionInbox({
           </>
         }
         emptyText={emptyText}
+        // A submit that leaves nothing at all in the inbox closes it; anything left is moved on to.
+        onEmptied={onClose}
       />
     </Overlay>
   );
@@ -539,7 +540,6 @@ function InboxReviewCards({
   reviews,
   initialQuestionId,
   questionTitleRef,
-  onOpenSession,
   files,
   onOpenPath,
 }: {
@@ -547,7 +547,6 @@ function InboxReviewCards({
   reviews: readonly ReviewItem[];
   initialQuestionId?: string;
   questionTitleRef: Ref<HTMLHeadingElement>;
-  onOpenSession: (sessionId: string) => void;
   files?: SessionFilesController;
   onOpenPath?: (sessionId: string, path: string) => void;
 }): React.JSX.Element {
@@ -556,6 +555,9 @@ function InboxReviewCards({
   // Stable while the handler and session are, for `Markdown`'s memo - see `openPathAndLeave`.
   const openSessionFile = useCallback((path: string) => onOpenPath?.(sessionId, path), [onOpenPath, sessionId]);
   const openPath = onOpenPath ? openSessionFile : undefined;
+  // No `onMovedToChat`: a question moved to chat is settled like any other submit, so the inbox
+  // moves on to the next item instead of leaving for the conversation, and closes only when
+  // nothing is left (`InboxSplitView`). The review modal still goes to chat.
   return (
     <>
       {reviews.map((review) => (
@@ -566,10 +568,6 @@ function InboxReviewCards({
           titleRef={review.id === initialQuestionId ? questionTitleRef : undefined}
           session={session}
           note={session.note}
-          onMovedToChat={(sessionId) => {
-            onOpenSession(sessionId);
-            requestComposerFocus(sessionId);
-          }}
           checkoutPaths={checkoutPaths}
           onOpenPath={openPath}
         />
@@ -806,7 +804,6 @@ function InboxItem({
             reviews={item.reviews}
             initialQuestionId={initialQuestionId}
             questionTitleRef={questionTitleRef}
-            onOpenSession={onOpenSession}
             files={files}
             onOpenPath={onOpenPath}
           />

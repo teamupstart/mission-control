@@ -40,6 +40,13 @@ import {
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 
+function logRetentionOutcome(taskId: string, blocker?: string): void {
+  // Production blockers are path-free sentences. Keep unexpected dependency text out of logs.
+  const reason = blocker && /[/\\\r\n]/.test(blocker) ? "checkout return could not be verified" : blocker?.slice(0, 180);
+  console.info(`[worktrees] ${JSON.stringify({ event: "retention", taskId: taskId.slice(0, 80),
+    outcome: blocker === undefined ? "removed" : "held", blocker: reason ?? null })}`);
+}
+
 // The daemon's durable, task-level worktree activity clock, and the sweep that acts on it.
 //
 // It answers one question on a slow loop - "when did anything Git-visible last change in this
@@ -509,7 +516,7 @@ export class TaskWorktreeRetentionObserver {
           if (cleanup) cleanups[cleanup] = (cleanups[cleanup] ?? 0) + 1;
         } catch (error) {
           outcomes.failed = (outcomes.failed ?? 0) + 1;
-          console.error(`[retention] observation or cleanup failed for task ${task.id}:`, error);
+          logRetentionOutcome(task.id, `retention observation or cleanup failed (${readFailureClass(error)})`);
         }
       }
     };
@@ -542,6 +549,7 @@ export class TaskWorktreeRetentionObserver {
     const hold = (reason: string) => {
       holdTaskWorktreeRetention(task.id, reason, this.deps.now(), before);
       this.deps.cleanup?.refreshSummary(task.id);
+      logRetentionOutcome(task.id, reason);
       return { outcome: "unknown-recorded" as const, due: null };
     };
     const blocked = departure?.useBlocker(task);
@@ -596,6 +604,7 @@ export class TaskWorktreeRetentionObserver {
     // generation that moved under the pass - yields no candidate at all, which is what makes
     // "we could not look" structurally unable to authorize a deletion.
     const row = result.row;
+    if (fingerprint.kind === "unknown") logRetentionOutcome(task.id, fingerprint.reason);
     const reportOnlyBlocker = departure?.reportOnlyBlocker;
     if (departure && reportOnlyBlocker && row && fingerprint.kind === "known" &&
         row.unownedSince !== null && row.cleanupDueAt <= now) {
@@ -606,10 +615,12 @@ export class TaskWorktreeRetentionObserver {
       }
       const protectedAgain = departure.useBlocker(current);
       if (protectedAgain) return hold(protectedAgain);
+      const blocker = reason ?? "report only: checkout passed read-only eligibility checks";
       this.deps.record({
         taskId: task.id, generation: after, fingerprint: null, now, retentionMs: this.deps.retentionMs(),
-        reason: reason ?? "report only: checkout passed read-only eligibility checks",
+        reason: blocker,
       });
+      logRetentionOutcome(task.id, blocker);
       return { outcome: result.outcome, due: null };
     }
     if (
@@ -683,7 +694,10 @@ export class TaskWorktreeRetentionObserver {
     if (!cleanup || this.stopped) return null;
     const departure = this.deps.departure;
     const policyAllowsReturn = () => departure?.canReclaim?.(due.row, due.early) ?? true;
-    if (!policyAllowsReturn()) return null;
+    if (!policyAllowsReturn()) {
+      logRetentionOutcome(due.taskId, "retention policy no longer allows return");
+      return null;
+    }
     const token = cleanup.mintToken();
     const claim = cleanup.claim({
       taskId: due.taskId,
@@ -696,7 +710,10 @@ export class TaskWorktreeRetentionObserver {
     });
     // Refused claims are ordinary, not errors: another pass or another daemon got there first,
     // the deadline moved, or the task was replaced between the probe and the transaction.
-    if (!claim.claimed) return `claim-refused:${claim.refusal}`;
+    if (!claim.claimed) {
+      logRetentionOutcome(due.taskId, "cleanup eligibility changed before return");
+      return `claim-refused:${claim.refusal}`;
+    }
 
     const outcome = await cleanup.reclaim({
       taskId: due.taskId,
@@ -709,12 +726,16 @@ export class TaskWorktreeRetentionObserver {
     });
 
     const now = this.deps.now();
+    const finish = (result: string, blocker?: string) => {
+      logRetentionOutcome(due.taskId, blocker);
+      return result;
+    };
     switch (outcome.kind) {
       case "not-queued": {
         // The repository is busy with another cleanup, or this task already has one waiting.
         // Nothing was attempted, so nothing is penalised - the claim simply goes back.
         cleanup.release(due.taskId, token, now);
-        return "not-queued";
+        return finish("not-queued", "the repository cleanup queue is busy");
       }
       case "reclaimed": {
         const result = cleanup.complete(due.taskId, token);
@@ -723,9 +744,9 @@ export class TaskWorktreeRetentionObserver {
         // which the row must survive: deleting it would grant that tree a brand new 30 days.
         if (result.kind === "still-held") {
           await this.deferWithRemaining(due, token, now, "cleanup left a checkout behind");
-          return "reclaimed-partial";
+          return finish("reclaimed-partial", "cleanup left a checkout behind");
         }
-        return "reclaimed";
+        return finish("reclaimed");
       }
       case "activity-changed": {
         // Work landed in the checkout between this pass's probe and the cleanup's own. The
@@ -733,14 +754,14 @@ export class TaskWorktreeRetentionObserver {
         // new full window, from a real reading rather than from this attempt's guess.
         cleanup.release(due.taskId, token, now);
         cleanup.refreshSummary(due.taskId);
-        return "activity-changed";
+        return finish("activity-changed", "Git activity changed during cleanup");
       }
       case "ownership-changed": {
         // A re-dispatch, a reschedule, a manual reclaim. The old deadline describes resources
         // this task no longer has, so ordinary observation reseeds under the replacement rule.
         cleanup.release(due.taskId, token, now);
         cleanup.refreshSummary(due.taskId);
-        return "ownership-changed";
+        return finish("ownership-changed", outcome.detail);
       }
       default: {
         // An early attempt refused before anything moved is not a failed cleanup: the window was
@@ -750,11 +771,11 @@ export class TaskWorktreeRetentionObserver {
         if (due.early && (outcome.kind === "validation-unknown" || outcome.kind === "archive-refused")) {
           cleanup.release(due.taskId, token, now);
           cleanup.refreshSummary(due.taskId);
-          return `early-${outcome.kind}`;
+          return finish(`early-${outcome.kind}`, outcome.detail);
         }
         await this.deferWithRemaining(due, token, now, outcome.detail);
         cleanup.refreshSummary(due.taskId);
-        return outcome.kind;
+        return finish(outcome.kind, outcome.detail);
       }
     }
   }

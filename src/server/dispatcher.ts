@@ -3555,7 +3555,8 @@ export async function teardownWorktree(
     // collection before closing their shared home, then check again at each provider.
     for (const tree of trees) {
       if (!tree.worktreePath) continue;
-      const blocked = await beforeReturn?.(tree.worktreePath);
+      const sweep = beforeReturn && tree.provider === "git" ? extensions.ignoredSweep?.(tree.worktreePath) : undefined;
+      const blocked = await (sweep ? sweep.guard() : beforeReturn?.(tree.worktreePath));
       if (blocked) throw new Error(blocked);
     }
     const killed = await killHome(task.homeName, undefined, task.homeBackend ?? null, task.terminalResourceId ?? null);
@@ -3606,6 +3607,8 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  /** Move the preflight's ignored entries to evidence before the strict removal guard. */
+  ignoredSweep?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
   /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /**
@@ -3726,10 +3729,16 @@ async function teardownOneWorktree(
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
-  const blocked = await beforeReturn?.(worktreePath);
+  const sweep = beforeReturn && task.provider === "git" ? extensions.ignoredSweep?.(worktreePath) : undefined;
+  const blocked = await (sweep ? sweep.guard() : beforeReturn?.(worktreePath));
   if (blocked) throw new Error(blocked);
   if (beforeReturn && extensions.unregistered && task.provider === "git" &&
       (await extensions.unregistered(worktreePath)) !== "registered") return;
+  if (sweep && beforeReturn) {
+    await sweep.preserve();
+    const remaining = await beforeReturn(worktreePath);
+    if (remaining) throw new Error(remaining);
+  }
 
   if (task.provider === "mission") {
     if (!manager) throw new Error("native worktree manager is unavailable");

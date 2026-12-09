@@ -72,6 +72,7 @@ import {
   WORKTREE_SLOT_STATES,
   WorktreeStore,
   isDepsWriteAhead,
+  legacyGoQuarantine,
   quarantineRecoverable,
   type WorktreePoolRow,
   type WorktreeQuarantineCategory,
@@ -2586,7 +2587,8 @@ export class WorktreeManager {
           errors.push(`slot ${slot.ordinal}: ${reason}`);
         };
         if (slot.state === "quarantined") {
-          if (!quarantineRecoverable(slot.quarantineCategory)) {
+          const retiredGoRule = ignoredSweepMode() === "enforce" && legacyGoQuarantine(slot);
+          if (!retiredGoRule && !quarantineRecoverable(slot.quarantineCategory)) {
             errors.push(`slot ${slot.ordinal}: ${slot.quarantineCategory === null
               ? "an uncategorized legacy quarantine"
               : `a ${bounded(slot.quarantineCategory)} quarantine`} needs operator action; Reconcile does not recover it`);
@@ -2600,8 +2602,11 @@ export class WorktreeManager {
           const proof = await this.proveQuarantineRecovery(pool, slot);
           const failed = proof.checks.find((check) => check.status !== "passed");
           if (failed) errors.push(`slot ${slot.ordinal}: ${failed.detail}`);
-          else if (this.store.recoverQuarantined(slot.id, slot.version, slot.currentHeadSha!, now)) {
-            this.logSlot(slot, "quarantine_recovered", "all recovery safety checks passed", slot.quarantineReason);
+          else if (retiredGoRule && ignoredSweepMode() !== "enforce") {
+            errors.push(`slot ${slot.ordinal}: ignored file sweep is disabled or report only`);
+          } else if (this.store.recoverQuarantined(slot.id, slot.version, slot.currentHeadSha!, now, retiredGoRule)) {
+            this.logSlot(slot, "quarantine_recovered", "all recovery safety checks passed",
+              retiredGoRule ? "retired ignored Go scan" : slot.quarantineReason);
             this.publish();
           } else errors.push(`slot ${slot.ordinal}: quarantine recovery raced`);
           continue;

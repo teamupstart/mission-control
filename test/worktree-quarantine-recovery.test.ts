@@ -21,7 +21,9 @@ import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { taskResourceGeneration } from "../src/server/task-resource-generation.ts";
 import { prepareRun, run } from "../src/server/util/exec.ts";
+import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -135,6 +137,42 @@ test("a transient quarantine is re-proven by reconcile and the pool regains its 
 
 // ---- store ---------------------------------------------------------------------------------
 
+test("reconcile reopens idle legacy Go quarantines only after current safety checks pass", async () => {
+  const repository = repo("mission-legacy-go-recovery-");
+  writeFileSync(join(repository.clone, ".git", "info", "exclude"), "scratch.go\n");
+  let occupied = false;
+  const { manager } = harness(1, {
+    occupancy: async (paths) => new Map(paths.map((path) => [path, occupied
+      ? { status: "known", occupants: [{ pid: 42, ppid: 1, cwd: path, command: "shell", startMs: 1, startRaw: "1", knownOwner: null }] }
+      : { status: "known", occupants: [] }])),
+  });
+  const input = { repositoryPath: repository.clone, baseSha: repository.sha, owner: { kind: "manual" as const, key: "first" } };
+  const lease = acquired(await manager.acquire(input));
+  assert.equal((await manager.release(lease)).outcome, "released");
+  const slot = manager.store.slot(lease.slotId)!;
+  const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go". Check command did not run. Inspection left files preserved in place. Slot quarantined. Inspect and preserve the artifacts before recovering or destroying the slot.`;
+  const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+  assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2), null);
+  assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version - 1, repository.sha, 2, true), null);
+  const goFile = join(slot.path, "scratch.go");
+  writeFileSync(goFile, "local ignored Go source");
+  const local = join(slot.path, "local-work");
+  writeFileSync(local, "do not discard");
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
+  assert.equal(readFileSync(local, "utf8"), "do not discard");
+  rmSync(local);
+  occupied = true;
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
+  occupied = false;
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "available");
+  assert.equal(readFileSync(goFile, "utf8"), "local ignored Go source");
+  assert.equal(acquired(await manager.acquire(input)).slotId, slot.id);
+  assert.equal(manager.store.slots(lease.poolId).length, 1, "recovery restores capacity within the limit");
+});
+
 /** A released slot in a real pool, so the store's compare-and-swaps meet real rows. */
 async function releasedSlot(prefix: string) {
   const repository = repo(prefix);
@@ -144,6 +182,60 @@ async function releasedSlot(prefix: string) {
   assert.equal((await manager.release(lease)).outcome, "released");
   return { manager, lease, repository, slot: manager.store.slot(lease.slotId)! };
 }
+
+for (const recovery of ["store", "reconcile"] as const) {
+  test(`legacy Go recovery accepts a matching null-category quarantine through ${recovery}`, async () => {
+    const { manager, slot, repository } = await releasedSlot("mission-quarantine-null-go-");
+    const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go"`;
+    const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+    db.prepare("UPDATE worktree_slots SET quarantine_category = NULL WHERE id = ?").run(slot.id);
+    assert.equal(manager.store.slot(slot.id)?.quarantineCategory, null);
+
+    if (recovery === "store") {
+      assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2), null);
+      assert.ok(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2, true));
+    } else {
+      await manager.reconcile();
+    }
+    assert.equal(manager.store.slot(slot.id)?.state, "available");
+  });
+}
+
+test("legacy Go recovery holds a null-category quarantine with an unrelated reason", async () => {
+  const { manager, slot, repository } = await releasedSlot("mission-quarantine-null-unrelated-");
+  const quarantined = manager.store.quarantine(slot.id, "state", "available slot had dirty work", null, 1, slot.version)!;
+  db.prepare("UPDATE worktree_slots SET quarantine_category = NULL WHERE id = ?").run(slot.id);
+  assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2, true), null);
+  await manager.reconcile();
+  assert.deepEqual(manager.store.slot(slot.id), { ...quarantined, quarantineCategory: null });
+});
+
+for (const [name, reasonFor] of [
+  ["an unrelated state reason", () => "available slot has dirty or untracked work"],
+  ["a Go finding from a different path", (path: string) => `Pool contamination in ${path}-other: 1 ignored Go source file(s): "scratch.go"`],
+  ["a Go diagnostic with no findings", (path: string) => `Pool contamination in ${path}: 0 ignored Go source file(s): "scratch.go"`],
+] as const) {
+  test(`legacy Go recovery refuses ${name} in the store and during reconciliation`, async () => {
+    const { manager, slot, repository } = await releasedSlot("mission-quarantine-unrelated-state-");
+    const quarantined = manager.store.quarantine(slot.id, "state", reasonFor(slot.path), null, 1, slot.version)!;
+    assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2, true), null);
+    await manager.reconcile();
+    assert.deepEqual(manager.store.slot(slot.id), quarantined);
+  });
+}
+
+test("legacy Go recovery holds a matching quarantine while the ignored sweep flag is off", async (t) => {
+  const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
+  const { manager, slot } = await releasedSlot("mission-quarantine-go-sweep-off-");
+  const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go"`;
+  const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+  await manager.reconcile();
+  assert.deepEqual(manager.store.slot(slot.id), quarantined);
+
+  setSweep(true);
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "available", "the same slot passes with the sweep enabled");
+});
 
 test("store: only the transition into quarantine records its reason, category and time", async () => {
   const { manager, slot } = await releasedSlot("mission-quarantine-store-enter-");
@@ -566,8 +658,22 @@ test("inventory promises recovery only to an observation quarantine that holds n
   assert.equal(slots.find((slot) => slot.id === idle.slotId)?.quarantineRecoverable, true);
 });
 
+test("inventory reports legacy Go recovery only while the sweep is enforcing", async (t) => {
+  const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
+  const { manager, slot } = await releasedSlot("mission-quarantine-inventory-go-");
+  const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go"`;
+  const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+  const operations = recoveryOperations(manager);
+  const recoverable = async () => (await operations.inventory()).repositories.flatMap((pool) => pool.slots)
+    .find((entry) => entry.id === slot.id)?.quarantineRecoverable;
+  assert.equal(await recoverable(), true);
+  assert.equal(quarantineAutoRecoverable({ ...quarantined, activeOwnerKey: "held" }, true), false);
+  setSweep(false);
+  assert.equal(await recoverable(), false);
+});
+
 test("a partial lease identity is enough to withhold the recovery promise", () => {
-  const base = { quarantineCategory: "observation", activeLeaseId: null, activeOwnerKind: null, activeOwnerKey: null };
+  const base = { path: "/checkout", quarantineReason: null, quarantineCategory: "observation", activeLeaseId: null, activeOwnerKind: null, activeOwnerKey: null };
   assert.equal(quarantineAutoRecoverable(base), true);
   for (const field of ["activeLeaseId", "activeOwnerKind", "activeOwnerKey"] as const) {
     assert.equal(quarantineAutoRecoverable({ ...base, [field]: "dangling" }), false, field);

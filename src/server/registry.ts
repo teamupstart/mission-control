@@ -6798,11 +6798,11 @@ export class Registry extends EventEmitter {
    * agents cut branches after the session launches.
    */
   applyDriverGit(
-    snapshots: Map<string, { branch: string | null }>,
+    snapshots: Map<string, { cwd: string; branch: string | null }>,
   ): void {
     for (const [id, snapshot] of snapshots) {
       const s = this.sessions.get(id);
-      if (!s || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
+      if (!s || s.cwd !== snapshot.cwd || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
       if (s.gitBranch === snapshot.branch) continue;
       const next: Session = {
         ...s,

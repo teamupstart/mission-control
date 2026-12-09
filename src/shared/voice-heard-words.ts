@@ -1,4 +1,4 @@
-import { editDistance, keysSoundAlike, normalizeSpokenName, phoneticKey, type SpokenName } from "./voice-names.ts";
+import { canTakeSpokenMessage, editDistance, keysSoundAlike, normalizeSpokenName, phoneticKey, type SpokenName } from "./voice-names.ts";
 
 // How routing reads heard words: their compared form, the words a recognizer writes for noise and
 // hesitation, and the opening-name matcher. Both the opening-name rule (`voice-routing.ts`) and the
@@ -19,16 +19,25 @@ export const VOICE_PREFIX_FILLERS: ReadonlySet<string> = new Set([
 export const VOICE_PREFIX_OPENERS: ReadonlySet<string> = new Set([
   "oh", "okay", "ok", "so", "hey", "hi", "hello", "yo", "yeah", "right", "well", "and", "alright",
 ]);
+/** A filler or an opener, in `heardForm`: the known words the Cancel rule and the focus command look past. */
+export function isPrefixFillerOrOpener(word: string): boolean {
+  return VOICE_PREFIX_FILLERS.has(word) || VOICE_PREFIX_OPENERS.has(word);
+}
 /** Function words a recognizer writes for a cough or a knock: "The. Cancel." */
 export const VOICE_PREFIX_NOISE_WORDS: ReadonlySet<string> = new Set(["the", "a", "an", "you", "i"]);
 
-/** An identical spoken name can identify its sole running owner. Sound-alikes stay distinct. */
+/**
+ * An identical spoken name identifies its sole running owner, else the owners that can take a message
+ * (`canTakeSpokenMessage`), else all of them. Sound-alikes stay distinct.
+ */
 export function preferRunningName(candidates: SpokenName[]): SpokenName[] {
   if (candidates.length < 2) return candidates;
   const name = normalizeSpokenName(candidates[0]!.name);
   if (!candidates.every(candidate => normalizeSpokenName(candidate.name) === name)) return candidates;
   const running = candidates.filter(candidate => candidate.state === "running");
-  return running.length === 1 ? running : candidates;
+  if (running.length === 1) return running;
+  const reachable = candidates.filter(canTakeSpokenMessage);
+  return reachable.length ? reachable : candidates;
 }
 
 export interface HeardNameMatch {

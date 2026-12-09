@@ -1,5 +1,5 @@
 import type { TranscriptMessage } from "@shared/types.ts";
-import { turnForToolUse } from "./tools.ts";
+import { turnForToolUse } from "@shared/transcript-tools.ts";
 
 /**
  * Finding the turn that launched a background sub-agent, one step at a time.

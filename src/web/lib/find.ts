@@ -1,7 +1,7 @@
 import type { ToolCall, TranscriptMessage, TurnOrigin } from "@shared/types.ts";
 import type { ConversationRow } from "./episodes.ts";
 import { buildMatcher, matchesIn, type FindOptions } from "./documentFind.ts";
-import { toolChip, toolLineTarget } from "./tools.ts";
+import { toolChip, toolLineTarget } from "@shared/transcript-tools.ts";
 
 /**
  * Find-in-conversation: the match model.

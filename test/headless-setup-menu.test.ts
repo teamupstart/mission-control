@@ -83,5 +83,5 @@ test("the Feature flags row for Headless mode gains the sub-menu only while the 
     definitions: FEATURE_FLAGS, config: { enableAll: false, overrides: on ? { "headless-mode": true } : {} }, onSet() {},
   }));
   assert.match(render(true), /aria-label="mctl setup"/);
-  assert.doesNotMatch(render(false), /aria-label="mctl setup"/);
+  assert.doesNotMatch(render(false), /mctl setup/);
 });

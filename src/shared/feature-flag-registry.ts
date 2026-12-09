@@ -244,7 +244,7 @@ export const FEATURE_FLAGS = [
     id: MODV2_KEYS_FLAG_ID,
     label: "Claude Code keyboard shortcuts",
     description:
-      "Adds ctrl+x shortcuts to Claude Code that open the inbox pane, the launcher, and a running session or resident by its number. Needs Headless mode and the mission-controller plugin; mctl setup binds the keys.",
+      "Adds ctrl+x shortcuts to Claude Code that open the inbox pane, the launcher, and a running session or resident by its number. Needs Headless mode and the mission-controller plugin.",
     stage: "preview",
     sessionSetting: "Changes how terminal sessions open Mission Control work.",
     keywords: ["keyboard", "shortcuts", "keybindings", "terminal", "claude code", "plugin", "sessions", "residents"],

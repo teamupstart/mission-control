@@ -189,7 +189,8 @@ function checkReview(claims: RetroReportClaims): string | null {
  *   `(task, completedAt)`. An older row is never settled in its place, so a completion recorded
  *   while the ledger was off refuses the report.
  * - Any other task that is not done waits. It waits under the episode bound now, inside the
- *   lock, which is the episode the task's next completion records.
+ *   lock, which is the episode the task's next completion records. If the episode rolls over
+ *   after that, the completion still takes the report (`waitingRetroReportForCompletion`).
  */
 function placementFor(target: Target, identical: (report: RetroReport) => boolean): Placement {
   if (!target.followup && target.task.status !== "done") {

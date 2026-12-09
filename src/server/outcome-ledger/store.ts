@@ -410,6 +410,21 @@ export function unattachedRetroReport(taskId: string, episodeKey: string): Retro
   return row ? toReport(row) : null;
 }
 
+/**
+ * The waiting report a completion of this task takes: the one filed under the completion's own
+ * episode, else the newest waiting report for the task. The fallback covers an episode that
+ * rolled over after the report was filed (a rebind to a new work episode while the task ran):
+ * the report was filed for this task's next completion, which this is, so it is not left
+ * unattached with its lessons unrecorded.
+ */
+export function waitingRetroReportForCompletion(taskId: string, episodeKey: string): RetroReport | null {
+  const row = openDb()
+    .prepare(`SELECT * FROM retro_outcome_reports WHERE task_id = ? AND outcome_id IS NULL
+      ORDER BY (episode_key = ?) DESC, reported_at DESC, id DESC LIMIT 1`)
+    .get(taskId, episodeKey) as unknown as RetroReportRow | undefined;
+  return row ? toReport(row) : null;
+}
+
 /** The report attached to an outcome row, if any. */
 export function retroReportForOutcome(outcomeId: string): RetroReport | null {
   const row = openDb()

@@ -14,7 +14,7 @@ import {
   newestTaskOutcomeRow,
   retroReportForOutcome,
   settleTaskOutcome,
-  unattachedRetroReport,
+  waitingRetroReportForCompletion,
 } from "./store.ts";
 
 /**
@@ -30,9 +30,11 @@ import {
  *
  * Two retro rules ride the same write, so both writers of `done` get them:
  *
- * - A retro report filed while the task ran, waiting for this completion's `(task, episode)`,
- *   settles the new row and has its lesson rows written under it, from the fields it computed
- *   when it was filed: no git read here. The report is then attached and never waits again.
+ * - A retro report filed while the task ran settles the new row and has its lesson rows written
+ *   under it, from the fields it computed when it was filed: no git read here. It is the report
+ *   filed under this completion's episode, else the task's newest waiting report, for an episode
+ *   that rolled over after the report (`waitingRetroReportForCompletion`). The report is then
+ *   attached and never waits again.
  * - A post-merge retro follow-up gets no row of its own. When it completes with no approved
  *   change (`RETRO_NO_CHANGE_OUTCOME`) and its source row is still `retro-pending` with no
  *   report, the source row settles as `no-lesson`/`no-change`.
@@ -58,7 +60,7 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): void
   }
   try {
     const evidence = gatherCompletionEvidence(task);
-    const waiting = unattachedRetroReport(task.id, episodeKeyOf(evidence.episodeId));
+    const waiting = waitingRetroReportForCompletion(task.id, episodeKeyOf(evidence.episodeId));
     const verdict = classifyCompletion({ ...evidence.classify, report: waiting?.result ?? null });
     const now = Date.now();
     if (verdict.record) {

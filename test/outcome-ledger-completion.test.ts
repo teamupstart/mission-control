@@ -495,6 +495,33 @@ test("a reopened task's second completion leaves the first row's report and less
   assert.deepEqual(rowsFor("reopen-2")[1], first);
 });
 
+test("a report left under an episode that rolled over is still taken by the task's completion", async (t) => {
+  ledgerOn(t);
+  const { registry, tasks } = setup(t);
+  running(registry, { id: "rollover-1" });
+  // Filed under episode A; the task was then rebound, so it completes with no episode A binding.
+  waitingReport("rollover-1", "ep-before-rollover");
+  await tasks.complete("rollover-1", "done");
+  const [row] = rowsFor("rollover-1");
+  assert.equal(row!.outcome, "lesson");
+  assert.equal(row!.lessons.length, 1);
+  const stored = openDb().prepare("SELECT outcome_id FROM retro_outcome_reports").get() as { outcome_id: string | null };
+  assert.equal(stored.outcome_id, row!.id);
+});
+
+test("a report for the completion's own episode wins over one left under an earlier episode", async (t) => {
+  ledgerOn(t);
+  const { registry, tasks } = setup(t);
+  running(registry, { id: "rollover-2" });
+  waitingReport("rollover-2", "ep-old", { id: "report-old", result: "none-approved", commits: [], lessons: [], reportedAt: 9_000, updatedAt: 9_000 });
+  waitingReport("rollover-2", "none", { id: "report-current", reportedAt: 1_000 });
+  await tasks.complete("rollover-2", "done");
+  const [row] = rowsFor("rollover-2");
+  assert.equal(row!.reason, "committed", "the exact episode match, though older");
+  const attached = openDb().prepare("SELECT id FROM retro_outcome_reports WHERE outcome_id IS NOT NULL").all() as Array<{ id: string }>;
+  assert.deepEqual(attached.map((r) => r.id), ["report-current"]);
+});
+
 /** A done source task with a `retro-pending` row, and its post-merge follow-up, running. */
 function followupFixture(registry: InstanceType<typeof Registry>, name: string) {
   const source = mkTask({ id: `${name}-source`, status: "done", completedAt: 5_000, repoRoot: "/fake/repo" });

@@ -125,7 +125,9 @@ the completion it describes:
   under the work episode bound when it is stored, which is read inside the write lock and is
   the episode the task's next completion records. That completion, through either writer of
   `done`, takes the report inside the same ledger write: the new row settles from it and the
-  lesson rows are written under it, with no git read.
+  lesson rows are written under it, with no git read. If the task was rebound to a new work
+  episode after the report, the completion takes the task's newest waiting report instead, so
+  a rollover does not strand it. A report for the completion's own episode always wins.
 - **Filed after completion,** it settles the row of the task's current completion
   (`(task_id, completed_at)`) at once when that row is `retro-pending` or `clean`, and writes
   the lesson rows. An older completion's row is never settled in its place.

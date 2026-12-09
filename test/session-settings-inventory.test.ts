@@ -49,7 +49,6 @@ const neverWrite = (): never => assert.fail("inventory reads must never mutate o
 const nonPreferenceControls = {
   "voice-roster": "Derived from resident and session call signs.",
   "native-worktree-pools": "Pool status and individual lease operations.",
-  "legacy-worktree-drain": "A workstation operation.",
   "repository-index-rescan": "Rescans the filesystem.",
   "storage-overview": "Measured usage.",
   "storage-cleanup": "Preview and execute filesystem cleanup.",

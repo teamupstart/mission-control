@@ -513,11 +513,19 @@ it settles, so a dashboard reading the inventory follows the claim as it runs.
 
 ### Settings > Worktrees
 
-Open **Settings > Worktrees** to configure and inspect the allocator. The page answers one
-question first - do I have room, and what is holding the rest? - and is split into three groups, in
-this order:
+Open **Settings > Worktrees** to configure and inspect the allocator. The tunable settings come
+first, then the ledger that answers one question - do I have room, and what is holding the rest? -
+in this order:
 
-- **Pools** leads. Each repository gets one full-width capacity bar whose *track width is that
+- **Defaults** controls the default enablement and maximum, and affects future acquisitions only.
+  **Task worktree retention** and, with managed session completion on, **Recovery diffs** follow it.
+  These are the settings a person tunes, so they lead the page and never sit below the pool ledger.
+  Each bar in Pools below is drawn against its own pool's *effective* maximum, which is **Default maximum
+  slots** for every repository that has not set an override - so changing the default visibly
+  reflows those bars, and leaves an overridden pool's bar where its own maximum puts it. Lowering
+  a maximum below the pool's current count marks the difference **over the maximum** and offers a
+  right-size preview; saving policy never deletes a slot.
+- **Pools** follows the settings. Each repository gets one full-width capacity bar whose *track width is that
   pool's configured maximum*, so free capacity, leased slots, quarantine, and overflow read in one
   glance. The bar's segments are leased, available, and quarantined, and the hatched remainder is
   room to grow. Because the track is the maximum and not the occupancy, one slot is the same
@@ -561,15 +569,6 @@ this order:
   zero pools.
 - **Leftover checkouts** follows Pools while its preview is on. It lists what no task, check or
   slot owns, and so nothing else removes; see [Leftover checkouts](#leftover-checkouts-preview).
-- **Defaults** controls the default enablement and maximum, and affects future acquisitions only.
-  Each bar above is drawn against its own pool's *effective* maximum, which is **Default maximum
-  slots** for every repository that has not set an override - so changing the default visibly
-  reflows those bars, and leaves an overridden pool's bar where its own maximum puts it. Lowering
-  a maximum below the pool's current count marks the difference **over the maximum** and offers a
-  right-size preview; saving policy never deletes a slot.
-- **Treehouse** classifies historical Treehouse resources as exact, unverifiable, foreign, or
-  unreadable, and shows the four classification counts only when at least one is non-zero. Only an
-  exact durable owner with a clean, process-free checkout offers Return.
 
 All mutations begin with a server preview. The dialog lists the fixed paths, owners, disk estimate,
 risks, blockers, and consequences. The disk estimate has a short budget: a warm slot with its
@@ -659,7 +658,8 @@ The operations have deliberately narrow meanings:
   meaning every pool and cannot override unknown identity, ownership, registration, or process
   state.
 - **Return legacy lease** delegates to the task or check owner and then the conditional Treehouse
-  adapter. There is no force action for unverifiable or foreign resources.
+  adapter. Settings no longer lists historical rows. There is no force action for unverifiable or
+  foreign resources.
 
 Native slot cleanliness allows a narrow set of untracked ai-conductor scratch files at the
 checkout root: `.pipeline/.memory-count-at-start`, `conduct-state.json`, `engineer-run.json`,
@@ -800,8 +800,9 @@ cleanup of those historical resources. Native allocation continues normally.
 
 To investigate one, run `treehouse status --json` in the recorded repository. Resolve foreign or
 unverifiable leases with Treehouse itself after verifying their current owner. Remove the external
-Treehouse pool and installation only after **Settings > Worktrees** reports no durable legacy rows
-and every foreign lease has been reviewed. `MISSION_POOL_REAP_MS` is retired and ignored; if it remains set, startup names
+Treehouse pool and installation only after the daemon's `GET /api/worktrees` inventory reports an
+empty `legacy.items` list, meaning every durable Mission Control lease has been returned, and you
+have reviewed every foreign lease. Settings no longer shows these rows. `MISSION_POOL_REAP_MS` is retired and ignored; if it remains set, startup names
 `MISSION_WORKTREE_SWEEP_MS` as the native maintenance replacement.
 
 ### Task worktree retention

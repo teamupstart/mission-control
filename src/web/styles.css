@@ -631,10 +631,6 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   color: var(--dim);
 }
 
-.wt-group-diagnostic {
-  margin-top: 0;
-}
-
 /* Loading, empty, and unavailable each get copy. A group head over nothing is the one
    thing this pane is not allowed to render. */
 .wt-state {
@@ -1204,27 +1200,7 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 
 .wt-quarantine-meta time { color: var(--muted); }
 
-/* ---- Treehouse ---- */
-.wt-legacy-totals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  list-style: none;
-  margin: 10px 0;
-  padding: 0;
-}
-
-.wt-legacy-totals li {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  color: var(--muted);
-  font-size: 11px;
-  padding: 5px 9px;
-}
-
-.wt-legacy-totals b { color: var(--fg); margin-right: 3px; }
-
+/* ---- Leftover checkout rows ---- */
 .wt-legacy-list {
   display: grid;
   gap: 9px;

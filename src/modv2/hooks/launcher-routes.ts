@@ -73,8 +73,12 @@ export function progressLine(when: TaskProposal["when"], what: { title?: string;
   return when === "now" ? `Starting ${named}…` : `Saving ${named} to the backlog…`;
 }
 
-/** A refusal carries `draftId` when the daemon kept the draft for a retry with another repository. */
-export type Filed = { ok: true; line: string } | { ok: false; line: string; draftId?: string };
+/**
+ * A refusal carries `draftId` when the daemon kept the draft for a retry with another repository. A
+ * receipt carries `started`, the task the daemon started now, or null when it saved or shelved it:
+ * only a started task gets a launch context to summarise.
+ */
+export type Filed = { ok: true; line: string; started: string | null } | { ok: false; line: string; draftId?: string };
 
 export const NEEDS_REPO_LINE = "This task needs a repo. Press Tab to choose or type one.";
 /** The same refusal said to Claude, which has no Tab to press: it asks the person instead. */
@@ -142,10 +146,13 @@ export async function fileTask(
   const what = { ...(task.title === undefined ? {} : { title: task.title }), kind: summary.kind, repoRoot: summary.repoRoot };
   onProgress(progressLine(task.when, what));
   const confirmed = await confirmDraft(fetcher, session, summary.draftId, task.when === "now" ? "start" : "backlog");
-  if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what) };
+  if (confirmed.ok) {
+    const started = confirmed.value.started ? confirmed.value.taskId : null;
+    return { ok: true, line: receiptLine(confirmed.value.started, what), started };
+  }
   // The daemon filed the task but could not start it: it exists, shelved, so this is a receipt too.
   if (filedButNotStarted(confirmed) !== null && confirmed.kind === "refused") {
-    return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}` };
+    return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}`, started: null };
   }
   // A refusal about the repository keeps the draft, so the retry with another one updates it in place.
   if (isRepoRefusal(confirmed)) return { ok: false, line: refusal(confirmed, audience), draftId: summary.draftId };

@@ -119,6 +119,8 @@ export interface InboxController {
   toList: () => boolean;
   /** Session (or resident) `slot`, from 1, to follow, from a list read fresh for the keypress. */
   slot: (kind: "session" | "resident", slot: number) => Promise<JumpOutcome>;
+  /** The running-session slot, from 1, a task has in a list read fresh now; null when it has none. */
+  slotOf: (taskId: string) => Promise<number | null>;
   /**
    * The next (`1`) or previous (`-1`) of whatever is followed, a session or a resident, wrapping at
    * either end. With nothing followed, the first or last session.
@@ -583,6 +585,10 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       if (!current) return { kind: "refused", text: NOT_READ };
       return slotOutcome(current, kind, slot);
     },
+    slotOf: async (taskId) => {
+      const current = await freshSections();
+      return current ? sessionSlotOf(current, taskId) : null;
+    },
     step: async (delta) => {
       const current = await freshSections();
       if (!current) return { kind: "refused", text: NOT_READ };
@@ -660,6 +666,12 @@ export function slotOutcome(sections: InboxSections, kind: "session" | "resident
   if (target) return { kind: "follow", target };
   const words = KIND_WORDS[kind];
   return { kind: "refused", text: list.length === 0 ? `No ${words.noun}s right now.` : `No ${words.noun} ${slot}: ${words.many(list.length)}.` };
+}
+
+/** The running-session slot, from 1, `taskId` has in the numbering the cards show; null when none. Pure. */
+export function sessionSlotOf(sections: InboxSections, taskId: string): number | null {
+  const index = numberedOf(sections, "session").findIndex((target) => target.taskId === taskId);
+  return index === -1 ? null : index + 1;
 }
 
 /**

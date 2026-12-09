@@ -60,7 +60,7 @@ type Gate = ReturnType<typeof gate>;
  * The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast, `logs`
  * every transcript line. `holds` keeps the daemon's answer to a path until the test releases it.
  */
-function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0, holds: Record<string, Gate> = {}, confirm: unknown = { choice: "start", taskId: "t1", started: true }) {
+function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0, holds: Record<string, Gate> = {}, confirm: unknown = { choice: "start", taskId: "t1", started: true }, launch: { status: number; body: unknown }[] = []) {
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -101,6 +101,11 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     if (held) {
       held.reach();
       await held.released;
+    }
+    // The started task's launch context, answered in order, the last one repeated.
+    if (path.startsWith("/dispatch/tasks/t1/launch-context") && launch.length > 0) {
+      const reply = launch.length > 1 ? launch.shift() : launch[0];
+      return { value: { status: reply.status, ok: reply.status === 200, headers: {}, text: JSON.stringify(reply.body) } };
     }
     const refused = confirm === "refused" && path === "/dispatch/drafts/d1/confirm";
     if (refused) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: "unknown repository nope" }) } };
@@ -404,4 +409,111 @@ test("/mission-dispatch over an open chip leaves it and says how to finish it", 
   expect(answer.text).toMatch(/already open above the prompt/);
   expect(await ui.find({ type: "Text", text: /Make a plan · mission-control/ })).toBeDefined();
   await ui.unmount();
+});
+
+/** What the worker of t1 was given: a skill skipped for its size, the standing instructions and the contract sent. */
+const LAUNCH = {
+  sessionId: "w1",
+  bytes: 120,
+  sections: [
+    { id: "instructions", label: "Standing instructions", token: "standing instructions", state: "sent", detail: "3 entries", bytes: 60, text: "Run the linter first.", format: "markdown", note: null },
+    { id: "skill", label: "Task skill", token: "bugfix skill", state: "skipped", detail: "over the size limit", bytes: null, text: null, format: "markdown", note: "Too large to send." },
+    { id: "contract", label: "Contract", token: "contract", state: "sent", detail: "bugfix", bytes: 60, text: "Reproduce, then fix.", format: "markdown", note: null },
+  ],
+};
+const NO_SESSION_YET = { status: 409, body: { error: "no live session for t1" } };
+const summaries = (lines: string[]) => lines.filter((line) => line.startsWith("Added by Mission Control"));
+
+test("a chip's started task gets one line under its receipt once the worker has its first turn", async ($, on) => {
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, {}, undefined, [NO_SESSION_YET, { status: 200, body: LAUNCH }]);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(seen.logs).toContain("Started: Fix a bug in mission-control.");
+  // The worker has no first turn yet: nothing is said until it has.
+  expect(summaries(seen.logs)).toEqual([]);
+  await clock.advance(2_000);
+  await clock.settle();
+  expect(summaries(seen.logs)).toEqual([
+    "Added by Mission Control: ! bugfix skill, standing instructions, contract (/mission-control-inbox, then the task, to read it in the pane)",
+  ]);
+  // The line follows the receipt, and is said once.
+  expect(seen.logs.indexOf(summaries(seen.logs)[0])).toBeGreaterThan(seen.logs.indexOf("Started: Fix a bug in mission-control."));
+  await clock.advance(10_000);
+  await clock.settle();
+  expect(summaries(seen.logs)).toHaveLength(1);
+  await ui.unmount();
+});
+
+test("a chip's task saved to the backlog, or slow to start, gets no line", async ($, on) => {
+  const saved = world(on, REGISTRATION, { text: "" }, 0, {}, { choice: "backlog", taskId: "t1", started: false }, [{ status: 200, body: LAUNCH }]);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await saved.clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await saved.clock.settle();
+  await send($, saved.prompt, "later: the retry test flakes");
+  await saved.clock.settle();
+  await saved.clock.advance(40_000);
+  await saved.clock.settle();
+  expect(summaries(saved.seen.logs)).toEqual([]);
+  expect(saved.seen.posts.some((post) => post.path.includes("launch-context"))).toBe(false);
+  await ui.unmount();
+});
+
+test("a slow start is given up after the wait, without a line", async ($, on) => {
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, {}, undefined, [NO_SESSION_YET]);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  for (let i = 0; i < 20; i++) {
+    await clock.advance(2_000);
+    await clock.settle();
+  }
+  expect(summaries(seen.logs)).toEqual([]);
+  await ui.unmount();
+});
+
+const TOOL_ROW = (expanded: boolean) => ({
+  plugin: "mission-controller",
+  surface: "terminal",
+  component: "ToolResult",
+  props: { tool_use_id: "tu-confirm", tool: TOOL, output: 'Started "Fix flaky retry test": Fix a bug in mission-control.', isErrored: false, isExpanded: expanded },
+}) as const;
+
+test("Claude's confirmed call shows the summary on its row, and ctrl+o shows every section", async ($, on) => {
+  const { clock } = world(on, REGISTRATION, { text: "" }, 0, {}, undefined, [{ status: 200, body: LAUNCH }]);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.tool.run({ tool: TOOL, brief: "the retry test flakes", title: "Fix flaky retry test", kind: "bugfix" });
+  await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1", tool_use_id: "tu-confirm" }))).toBe('Started "Fix flaky retry test": Fix a bug in mission-control.');
+  await clock.settle();
+
+  const row = await $.ui.mount(TOOL_ROW(false));
+  expect(await row.find({ type: "Text", text: /Added by Mission Control/ })).toBeDefined();
+  expect(await row.find({ type: "Text", text: /! bugfix skill/ })).toBeDefined();
+  expect(await row.find({ type: "Text", text: /Run the linter first/ })).toBeUndefined();
+  await row.unmount();
+
+  const full = await $.ui.mount(TOOL_ROW(true));
+  expect(await full.find({ type: "Text", text: /Run the linter first\./ })).toBeDefined();
+  expect(await full.find({ type: "Text", text: /Too large to send\./ })).toBeDefined();
+  expect(await full.find({ type: "Text", text: /Reproduce, then fix\./ })).toBeDefined();
+  await full.unmount();
+
+  // Another tool's row, or a call that started nothing, is drawn as the engine draws it.
+  const other = await $.ui.mount({ ...TOOL_ROW(false), props: { ...TOOL_ROW(false).props, tool_use_id: "tu-proposal" } });
+  expect(await other.find({ type: "Text", text: /Added by Mission Control/ })).toBeUndefined();
+  await other.unmount();
 });

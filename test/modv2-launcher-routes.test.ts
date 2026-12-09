@@ -39,7 +39,7 @@ test("a draft refused for its missing repo is kept, and the retry updates it in 
   assert.deepEqual(first, { ok: false, line: NEEDS_REPO_LINE, draftId: "d-1" });
   assert.ok(!calls.some((call) => call.body.choice === "cancel"), "the kept draft is not cancelled");
   const second = await fileTask(fetcher, SESSION, { ...TASK, repo: "web" }, "add a flag", "d-1");
-  assert.deepEqual(second, { ok: true, line: "Started: Ship a change in web." });
+  assert.deepEqual(second, { ok: true, line: "Started: Ship a change in web.", started: "t-1" });
   const update = calls.find((call) => call.path === "/dispatch/drafts/d-1")!;
   assert.equal(update.body.repo, "web");
   assert.equal(calls.filter((call) => call.path === "/dispatch/drafts").length, 1, "no second draft is created");

@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Session, TranscriptMessage } from "../src/shared/types.ts";
-// The browser-side fold, imported into a server-side test on purpose: the defect it pins lived
-// in neither layer but in the shape passed between them, so an assertion inside either one
-// would have kept passing.
+// The shared transcript fold, run here against what the server's transcript reader returns, on
+// purpose: the defect it pins lived in neither layer but in the shape passed between them, so an
+// assertion inside either one would have kept passing.
 import { transcriptRows } from "../src/shared/transcript-tools.ts";
 
 // What is at stake: a harness that CANNOT read a session's conversation has to degrade

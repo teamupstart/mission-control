@@ -96,6 +96,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Repository Index and Task Sources views carry config revisions for conditional writes.
   // A Task Sources replacement without a revision now answers 400.
   // PATCH /api/pipelines/config accepts only the Engineer runtime.
+  // GET and PUT /api/workflows/config report `autoTrustRepos: true`, the auto-trust setting's default.
   // Shaper sign-in adds POST /api/shaping/sign-in, POST /api/shaping/sign-out and
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
   // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
@@ -147,7 +148,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 536);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "44e487c31a4f62c52a5cdc0d48b86ec5ea1c99cfceee7e21e13480dc63744297");
+    "93e3e2b25a7b7e5807a205c5deffc01f06d57b830e92b631996fa693acfeb468");
 });
 
 function sourceFiles(dir: string): string[] {

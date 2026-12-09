@@ -720,12 +720,16 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (!item.isDirectory()) continue;
       if (item.dev !== device) throw new UnsafeEntry(entry, `Another volume is mounted at ${entry}`);
       seen.set(entry, item);
+      // Only links and directories need another lookup. An installed package's
+      // regular files stay in place and are never resolved, so they cost no visit:
+      // a large dependency tree is bounded by its directories and links, not its files.
       for (const child of await readdir(absolute, { withFileTypes: true })) {
-        budget();
         if (child.name.includes("\uFFFD")) throw new Error("Directory contains an unrepresentable filename");
         const name = join(entry, child.name);
-        if (child.isSymbolicLink()) await retainDependency(name);
-        else if (child.isDirectory()) retainedEntries.add(name);
+        if (child.isSymbolicLink()) {
+          budget();
+          await retainDependency(name);
+        } else if (child.isDirectory()) retainedEntries.add(name);
       }
     }
   }

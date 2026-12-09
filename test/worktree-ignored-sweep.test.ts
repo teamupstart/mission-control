@@ -1427,6 +1427,91 @@ for (const visits of [250_000, 250_001]) {
   });
 }
 
+// A check that runs a package install leaves a tree of mostly regular files. Spend the
+// real counter down to a small headroom: the sweep must fit by charging only the
+// install's directories and links, so the file count cannot exhaust the budget.
+function headroomBudget(headroom: number) {
+  return () => {
+    const visit = createSweepBudget();
+    for (let i = 0; i < 250_000 - headroom; i++) visit();
+    return visit;
+  };
+}
+
+function installPackages(path: string, root: string, packages: number, filesPerPackage: number) {
+  for (let p = 0; p < packages; p++) {
+    const lib = join(path, root, `pkg-${p}`, "lib");
+    mkdirSync(lib, { recursive: true });
+    for (let f = 0; f < filesPerPackage; f++) writeFileSync(join(lib, `file-${f}.js`), `module.exports = ${f};`);
+  }
+  mkdirSync(join(path, root, ".bin"), { recursive: true });
+  symlinkSync("../pkg-0/lib/file-0.js", join(path, root, ".bin/pkg-0"));
+}
+
+test("a large installed dependency tree is bounded by its directories and links, not its files", async () => {
+  // 3,000 installed files under roughly 40 directories and links. Before the fix each file
+  // cost a visit in every pass, so the release quarantined with the files in place.
+  const { path, manager, lease, acquire } = await fixture(undefined, { createBudget: headroomBudget(400) });
+  installPackages(path, "node_modules", 6, 250);
+  installPackages(path, "apps/ui/node_modules", 6, 250);
+  put(path, "dist/stale", "check output");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+  for (const root of ["node_modules", "apps/ui/node_modules"]) {
+    assert.equal(readFileSync(join(path, root, "pkg-5/lib/file-249.js"), "utf8"), "module.exports = 249;");
+    assert.equal(readFileSync(join(path, root, ".bin/pkg-0"), "utf8"), "module.exports = 0;");
+  }
+  assert.equal(existsSync(join(path, "dist/stale")), false);
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, "dist/stale"), "utf8"), "check output");
+  const check = await acquire("check");
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(readFileSync(join(path, "node_modules/pkg-3/lib/file-100.js"), "utf8"), "module.exports = 100;");
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+test("an escaping link deep inside a large install still quarantines with every file in place", async () => {
+  // Distinct from the shallow escaping-link test: this link sits below thousands of files that
+  // must not exhaust the headroom first, so the safety check is still reached at depth.
+  const { path, manager, lease } = await fixture(undefined, { createBudget: headroomBudget(400) });
+  const outside = tempDir("outside-deep-package-");
+  put(outside, "index.js", "external package bytes");
+  installPackages(path, "node_modules", 6, 250);
+  symlinkSync(outside, join(path, "node_modules/pkg-4/lib/escape"));
+  put(path, "dist/stale", "check output");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /escapes checkout: node_modules\/pkg-4\/lib\/escape/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "state");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readlinkSync(join(path, "node_modules/pkg-4/lib/escape")), outside);
+  assert.equal(readFileSync(join(path, "node_modules/pkg-5/lib/file-249.js"), "utf8"), "module.exports = 249;");
+  assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "check output");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("an install with more directories than the budget allows still quarantines as an observation", async () => {
+  // Distinct from the 250,000-visit boundary test, which spends visits on moved debris: here
+  // only a kept root's directories remain chargeable, so the bound still holds for installs.
+  const { path, manager, lease } = await fixture(undefined, { createBudget: headroomBudget(40) });
+  for (let d = 0; d < 60; d++) mkdirSync(join(path, "node_modules", `pkg-${d}`), { recursive: true });
+  put(path, "dist/stale", "check output");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Ignored entry inventory exceeded its observation budget/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(existsSync(join(path, "node_modules/pkg-59")), true);
+  assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "check output");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
 test("an incomplete tracked-marker query leaves both dependency and debris intact", async () => {
   let inventory = "";
   const { path, manager, lease } = await fixture(undefined, {

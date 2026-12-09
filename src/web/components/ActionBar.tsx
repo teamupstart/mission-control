@@ -12,7 +12,7 @@ import { taskHasRepository, taskKindTerminalHandoffRefusal, taskRequeueRefusal }
 import { api, type ActionResult } from "../lib/api.ts";
 import { retroOffer, retroOutcome } from "../lib/retro-offer.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft } from "../lib/answer-command-draft.ts";
-import { clearDraft, draftAnswerChecked, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
+import { clearDraft, draftAnswerChecked, markDraftRecalled, readDraft, readDraftPaste, readDraftRecalled, writeDraft } from "../lib/drafts.ts";
 import { useComposerActivity } from "../lib/composer-activity.ts";
 import { formatChord, useKeybindings } from "../lib/keybindings.ts";
 import { clearInterrupting, interruptReport, markInterrupting } from "../lib/interrupting.ts";
@@ -239,7 +239,8 @@ export function ActionBar({
     const text = raw.trim();
     if (!text) return;
     const command = composerAnswerCommand(raw, readDraftPaste(session.id, "send"));
-    const r = await run("send", () => api.sendText(session.id, text, true, answerAloud || undefined, command));
+    const recalledTurnId = readDraftRecalled(session.id, "send");
+    const r = await run("send", () => api.sendText(session.id, text, true, answerAloud || undefined, command, recalledTurnId));
     if (r.ok) {
       const confirmation = sdkDeliveryConfirmation(r.delivery);
       if (confirmation) {
@@ -269,6 +270,7 @@ export function ActionBar({
         restore: (text) => {
           input.value = text;
           writeDraft(session.id, "send", text, recalledCommandDraft(text, latestEditable.answerCommand ?? (latestEditable.answerChoice === false ? false : undefined)), latestEditable.answerChoice === true);
+          if (latestEditable.spokenWords !== undefined) markDraftRecalled(session.id, "send", latestEditable.id);
           setChecked(latestEditable.answerChoice === true);
           input.focus();
           input.setSelectionRange(text.length, text.length);

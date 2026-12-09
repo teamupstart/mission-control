@@ -963,6 +963,15 @@ unseen-report notes any spoken message gets. Nothing tells it the words were res
 conversation shows them with the ordinary **Spoken** mark. After a restart a held resend restored
 from the outbox is drawn as an ordinary held card.
 
+**Editing it before it arrives.** A resend, like any spoken message, that waits in a busy agent's
+queue can be pulled back into the conversation's composer with **Edit** or Up Arrow. Sending that
+draft, edited or not, is still your voice request: it goes out as a new `voice:` outbox row with
+the voice answer policy and the **Spoken** mark, so the agent's `spoken_reply` finds it and its
+answer plays. The draft carries the recalled row's id (`recalledTurnId` on `/send` and `/inject`),
+and the daemon honors it only from the dashboard, once, for the conversation the row was queued
+for (`PendingTurnManager.submitRecalled`). A recall the daemon no longer remembers, because it
+restarted, more than 24 hours passed, or 200 newer recalls followed it, sends the draft typed. A recalled typed message stays typed.
+
 A source has at most one resend that is choosing a recipient, counting down, queued, held or sent.
 A retried capture of the command reuses its outbox row (`voice:<command capture id>`), and a second
 command is refused as `resend-duplicate`. Whenever a resend is cancelled, fails or finds its agent

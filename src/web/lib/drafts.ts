@@ -33,7 +33,11 @@ export type DraftKind =
   /** The ActionBar send box, which opens on a collapsed OR an session detail. */
   | "send";
 
-const drafts = new Map<string, { text: string; paste?: CommandDraft; checked?: boolean }>();
+/**
+ * `recalled` names the queued row the draft was recalled from, so the daemon can send recalled
+ * spoken words back out as a voice request. It stays with the draft until it is sent or emptied.
+ */
+const drafts = new Map<string, { text: string; paste?: CommandDraft; checked?: boolean; recalled?: string }>();
 
 const keyOf = (sessionId: string, kind: DraftKind): string => `${sessionId}:${kind}`;
 
@@ -56,8 +60,20 @@ export function readDraftPaste(sessionId: string, kind: DraftKind): CommandDraft
  * keystroke. When both are empty there is nothing to restore.
  */
 export function writeDraft(sessionId: string, kind: DraftKind, text: string, paste: CommandDraft | null | undefined = editCommandDraft(readDraftPaste(sessionId, kind), text), checked = draftAnswerChecked(sessionId, kind)): void {
-  if (text || checked) drafts.set(keyOf(sessionId, kind), { text, paste: paste ?? undefined, checked });
+  const recalled = text ? drafts.get(keyOf(sessionId, kind))?.recalled : undefined;
+  if (text || checked) drafts.set(keyOf(sessionId, kind), { text, paste: paste ?? undefined, checked, ...(recalled && { recalled }) });
   else drafts.delete(keyOf(sessionId, kind));
+}
+
+/** Mark the draft as recalled from a queued row. Call after the recalled text is written. */
+export function markDraftRecalled(sessionId: string, kind: DraftKind, turnId: string): void {
+  const draft = drafts.get(keyOf(sessionId, kind));
+  if (draft) draft.recalled = turnId;
+}
+
+/** The queued row this draft was recalled from, if it still holds text. */
+export function readDraftRecalled(sessionId: string, kind: DraftKind): string | undefined {
+  return drafts.get(keyOf(sessionId, kind))?.recalled;
 }
 
 /**

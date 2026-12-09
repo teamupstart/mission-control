@@ -6636,6 +6636,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true });
   });
 
+  /**
+   * A human composer send. Only the operator's own dashboard can carry a recalled spoken row back
+   * out as a voice request; any other caller's send is typed, as it always was.
+   */
+  function submitComposerMessage(manager: PendingTurnManager, c: Context, sessionId: string,
+    data: { text: string; answerAloud?: boolean; answerCommand?: boolean; recalledTurnId?: string }) {
+    const operator = sessionControlCallerRefusal(c) === null;
+    return operator && data.recalledTurnId
+      ? manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand)
+      : manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand);
+  }
+
   app.post("/api/sessions/:id/send", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
@@ -6653,7 +6665,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: refusal.error }, refusal.status);
     }
     if (origin === "human" && parsed.data.submit && pendingTurns) {
-      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
+      const result = submitComposerMessage(pendingTurns, c, session.id, parsed.data);
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
@@ -6985,7 +6997,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     // A stack prompt is never buffered: its claim settles on THIS delivery's outcome.
     if (origin === "human" && parsed.data.buffer && pendingTurns && !parsed.data.stack) {
-      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
+      const result = submitComposerMessage(pendingTurns, c, session.id, parsed.data);
       // Retained for the delivery seam, exactly as /send does: the row reaches the agent later,
       // through `onTurnDelivered`, and without this that `send` is recorded with no actor.
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));

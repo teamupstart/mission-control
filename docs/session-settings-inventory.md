@@ -70,7 +70,6 @@ follow the dashboard's feature and build gates.
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays`, `worktrees.recoveryDiffRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |
-| `legacy-worktree-drain` | 3 | Operational | Legacy worktree manager drains directories and preserves active work |
 | `repository-index-directories` | 3 | Read/write | `repoIndex.directories` is a versioned replacement through the index owner. A launch environment override takes precedence. |
 | `repository-index-add` | 3 | Read/write | Add, remove or restore roots with a versioned edit of `repoIndex.directories`. Rescanning is an action. |
 | `repository-index-rescan` | 3 | Operational | Refresh the repository scan without mutating preferences |

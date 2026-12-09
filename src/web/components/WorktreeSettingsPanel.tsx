@@ -843,8 +843,6 @@ export function LeftoverCheckouts({
   );
 }
 
-const LEGACY_KINDS = ["ownedExact", "identityUnverifiable", "foreign", "unreadable"] as const;
-
 function RetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
   const [draft, setDraft] = useState(String(days));
   const [saving, setSaving] = useState(false);
@@ -946,9 +944,6 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
     .filter((operation) => operation.state !== "failed")
     .flatMap((operation) => operation.targets.map((target) => target.path))), [operations]);
   const config = inventory?.config;
-  const exactLegacy = inventory?.legacy.items.filter((item) => item.classification === "ownedExact") ?? [];
-  const legacyBlocked = inventory?.legacy.items.filter((item) => item.classification !== "ownedExact") ?? [];
-  const legacyTotal = LEGACY_KINDS.reduce((sum, kind) => sum + (inventory?.legacy.totals[kind] ?? 0), 0);
 
   function request(request: WorktreeActionRequest, source: HTMLButtonElement, retryOf: string | null = null): void {
     setTrigger(source);
@@ -988,6 +983,56 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
       </p>
 
       {inventory && error && <p className="settings-error">{error}</p>}
+
+      <section className="wt-group" data-anchor="worktrees/policy">
+        <div className="settings-section-head wt-group-head">
+          <div>
+            <h4>Defaults</h4>
+            <p className="wt-group-note">Affects future acquisitions only.</p>
+          </div>
+        </div>
+        <div className="kb-row">
+          <div className="kb-row-text">
+            <span className="kb-row-label">Use native worktrees</span>
+            <span className="kb-row-desc">Repositories without an override acquire native Git worktrees. Disable to send future acquisitions to their isolated fallback; existing slots are preserved either way.</span>
+          </div>
+          <div className="kb-row-controls">
+            <Tooltip label="Set whether repositories without an override use native worktrees for future acquisitions">
+              <label className="skill-switch">
+                <input
+                  type="checkbox"
+                  aria-label="Use native worktrees by default"
+                  checked={config?.enabled ?? true}
+                  disabled={!config}
+                  onChange={(event) => void state.updateConfig({ enabled: event.target.checked })}
+                />
+              </label>
+            </Tooltip>
+          </div>
+        </div>
+        <div className="kb-row">
+          <div className="kb-row-text">
+            <span className="kb-row-label">Default maximum slots</span>
+            <span className="kb-row-desc">Every bar below whose pool has not set its own maximum is drawn against this number, and reflows when it changes. Lowering it marks the difference <strong>over the maximum</strong> and offers a right-size preview; it never prunes as a side effect.</span>
+          </div>
+          <div className="kb-row-controls">
+            <input
+              className="wt-number"
+              aria-label="Default maximum native slots"
+              type="number"
+              min={1}
+              max={128}
+              disabled={!config}
+              value={config?.maxSlots ?? 16}
+              onChange={(event) => void state.updateConfig({ maxSlots: Number(event.target.value) })}
+            />
+          </div>
+        </div>
+        <p className="settings-hint">A repository with its own override ignores both of these. Open its pool below to see or clear that override.</p>
+      </section>
+
+      {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
+      {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
 
       <section className="wt-group" data-anchor="worktrees/native-pools">
         <div className="settings-section-head wt-group-head">
@@ -1046,79 +1091,6 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
       </section>
 
       {leftovers && <LeftoverCheckouts leftovers={leftovers} pendingPaths={pendingPaths} onAction={request} />}
-
-      <section className="wt-group" data-anchor="worktrees/policy">
-        <div className="settings-section-head wt-group-head">
-          <div>
-            <h4>Defaults</h4>
-            <p className="wt-group-note">Affects future acquisitions only.</p>
-          </div>
-        </div>
-        <div className="kb-row">
-          <div className="kb-row-text">
-            <span className="kb-row-label">Use native worktrees</span>
-            <span className="kb-row-desc">Repositories without an override acquire native Git worktrees. Disable to send future acquisitions to their isolated fallback; existing slots are preserved either way.</span>
-          </div>
-          <div className="kb-row-controls">
-            <Tooltip label="Set whether repositories without an override use native worktrees for future acquisitions">
-              <label className="skill-switch">
-                <input
-                  type="checkbox"
-                  aria-label="Use native worktrees by default"
-                  checked={config?.enabled ?? true}
-                  disabled={!config}
-                  onChange={(event) => void state.updateConfig({ enabled: event.target.checked })}
-                />
-              </label>
-            </Tooltip>
-          </div>
-        </div>
-        <div className="kb-row">
-          <div className="kb-row-text">
-            <span className="kb-row-label">Default maximum slots</span>
-            <span className="kb-row-desc">Every bar above whose pool has not set its own maximum is drawn against this number, and reflows when it changes. Lowering it marks the difference <strong>over the maximum</strong> and offers a right-size preview; it never prunes as a side effect.</span>
-          </div>
-          <div className="kb-row-controls">
-            <input
-              className="wt-number"
-              aria-label="Default maximum native slots"
-              type="number"
-              min={1}
-              max={128}
-              disabled={!config}
-              value={config?.maxSlots ?? 16}
-              onChange={(event) => void state.updateConfig({ maxSlots: Number(event.target.value) })}
-            />
-          </div>
-        </div>
-        <p className="settings-hint">A repository with its own override ignores both of these. Open its pool above to see or clear that override.</p>
-      </section>
-
-      {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
-      {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
-
-      <section className="wt-group" data-anchor="worktrees/legacy-drain">
-        <div className="settings-section-head wt-group-head">
-          <div>
-            <h4>Treehouse</h4>
-            <p className="wt-group-note">Historical leases only. New work never acquires Treehouse resources.</p>
-          </div>
-          <StateChip label={inventory?.legacy.capability.kind ?? "unknown"} tone={inventory?.legacy.capability.kind === "conditional-json" ? "ready" : "attention"} />
-        </div>
-        {inventory?.legacy.capability.diagnostic && <p className="settings-hint wt-group-diagnostic">{inventory.legacy.capability.diagnostic}</p>}
-        {legacyTotal > 0 && (
-          <ul className="wt-legacy-totals">
-            {LEGACY_KINDS.map((kind) => <li key={kind}><b>{inventory?.legacy.totals[kind] ?? 0}</b> {kind}</li>)}
-          </ul>
-        )}
-        <div className="wt-legacy-list">
-          {exactLegacy.map((item) => <article className="wt-legacy-row" key={item.id}><div><StateChip label="exact owner" tone="ready" /><code>{item.path}</code><p>{item.owner ? `${item.owner.kind} ${item.owner.id}` : "durable owner unavailable"}</p></div>{item.owner && item.canReturn && <Tooltip label="Preview returning this exact historical lease through its owning task or check"><button className="btn btn-ghost" type="button" onClick={(event) => request({ action: "legacyReturn", owner: item.owner! }, event.currentTarget)}>Return legacy lease</button></Tooltip>}</article>)}
-          {legacyBlocked.map((item) => <article className="wt-legacy-row wt-legacy-blocked" key={item.id}><div><StateChip label={item.classification} tone="attention" /><code>{item.path}</code><p>{item.diagnostic ?? "Mission Control has no exact authority over this Treehouse resource."}</p></div></article>)}
-          {inventory && inventory.legacy.items.length === 0 && (
-            <p className="settings-hint">Nothing left to drain. All historical leases have been returned, and new work never acquires Treehouse resources.</p>
-          )}
-        </div>
-      </section>
 
       {preview && <ActionDialog preview={preview} error={previewError} changed={previewChanged} busy={busy} onClose={close} onExecute={execute} onRefresh={() => { if (lastRequest) void state.requestPreview(lastRequest); }} />}
       {!preview && busy && <p className="wt-preview-loading" role="status">Building a fresh safety preview…</p>}

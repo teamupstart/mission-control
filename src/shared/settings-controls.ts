@@ -885,16 +885,6 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("operational-action"),
   },
   {
-    id: "legacy-worktree-drain",
-    label: "Legacy Treehouse drain",
-    description: "Inspect exact and unverifiable historical Treehouse resources.",
-    category: "worktrees",
-    anchor: "worktrees/legacy-drain",
-    keywords: ["treehouse", "legacy", "return", "foreign", "unreadable"],
-    kind: "jump",
-    backup: backupNotApplicable("operational-action"),
-  },
-  {
     id: "repository-index-directories",
     label: "Indexed repository directories",
     description: "Choose which machine directories Mission Control walks for git checkouts.",

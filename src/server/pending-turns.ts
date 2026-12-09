@@ -486,9 +486,10 @@ export class PendingTurnManager {
     if (!recalled || !session || recalled.noteKey !== noteKeyFor(session)) {
       return this.submit(sessionId, text, true, answerAloud, answerCommand);
     }
-    const result = this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, this.deps.id(), undefined, true, answerAloud, answerCommand);
-    if (result.ok) this.recalledSpoken.delete(recalledTurnId);
-    return result;
+    // Spent the moment the outbox row commits, before the registry refresh that follows it can
+    // throw: a retried send of the same draft must not queue a second voice row.
+    return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, this.deps.id(),
+      () => { this.recalledSpoken.delete(recalledTurnId); }, true, answerAloud, answerCommand);
   }
 
   /**
@@ -820,6 +821,13 @@ export class PendingTurnManager {
     const previousKey = this.knownKeys.get(session.id);
     this.knownKeys.set(session.id, key);
     if (previousKey !== key) followSpokenConversationKey(session.id, previousKey ?? session.id, key);
+    // A recall made before the session's first native binding follows that binding, as the spoken
+    // ledger does. A later key change is a new conversation, and its old recalls stay behind.
+    if ((previousKey ?? session.id) === session.id && key !== session.id) {
+      for (const recalled of this.recalledSpoken.values()) {
+        if (recalled.noteKey === session.id) recalled.noteKey = key;
+      }
+    }
     if (previousKey && previousKey !== key) {
       this.registry.moveSteeredTurns(previousKey, key);
       // Review deliveries follow a session id becoming its native key, never a `/clear`.

@@ -6648,9 +6648,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   function submitComposerMessage(manager: PendingTurnManager, c: Context, sessionId: string,
     data: { text: string; answerAloud?: boolean; answerCommand?: boolean; recalledTurnId?: string }) {
     const operator = sessionControlCallerRefusal(c) === null;
-    return operator && data.recalledTurnId
-      ? manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand)
-      : manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand);
+    if (!operator || !data.recalledTurnId) return manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand);
+    const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand);
+    // As the spoken deliverer does: queued speech can convert an open question now, not at its next poll.
+    if (result.pendingTurn?.spokenWords !== undefined) reviews.tryFileForQueuedSpeech(sessionId);
+    return result;
   }
 
   app.post("/api/sessions/:id/send", async (c) => {

@@ -62,15 +62,16 @@ function fixture() {
   } as unknown as SdkSupervisor;
   const pending = new PendingTurnManager(registry, supervisor, { idleSettleMs: 0 });
   pending.start();
+  const filedForSpeech: string[] = [];
   const app = buildApp({
     registry,
-    reviews: {} as ReviewManager,
+    reviews: { tryFileForQueuedSpeech: (id: string) => { filedForSpeech.push(id); } } as unknown as ReviewManager,
     tasks: {} as TaskManager,
     queues: {} as QueueManager,
     sdkSessions: supervisor,
     pendingTurns: pending,
   });
-  return { registry, session, direct, acceptedGoals, pending, app };
+  return { registry, session, direct, acceptedGoals, pending, app, filedForSpeech };
 }
 
 test("send returns the full durable pending row instead of an opaque queued indicator", async () => {
@@ -318,13 +319,18 @@ test("both composer routes send a recalled spoken message as voice only for the 
     return pendingTurn;
   };
   for (const route of ["send", "inject"]) {
+    const filed = f.filedForSpeech.length;
     const voiced = await send(route, await recallSpoken());
     assert.match(voiced.id, /^voice:/u, `${route} from the dashboard keeps the voice request`);
+    // Queued speech files any open question at once, as a spoken delivery does.
+    assert.deepEqual(f.filedForSpeech.slice(filed), [f.session.id]);
     assert.equal(voiced.spokenWords, "what is the build status? Include the logs.");
     // An agent's call, even one naming a real recalled row, is typed and spends nothing.
     const recalled = await recallSpoken();
+    const filedBeforeTyped = f.filedForSpeech.length;
     const typed = await send(route, recalled, { "x-mission-operation-actor": "agent" });
     assert.doesNotMatch(typed.id, /^voice:/u, `${route} from an agent is typed`);
+    assert.equal(f.filedForSpeech.length, filedBeforeTyped, "a typed send files nothing");
     assert.equal(typed.spokenWords, undefined);
     assert.match((await send(route, recalled)).id, /^voice:/u, "the agent's send did not spend the operator's recall");
   }

@@ -92,7 +92,7 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 2_000):
 function sdkFixture(
   name: string,
   send: (text: string) => Promise<"started" | null>,
-  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number } = {},
+  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean } = {},
 ) {
   const registry = new Registry();
   const id = `sdk:${name}`;
@@ -102,7 +102,7 @@ function sdkFixture(
     agent: options.agent ?? "claude",
     name,
     cwd: `/repo/${name}`,
-    agentSessionId: key,
+    agentSessionId: options.unbound ? null : key,
   });
   const calls: string[] = [];
   const manager = new PendingTurnManager(
@@ -1307,6 +1307,62 @@ test("a recalled spoken message stays voice for 24 hours and for the newest 200 
   assert.equal(resend(recalls[0]!), "typed", "the oldest recall past the cap is forgotten");
   assert.equal(resend(recalls[1]!), "voice", "the newest 200 are kept");
   assert.equal(resend(recalls.at(-1)!), "voice");
+});
+
+test("a recall made before the first native binding follows it, never a later conversation", async t => {
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const f = sdkFixture("recall-spoken-binding", async () => "started", { unbound: true });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.id); clearPendingTurns(f.key); clearPendingTurns(f.key + "-reset"); });
+  working(f.registry, f.id);
+  const recallSpoken = (capture: string) => {
+    const queued = f.manager.submitSpoken(f.id, "what is the build status?", capture).pendingTurn!;
+    assert.ok(f.manager.recall(f.id, queued.id, queued.revision));
+    return queued.id;
+  };
+  const resend = (turnId: string) => {
+    const sent = f.manager.submitRecalled(f.id, "what is the build status?", turnId).pendingTurn!;
+    assert.ok(f.manager.recall(f.id, sent.id, sent.revision));
+    return sent.id.startsWith("voice:") ? "voice" : "typed";
+  };
+  const bind = (native: string) => f.registry.applyDriverEvent(f.id, { kind: "bound", agentSessionId: native, transcriptPath: null, modelId: null, pid: null });
+
+  const beforeBinding = recallSpoken("binding-before");
+  bind(f.key);
+  assert.equal(f.registry.getSession(f.id)?.agentSessionId, f.key);
+  working(f.registry, f.id);
+  assert.equal(resend(beforeBinding), "voice", "the first binding is the same conversation");
+
+  const beforeReset = recallSpoken("binding-before-reset");
+  bind(f.key + "-reset");
+  working(f.registry, f.id);
+  assert.equal(resend(beforeReset), "typed", "a later key change is a new conversation");
+});
+
+test("a recall is spent once its row commits, even when the refresh after it fails", async t => {
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const f = sdkFixture("recall-spoken-refresh", async () => "started");
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  working(f.registry, f.id);
+  const queued = f.manager.submitSpoken(f.id, "what is the build status?", "refresh-throws").pendingTurn!;
+  assert.ok(f.manager.recall(f.id, queued.id, queued.revision));
+  const refresh = f.registry.refreshPendingTurns.bind(f.registry);
+  let failOnce = true;
+  f.registry.refreshPendingTurns = (key: string) => {
+    if (failOnce) { failOnce = false; throw new Error("observer failed"); }
+    return refresh(key);
+  };
+  assert.throws(() => f.manager.submitRecalled(f.id, "what is the build status?", queued.id), /observer failed/);
+  const committed = listPendingTurns(f.key).filter(turn => turn.id.startsWith("voice:") && turn.id !== queued.id);
+  assert.equal(committed.length, 1, "the voice row committed before the refresh threw");
+  // The composer kept its draft and retries: that is a typed send, not a second voice row.
+  const retried = f.manager.submitRecalled(f.id, "what is the build status?", queued.id).pendingTurn!;
+  assert.doesNotMatch(retried.id, /^voice:/u);
 });
 
 for (const bindFirst of [false, true]) {

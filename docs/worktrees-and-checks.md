@@ -715,8 +715,12 @@ names. Nothing outside them is scanned or changed.
 
 Each action uses the [Settings > Worktrees](#settings--worktrees) contract: a server preview that
 lists the fixed paths, sizes, risks and blockers, then Execute on the background cleanup queue,
-which builds the preview again and refuses it as stale if anything it showed changed. A blocked
-preview cannot be executed and no acknowledgement overrides a blocker.
+which builds the preview again and refuses it as stale if any safety-relevant fact it showed
+changed: the paths, their owners, process occupancy, Git state, the local files to archive, the
+risks or the blockers. The sizes are informational. They are measured once for the preview, are
+not part of that comparison, and are not measured again at execution, so a folder that grew or
+shrank since is not refused for that alone. A blocked preview cannot be executed and no
+acknowledgement overrides a blocker.
 
 - **Preview removal** (one folder) and **Preview removing all N** (every removable folder listed,
   as one fixed set) build a `removeLeftovers` preview. It is blocked for a folder that is now

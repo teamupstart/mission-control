@@ -39,6 +39,7 @@ test("Foreman resolves deep and balanced roles from the daemon's Codex catalog",
       const selection = await withDaemon(body, () => client.llmSelection());
       assert.equal(selection.runner, "codex");
       assert.deepEqual(selection.codexModelIds, ids);
+      assert.equal(Object.hasOwn(selection, "codexModelIds"), ids !== undefined);
       for (const role of ["review", "verify"] as const) {
         const resolved = resolveForemanModel(role, {}, {}, selection.runner, selection.codexModelIds);
         assert.equal(resolved.id, model);

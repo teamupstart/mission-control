@@ -1019,6 +1019,8 @@ export class ForemanClient implements ForemanActions {
     const transport = status?.claudeTransport;
     const codex = status?.codexTransport;
     const gemini = status?.geminiTransport;
+    const codexModelIds = z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices)
+      .safeParse(status?.codexModelIds).data;
     return {
       runner: id && isLlmRunnerId(id) ? id : DEFAULT_LLM_RUNNER_ID,
       claudeTransport: transport && isClaudeTransport(transport)
@@ -1033,8 +1035,7 @@ export class ForemanClient implements ForemanActions {
         ? gemini
         : foremanGeminiTransportFallback(),
       availableRunners: availableRunnersFromStatus(status?.runners),
-      codexModelIds: z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices)
-        .safeParse(status?.codexModelIds).data,
+      ...(codexModelIds && { codexModelIds }),
     };
   }
 

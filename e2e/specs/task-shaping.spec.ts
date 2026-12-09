@@ -252,9 +252,14 @@ test("a launch whose delivered text cannot be loaded still shows its card, sayin
   });
   const title = "Charge once";
   await dispatch(dashboard, daemon, "Charge each key once.", title);
+  // Select the session only once it took its launch turn: before that the rail row is the
+  // launch placeholder, and a click on it can land on a row the adopted session replaces.
+  const turnOne = () => recordedUserTurns(daemon).find((turn) => turn.includes("Charge each key once.")) ?? "";
+  await expect.poll(turnOne, { timeout: 60_000 }).toContain("## Task context");
 
   await sessionRail(dashboard, title).click();
   const detail = dashboard.locator(".console-detail");
+  await expect(detail).toBeVisible();
   await expect(detail.getByRole("button", { name: "Context: 2 entries", exact: true })).toBeVisible({ timeout: 60_000 });
   const yours = detail.locator('.transcript-log article[aria-label="you"]');
   await expect(yours).toHaveCount(1, { timeout: 30_000 });

@@ -119,6 +119,10 @@ test("the call sign goes first in the colon form, once, and a speaker without on
     assert.equal(withCallSign(already, "Finch"), already, already);
   }
   assert.equal(withCallSign("Pied   Piper here.", "Pied Piper"), "Pied   Piper here.");
+  // A name that itself opens with punctuation matches the line as written, and still only once.
+  assert.equal(withCallSign("(Finch): CI passed.", "(Finch)"), "(Finch): CI passed.");
+  assert.equal(withCallSign("CI passed.", "(Finch)"), "(Finch): CI passed.");
+  assert.equal(withCallSign("“Atlas” here.", "“Atlas”"), "“Atlas” here.");
   // Only the whole name counts: a longer word, or the name later in the line, still takes the prefix.
   assert.equal(withCallSign("Finchley merged.", "Finch"), "Finch: Finchley merged.");
   assert.equal(withCallSign("Ask Finch later.", "Finch"), "Finch: Ask Finch later.");

@@ -180,8 +180,12 @@ export function withCallSign(line: string, callSign: string | null | undefined):
   const name = callSign?.replace(/\s+/gu, " ").trim().normalize("NFC");
   if (!name) return line;
   const spoken = normalizeSpokenName(name);
-  const said = normalizeSpokenName(line.replace(/^[\s"“'‘(]+/u, ""));
-  const already = said.startsWith(spoken) && !/^[\p{L}\p{N}]/u.test(said.slice(spoken.length));
+  const startsWithName = (text: string) => {
+    const said = normalizeSpokenName(text);
+    return said.startsWith(spoken) && !/^[\p{L}\p{N}]/u.test(said.slice(spoken.length));
+  };
+  // As written first, so a name that itself opens with punctuation, such as "(Finch)", still matches.
+  const already = startsWithName(line) || startsWithName(line.replace(/^[\s"“'‘(]+/u, ""));
   return already ? line : `${name}: ${line}`;
 }
 

@@ -95,8 +95,13 @@ test("leftover checkouts are previewed, archived and removed from Settings, and 
   await orphanRow.getByRole("button", { name: "Preview removing task-gone" }).click();
   const preview = await (await previewed).json() as WorktreeActionPreview;
   expect(preview.affected.map((item) => item.path)).toEqual([orphan]);
+  // The preview measured the checkout on disk, and the dialog shows that size beside its path.
+  const measured = preview.affected[0]!.diskBytes ?? 0;
+  expect(measured).toBeGreaterThan(0);
+  expect(measured).toBeLessThan(1024 * 1024);
   expect(preview.requiredAcknowledgements).toEqual(["local-files"]);
   const dialog = dashboard.getByRole("dialog", { name: "removeLeftovers worktree preview" });
+  await expect(dialog.getByRole("listitem").filter({ has: dashboard.getByText(orphan, { exact: true }) })).toContainText(`leftover · ${Math.round(measured / 1024)} KiB`);
   await expect(dialog.getByRole("heading", { name: "Remove 1 leftover checkout" })).toBeVisible();
   await expect(dialog.getByText(orphan, { exact: true })).toBeVisible();
   await expect(dialog.getByText(/Archives 1 local file from/)).toBeVisible();

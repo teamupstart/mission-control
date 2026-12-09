@@ -608,7 +608,7 @@ test("request ids are validated, and a partial removal retries only what it left
 
 const db = openDb();
 
-function service(t: TestContext, leftovers: WorktreeLeftovers): WorktreeOperationsService {
+function service(t: TestContext, leftovers: WorktreeLeftovers, diskBytes: (path: string) => Promise<number | null> = async () => 1024): WorktreeOperationsService {
   const manager = new WorktreeManager(db, { occupancy: idle, resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null }) });
   const legacy = new LegacyTreehouseService(db);
   t.after(() => db.exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools;"));
@@ -618,10 +618,36 @@ function service(t: TestContext, leftovers: WorktreeLeftovers): WorktreeOperatio
     checks: new CheckLeaseManager(db, { manager, legacy }),
     checkRecovery: async () => "unknown",
     notifyChanged: () => {},
-    diskBytes: async () => 1024,
+    diskBytes,
     leftovers,
   });
 }
+
+test("every leftover preview carries the size measured for each path it shows", async (t) => {
+  const w = world(t);
+  const orphan = w.orphan("task-orphan", { "notes.md": "unfinished\n" });
+  const gone = join(w.root, "elsewhere", "gone");
+  gitIn(w.repo, "worktree", "add", "--detach", gone);
+  rmSync(gone, { recursive: true });
+  const ordinal = join(w.pool.poolPath, "7");
+  mkdirSync(ordinal);
+  const measured: string[] = [];
+  const sizes = new Map([[orphan, 40_960], [join(w.pool.gitCommonDirectory, "worktrees", "gone"), 2_048], [ordinal, 0]]);
+  const operations = service(t, w.leftovers, async (path) => {
+    measured.push(path);
+    return sizes.get(path) ?? null;
+  });
+  overrideFeatureFlag(t, LEFTOVER_CHECKOUTS_FLAG_ID, true);
+
+  const removal = await operations.preview({ action: "removeLeftovers", entries: ["task/task-orphan"] });
+  assert.deepEqual(removal.affected.map((entry) => [entry.path, entry.diskBytes]), [[orphan, 40_960]]);
+  const registration = (await w.leftovers.inventory()).registrations.find((entry) => entry.path === gone)!;
+  const prune = await operations.preview({ action: "pruneRegistrations", registrationIds: [registration.id] });
+  assert.deepEqual(prune.affected.map((entry) => entry.diskBytes), [2_048]);
+  const ordinals = await operations.preview({ action: "removeEmptyOrdinals", poolId: "pool-1" });
+  assert.deepEqual(ordinals.affected.map((entry) => [entry.path, entry.diskBytes]), [[ordinal, 0]]);
+  assert.deepEqual(measured, [orphan, join(w.pool.gitCommonDirectory, "worktrees", "gone"), ordinal]);
+});
 
 test("the preview is refused while the flag is off, and local work needs its acknowledgement", async (t) => {
   const w = world(t);

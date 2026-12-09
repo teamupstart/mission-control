@@ -800,7 +800,9 @@ cleanup of those historical resources. Native allocation continues normally.
 
 To investigate one, run `treehouse status --json` in the recorded repository. Resolve foreign or
 unverifiable leases with Treehouse itself after verifying their current owner. Remove the external
-Treehouse pool and installation only after you have reviewed every foreign lease. `MISSION_POOL_REAP_MS` is retired and ignored; if it remains set, startup names
+Treehouse pool and installation only after the daemon's `GET /api/worktrees` inventory reports an
+empty `legacy.items` list, meaning every durable Mission Control lease has been returned, and you
+have reviewed every foreign lease. Settings no longer shows these rows. `MISSION_POOL_REAP_MS` is retired and ignored; if it remains set, startup names
 `MISSION_WORKTREE_SWEEP_MS` as the native maintenance replacement.
 
 ### Task worktree retention

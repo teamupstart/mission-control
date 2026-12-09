@@ -395,7 +395,8 @@ delete their directories behind Treehouse's bookkeeping. See
 
 Settings no longer lists these rows. An exact row still returns through its owning task or
 check, and unverifiable, foreign, and unreadable rows have no Force button. Treehouse can be
-removed after you have separately reviewed every foreign lease.
+removed only after `GET /api/worktrees` reports an empty `legacy.items` list (no durable
+Mission Control lease remains) and you have separately reviewed every foreign lease.
 
 ## A Worktrees action says the preview is stale
 

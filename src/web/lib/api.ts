@@ -142,6 +142,7 @@ import type {
   WorktreeActionRequest,
   WorktreeActionSubmitResult,
   WorktreeInventory,
+  WorktreeLeftoversView,
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
 import type {
@@ -376,6 +377,10 @@ export async function fetchHarnessModelCatalogs(
 }
 export const fetchWorktrees = (signal?: AbortSignal) =>
   fetchJsonWithSignal<WorktreeInventory>("/api/worktrees", signal);
+
+/** Settings > Worktrees > Leftover checkouts alone, for Storage's overview. Null when unavailable. */
+export const fetchWorktreeLeftovers = (signal?: AbortSignal) =>
+  fetchJsonWithSignal<WorktreeLeftoversView>("/api/worktrees/leftovers", signal);
 
 async function fetchJsonWithSignal<T>(path: string, signal?: AbortSignal): Promise<T | null> {
   try {

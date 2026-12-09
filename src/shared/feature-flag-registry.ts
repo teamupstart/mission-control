@@ -33,6 +33,13 @@ export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
 /**
+ * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
+ * previews removing, worktree directories, registrations and pool folders no owner holds.
+ * See `docs/worktrees-and-checks.md#leftover-checkouts-preview`.
+ */
+export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
+
+/**
  * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
  * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
  * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
@@ -144,6 +151,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Moves files from pool slots unattended.",
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
+  },
+  {
+    id: LEFTOVER_CHECKOUTS_FLAG_ID,
+    label: "Leftover checkouts",
+    description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
+    stage: "preview",
+    sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
+    keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

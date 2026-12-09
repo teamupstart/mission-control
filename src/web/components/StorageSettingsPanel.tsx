@@ -24,6 +24,10 @@ import {
   type StorageLimitsConfig,
 } from "@shared/storage-limits.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
+import { LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { WorktreeLeftoversView } from "@shared/worktrees.ts";
+import { fetchWorktreeLeftovers } from "../lib/api.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { formatBytes, relativeTime, untilTime } from "../lib/format.ts";
 import {
   backupDraftEffect,
@@ -445,12 +449,43 @@ function SlotStrip({ pool, label }: { pool: IdleCachePoolView; label: string }):
 
 // ---------------------------------------------------------------- tabs
 
+/**
+ * What Settings > Worktrees > Leftover checkouts would reclaim, for the worktrees row. Read only
+ * while that preview is on; null until the first read lands or when it fails.
+ */
+function useLeftoverSummary(enabled: boolean, revision: number | string): WorktreeLeftoversView | null {
+  const [view, setView] = useState<WorktreeLeftoversView | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      setView(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchWorktreeLeftovers(controller.signal).then((next) => {
+      if (!controller.signal.aborted) setView(next);
+    });
+    return () => controller.abort();
+  }, [enabled, revision]);
+  return view;
+}
+
+/** The worktrees row's reclaimable cell: what the leftovers that may be removed take up. */
+function leftoverReclaimable(leftovers: WorktreeLeftoversView): string {
+  const removable = leftovers.entries.filter((entry) => entry.removable).length;
+  if (removable === 0) return "No leftovers";
+  const count = `${removable} ${removable === 1 ? "leftover" : "leftovers"}`;
+  if (leftovers.unmeasured === removable) return `${count}, not measured yet`;
+  return `${leftovers.unmeasured > 0 ? "at least " : ""}${formatBytes(leftovers.bytes)} in ${count}`;
+}
+
 function OverviewTab({
   health,
   requestingMeasurement,
   idle,
   backupConfig,
+  leftovers,
   onOpen,
+  onNavigate,
   onMeasure,
   now,
 }: {
@@ -458,7 +493,10 @@ function OverviewTab({
   requestingMeasurement: boolean;
   idle: IdleCacheState;
   backupConfig: DatabaseBackupsConfig | null;
+  /** Null while the Leftover checkouts preview is off or not read yet. */
+  leftovers: WorktreeLeftoversView | null;
   onOpen: (tab: StorageTabId) => void;
+  onNavigate: SettingsNavigate;
   onMeasure: () => void;
   now: number;
 }): React.JSX.Element {
@@ -481,6 +519,7 @@ function OverviewTab({
       if (going > 0) return `${formatBytes(backupEffect.removedDiskBytes)} in ${going} ${going === 1 ? "copy" : "copies"}`;
       return backupEffect.plan.overBudget ? "None: the always-kept copies exceed the size budget" : "Within limits";
     }
+    if (id === "worktrees" && leftovers) return leftoverReclaimable(leftovers);
     return "None";
   };
   return (
@@ -521,6 +560,20 @@ function OverviewTab({
                     <td className="storage-muted">{category.policy}</td>
                     <td className="storage-num">{reclaimable(category.id)}</td>
                     <td>
+                      {category.id === "worktrees" && leftovers && (
+                        // Storage removes nothing here: the leftovers are reviewed, previewed and
+                        // removed in Settings > Worktrees, the way pool-cache Cleanup hands off.
+                        <Tooltip label="Open Settings > Worktrees, where leftover checkouts are previewed and removed">
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            aria-label="Open Leftover checkouts"
+                            onClick={() => onNavigate("worktrees", "worktrees/leftovers")}
+                          >
+                            Open
+                          </button>
+                        </Tooltip>
+                      )}
                       {category.cleanup && (
                         <Tooltip label={`Show the ${STORAGE_TABS.find((tab) => tab.id === category.cleanup)!.label} tab`}>
                           <button
@@ -1234,6 +1287,7 @@ export function StorageSettingsPanelView({
   idle,
   idleActions,
   onNavigate,
+  leftovers = null,
   jumpAnchor = null,
   jumpRequestId = null,
   now = Date.now(),
@@ -1243,6 +1297,8 @@ export function StorageSettingsPanelView({
   idle: IdleCacheState;
   idleActions: IdleCacheActions;
   onNavigate: SettingsNavigate;
+  /** Settings > Worktrees > Leftover checkouts, while that preview is on. */
+  leftovers?: WorktreeLeftoversView | null;
   jumpAnchor?: string | null;
   jumpRequestId?: number | null;
   now?: number;
@@ -1332,7 +1388,9 @@ export function StorageSettingsPanelView({
             requestingMeasurement={state.requestingMeasurement}
             idle={idle}
             backupConfig={state.view?.config ?? null}
+            leftovers={leftovers}
             onOpen={choose}
+            onNavigate={onNavigate}
             onMeasure={() => void actions.measure()}
             now={now}
           />
@@ -1376,8 +1434,10 @@ export function StorageSettingsPanel({
     shown?.usage.updatedAt ?? shown?.usage.measuredAt ?? "unmeasured",
   ].join(":");
   const { reload, requestRemoval, executeRemoval, closeRemoval, ...idle } = useIdleCache(true, planRevision);
+  const leftovers = useLeftoverSummary(useFeatureFlag(LEFTOVER_CHECKOUTS_FLAG_ID), worktreesRevision);
   return (
     <StorageSettingsPanelView
+      leftovers={leftovers}
       state={state}
       actions={{ save, saveLimits, backUpNow, measure }}
       idle={idle}

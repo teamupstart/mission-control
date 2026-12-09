@@ -28,7 +28,9 @@ export type WorktreeRiskKey =
   | "legacy-unverifiable"
   | "foreign"
   /** Git no longer recognizes the slot, so nothing in it can be checked before deletion. */
-  | "unverifiable";
+  | "unverifiable"
+  /** A leftover checkout holds files no commit has; they are archived before it is removed. */
+  | "local-files";
 
 /**
  * Who may hold a native slot's lease: the one list the allocator validates against, the slot
@@ -261,6 +263,94 @@ export interface WorktreeInventory {
   legacy: LegacyWorktreeInventory;
   /** Executed previews still queued or running in the background, and failures not yet dismissed. */
   operations: WorktreeOperationView[];
+  /** Present only while the leftover checkouts preview is on. */
+  leftovers?: WorktreeLeftoversView;
+}
+
+/**
+ * What a directory under `worktrees/` or `check-worktrees/` that no task, check or managed
+ * session owns turned out to be, read without Git.
+ *
+ * - `empty`: nothing in it but empty folders.
+ * - `residue`: no Git link at all, but it holds files.
+ * - `orphaned`: its `.git` names an administrative directory that no longer exists, in a
+ *   repository Mission Control knows about. Re-cloning the main checkout leaves these.
+ * - `unknown-repository`: orphaned like the above, but in a repository Mission Control does
+ *   not know about, such as a renamed old clone. Listed, never cleaned here.
+ * - `registered`: Git still registers it as a worktree. Listed, never cleaned here.
+ * - `unreadable`: anything a read could not settle. Listed, never cleaned here.
+ */
+export type LeftoverCheckoutKind =
+  | "empty"
+  | "residue"
+  | "orphaned"
+  | "unknown-repository"
+  | "registered"
+  | "unreadable";
+
+/** The ids a leftover checkout is named by in requests: its root and directory name. */
+export type LeftoverCheckoutRoot = "task" | "check";
+
+export const LEFTOVER_CHECKOUT_ID = /^(task|check)\/([^/]{1,200})$/;
+
+export function leftoverCheckoutId(root: LeftoverCheckoutRoot, name: string): string {
+  return `${root}/${name}`;
+}
+
+export function parseLeftoverCheckoutId(id: string): { root: LeftoverCheckoutRoot; name: string } | null {
+  const match = LEFTOVER_CHECKOUT_ID.exec(id);
+  if (!match || match[2] === "." || match[2] === ".." || match[2]!.includes("\0")) return null;
+  return { root: match[1] as LeftoverCheckoutRoot, name: match[2]! };
+}
+
+export interface LeftoverCheckoutView {
+  /** `task/<name>` or `check/<name>`: what a removal request names. */
+  id: string;
+  root: LeftoverCheckoutRoot;
+  name: string;
+  path: string;
+  kind: LeftoverCheckoutKind;
+  /** The known repository an orphan belongs to, by its main checkout root. */
+  repository: string | null;
+  /** From a background measurement; null until it finishes or when it could not. */
+  diskBytes: number | null;
+  /** Whether a removal preview is offered. The preview still decides whether it may run. */
+  removable: boolean;
+  /** Why it is not removable, or what removal will have to do first. */
+  note: string | null;
+}
+
+/** A `git worktree` registration in a known repository whose checkout no longer exists. */
+export interface DeadWorktreeRegistrationView {
+  id: string;
+  /** The repository's main checkout root. */
+  repository: string;
+  /** The administrative directory's name under `<git dir>/worktrees/`. */
+  name: string;
+  /** The checkout the registration names, which is gone. */
+  path: string;
+  removable: boolean;
+  note: string | null;
+}
+
+/** An empty `<pool>/<ordinal>/` directory that no slot row names. */
+export interface EmptyPoolOrdinalView {
+  poolId: string;
+  ordinal: number;
+  path: string;
+}
+
+export interface WorktreeLeftoversView {
+  /** Whether each root could be listed completely. */
+  roots: Record<LeftoverCheckoutRoot, "complete" | "truncated" | "absent" | "unreadable">;
+  /** Census entries that a task, check or managed session owns; cleaned with their owner. */
+  owned: number;
+  entries: LeftoverCheckoutView[];
+  registrations: DeadWorktreeRegistrationView[];
+  emptyOrdinals: EmptyPoolOrdinalView[];
+  /** Measured bytes of the removable entries, and how many of them are not measured yet. */
+  bytes: number;
+  unmeasured: number;
 }
 
 export type WorktreeActionRequest =
@@ -284,7 +374,13 @@ export type WorktreeActionRequest =
    * Every one must still be a safe prune candidate when the preview is built and again when
    * it runs; one that is not blocks the preview rather than being dropped from it.
    */
-  | { action: "trimIdle"; slotIds: string[] };
+  | { action: "trimIdle"; slotIds: string[] }
+  /** Leftover checkouts by id (`task/<name>`, `check/<name>`), as one fixed set. */
+  | { action: "removeLeftovers"; entries: string[] }
+  /** Dead `git worktree` registrations by id, as one fixed set. */
+  | { action: "pruneRegistrations"; registrationIds: string[] }
+  /** Every empty ordinal directory of one pool that no slot row names. */
+  | { action: "removeEmptyOrdinals"; poolId: string };
 
 export interface WorktreeActionRisk {
   key: WorktreeRiskKey;
@@ -293,7 +389,8 @@ export interface WorktreeActionRisk {
 }
 
 export interface WorktreeActionAffected {
-  provider: "mission" | "treehouse" | "git";
+  /** `leftover` is a directory, registration or folder that no owner holds. */
+  provider: "mission" | "treehouse" | "git" | "leftover";
   id: string;
   path: string;
   owner: WorktreeOwnerView | null;
@@ -380,6 +477,14 @@ export function worktreeRetryRequest(operation: WorktreeOperationView): Worktree
   if (request.action === "trimIdle") {
     const remaining = request.slotIds.filter((id) => !removed.has(id));
     return remaining.length === 0 ? null : { action: "trimIdle", slotIds: remaining };
+  }
+  if (request.action === "removeLeftovers") {
+    const remaining = request.entries.filter((id) => !removed.has(id));
+    return remaining.length === 0 ? null : { action: "removeLeftovers", entries: remaining };
+  }
+  if (request.action === "pruneRegistrations") {
+    const remaining = request.registrationIds.filter((id) => !removed.has(id));
+    return remaining.length === 0 ? null : { action: "pruneRegistrations", registrationIds: remaining };
   }
   if (request.action !== "destroy") return request;
   if (request.target.kind === "slot") return removed.has(request.target.slotId) ? null : request;

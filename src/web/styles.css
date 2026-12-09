@@ -45514,3 +45514,28 @@ button.vi { cursor: pointer; }
   .achievement-celebration-track .level-rail-fill,
   .achievement-celebration-track .level-station.is-current .level-dot { animation: none; }
 }
+
+/* ---- Settings > Worktrees > Leftover checkouts (preview). Rows reuse the legacy list. ---- */
+.wt-leftover-summary {
+  color: var(--muted);
+  font-size: 11.5px;
+  margin: 8px 0 10px;
+}
+
+.wt-leftover-summary strong { color: var(--fg); }
+
+.wt-leftover-registrations {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.wt-leftover-registrations li {
+  color: var(--dim);
+  font-size: 11px;
+  margin-top: 3px;
+}
+
+.wt-leftover-registrations code { margin-left: 0; }
+
+.wt-empty-ordinals { margin-top: 6px; }

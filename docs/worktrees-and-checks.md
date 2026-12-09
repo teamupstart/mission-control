@@ -559,6 +559,8 @@ this order:
   The group states loading, empty, and unavailable separately, and never renders a heading over
   nothing. An inventory that could not be observed says so and offers Refresh; it is never drawn as
   zero pools.
+- **Leftover checkouts** follows Pools while its preview is on. It lists what no task, check or
+  slot owns, and so nothing else removes; see [Leftover checkouts](#leftover-checkouts-preview).
 - **Defaults** controls the default enablement and maximum, and affects future acquisitions only.
   Each bar above is drawn against its own pool's *effective* maximum, which is **Default maximum
   slots** for every repository that has not set an override - so changing the default visibly
@@ -670,6 +672,95 @@ merge, process, lease, and owner checks apply as usual.
 Inventory is an observation, not a second owner database. Open dashboards receive only a
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
+
+### Leftover checkouts (preview)
+
+Every other removal is driven by a task, slot or check row. When the row is gone - a task deleted,
+a main checkout re-cloned, a check attempt that stopped before its lease was written - what it left
+on disk has no owner to remove it. Turn on **Leftover checkouts** (`leftover-checkouts`) in
+**Settings > Feature flags** to review and remove that residue from **Settings > Worktrees**.
+`GET /api/worktrees` then carries a bounded `leftovers` view, also served alone at
+`GET /api/worktrees/leftovers`. While the flag is off the field is omitted and that route answers
+404.
+
+What is listed, all of it read without Git:
+
+- **Folders** directly under `worktrees/` and `check-worktrees/` (the first 512 of each) that no
+  task checkout, slot, check lease, managed session checkout or open managed return names. A
+  check lease names its path in every state but `returned`, whose tree was confirmed back. Owned
+  folders are only counted: their owner removes them. Each folder is one of:
+  - **empty folder**: nothing in it but empty folders, such as an empty `observability/`.
+  - **not a Git checkout**: no `.git` at all, but files. A check residue is usually this.
+  - **orphaned checkout**: its `.git` file names an administrative directory that no longer
+    exists, inside a repository Mission Control knows about. Re-cloning the main checkout leaves
+    every disposable checkout like this.
+  - **unknown repository**: orphaned the same way, but its link points into a repository Mission
+    Control does not know about, such as a renamed old clone. Listed, never cleaned here.
+  - **still registered** or **unreadable**: Git still lists it, it holds a repository of its own,
+    or a read did not settle. Listed, never cleaned here.
+
+  A folder whose modification time is less than ten minutes old is not offered yet, because a
+  checkout being created looks the same for a moment. Sizes come from a background `du`, one
+  folder at a time, and read "size not measured yet" until it finishes.
+- **Dead registrations**: entries under `<git dir>/worktrees/` of a known repository whose `gitdir`
+  file names a checkout that no longer exists, grouped by repository. A locked entry, which is
+  what `git worktree add` holds while it creates one, is skipped, as Git's own prune skips it. One
+  whose checkout a slot or task still names is listed and not offered: Destroy the slot instead.
+- **Empty slot folders**: `<pool>/<n>/` directories with nothing in them that no slot row and no
+  Git worktree registration of the pool's repository names. They appear in their pool's disclosure, beside **Destroy fixed pool set**, as
+  **Remove N empty folders**.
+
+Known repositories are the main checkouts of native pools and the repositories any task row
+names. Nothing outside them is scanned or changed.
+
+Each action uses the [Settings > Worktrees](#settings--worktrees) contract: a server preview that
+lists the fixed paths, sizes, risks and blockers, then Execute on the background cleanup queue,
+which builds the preview again and refuses it as stale if anything it showed changed. A blocked
+preview cannot be executed and no acknowledgement overrides a blocker.
+
+- **Preview removal** (one folder) and **Preview removing all N** (every removable folder listed,
+  as one fixed set) build a `removeLeftovers` preview. It is blocked for a folder that is now
+  owned, no longer listed, queued already, occupied by a process or with unknown occupancy, or
+  whose content cannot be read completely. A link, a special file or a nested repository among
+  the files it would keep also blocks, as do more files than one archive can keep (512 files or
+  512 MiB); copy what you need and remove such a folder by hand.
+
+  Files no commit holds are never deleted silently. For an orphaned checkout they are every file
+  whose content differs from its repository's current `HEAD`, found the way an
+  [orphaned task checkout](#orphaned-task-checkouts) is compared and with the same ignored-file
+  rule; because the task row and its base commit are gone, this can include files the task never
+  changed, and over-archiving is the safe side. For a folder with no Git link they are every
+  regular file outside folders named `node_modules`, `dist`, `test-results`, `.evidence`,
+  `.pipeline` or starting with `.tmp`, which are dropped after a walk proves no repository is
+  nested in them. A preview with such files requires the **local-files** acknowledgement. At
+  execution the files are published as a [`checkout` archive](archives.md) (source
+  `leftover-checkout`), and the bundle verified, from the folder where it stands. The folder is
+  then renamed within its parent to a private name, its identity and content checked again, and
+  it is deleted while the archive is held present and re-verified, so an archive deleted from the
+  library meanwhile refuses the delete. Owners are read again after the archive is published,
+  after the rename and right before the delete, so a task, check or managed session that starts
+  naming the path meanwhile refuses it. Right before the delete its Git state and content are read
+  a last time too: an orphan's `.git` must still name its repository's missing administrative
+  folder, a folder with no Git link must still have none, the repository must not register a
+  worktree at the path again, and the files must be the ones archived. Any refusal renames it
+  back.
+- **Preview prune** builds a `pruneRegistrations` preview of one repository's dead entries. It is
+  blocked for an entry whose administrative folder a process is in or whose occupancy is unknown.
+  Execute reads each entry again - still unlocked, still naming the same missing checkout, with no
+  process in its administrative folder - and removes
+  only that administrative directory, the way `git worktree prune` drops a stale entry, but never
+  any entry the preview did not show. Branches and commits are not touched.
+- **Remove N empty folders** builds a `removeEmptyOrdinals` preview for one pool. It is blocked
+  for a folder a process is in or whose occupancy is unknown. Execute reads each folder again
+  right before it acts: it must still be a plain directory, no Git worktree registration of the
+  pool's repository may name it or anything inside it (as one does while `git worktree add` is
+  creating a checkout there), no process may be in it, and no slot row may name its ordinal. It is
+  then removed with `rmdir`, which removes only an empty directory, so a folder that gained
+  anything is refused too.
+
+Turning the flag off hides the group, the pool control and Storage's link, and refuses new
+previews and the execution of previews already accepted. It deletes nothing and leaves every
+folder as it is.
 
 ### Legacy Treehouse compatibility
 

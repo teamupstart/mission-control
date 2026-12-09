@@ -434,7 +434,7 @@ const BARE_REPOSITORY_ENTRIES = ["HEAD", "objects", "refs"] as const;
  * Whether a directory holds a repository at any depth - a `.git` entry, or a bare repository
  * whose metadata sits at its root - or null when the walk cannot finish.
  */
-async function containsNestedRepository(directory: string): Promise<boolean | null> {
+export async function containsNestedRepository(directory: string): Promise<boolean | null> {
   const pending = [directory];
   let visited = 0;
   try {

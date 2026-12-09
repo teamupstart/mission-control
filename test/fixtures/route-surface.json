@@ -182,6 +182,7 @@
   "GET /api/workflows/test-evidence-audit": "503 {\"error\":\"Workflow manager unavailable\"}",
   "GET /api/worktrees": "503 {\"error\":\"worktree operations unavailable\"}",
   "GET /api/worktrees/config": "503 {\"error\":\"worktree operations unavailable\"}",
+  "GET /api/worktrees/leftovers": "503 {\"error\":\"worktree operations unavailable\"}",
   "GET /api/worktrees/manual/requests/:requestId": "503 {\"error\":\"native worktree manager unavailable\"}",
   "GET /dispatch/config": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/inbox": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",

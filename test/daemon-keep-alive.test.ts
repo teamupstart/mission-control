@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { tempDirAsync } from "./temp-root.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BOOT_TIMEOUT_MS = 30_000;
@@ -43,7 +43,7 @@ function get(port: number, agent: http.Agent): Promise<http.IncomingMessage> {
 test("the daemon advertises a 65 s keep-alive and still exits promptly with an idle connection open", {
   timeout: BOOT_TIMEOUT_MS + SHUTDOWN_BUDGET_MS + 10_000,
 }, async () => {
-  const fixtureRoot = await mkdtemp(join(tmpdir(), "mission-daemon-keep-alive-"));
+  const fixtureRoot = await tempDirAsync("mission-daemon-keep-alive-");
   const fakeBin = join(fixtureRoot, "fake-external.mjs");
   await writeFile(fakeBin, "#!/usr/bin/env node\nif (process.argv.includes('--version')) console.log('0.0.0-test');\n");
   await chmod(fakeBin, 0o700);

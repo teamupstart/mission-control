@@ -579,6 +579,16 @@ skipping punctuation-only timing entries. Missing or mismatched words leave the 
 Only whitespace can separate the two tokens of a call sign, both in an address and in a later mention.
 For example, `Release. Captain, stop` does not address Release Captain. Punctuation spelled
 inside a roster name such as `Dr. Ada` participates in exact matching.
+Exact matching also ignores the spaces between words, because a recognizer can split or join
+a call sign. “Bug fix, check the failing test” addresses Bugfix exactly, so the call sign is
+never offered to a sound-alike of “Bug” such as Buck, and “Bug” is never dropped as a prefix. In
+the same way, “Releasecaptain, cut it” addresses Release Captain. A shorter exact name still comes
+first: with both Bug and Bugfix on the roster, “Bug fix the test” is for Bug. A possessive reads
+the same way split or spelled: “Bug fix’s build broke” is about Bugfix, exactly as “Bugfix’s build
+broke” is, and never for Buck. Two call signs that differ only by spacing, such as Anna and Ann A,
+are one spoken name, read as a name several agents share: its sole running owner takes the
+message, and otherwise the card stays unsure until a pick. Later mentions, the address
+window, the resend recipient and the heard log's closest name use the same rule.
 “Release Captain, run tests”
 can address Release Captain, while “Release, Captain needs help” can address Release. A phonetic match such as “Steven” or
 “Steve’s” can address Steve. If both Steve and Steve Captain sound like the start of the capture,

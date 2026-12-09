@@ -210,6 +210,10 @@ interface HarnessOptions {
   parallelActions?: boolean;
   /** Make the pane positively reject the write, the way a guard or a busy pane does. */
   refuseInject?: boolean;
+  /** Decide one write's outcome after the guards pass; null lets it land as usual. */
+  interceptInject?: (payload: string) => Promise<{ ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean } | null>;
+  /** Awaited after the claim and before the first-write guard, as a pane mode probe is. */
+  holdBeforeWrite?: () => Promise<void>;
   clientMessageIds?: boolean;
   terminal?: InjectDeps;
   submitVerified?: boolean;
@@ -334,6 +338,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
         options.beforeInjectWrite(payload);
       }
       const target: { clientMessageId?: string } | undefined = options.clientMessageIds ? {} : undefined;
+      if (options.holdBeforeWrite) await options.holdBeforeWrite();
       const blocked = beforeWrite?.(undefined, target);
       if (blocked) return { ok: false, error: blocked, pasted: false, submitVerified: false };
       // `pasted: false` is a POSITIVE refusal: the write was attempted and the pane rejected
@@ -342,6 +347,8 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       if (options.refuseInject) {
         return { ok: false, error: "pane_blocked", pasted: false, paneBlocked: true, submitVerified: false };
       }
+      const intercepted = await options.interceptInject?.(payload);
+      if (intercepted) return intercepted;
       await options.onInject?.(payload, target?.clientMessageId);
       injected.push(payload);
       return { ok: true, pasted: true, submitVerified: options.submitVerified ?? true };
@@ -2097,6 +2104,415 @@ test("a refused packet blocks the action, and no restart quietly prepares anothe
     for (let tick = 0; tick < 10; tick += 1) await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(h.store.listDeliveriesForAttempt(attempt.id).length, 1);
     assert.deepEqual(h.injected, []);
+  } finally {
+    await h.stop();
+  }
+});
+
+/** Hold the first write open, as a driver being torn down holds a send it never accepts; `release`
+ * answers it with `answer`, and every later write lands normally. */
+function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean }) {
+  let release: () => void = () => {};
+  let held = false;
+  return {
+    get held() { return held; },
+    release: () => release(),
+    interceptInject: async () => {
+      if (held) return null;
+      held = true;
+      await new Promise<void>((resolve) => { release = resolve; });
+      return answer;
+    },
+  };
+}
+
+const DRIVER_STOPPED = { ok: false as const, error: "no live driver for session shutdown", pasted: false, submitVerified: false as const };
+
+test("a daemon stopping mid-send leaves the action's packet for the restart, which sends it exactly once", async () => {
+  const send = shutdownMidSend(DRIVER_STOPPED);
+  const h = await harness("shutdown-mid-send", { interceptInject: send.interceptInject });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => send.held && h.store.listDeliveries(runId).some((item) => item.state === "sending"),
+      "the packet never reached the write");
+    // Shutdown begins while the write is in flight, and only then does the driver refuse it.
+    const restarted = h.restartDaemon();
+    send.release();
+    await restarted;
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "delivered"),
+      "the restart did not send the interrupted packet");
+    await h.manager.sweepSessionActions(SETTLED());
+
+    const deliveries = h.store.listDeliveries(runId).filter((item) => item.kind === "session_action");
+    assert.equal(deliveries.length, 1, "one packet, re-offered rather than replaced");
+    assert.equal(h.injected.length, 1, "the instruction reached the session exactly once");
+    assert.equal(h.injected[0], deliveries[0]!.payload);
+    const events = h.store.listEvents(runId).map((event) => event.kind);
+    assert.ok(events.includes("delivery_interrupted"), events.join(","));
+    assert.ok(!events.includes("delivery_refused"), "an interruption is not a refusal");
+    assert.ok(!events.includes("session_action_blocked"), events.join(","));
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+    assert.equal(waitingAttempt(h, runId)?.id, deliveries[0]!.nodeAttemptId);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("no packet starts a write once the workflow runtime is stopping", async () => {
+  const options: HarnessOptions = { refuseInject: true };
+  const h = await harness("stopping-gate", options);
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "refused"), "no refusal");
+    const delivery = h.store.listDeliveries(runId)[0]!;
+    const binding = h.store.getBinding(h.store.getRun(runId)!.bindingId)!;
+    // The session would take the write now; only the stop may hold it back.
+    options.refuseInject = false;
+    const stopping = h.manager.stop();
+    const retried = await h.manager.retryDelivery(delivery.id, {
+      requestId: "retry-while-stopping", expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey,
+    });
+    await stopping;
+    // Refused before anything is recorded, so the same request is still answerable after a restart.
+    assert.equal(retried.ok, false);
+    assert.equal(!retried.ok && retried.reason, "session_unavailable");
+    assert.ok(!h.store.listEvents(runId).some((event) => event.kind === "delivery_retry_completed"));
+    assert.equal(h.store.getDelivery(delivery.id)?.state, "refused", "the write was never claimed");
+    assert.deepEqual(h.injected, []);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a stop that begins before the first write holds that write for the restart", async () => {
+  let release: () => void = () => {};
+  let held = false;
+  const h = await harness("shutdown-before-write", {
+    holdBeforeWrite: async () => {
+      if (held) return;
+      held = true;
+      await new Promise<void>((resolve) => { release = resolve; });
+    },
+  });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => held, "the packet never reached its first write");
+    const restarted = h.restartDaemon();
+    release();
+    await restarted;
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "delivered"), "never redelivered");
+    const interrupted = h.store.listEvents(runId).find((event) => event.kind === "delivery_interrupted");
+    assert.equal((interrupted?.payload as { reason?: string } | undefined)?.reason, "workflow_runtime_stopping");
+    assert.equal(h.injected.length, 1, "nothing was written while stopping, and the restart wrote it once");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a pane that refuses the write while the daemon stops keeps the refusal", async () => {
+  const send = shutdownMidSend({ ok: false, error: "pane_blocked", pasted: false, paneBlocked: true, submitVerified: false });
+  const h = await harness("shutdown-pane-refusal", { interceptInject: send.interceptInject });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => send.held, "the packet never reached the write");
+    const restarted = h.restartDaemon();
+    send.release();
+    await restarted;
+    await h.manager.sweepSessionActions(SETTLED());
+    const delivery = h.store.listDeliveries(runId).find((item) => item.kind === "session_action")!;
+    assert.equal(delivery.state, "refused", "a pane refusal is not the shutdown's doing");
+    assert.ok(!h.store.listEvents(runId).some((event) => event.kind === "delivery_interrupted"));
+    assert.deepEqual(h.injected, []);
+    // Still one click from being sent, on the operator's word.
+    assert.equal(h.store.runSummary(runId)?.recovery?.redeliversSessionAction, true);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("an uncertain write at shutdown stays uncertain: never resent, never offered as a retry", async () => {
+  const send = shutdownMidSend({ ok: false, error: "the driver closed mid-turn", pasted: true, submitVerified: false });
+  const h = await harness("shutdown-uncertain", { interceptInject: send.interceptInject });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => send.held, "the packet never reached the write");
+    const restarted = h.restartDaemon();
+    send.release();
+    await restarted;
+    await h.manager.sweepSessionActions(SETTLED());
+    const delivery = h.store.listDeliveries(runId).find((item) => item.kind === "session_action")!;
+    assert.equal(delivery.state, "uncertain");
+    assert.deepEqual(h.injected, [], "a write that may have landed is never typed again");
+    const run = h.store.getRun(runId)!;
+    assert.equal(run.status, "blocked");
+    assert.ok(!h.store.runSummary(runId)?.recovery?.operations.includes("retry"));
+    const retried = h.manager.retry(runId, { requestId: "retry-uncertain" });
+    assert.equal(retried.ok, false);
+    assert.equal(h.store.listDeliveries(runId).filter((item) => item.kind === "session_action").length, 1);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("Retry re-arms an action blocked on a refused packet and sends it once, without a round", async () => {
+  const options: HarnessOptions = { refuseInject: true };
+  const h = await harness("refused-retry", options);
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "refused"), "no refusal");
+    await h.manager.sweepSessionActions(SETTLED());
+    assert.equal(h.store.getRun(runId)?.currentPhase, "session_action_blocked");
+    const recovery = h.store.runSummary(runId)?.recovery;
+    assert.ok(recovery?.operations.includes("retry"), JSON.stringify(recovery));
+    assert.equal(recovery?.primary, "retry");
+
+    options.refuseInject = false;
+    const retried = h.manager.retry(runId, { requestId: "redeliver-refused" });
+    assert.equal(retried.ok, true, JSON.stringify(retried));
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "delivered"), "never redelivered");
+    assert.equal(h.injected.length, 1);
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+    assert.equal(h.store.latestSubmission(runId)?.round, 1, "re-sending a refused packet spends no round");
+    assert.equal(h.store.listDeliveries(runId).filter((item) => item.kind === "session_action").length, 1);
+
+    const replay = h.manager.retry(runId, { requestId: "redeliver-refused" });
+    assert.equal(replay.ok && replay.idempotent, true);
+    const again = h.manager.retry(runId, { requestId: "redeliver-refused-twice" });
+    assert.equal(again.ok, false, "a delivered packet is never sent a second time");
+    await h.settle();
+    assert.equal(h.injected.length, 1);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("retrying a refused action packet from Deliveries re-arms its blocked action instead of parking the run", async () => {
+  const options: HarnessOptions = { refuseInject: true };
+  const h = await harness("refused-delivery-retry", options);
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "refused"), "no refusal");
+    await h.manager.sweepSessionActions(SETTLED());
+    const delivery = h.store.listDeliveries(runId)[0]!;
+    const binding = h.store.getBinding(h.store.getRun(runId)!.bindingId)!;
+    options.refuseInject = false;
+    const retried = await h.manager.retryDelivery(delivery.id, {
+      requestId: "deliveries-tab-retry", expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey,
+    });
+    assert.equal(retried.ok, true, JSON.stringify(retried));
+    assert.equal(retried.ok && retried.value.state, "delivered");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+    assert.notEqual(h.store.getRun(runId)?.currentPhase, "delivery_blocked");
+    assert.equal(h.injected.length, 1);
+  } finally {
+    await h.stop();
+  }
+});
+
+/** An action blocked on its refused packet, with the session now willing to take a write. */
+async function blockedOnRefusal(name: string, extra: HarnessOptions = {}, beforeBlock?: (h: Harness, deliveryId: string) => Promise<void>) {
+  const options: HarnessOptions = { refuseInject: true, ...extra };
+  const h = await harness(name, options);
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "refused"), "no refusal");
+  await beforeBlock?.(h, h.store.listDeliveries(runId)[0]!.id);
+  await h.manager.sweepSessionActions(SETTLED());
+  assert.equal(h.store.getRun(runId)?.currentPhase, "session_action_blocked");
+  options.refuseInject = false;
+  const delivery = h.store.listDeliveries(runId)[0]!;
+  const binding = h.store.getBinding(h.store.getRun(runId)!.bindingId)!;
+  return { h, runId, delivery, binding, attemptId: delivery.nodeAttemptId! };
+}
+
+/** Every way back refuses: nothing offered, Retry and the re-arm answer no, and nothing is typed. */
+async function assertNotRedeliverable(h: Harness, runId: string, deliveryId: string, label: string) {
+  assert.equal(h.store.recoverableRefusedSessionAction(h.store.getRun(runId)!), null, label);
+  assert.notEqual(h.store.runSummary(runId)?.recovery?.redeliversSessionAction, true, label);
+  assert.equal(h.manager.retry(runId, { requestId: "retry-" + label }).ok, false, label);
+  assert.equal(h.store.rearmRefusedSessionAction({ runId, deliveryId, requestId: null, now: Date.now() }), null, label);
+  await h.settle();
+  assert.equal(h.store.getDelivery(deliveryId)?.state, "refused", label);
+  assert.deepEqual(h.injected, [], label);
+  assert.ok(!h.store.listEvents(runId).some((event) => event.kind === "session_action_redelivery_armed"), label);
+}
+
+test("a refused packet whose skill invocation went stale is never offered for redelivery", async () => {
+  let command = "/mission-pull-request";
+  const { h, runId, delivery, binding } = await blockedOnRefusal("refused-stale-skill", {
+    actions: [{ id: "act", prompt: "# Create a pull request\n", skillId: "pull-request" }],
+    requireSkill: () => ({ ok: true, command }),
+  }, async (h, deliveryId) => {
+    // The skill was re-linked before a retry: these exact bytes can never send again.
+    command = "/renamed-pull-request";
+    await (h.manager as unknown as { deliverPrepared(id: string, retry: boolean): Promise<void> })
+      .deliverPrepared(deliveryId, true);
+  });
+  try {
+    assert.equal(h.store.getDelivery(delivery.id)?.error, "required_skill_invocation_stale");
+    await assertNotRedeliverable(h, runId, delivery.id, "stale-skill");
+    const fromDeliveries = await h.manager.retryDelivery(delivery.id, {
+      requestId: "deliveries-retry-stale", expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey,
+    });
+    assert.equal(fromDeliveries.ok, false);
+    assert.equal(!fromDeliveries.ok && fromDeliveries.reason, "invalid_delivery_state");
+    assert.match(!fromDeliveries.ok ? fromDeliveries.message : "", /cannot be sent again from here/);
+    assert.equal(h.store.getDelivery(delivery.id)?.state, "refused");
+    assert.deepEqual(h.injected, []);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a Preview binding is never offered Send the action again", async () => {
+  const h = await harness("refused-preview", { deliveryMode: "preview" });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).length === 1, "no packet was prepared");
+    const delivery = h.store.listDeliveries(runId)[0]!;
+    // What a reattach does to a prepared packet: it waits, refused, for its target to be confirmed.
+    assert.ok(h.store.requireDeliveryRetryConfirmation(delivery.id));
+    await h.manager.sweepSessionActions(SETTLED());
+    assert.equal(h.store.getRun(runId)?.currentPhase, "session_action_blocked");
+    await assertNotRedeliverable(h, runId, delivery.id, "preview");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a refused packet addressed to another session or conversation is not re-armed", async () => {
+  const { h, runId, delivery, binding } = await blockedOnRefusal("refused-moved-binding");
+  try {
+    // The binding now names another session, and the packet's target was never confirmed for it.
+    h.store.reattachBinding(binding.id, {
+      noteKey: "moved-conversation", sessionId: "moved-session", sessionAgent: binding.sessionAgent,
+      sessionName: binding.sessionName, sessionCwd: binding.sessionCwd, sessionRepoRoot: binding.sessionRepoRoot,
+    });
+    assert.equal(h.store.getRun(runId)?.status, "blocked");
+    await assertNotRedeliverable(h, runId, delivery.id, "moved-binding");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a refused packet whose binding is no longer active is not re-armed", async () => {
+  const { h, runId, delivery, binding } = await blockedOnRefusal("refused-paused-binding");
+  try {
+    const block = h.store.getRun(runId)!.gateState;
+    assert.ok(h.store.pauseBinding(binding.id, "conversation_changed"));
+    // Keep the action's own block in place, so only the inactive binding can refuse.
+    h.store.setRunState(runId, "blocked", "session_action_blocked", block, Date.now());
+    assert.equal(h.store.getAttempt(delivery.nodeAttemptId!)?.state, "error");
+    await assertNotRedeliverable(h, runId, delivery.id, "paused-binding");
+    const fromDeliveries = await h.manager.retryDelivery(delivery.id, {
+      requestId: "deliveries-retry-paused", expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey,
+    });
+    assert.equal(fromDeliveries.ok, false);
+    assert.deepEqual(h.injected, []);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a refused packet is not re-armed while another packet for its attempt is live", async () => {
+  const { h, runId, delivery, attemptId } = await blockedOnRefusal("refused-sibling-live");
+  try {
+    // A second packet for the same attempt already exists, so re-arming would deliver twice.
+    h.store.prepareDelivery({
+      id: "refused-sibling-live-second", runId, submissionId: delivery.submissionId, kind: "session_action",
+      nodeAttemptId: attemptId, sessionId: delivery.sessionId, noteKey: delivery.noteKey,
+      payload: delivery.payload + "\n", payloadSha256: "refused-sibling-live-second-sha",
+    });
+    await assertNotRedeliverable(h, runId, delivery.id, "sibling-live");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("Retry naming another attempt, or losing the re-arm race, leaves a refused packet unsent", async () => {
+  const { h, runId, delivery } = await blockedOnRefusal("refused-retry-mismatch");
+  try {
+    const elsewhere = h.manager.retry(runId, { requestId: "retry-other-attempt", nodeAttemptId: "another-attempt" });
+    assert.equal(elsewhere.ok, false);
+    assert.equal(h.store.getDelivery(delivery.id)?.state, "refused");
+
+    // Offered, then gone by the time the re-arm transaction runs.
+    const rearm = h.store.rearmRefusedSessionAction;
+    h.store.rearmRefusedSessionAction = () => null;
+    try {
+      const raced = h.manager.retry(runId, { requestId: "retry-raced" });
+      assert.equal(raced.ok, false);
+      assert.equal(!raced.ok && raced.reason, "not_infrastructure_failure");
+      assert.match(!raced.ok ? raced.message : "", /no longer waiting to be sent again/);
+    } finally {
+      h.store.rearmRefusedSessionAction = rearm;
+    }
+    await h.settle();
+    assert.equal(h.store.getDelivery(delivery.id)?.state, "refused");
+    assert.deepEqual(h.injected, []);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a run an older build parked at delivery_blocked after retrying a refused action is offered Retry", async () => {
+  const options: HarnessOptions = { refuseInject: true };
+  const h = await harness("legacy-delivery-blocked", options);
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "refused"), "no refusal");
+    await h.manager.sweepSessionActions(SETTLED());
+    // What the previous build's Deliveries retry did: send the packet alone, which the blocked
+    // attempt refuses as `session_action_not_waiting` and which parks the run at `delivery_blocked`.
+    const delivery = h.store.listDeliveries(runId)[0]!;
+    await (h.manager as unknown as { deliverPrepared(id: string, retry: boolean): Promise<void> })
+      .deliverPrepared(delivery.id, true);
+    assert.equal(h.store.getDelivery(delivery.id)?.error, "session_action_not_waiting");
+    assert.equal(h.store.getRun(runId)?.currentPhase, "delivery_blocked");
+    const recovery = h.store.runSummary(runId)?.recovery;
+    assert.equal(recovery?.primary, "retry", JSON.stringify(recovery));
+    assert.equal(recovery?.redeliversSessionAction, true);
+
+    options.refuseInject = false;
+    assert.equal(h.manager.retry(runId, { requestId: "retry-legacy-block" }).ok, true);
+    await waitFor(() => h.store.getDelivery(delivery.id)?.state === "delivered", "never redelivered");
+    assert.equal(h.injected.length, 1);
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a run whose session closed names reattach as its way out, and reattaching resumes it", async () => {
+  const options: HarnessOptions = { refuseInject: true };
+  const h = await harness("closed-session", options);
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "refused"), "no refusal");
+    await h.manager.sweepSessionActions(SETTLED());
+    // The operator closes the session. Its `session_remove` lands after an 8 s linger, so the
+    // orphan it writes is applied directly; `workflow-blocked-resubmit.spec.ts` drives the route.
+    h.registry.applyDiscovery([]);
+    h.store.orphanBinding(h.store.getRun(runId)!.bindingId, "session_disappeared");
+    assert.equal(h.store.getRun(runId)?.currentPhase, "session_disappeared");
+    const gone = h.store.runSummary(runId)?.recovery;
+    assert.deepEqual(gone?.operations, ["cancel"], "nothing argument-free revives a run with no session");
+    assert.match(gone?.resubmit?.refusal ?? "", /Reattach the workflow to a live session in the same checkout to resume this run/);
+
+    options.refuseInject = false;
+    const bindingId = h.store.getRun(runId)!.bindingId;
+    h.registry.applyDiscovery([discovered("closed-session-successor")]);
+    const reattached = h.manager.reattach(bindingId, "closed-session-successor");
+    assert.equal(reattached.ok, true, JSON.stringify(reattached));
+    assert.equal(h.store.getRun(runId)?.currentPhase, "reattached_resubmit_required");
+    assert.equal(h.store.runSummary(runId)?.recovery?.primary, "resubmit");
+    // The work moved on while the session was gone, as it does when a step is done by hand.
+    h.head.sha = "head-after-close";
+    const resumed = await h.manager.resubmit(runId, { requestId: "resume-after-close" });
+    assert.equal(resumed.ok, true, resumed.ok ? "" : resumed.message);
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.kind === "session_action"
+      && item.state === "delivered" && item.sessionId === "closed-session-successor"), "the action never reached the successor");
+    assert.equal(h.injected.length, 1, "the refused packet never landed, and its successor landed once");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
   } finally {
     await h.stop();
   }

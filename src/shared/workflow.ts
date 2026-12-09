@@ -4578,6 +4578,8 @@ export interface WorkflowRunRecovery {
     freshRoundAvailable?: boolean;
   } | null;
   grantRounds: number;
+  /** `retry` re-sends a session action packet that was refused, so nothing was typed. */
+  redeliversSessionAction?: boolean;
 }
 
 export interface WorkflowRun {

@@ -1001,6 +1001,13 @@ test("a run never vetoes a SIBLING repository's pull request", async () => {
 
 // ---- cross-run delivery serialization ---------------------------------------------------
 
+/** Freeze the manager's background work, then re-open the writes these tests drive by hand;
+ * a stopped manager otherwise starts no write, as during daemon shutdown. */
+async function freeze(manager: InstanceType<typeof WorkflowManager>): Promise<void> {
+  await manager.stop();
+  (manager as unknown as { stopping: boolean }).stopping = false;
+}
+
 /** Both repositories reviewing at once, each run holding a Live repair packet of its own. */
 async function twoLiveRuns() {
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [PRIMARY_ROOT] });
@@ -1010,7 +1017,7 @@ async function twoLiveRuns() {
     [f.secondCwd, MOVED],
   ]));
   f.manager.enqueueSubmit(f.anchor.id, { requestId: "r1" });
-  await f.manager.stop();
+  await freeze(f.manager);
   const bindings = f.store.activeBindingsForNote(f.agentSessionId);
   assert.equal(bindings.length, 2, "one binding per repository under review");
   const runs = bindings.map((binding) => {
@@ -1176,7 +1183,7 @@ test("a sibling evidence-readiness hold is visible until a new submission releas
   });
   // Idle alone never acknowledges missing evidence or fabricates a delivery.
   manager.scheduleQueuedDeliveries(f.agentSessionId);
-  await f.manager.stop();
+  await freeze(f.manager);
   assert.equal(f.store.getDelivery(primary.delivery.id)?.state, "prepared");
   f.store.setSubmissionState(secondary.submission.id, "waiting_for_evidence_readiness", Date.now());
   const refine = { id: "secondary-evidence-segment", runId: secondary.run.id,
@@ -1276,7 +1283,7 @@ test("a single-repo conversation's delivery is never queued behind anything", as
   const f = seed({ extras: [], deliveryMode: "live" });
   f.registry.recordWorktreeHeads(new Map([[f.primaryCwd, MOVED]]));
   f.manager.enqueueSubmit(f.anchor.id, { requestId: "r1" });
-  await f.manager.stop();
+  await freeze(f.manager);
   const run = f.store.activeRunForBinding(f.anchor.id)!;
   const submission = f.store.latestSubmission(run.id)!;
   f.store.setRunState(run.id, "waiting_for_session", "persona_feedback", null, Date.now());

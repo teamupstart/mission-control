@@ -272,7 +272,8 @@ is already running.
   truncating a long name inside the chip so the call sign stays readable, and it needs **Resident
   marker** on to have a chip to expand. Both start unchecked, which shows the call sign alone. A
   card titled by its session name, and one whose call sign is the profile name, show one name
-  whatever is checked. Turning the preview off hides the checkboxes and the extra name; what was
+  whatever is checked, so while voice is not listening neither style adds anything; the setting
+  says so and its preview card keeps its own title too. Turning the preview off hides the checkboxes and the extra name; what was
   checked is kept for when it comes back.
 
 In **Drawer** placement there is no card or rail row for the marker or the pin to act on, so

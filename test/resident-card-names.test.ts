@@ -39,6 +39,7 @@ const { PREVIEW_RESIDENT } = await import("../src/web/lib/board-card-preview.ts"
 const { residentCardProfileName } = await import("../src/web/residents/marker.ts");
 const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
 const { BoardCardPanel } = await import("../src/web/components/BoardCardPanel.tsx");
+const { VoiceWindow } = await import("../src/web/components/VoiceIndicators.tsx");
 const { SessionTile } = await import("../src/web/components/layouts/SessionTile.tsx");
 const { RailRow } = await import("../src/web/components/layouts/RailRow.tsx");
 const { mkSession } = await import("./helpers/session-fixture.ts");
@@ -50,6 +51,18 @@ const CALLED: Mark = { ...PREVIEW_RESIDENT, listeningTitle: '"Scout"' };
 
 const FLAG_ON = { enableAll: false, overrides: { [RESIDENT_CARD_NAMES_FLAG_ID]: true } };
 const FLAG_OFF = { enableAll: false, overrides: {} };
+
+type VoiceMode = import("../src/shared/voice.ts").VoiceState["mode"];
+
+/** The panel as App mounts it: inside the voice window, in `mode`, or outside it with voice off. */
+function inVoice(mode: VoiceMode | null, element: ReactElement): ReactElement {
+  if (mode === null) return element;
+  const state = { mode, pushToTalkSession: null } as unknown as import("../src/shared/voice.ts").VoiceState;
+  const value = { state, mutePending: false, setMuted: async () => {}, openSetup: () => {} };
+  return createElement(VoiceWindow.Provider, { value }, element);
+}
+
+const LISTENING_PANEL = inVoice("listening", createElement(BoardCardPanel));
 
 function withFlags(on: boolean, element: ReactElement): string {
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: on ? FLAG_ON : FLAG_OFF }, element));
@@ -203,7 +216,7 @@ test("no style, the flag off, or a card titled by its session name all draw the 
 test("the panel offers two checkboxes only while the flag is on, and its preview answers them", async () => {
   assert.ok(!withFlags(false, createElement(BoardCardPanel)).includes("Resident name with call sign"));
 
-  const none = withFlags(true, createElement(BoardCardPanel));
+  const none = withFlags(true, LISTENING_PANEL);
   assert.match(none, /role="group" aria-label="Board card: Resident name with call sign"/);
   const group = none.slice(none.indexOf('aria-label="Board card: Resident name with call sign"'));
   const boxes = group.slice(0, group.indexOf("</div>"));
@@ -214,11 +227,30 @@ test("the panel offers two checkboxes only while the flag is on, and its preview
   assert.match(none, /<span class="tile-name"[^>]*>&quot;Scout&quot;<\/span>/, "the preview is not titled by the call sign");
   assert.ok(!none.includes("tile-name-sub"));
 
-  const both = await withStyles(["subtitle", "chip"], () => withFlags(true, createElement(BoardCardPanel)));
+  const both = await withStyles(["subtitle", "chip"], () => withFlags(true, LISTENING_PANEL));
   const checked = both.slice(both.indexOf('aria-label="Board card: Resident name with call sign"'));
   assert.equal((checked.slice(0, checked.indexOf("</div>")).match(/checked=""/g) ?? []).length, 2, "both checkboxes are not checked");
   assert.ok(both.includes('<span class="tile-name-sub">Triage Bot</span>'), "the preview has no subtitle");
   assert.ok(both.includes("resident-chip has-expanded-name"), "the preview chip does not expand");
+  assert.ok(!both.includes("Voice is not listening"), "the not-listening note shows while voice listens");
+});
+
+test("while voice is not listening the preview keeps its own title and adds no name, as the board does, and says why", async () => {
+  for (const mode of [null, "off", "muted", "unavailable", "auto-muted"] as const) {
+    const markup = await withStyles(["subtitle", "chip"], () =>
+      withFlags(true, inVoice(mode, createElement(BoardCardPanel))));
+    assert.ok(!markup.includes("&quot;Scout&quot;"), `the preview took the call sign title with voice ${mode ?? "flag off"}`);
+    assert.ok(!markup.includes('<span class="tile-name-sub">Triage Bot</span>'), `the preview drew the subtitle with voice ${mode ?? "flag off"}`);
+    assert.ok(!markup.includes("resident-chip has-expanded-name"), `the preview chip expanded with voice ${mode ?? "flag off"}`);
+    assert.ok(markup.includes("Voice is not listening"), `no not-listening note with voice ${mode ?? "flag off"}`);
+  }
+  const unchecked = await withStyles([], () => withFlags(true, createElement(BoardCardPanel)));
+  assert.ok(!unchecked.includes("Voice is not listening"), "the note shows with no style checked");
+  for (const mode of ["waiting-for-key", "listening"] as const) {
+    const markup = await withStyles(["subtitle"], () => withFlags(true, inVoice(mode, createElement(BoardCardPanel))));
+    assert.ok(markup.includes('<span class="tile-name-sub">Triage Bot</span>'), `no preview subtitle in ${mode}`);
+    assert.ok(!markup.includes("Voice is not listening"), `the note shows in ${mode}`);
+  }
 });
 
 test("a card's title, its Open label and its rail row name an agent by one precedence: listening title, then ordinary name, never the call sign", () => {

@@ -5,15 +5,17 @@ import type {
   OutcomeOrigin,
   OutcomeReason,
   RetroReason,
+  RetroReportResult,
   TaskOutcome,
   TaskOutcomeValue,
 } from "@shared/outcome-ledger.ts";
-import { OUTCOME_ORIGINS, RETRO_REASONS } from "@shared/outcome-ledger.ts";
+import { LESSON_CHANGES, OUTCOME_ORIGINS, RETRO_REASONS } from "@shared/outcome-ledger.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { openDb } from "../db.ts";
 
 // The outcome ledger's SQL, and the only module that writes its tables. The schema lives in
-// `migrate()` in `src/server/db.ts` (schema 121); the shapes are `src/shared/outcome-ledger.ts`.
+// `migrate()` in `src/server/db.ts` (schemas 121 and 122); the shapes are
+// `src/shared/outcome-ledger.ts`.
 
 /** How long a durable correction signal is kept. */
 export const SESSION_RETRO_CORRECTION_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
@@ -324,4 +326,218 @@ function parseRetroReasons(raw: string): RetroReason[] {
   }
   if (!Array.isArray(parsed)) return [];
   return RETRO_REASONS.filter((reason) => parsed.includes(reason));
+}
+
+// ---- retro reports (schema 122) ----
+
+/** One memory file change a retro's commits made, computed by the daemon at report time. */
+export interface LessonDraft {
+  repoRoot: string;
+  path: string;
+  change: LessonChange;
+  contentSha256: string | null;
+  commit: string;
+}
+
+/** A commit a report named, resolved to its full sha in the repository that holds it. */
+export interface ReportCommit {
+  repoRoot: string;
+  sha: string;
+}
+
+export interface RetroReport {
+  id: string;
+  taskId: string;
+  episodeKey: string;
+  sessionId: string;
+  reporterTaskId: string;
+  reviewId: string | null;
+  result: RetroReportResult;
+  commits: ReportCommit[];
+  lessons: LessonDraft[];
+  outcomeId: string | null;
+  reportedAt: number;
+  attachedAt: number | null;
+  updatedAt: number;
+}
+
+interface RetroReportRow {
+  id: string;
+  task_id: string;
+  episode_key: string;
+  session_id: string;
+  reporter_task_id: string;
+  review_id: string | null;
+  result: string;
+  commits: string;
+  lessons: string;
+  outcome_id: string | null;
+  reported_at: number;
+  attached_at: number | null;
+  updated_at: number;
+}
+
+/** The key a completion and a report are matched on: the work episode id, or `none`. */
+export function episodeKeyOf(episodeId: string | null): string {
+  return episodeId ?? "none";
+}
+
+/**
+ * Store a report. Throws on a second unattached report for the same target, or a second report
+ * for the same outcome row. The caller checks both first, in the same transaction, so a throw
+ * here is a race the unique indexes refused.
+ */
+export function insertRetroReport(report: RetroReport): void {
+  openDb()
+    .prepare(
+      `INSERT INTO retro_outcome_reports (
+         id, task_id, episode_key, session_id, reporter_task_id, review_id, result, commits, lessons,
+         outcome_id, reported_at, attached_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      report.id, report.taskId, report.episodeKey, report.sessionId, report.reporterTaskId, report.reviewId,
+      report.result, JSON.stringify(report.commits), JSON.stringify(report.lessons),
+      report.outcomeId, report.reportedAt, report.attachedAt, report.updatedAt,
+    );
+}
+
+/** The one report waiting for a completion of this target, if any. */
+export function unattachedRetroReport(taskId: string, episodeKey: string): RetroReport | null {
+  const row = openDb()
+    .prepare(`SELECT * FROM retro_outcome_reports WHERE task_id = ? AND episode_key = ? AND outcome_id IS NULL`)
+    .get(taskId, episodeKey) as unknown as RetroReportRow | undefined;
+  return row ? toReport(row) : null;
+}
+
+/** The report attached to an outcome row, if any. */
+export function retroReportForOutcome(outcomeId: string): RetroReport | null {
+  const row = openDb()
+    .prepare(`SELECT * FROM retro_outcome_reports WHERE outcome_id = ?`)
+    .get(outcomeId) as unknown as RetroReportRow | undefined;
+  return row ? toReport(row) : null;
+}
+
+/** Mark a stored, unattached report attached to an outcome row. Returns whether it changed. */
+export function markRetroReportAttached(reportId: string, outcomeId: string, at: number): boolean {
+  const result = openDb()
+    .prepare(`UPDATE retro_outcome_reports SET outcome_id = ?, attached_at = ?, updated_at = ? WHERE id = ? AND outcome_id IS NULL`)
+    .run(outcomeId, at, at, reportId);
+  return Number(result.changes) > 0;
+}
+
+/** What a retro result writes onto an outcome row. */
+export interface OutcomeSettlement {
+  outcome: TaskOutcomeValue;
+  reason: OutcomeReason;
+  reviewId: string | null;
+  /** The post-merge follow-up that settled the row, or null to keep the row's value. */
+  retroTaskId: string | null;
+  at: number;
+}
+
+/**
+ * Settle a row that is still open to a retro result: `retro-pending`, or `clean` (a real retro
+ * result is stronger evidence than the classification). A settled retro result never changes,
+ * so any other row is left alone. Returns whether the row changed.
+ */
+export function settleTaskOutcome(outcomeId: string, settlement: OutcomeSettlement): boolean {
+  const result = openDb()
+    .prepare(
+      `UPDATE task_outcomes SET outcome = ?, reason = ?, review_id = ?, retro_task_id = COALESCE(?, retro_task_id),
+         settled_at = ?, updated_at = ?
+       WHERE id = ? AND reason IN ('retro-pending', 'clean')`,
+    )
+    .run(
+      settlement.outcome, settlement.reason, settlement.reviewId, settlement.retroTaskId,
+      settlement.at, settlement.at, outcomeId,
+    );
+  return Number(result.changes) > 0;
+}
+
+/**
+ * Write a report's lesson rows under the outcome row it attached to, in state `committed`.
+ * `approved_at` and `committed_at` are the report's time, not the attachment's: that is when the
+ * daemon checked the review and read the commit. The receipt columns stay null.
+ */
+export function insertReportLessons(
+  outcomeId: string,
+  report: Pick<RetroReport, "lessons" | "reviewId" | "reportedAt">,
+  at: number,
+): void {
+  if (report.lessons.length === 0) return;
+  if (report.reviewId === null) throw new Error("a lesson needs the review that approved it");
+  const insert = openDb().prepare(
+    `INSERT INTO task_outcome_lessons (
+       outcome_id, repo_root, path, change, content_sha256, commit_sha, review_id, state,
+       approved_at, committed_at, recorded_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?, ?)`,
+  );
+  for (const lesson of report.lessons) {
+    insert.run(
+      outcomeId, lesson.repoRoot, lesson.path, lesson.change, lesson.contentSha256, lesson.commit, report.reviewId,
+      report.reportedAt, report.reportedAt, at, at,
+    );
+  }
+}
+
+/** A completion row as a report sees it. */
+export interface OutcomeRowHead {
+  id: string;
+  reason: OutcomeReason;
+  episodeId: string | null;
+}
+
+/** The newest completion row for a task, or for one of its episode keys. */
+export function newestTaskOutcomeRow(taskId: string, episodeKey?: string): OutcomeRowHead | null {
+  const d = openDb();
+  const row = (episodeKey === undefined
+    ? d.prepare(`SELECT id, reason, episode_id FROM task_outcomes WHERE task_id = ?
+        ORDER BY completed_at DESC, id DESC LIMIT 1`).get(taskId)
+    : d.prepare(`SELECT id, reason, episode_id FROM task_outcomes WHERE task_id = ? AND COALESCE(episode_id, 'none') = ?
+        ORDER BY completed_at DESC, id DESC LIMIT 1`).get(taskId, episodeKey)) as
+    { id: string; reason: string; episode_id: string | null } | undefined;
+  return row ? { id: row.id, reason: row.reason as OutcomeReason, episodeId: row.episode_id } : null;
+}
+
+function toReport(row: RetroReportRow): RetroReport {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    episodeKey: row.episode_key,
+    sessionId: row.session_id,
+    reporterTaskId: row.reporter_task_id,
+    reviewId: row.review_id,
+    // The column's CHECK admits only these values.
+    result: row.result as RetroReportResult,
+    commits: parseJsonArray(row.commits).flatMap((entry) => {
+      const value = entry as Partial<ReportCommit>;
+      return typeof value.repoRoot === "string" && typeof value.sha === "string" ? [{ repoRoot: value.repoRoot, sha: value.sha }] : [];
+    }),
+    lessons: parseJsonArray(row.lessons).flatMap((entry) => {
+      const value = entry as Partial<LessonDraft>;
+      if (typeof value.repoRoot !== "string" || typeof value.path !== "string" || typeof value.commit !== "string") return [];
+      if (!(LESSON_CHANGES as readonly string[]).includes(value.change ?? "")) return [];
+      return [{
+        repoRoot: value.repoRoot,
+        path: value.path,
+        change: value.change as LessonChange,
+        contentSha256: typeof value.contentSha256 === "string" ? value.contentSha256 : null,
+        commit: value.commit,
+      }];
+    }),
+    outcomeId: row.outcome_id,
+    reportedAt: Number(row.reported_at),
+    attachedAt: row.attached_at === null ? null : Number(row.attached_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function parseJsonArray(raw: string): unknown[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }

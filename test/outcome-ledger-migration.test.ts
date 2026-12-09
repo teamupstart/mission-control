@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
-// Schema 121: the outcome ledger's three tables on an upgraded database, their keys and CHECKs,
+// Schemas 121 and 122: the outcome ledger's tables on an upgraded database, their keys and CHECKs,
 // and an idempotent reopen. A fresh database takes the same `migrate()` path.
 
 const home = tempDir("mission-outcome-ledger-migration-");
@@ -20,16 +20,16 @@ const { closeDb, openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../sr
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const LEDGER_TABLES = ["task_outcomes", "task_outcome_lessons", "session_retro_corrections"];
+const LEDGER_TABLES = ["task_outcomes", "task_outcome_lessons", "session_retro_corrections", "retro_outcome_reports"];
 
 function columns(table: string): string[] {
   return (openDb().prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
 }
 
-test("an upgraded database gains the three empty ledger tables and schema 121", () => {
+test("an upgraded database gains the four empty ledger tables and schema 122", () => {
   const d = openDb();
-  assert.equal(CURRENT_DATABASE_SCHEMA_VERSION, 121);
-  assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 121);
+  assert.equal(CURRENT_DATABASE_SCHEMA_VERSION, 122);
+  assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 122);
   for (const table of LEDGER_TABLES) {
     const row = d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
     assert.ok(row, table);
@@ -46,9 +46,14 @@ test("an upgraded database gains the three empty ledger tables and schema 121", 
     "approved_at", "committed_at", "recorded_at", "updated_at",
   ]);
   assert.deepEqual(columns("session_retro_corrections"), ["session_id", "observed_at"]);
-  const indexes = (d.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('task_outcomes', 'task_outcome_lessons', 'session_retro_corrections') AND name LIKE 'idx_%'").all() as Array<{ name: string }>)
+  assert.deepEqual(columns("retro_outcome_reports"), [
+    "id", "task_id", "episode_key", "session_id", "reporter_task_id", "review_id", "result", "commits", "lessons",
+    "outcome_id", "reported_at", "attached_at", "updated_at",
+  ]);
+  const indexes = (d.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('task_outcomes', 'task_outcome_lessons', 'session_retro_corrections', 'retro_outcome_reports') AND name LIKE 'idx_%'").all() as Array<{ name: string }>)
     .map((r) => r.name).sort();
   assert.deepEqual(indexes, [
+    "idx_retro_outcome_reports_outcome", "idx_retro_outcome_reports_unattached",
     "idx_session_retro_corrections_observed",
     "idx_task_outcome_lessons_repo_updated", "idx_task_outcome_lessons_updated",
     "idx_task_outcomes_repo_completed", "idx_task_outcomes_task", "idx_task_outcomes_updated",
@@ -97,9 +102,30 @@ test("task_outcome_lessons keys on (outcome_id, repo_root, path), checks change 
   openDb().exec("DELETE FROM task_outcomes");
 });
 
+test("retro_outcome_reports allows one waiting report per target and one report per outcome row", () => {
+  insert({});
+  const report = (values: Record<string, string | number | null>) => {
+    const row = { id: "r-1", task_id: "t-1", episode_key: "none", session_id: "s", reporter_task_id: "t-1",
+      result: "nothing-to-propose", reported_at: 1, updated_at: 1, ...values };
+    const names = Object.keys(row);
+    return openDb().prepare(`INSERT INTO retro_outcome_reports (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`)
+      .run(...Object.values(row));
+  };
+  report({});
+  assert.throws(() => report({ id: "r-2" }), /UNIQUE/, "a second waiting report for the same target");
+  report({ id: "r-3", episode_key: "ep-other" });
+  report({ id: "r-4", outcome_id: "o-1", attached_at: 2 }); // attached: the waiting index does not apply
+  assert.throws(() => report({ id: "r-5", episode_key: "ep-5", outcome_id: "o-1", attached_at: 2 }), /UNIQUE/, "a second report for one row");
+  assert.throws(() => report({ id: "r-6", episode_key: "ep-6", result: "maybe" }), /CHECK/);
+  assert.throws(() => report({ id: "r-7", episode_key: "ep-7", outcome_id: "o-1" }), /CHECK/, "attached needs attached_at");
+  assert.throws(() => report({ id: "r-8", episode_key: "ep-8", outcome_id: "no-such-outcome", attached_at: 2 }), /FOREIGN KEY/);
+  openDb().exec("DELETE FROM retro_outcome_reports");
+  openDb().exec("DELETE FROM task_outcomes");
+});
+
 const ledgerSchema = () =>
   openDb().prepare(`SELECT type, name, sql FROM sqlite_master
-    WHERE tbl_name IN ('task_outcomes', 'task_outcome_lessons', 'session_retro_corrections') ORDER BY name`).all();
+    WHERE tbl_name IN ('task_outcomes', 'task_outcome_lessons', 'session_retro_corrections', 'retro_outcome_reports') ORDER BY name`).all();
 
 test("reopening an upgraded database is idempotent and keeps its rows", () => {
   insert({ id: "o-kept" });
@@ -116,5 +142,5 @@ test("a fresh database creates the same tables and indexes", () => {
   closeDb();
   for (const suffix of ["", "-wal", "-shm"]) rmSync(join(home, `harness.db${suffix}`), { force: true });
   assert.deepEqual(ledgerSchema(), upgraded);
-  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 121);
+  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 122);
 });

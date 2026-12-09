@@ -466,6 +466,7 @@
   "POST /mcp/questions/list": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/reports": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/retros/no-change": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/retros/outcome": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"outcome-ledger\"}",
   "POST /mcp/reviews": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/reviews/:id/detach": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/schedules": "401 {\"error\":\"unauthorized\"}",

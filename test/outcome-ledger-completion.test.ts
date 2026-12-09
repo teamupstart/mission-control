@@ -23,14 +23,16 @@ const { OUTCOME_LEDGER_FLAG_ID } = await import("../src/shared/feature-flag-regi
 const { setLiveRetroCorrections } = await import("../src/server/outcome-ledger/evidence.ts");
 const { recordCompletionOutcome } = await import("../src/server/outcome-ledger/record.ts");
 const { listTaskOutcomes } = await import("../src/server/outcome-ledger/read.ts");
-const { insertTaskOutcome, pruneSessionRetroCorrections, SESSION_RETRO_CORRECTION_MAX_AGE_MS } = await import("../src/server/outcome-ledger/store.ts");
+const { insertRetroReport, insertTaskOutcome, pruneSessionRetroCorrections, SESSION_RETRO_CORRECTION_MAX_AGE_MS } = await import("../src/server/outcome-ledger/store.ts");
+const { reportRetroOutcome } = await import("../src/server/outcome-ledger/report.ts");
+const { RETRO_NO_CHANGE_OUTCOME } = await import("../src/server/retro-tool.ts");
 const { parsePrUrl } = await import("../src/server/inspector/github.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/server/tours.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const LEDGER_TABLES = ["task_outcome_lessons", "task_outcomes", "session_retro_corrections"];
+const LEDGER_TABLES = ["retro_outcome_reports", "task_outcome_lessons", "task_outcomes", "session_retro_corrections"];
 afterEach(() => {
   for (const table of LEDGER_TABLES) openDb().exec(`DELETE FROM ${table}`);
   openDb().exec("DROP TRIGGER IF EXISTS temp.outcome_ledger_fails");
@@ -431,4 +433,108 @@ test("a completion that closes its episode's session in the same transaction wri
   const rows = rowsFor(task.id);
   assert.equal(rows.length, 1);
   assert.equal(rows[0]!.completedAt, getTask(task.id)!.completedAt);
+});
+
+// --- Retro reports reaching the completion (phase 2) ---
+
+/** A report filed while the task ran, as `report.ts` stores it: lesson fields already computed. */
+function waitingReport(taskId: string, episodeKey: string, over: Partial<Parameters<typeof insertRetroReport>[0]> = {}) {
+  insertRetroReport({
+    id: `report-${taskId}-${episodeKey}`, taskId, episodeKey, sessionId: `s-${taskId}`, reporterTaskId: taskId,
+    reviewId: `rv-${taskId}`, result: "committed", commits: [{ repoRoot: "/fake/repo", sha: "a".repeat(40) }],
+    lessons: [{ repoRoot: "/fake/repo", path: ".agents/memory/waiting.md", change: "added", contentSha256: "b".repeat(64), commit: "a".repeat(40) }],
+    outcomeId: null, reportedAt: 1_000, attachedAt: null, updatedAt: 1_000, ...over,
+  });
+}
+
+test("a managed episode ended through the end route attaches the report waiting for it", async (t) => {
+  ledgerOn(t);
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "managed-session-completion", enabled: false }); });
+  const { session, task, episode } = managedTask("managed-report", "ship");
+  waitingReport(task.id, episode.id);
+  const registry = new Registry();
+  const tasks = new TaskManager(registry, {});
+  t.after(setLiveRetroCorrections((sessionId) => registry.hasRetroCorrections(sessionId)));
+  const app = buildApp({ registry, tasks, reviews: {} as never, queues: {} as never });
+  const response = await app.request(`/api/managed-episodes/${episode.id}/end`, {
+    method: "POST", headers: resumeHeaders,
+    body: JSON.stringify({ expectedSessionId: session.id, expectedTaskId: task.id, expectedDisposition: "Ended without shipping" }),
+  });
+  assert.equal(response.status, 200, await response.text());
+  const [row] = rowsFor(task.id);
+  assert.deepEqual({ outcome: row!.outcome, reason: row!.reason, reviewId: row!.reviewId }, { outcome: "lesson", reason: "committed", reviewId: `rv-${task.id}` });
+  assert.deepEqual(row!.lessons.map((l) => [l.outcomeId, l.path, l.state, l.approvedAt, l.committedAt]), [[row!.id, ".agents/memory/waiting.md", "committed", 1_000, 1_000]]);
+  const stored = openDb().prepare("SELECT outcome_id FROM retro_outcome_reports").get() as { outcome_id: string };
+  assert.equal(stored.outcome_id, row!.id);
+});
+
+test("a reopened task's second completion leaves the first row's report and lessons, and takes a report of its own", async (t) => {
+  ledgerOn(t);
+  const { registry, tasks } = setup(t);
+  insert("reviews", { id: "rv-reopen-2", session_id: "s-reopen-2", kind: "plan-decisions", status: "answered", resolved_by: "human", created_at: 1 });
+  running(registry, { id: "reopen-2", sessionId: "s-reopen-2" });
+  waitingReport("reopen-2", "none");
+  await tasks.complete("reopen-2", "first");
+  const [first] = rowsFor("reopen-2");
+  assert.equal(first!.outcome, "lesson");
+  assert.equal(first!.lessons.length, 1);
+
+  registry.upsertTask({ ...getTask("reopen-2")!, status: "running", completedAt: null, outcome: null });
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await tasks.complete("reopen-2", "second");
+  const [second, firstAgain] = rowsFor("reopen-2");
+  assert.equal(second!.reason, "retro-pending", "no waiting report, so the second row is classified from evidence");
+  assert.deepEqual(second!.lessons, []);
+  assert.deepEqual(firstAgain, first, "the first row keeps its report and lessons");
+
+  const settled = await reportRetroOutcome({
+    sessionId: "s-reopen-2", cwd: null, task: getTask("reopen-2")!, result: "none-approved", reviewId: "rv-reopen-2", commits: [],
+  });
+  assert.deepEqual(settled, { ok: true, replayed: false, outcomeId: second!.id, targetTaskId: "reopen-2", lessons: 0 });
+  assert.equal(rowsFor("reopen-2")[0]!.reason, "none-approved");
+  assert.deepEqual(rowsFor("reopen-2")[1], first);
+});
+
+/** A done source task with a `retro-pending` row, and its post-merge follow-up, running. */
+function followupFixture(registry: InstanceType<typeof Registry>, name: string) {
+  const source = mkTask({ id: `${name}-source`, status: "done", completedAt: 5_000, repoRoot: "/fake/repo" });
+  registry.upsertTask(source);
+  insertTaskOutcome({
+    id: `${name}-row`, taskId: source.id, completedAt: 5_000, episodeId: `${name}-ep`, sessionId: null, repoRoot: "/fake/repo",
+    taskTitle: "Source", taskKind: "ship", origin: null, outcome: null, reason: "retro-pending", retroReasons: ["corrections"],
+    reviewId: null, retroTaskId: null, workPrUrl: null, workMergedAt: null, workMergeSha: null, recordedAt: 5_000,
+  });
+  running(registry, { id: `${name}-retro` });
+  reserveRetroFollowup({ sourceTaskId: source.id, sourceEpisodeId: `${name}-ep`, sourceSessionId: "s-source", retroTaskId: `${name}-retro`, now: Date.now() });
+  return { sourceId: source.id, retroId: `${name}-retro` };
+}
+
+test("a follow-up that completes with no change and no report settles its source row as no-change", async (t) => {
+  ledgerOn(t);
+  const { registry, tasks } = setup(t);
+  const { sourceId, retroId } = followupFixture(registry, "nochange");
+  await tasks.complete(retroId, RETRO_NO_CHANGE_OUTCOME);
+  const [row] = rowsFor(sourceId);
+  assert.deepEqual(
+    { outcome: row!.outcome, reason: row!.reason, reviewId: row!.reviewId, retroTaskId: row!.retroTaskId, settled: row!.settledAt !== null },
+    { outcome: "no-lesson", reason: "no-change", reviewId: null, retroTaskId: retroId, settled: true },
+  );
+  assert.deepEqual(rowsFor(retroId), [], "the follow-up still has no row of its own");
+});
+
+test("a follow-up's no-change completion leaves a reported source row, and any other outcome leaves it pending", async (t) => {
+  ledgerOn(t);
+  const { registry, tasks } = setup(t);
+  const reported = followupFixture(registry, "reported");
+  // The follow-up reported first, as the skill says, then completed with no change.
+  waitingReport(reported.sourceId, "reported-ep", {
+    reporterTaskId: reported.retroId, result: "none-approved", commits: [], lessons: [], outcomeId: "reported-row", attachedAt: 2_000,
+  });
+  openDb().prepare("UPDATE task_outcomes SET outcome = 'no-lesson', reason = 'none-approved', settled_at = 2000 WHERE id = 'reported-row'").run();
+  await tasks.complete(reported.retroId, RETRO_NO_CHANGE_OUTCOME);
+  assert.equal(rowsFor(reported.sourceId)[0]!.reason, "none-approved");
+
+  const other = followupFixture(registry, "other");
+  await tasks.complete(other.retroId, "opened a memory pull request");
+  assert.equal(rowsFor(other.sourceId)[0]!.reason, "retro-pending");
 });

@@ -1,11 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { OUTCOME_LEDGER_FLAG_ID } from "@shared/outcome-ledger.ts";
 import type { Task } from "@shared/types.ts";
-import { openDb } from "../db.ts";
+import { openDb, retroFollowupForTask } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { classifyCompletion } from "./classify.ts";
+import { RETRO_NO_CHANGE_OUTCOME } from "../retro-tool.ts";
+import { classifyCompletion, NO_CHANGE_SETTLEMENT } from "./classify.ts";
 import { gatherCompletionEvidence } from "./evidence.ts";
-import { insertTaskOutcome } from "./store.ts";
+import {
+  episodeKeyOf,
+  insertReportLessons,
+  insertTaskOutcome,
+  markRetroReportAttached,
+  newestTaskOutcomeRow,
+  retroReportForOutcome,
+  settleTaskOutcome,
+  unattachedRetroReport,
+} from "./store.ts";
 
 /**
  * The one ledger write for a task completion, called by BOTH writers of `done` inside the
@@ -17,6 +27,15 @@ import { insertTaskOutcome } from "./store.ts";
  * is written done again (a second Mark done, the managed end route re-stamping a done task) adds
  * nothing, and the `(task_id, completed_at)` key makes a second call for the same completion a
  * no-op as well.
+ *
+ * Two retro rules ride the same write, so both writers of `done` get them:
+ *
+ * - A retro report filed while the task ran, waiting for this completion's `(task, episode)`,
+ *   settles the new row and has its lesson rows written under it, from the fields it computed
+ *   when it was filed: no git read here. The report is then attached and never waits again.
+ * - A post-merge retro follow-up gets no row of its own. When it completes with no approved
+ *   change (`RETRO_NO_CHANGE_OUTCOME`) and its source row is still `retro-pending` with no
+ *   report, the source row settles as `no-lesson`/`no-change`.
  *
  * It runs in its own SAVEPOINT, and that is the rule that lets it sit inside a completion: any
  * failure is rolled back to the savepoint, logged, and swallowed, so the ledger can never block
@@ -39,10 +58,13 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): void
   }
   try {
     const evidence = gatherCompletionEvidence(task);
-    const verdict = classifyCompletion(evidence.classify);
+    const waiting = unattachedRetroReport(task.id, episodeKeyOf(evidence.episodeId));
+    const verdict = classifyCompletion({ ...evidence.classify, report: waiting?.result ?? null });
+    const now = Date.now();
     if (verdict.record) {
-      insertTaskOutcome({
-        id: randomUUID(),
+      const id = randomUUID();
+      const inserted = insertTaskOutcome({
+        id,
         taskId: task.id,
         completedAt: task.completedAt,
         episodeId: evidence.episodeId,
@@ -54,13 +76,19 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): void
         outcome: verdict.outcome,
         reason: verdict.reason,
         retroReasons: verdict.retroReasons,
-        reviewId: null,
-        retroTaskId: null,
+        reviewId: waiting?.reviewId ?? null,
+        retroTaskId: waiting && waiting.reporterTaskId !== task.id ? waiting.reporterTaskId : null,
         workPrUrl: evidence.workPr?.url ?? null,
         workMergedAt: evidence.workPr?.mergedAt ?? null,
         workMergeSha: evidence.workPr?.mergeSha ?? null,
-        recordedAt: Date.now(),
+        recordedAt: now,
       });
+      if (inserted && waiting) {
+        insertReportLessons(id, waiting, now);
+        markRetroReportAttached(waiting.id, id, now);
+      }
+    } else if (verdict.skip === "retro-followup" && task.outcome === RETRO_NO_CHANGE_OUTCOME) {
+      settleSourceWithoutReport(task, now);
     }
     d.exec("RELEASE outcome_ledger");
   } catch (err) {
@@ -72,4 +100,13 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): void
     }
     console.error("[outcome-ledger] could not record the outcome of task", task.id, err);
   }
+}
+
+/** A no-change follow-up with no report settles its source row, if that row still waits on it. */
+function settleSourceWithoutReport(followup: Task, at: number): void {
+  const relation = retroFollowupForTask(followup.id);
+  if (!relation) return;
+  const row = newestTaskOutcomeRow(relation.sourceTaskId, episodeKeyOf(relation.sourceEpisodeId));
+  if (!row || row.reason !== "retro-pending" || retroReportForOutcome(row.id)) return;
+  settleTaskOutcome(row.id, { ...NO_CHANGE_SETTLEMENT, reviewId: null, retroTaskId: followup.id, at });
 }

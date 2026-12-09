@@ -159,6 +159,14 @@ only that task with `Retro complete: no memory changes approved`. It creates no 
 request, does not satisfy dependency edges, and never changes the already-complete source task.
 Repeating the exact call is a no-op.
 
+Every retro, in a session or as a follow-up, ends by reporting its result to the
+[outcome ledger](outcome-ledger.md#retro-reports) with the `report_retro_outcome` MCP tool:
+`committed` with the review and the memory commit shas, `none-approved`, `dismissed`, or
+`nothing-to-propose`. The daemon checks that the review is the session's own and was resolved by
+the human, reads what the commits changed under `.agents/memory/` itself, and settles the task's
+ledger row. A post-merge follow-up reports before it calls `complete_retro_no_change`. A refusal,
+including a disabled `outcome-ledger` preview, does not affect the commit or the pull request.
+
 The delivered packet carries the receiving session's own id, which is how the skill knows
 which transcript to read - the action's prompt is frozen bytes and cannot carry a per-delivery
 fact.

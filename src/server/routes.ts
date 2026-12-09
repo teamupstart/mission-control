@@ -21,6 +21,8 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
+import { reportRetroOutcome } from "./outcome-ledger/report.ts";
+import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
@@ -5881,6 +5883,31 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = await tasks.completeRetroNoChange(session.id, cwd);
     if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ task: result.task, sourceTaskId: result.sourceTaskId, replayed: result.replayed });
+  });
+
+  // FR-06: a retro tells the outcome ledger what it produced (`report_retro_outcome`). Like the
+  // no-change exit above, the body names no task: the daemon attributes the session, decides
+  // which completion the report settles, checks the review and reads the commits itself
+  // (`outcome-ledger/report.ts`). Behind the `outcome-ledger` preview.
+  app.post("/mcp/retros/outcome", requireFeature(OUTCOME_LEDGER_FLAG_ID), async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, ReportRetroOutcomeSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd, result, reviewId, commits } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    const task = registry.taskForSession(session.id, cwd);
+    if (!task) return c.json({ error: "no task is attributed to this session" }, 404);
+    const outcome = await reportRetroOutcome({
+      sessionId: session.id,
+      cwd,
+      task,
+      result,
+      reviewId: reviewId ?? null,
+      commits: commits ?? [],
+    });
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    return c.json(outcome);
   });
 
   app.post("/mcp/questions/list", async (c) => {

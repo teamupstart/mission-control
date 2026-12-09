@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { ResidentLaunchResult, ResidentProfile } from "../../src/shared/residents.ts";
@@ -10,6 +11,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { beSpeaker, sayAccepted, startModelServer, type ModelServer } from "../fixtures/voice.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 
 // Synthesis through the fixture listener: each WAV is tagged with the voice and line it was asked for.
@@ -198,4 +200,47 @@ speaking("a resend queued behind the resident's turn, recalled into its composer
   await expect.poll(() => heardLine(speaker.lastAudio), { timeout: 20_000 }).toBe("The build passed.");
   await evidence(conversation, "recalled-resend-answered");
   await speaker.exit();
+});
+
+test("a queued resend edited back into the Action Bar send box goes out through /send as a voice request", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  const run = await launch(daemon, await setupBugfix(page, daemon), "resend-resident-action-bar");
+  const { sessionId, deliveries } = await residentSession(daemon);
+  await api(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/send`, { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true });
+  await expect.poll(async () => (await api<Session[]>(daemon, "/api/sessions")).find(s => s.id === sessionId)?.state,
+    { timeout: 30_000 }).toBe("working");
+  const before = (await deliveries()).length;
+
+  await sayAccepted(daemon, "what failed in the last run?");
+  await sayAccepted(daemon, "send that to Bugfix");
+  await expect(cards(page, /Queued (behind|for)/u).filter({ hasText: "resent" })).toBeVisible({ timeout: 15_000 });
+
+  // The console hands its Send shortcut to the transcript. Mount the real Action Bar fallback
+  // without that owner, as the voice-indicator and spoken-announcement specs do.
+  const dev = await startDevDashboard(daemon);
+  try {
+    await page.goto(dev.origin);
+    const fixture = fileURLToPath(new URL("../fixtures/voice-action-bar-mount.tsx", import.meta.url));
+    await page.evaluate(async path => (await import(/* @vite-ignore */ "/@fs" + path)).mountFallback(), fixture);
+    const message = page.getByPlaceholder("Message to send…", { exact: true });
+    const sendBox = page.locator(".compose").filter({ has: message });
+    const queued = sendBox.locator(".compose-pending").filter({ hasText: "what failed in the last run?" });
+    await queued.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(message).toHaveValue("what failed in the last run?");
+    await message.press("End");
+    await message.pressSequentially(" Include the logs.");
+    const sent = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/send"));
+    await message.press("Enter");
+    expect((await sent).postDataJSON()).toMatchObject({ text: "what failed in the last run? Include the logs.", recalledTurnId: expect.stringMatching(/^voice:/u) });
+    await expect(sendBox.locator(".compose-pending").filter({ hasText: "what failed in the last run? Include the logs." })).toBeVisible();
+  } finally {
+    dev.stop();
+  }
+  writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");
+
+  await expect.poll(async () => (await deliveries()).length, { timeout: 30_000 }).toBe(before + 1);
+  const resent = (await deliveries()).at(-1)!;
+  expect(resent).toMatchObject({ channel: "voice", resident_run_id: run.id });
+  expect(resent.request_id).toMatch(/^voice:/u);
+  expect(resent.answer_policy).not.toBeNull();
 });

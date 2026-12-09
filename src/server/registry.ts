@@ -941,6 +941,9 @@ function bucketedAge(ms: number | null): number | null {
   return ms === null ? null : Math.floor(ms / 10_000);
 }
 
+/** Subscribers the Registry carries before Node reports a possible listener leak. */
+const REGISTRY_SUBSCRIBER_LIMIT = 100;
+
 /**
  * The recent-instruction record after one more capture. A Goal written before the record existed
  * knows only its latest instruction, so that one is seeded and history is complete only after its
@@ -1528,6 +1531,10 @@ export class Registry extends EventEmitter {
 
   constructor() {
     super();
+    // A fan-out bus by design: about a dozen services subscribe at boot and every open
+    // dashboard tab adds one through SSE. Node's default of ten warned on every boot; this
+    // bound still warns on a subscriber that leaks per request.
+    this.setMaxListeners(REGISTRY_SUBSCRIBER_LIMIT);
     this.latestRateLimits = loadClaudeRateLimits();
     for (const r of loadPendingReviews()) this.reviews.set(r.id, r);
     for (const n of loadSessionNotes()) this.notes.set(n.noteKey, n);
@@ -4582,8 +4589,10 @@ export class Registry extends EventEmitter {
               }
             : evt.event === "SessionStart" || evt.event === "SessionEnd"
               ? { kind: "hook_identity" }
+              // As new work, a notification landing just after a merge would roll the PR's
+              // episode over in `reconcileWorkEpisodeMerge` and strand the task.
               : evt.event === "UserPromptSubmit"
-                ? { kind: "new_work" }
+                ? spec.isScaffoldingOnlyPrompt(evt) ? { kind: "hook_work" } : { kind: "new_work" }
               : { kind: "hook_work" }
           : { kind: "none" },
       );

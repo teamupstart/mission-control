@@ -494,4 +494,9 @@ test("the nearest roster name is found within the first five words, exactly or b
   assert.deepEqual(closestRosterName("Bug fix, check the failing test.", split), { name: "Bugfix", position: 1, match: "exact" });
   assert.deepEqual(closestRosterName("Um releasecaptain cut it", split), { name: "Release Captain", position: 2, match: "exact" });
   assert.deepEqual(closestRosterName("Bug check the test", split), { name: "Buck", position: 1, match: "sound-alike" });
+  // The exact name over the fewest words wins whatever the roster order, as when routing: "Bug fix the test" is for Bug.
+  for (const roster of [[{ name: "Bugfix" }, { name: "Bug" }], [{ name: "Bug" }, { name: "Bugfix" }]]) {
+    assert.deepEqual(closestRosterName("Bug fix the test", roster), { name: "Bug", position: 1, match: "exact" });
+  }
+  assert.deepEqual(closestRosterName("Bug fix's build broke", split), { name: "Bugfix", position: 1, match: "exact" });
 });

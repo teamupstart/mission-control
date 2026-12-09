@@ -186,6 +186,7 @@ function addressedCommand(text: string, wrappersClosed: boolean): VoiceAddressed
 
 interface Token { raw: string; index: number }
 
+/** The heard forms of the one or two (`HEARD_NAME_WORDS`) words from `token` that can be one name: two only with spaces between them. */
 function namesStartingAt(text: string, token: Token, next?: Token): [string] | [string, string] {
   const first = normalized(token.raw);
   if (!next || !/^\s+$/u.test(text.slice(token.index + token.raw.length, next.index))) return [first];

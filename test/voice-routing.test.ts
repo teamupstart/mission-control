@@ -386,6 +386,23 @@ test("a call sign the recognizer splits into two words routes to it, never to a 
     { kind: "addressed", target: agent("Bug"), match: "exact", text: "fix the test", pauseMs: null });
   // A relay word before the split name still only talks about it.
   assert.equal(decide("Tell bug fix, check the test", ["Bugfix"]).kind, "ignored");
+  // Two call signs that differ only by spacing are both the name said: neither is guessed. An exact
+  // ambiguous name asks the model nothing and leaves the card unsure; after a prefix it is offered.
+  for (const text of ["Bugfix, check the build", "Bug fix, check the build"]) {
+    for (const context of [{ prefixRecovery: true, localHold: true }, {}]) {
+      assert.deepEqual(decide(text, ["Bugfix", "Bug Fix"], context), { kind: "needs-model", reason: "ambiguous-name", match: "exact", splits: [],
+        candidates: [bugfix, agent("Bug Fix")], text: "check the build", pauseMs: null }, text + JSON.stringify(context));
+    }
+  }
+  assert.deepEqual(decide("Um, bug fix, check the build", ["Bugfix", "Bug Fix"]),
+    { kind: "suggest", candidates: [bugfix, agent("Bug Fix")], text: "check the build", prefix: "Um, ", pauseMs: null });
+  // The possessive guard reads the split name as it reads the spelled one: with the window it only talks
+  // about Bugfix, and without it reaches Bugfix by sound. It is never for a sound-alike of "Bug" such as Buck.
+  for (const text of ["Bug fix's build broke", "Bugfix's build broke"]) {
+    assert.deepEqual(decide(text, ["Bugfix", "Buck"]), { kind: "ignored", reason: "no-name" }, text);
+    assert.deepEqual(decide(text, ["Bugfix", "Buck"], { prefixRecovery: true }), { kind: "ignored", reason: "no-name" }, text);
+    assert.deepEqual(decide(text, ["Bugfix", "Buck"], {}), { kind: "addressed", target: bugfix, match: "phonetic", text: "build broke", pauseMs: null }, text);
+  }
   // A later split name can start a message of its own, as the spelled name does.
   const later = decide("Steve, check the build, and bug fix, review the test", ["Steve", "Bugfix"], {});
   assert.ok(later.kind === "needs-model" && later.reason === "second-name");

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sameHeardName } from "./voice-heard-words.ts";
+import { exactHeardLength, HEARD_NAME_WORDS } from "./voice-heard-words.ts";
 import { keysSoundAlike, normalizeSpokenName, phoneticKey, type SpokenNameIdentity } from "./voice-names.ts";
 import type { HeardEntry } from "./voice-routing.ts";
 
@@ -110,33 +110,39 @@ function nameMatch(heard: string, name: string): HeardNameMatch["match"] | null 
   return keysSoundAlike(heardKey, nameKey) ? "sound-alike" : null;
 }
 
+/** How one roster name matches the heard words from `start`, and how many of them it takes. */
+function nameAt(words: readonly string[], start: number, nameWords: readonly string[]): { match: HeardNameMatch["match"]; span: number } | null {
+  const name = nameWords.join(" ");
+  const span = (length: number) => start + length <= words.length ? words.slice(start, start + length).join(" ") : undefined;
+  // Exactly as the router reads a name ("Bug fix" is Bugfix): up to `HEARD_NAME_WORDS` words, or the name's own count.
+  // A possessive counts here, as it does in `nameMatch`: "Bug fix's build broke" is about Bugfix.
+  const spans = Array.from({ length: Math.max(HEARD_NAME_WORDS, nameWords.length) }, (_, i) => span(i + 1)?.replace(/[’']s$/u, ""));
+  const exact = exactHeardLength(spans, name);
+  if (exact !== null) return { match: "exact", span: exact };
+  const own = span(nameWords.length);
+  const match = own === undefined ? null : nameMatch(own, name);
+  return match ? { match, span: nameWords.length } : null;
+}
+
 /**
  * The roster name that starts earliest within the first `window` words of `text`, or null. At
- * one position an exact match beats a sound-alike, and a longer name beats a shorter one.
+ * one position an exact match beats a sound-alike. As in the router, the exact match over the
+ * fewest words wins, and among sound-alikes the longest name.
  */
 export function closestRosterName(text: string, roster: readonly SpokenNameIdentity[],
   window = HEARD_LOG_NAME_WORDS): HeardNameMatch | null {
   const words = heardWords(text);
   const names = roster.map((entry) => ({ entry, words: heardWords(entry.name) })).filter((name) => name.words.length > 0);
   for (let start = 0; start < Math.min(window, words.length); start++) {
-    let best: { found: HeardNameMatch; length: number } | null = null;
+    let best: { found: HeardNameMatch; span: number } | null = null;
     for (const { entry, words: nameWords } of names) {
-      const name = nameWords.join(" ");
-      // As the router reads it, "Bug fix" spells Bugfix exactly: a span of another word count matches only that way.
-      let match: HeardNameMatch["match"] | null = null;
-      for (const length of new Set([nameWords.length, 1, 2])) {
-        if (start + length > words.length) continue;
-        const heard = words.slice(start, start + length).join(" ");
-        if (length !== nameWords.length ? sameHeardName(heard, name) : (match = nameMatch(heard, name)) === "exact") {
-          match = "exact";
-          break;
-        }
-      }
-      if (!match) continue;
+      const at = nameAt(words, start, nameWords);
+      if (!at) continue;
+      const { match, span } = at;
       const better = !best || (match === "exact" && best.found.match !== "exact")
-        || (match === best.found.match && nameWords.length > best.length);
+        || (match === best.found.match && (match === "exact" ? span < best.span : span > best.span));
       if (better) {
-        best = { length: nameWords.length, found: { name: entry.name, position: start + 1, match,
+        best = { span, found: { name: entry.name, position: start + 1, match,
           ...(entry.isReferenceName && { referenceName: true as const }) } };
       }
     }

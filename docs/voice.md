@@ -583,8 +583,11 @@ Exact matching also ignores the spaces between words, because a recognizer can s
 a call sign. “Bug fix, check the failing test” addresses Bugfix exactly, so the call sign is
 never offered to a sound-alike of “Bug” such as Buck, and “Bug” is never dropped as a prefix. In
 the same way, “Releasecaptain, cut it” addresses Release Captain. A shorter exact name still comes
-first: with both Bug and Bugfix on the roster, “Bug fix the test” is for Bug. Later mentions, the
-address window, the resend recipient and the heard log's closest name use the same rule.
+first: with both Bug and Bugfix on the roster, “Bug fix the test” is for Bug. A possessive reads
+the same way split or spelled: “Bug fix’s build broke” is about Bugfix, exactly as “Bugfix’s build
+broke” is, and never for Buck. Two call signs that differ only by spacing, such as Bugfix and Bug
+Fix, are both the name said, so the card stays unsure until a pick. Later mentions, the address
+window, the resend recipient and the heard log's closest name use the same rule.
 “Release Captain, run tests”
 can address Release Captain, while “Release, Captain needs help” can address Release. A phonetic match such as “Steven” or
 “Steve’s” can address Steve. If both Steve and Steve Captain sound like the start of the capture,

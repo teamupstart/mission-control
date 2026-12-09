@@ -20,6 +20,19 @@ export function sameHeardName(heard: string, name: string): boolean {
   return heard === name || heard.replace(/\s+/gu, "") === name.replace(/\s+/gu, "");
 }
 
+/** The most heard words the opening rule reads as one name: one, or two separated only by spaces (`namesStartingAt` in `voice-routing.ts`). */
+export const HEARD_NAME_WORDS = 2;
+
+/**
+ * How many heard words spell `name` exactly, spaces ignored (`sameHeardName`), shortest first:
+ * `heard[i]` is the first i + 1 words in `heardForm`, undefined where they cannot be one name.
+ * Null when no reading does. The router and the heard log both read an exact name this way.
+ */
+export function exactHeardLength(heard: readonly (string | undefined)[], name: string): number | null {
+  const index = heard.findIndex((words) => words !== undefined && sameHeardName(words, name));
+  return index < 0 ? null : index + 1;
+}
+
 /** Non-lexical fillers: "Um, cancel." */
 export const VOICE_PREFIX_FILLERS: ReadonlySet<string> = new Set([
   "um", "umm", "uh", "uhh", "er", "erm", "ah", "hmm", "hm", "mm", "mmm", "mhm", "mm-hmm", "uh-huh", "huh", "eh",
@@ -66,34 +79,39 @@ export interface HeardNameMatch {
 export function matchHeardName(heard: readonly (string | undefined)[], roster: readonly SpokenName[],
   options: { possessiveTalksAbout?: boolean } = {}): HeardNameMatch | null {
   const names = roster.map((target) => ({ target, name: heardForm(target.name) }));
+  // "Bug fix" spells Bugfix in two heard words: an exact name need not split where the roster's does.
+  const exact = names.map(({ target, name }) => ({ target, length: exactHeardLength(heard, name) }));
+  const shortest = Math.min(...exact.flatMap(({ length }) => length ?? []));
+  if (Number.isFinite(shortest)) {
+    return { candidates: preferRunningName(exact.filter(({ length }) => length === shortest).map(({ target }) => target)), length: shortest, match: "exact" };
+  }
   let found: HeardNameMatch | null = null;
-  for (const kind of ["exact", "phonetic"] as const) {
-    for (const [index, words] of heard.entries()) {
-      if (words === undefined) continue;
-      const length = index + 1;
-      // Internal punctuation may belong to a literal roster name such as "Dr. Ada".
-      // A phonetic key would erase it and could cross a sentence boundary.
-      if (kind === "phonetic" && /\p{P} | \p{P}/u.test(words)) continue;
-      const heardKey = kind === "phonetic" ? phoneticKey(words) : "";
-      const matches = names.filter(({ name }) => {
-        // "Bug fix" spells Bugfix in two heard words: an exact name need not split where the roster's does.
-        if (kind === "exact") return sameHeardName(words, name);
-        if (name.split(" ").length !== length) return false;
-        // Will and Willow can even have identical phonetic keys. A partial name is
-        // never an address, but the complete "Steven" may still sound like Steve.
-        const nameKey = phoneticKey(name);
-        const possessive = words.replace(/[’']s$/u, "");
-        if (options.possessiveTalksAbout && possessive !== words) return false;
-        if (possessive === name) return true;
-        if (name.startsWith(possessive) || (heardKey === nameKey && possessive.startsWith(name))) return false;
-        return keysSoundAlike(heardKey, nameKey);
-      }).map(({ target }) => target);
-      if (matches.length) {
-        found = { candidates: preferRunningName(matches), length, match: kind };
-        if (kind === "exact") break;
-      }
+  for (const [index, words] of heard.entries()) {
+    if (words === undefined) continue;
+    const length = index + 1;
+    // Internal punctuation may belong to a literal roster name such as "Dr. Ada".
+    // A phonetic key would erase it and could cross a sentence boundary.
+    if (/\p{P} | \p{P}/u.test(words)) continue;
+    const possessive = words.replace(/[’']s$/u, "");
+    const owners = possessive === words ? [] : names.filter(({ name }) => sameHeardName(possessive, name)).map(({ target }) => target);
+    if (owners.length) {
+      // "Bug fix's build broke" names Bugfix however it is split, so no sound-alike of "Bug" (Buck) under it wins.
+      // With `possessiveTalksAbout` it is only about Bugfix; otherwise it reaches Bugfix by sound, as "Bugfix's" does.
+      found = options.possessiveTalksAbout ? null : { candidates: preferRunningName(owners), length, match: "phonetic" };
+      continue;
     }
-    if (found) break;
+    const heardKey = phoneticKey(words);
+    const matches = names.filter(({ name }) => {
+      if (name.split(" ").length !== length) return false;
+      // Will and Willow can even have identical phonetic keys. A partial name is
+      // never an address, but the complete "Steven" may still sound like Steve.
+      const nameKey = phoneticKey(name);
+      if (options.possessiveTalksAbout && possessive !== words) return false;
+      if (name.startsWith(possessive) || (heardKey === nameKey && possessive.startsWith(name))) return false;
+      return keysSoundAlike(heardKey, nameKey);
+    }).map(({ target }) => target);
+    // The longest sound-alike wins.
+    if (matches.length) found = { candidates: preferRunningName(matches), length, match: "phonetic" };
   }
   return found;
 }

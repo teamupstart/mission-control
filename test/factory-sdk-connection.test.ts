@@ -13,7 +13,7 @@ const framingFailures = [
   "no response",
 ] as const;
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | typeof framingFailures[number]) {
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | typeof framingFailures[number]) {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -105,6 +105,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       notify(delta("foreign"), "another-session");
       notify(complete("error", "older-turn"));
       notify(delta("reply to " + params.text));
+      if (mode === "ack-only") {
+        // Accept the turn, then stay silent until stdin closes.
+        console.log(JSON.stringify({ ...envelope, result: {} }));
+        notify(delta("acknowledged"));
+        return;
+      }
       if (mode === "lost-turn") {
         process.stdout.write(JSON.stringify({ ...envelope, result: {} }) + "\\n", () => process.exit(0));
         return;
@@ -247,14 +253,54 @@ test("streams serial Factory turns and correlates each completion with its reque
 test("fails an accepted Factory turn when the process exits without its completion", async () => {
   const { options, calls } = await fixture("lost-turn");
   let partial: string | undefined;
+  let turnError: Error | undefined;
   await assert.rejects(
-    withFactorySession(options, ({ sendText }) => sendText("first", { onText: ({ text }) => { partial = text; } })),
+    withFactorySession(options, async ({ sendText }) => {
+      // A close_session failure in the session's cleanup would mask a rejection thrown here.
+      await sendText("first", { onText: ({ text }) => { partial = text; } }).then(
+        () => assert.fail("sendText resolved without a confirmed result"),
+        (error: Error) => { turnError = error; },
+      );
+    }),
     /Factory session creation or operation failed/,
   );
+  assert.match(turnError?.message ?? "", /without a confirmed result/);
   assert.equal(partial, "reply to first");
   const turn = (await calls()).find(({ method }) => method === "droid.add_user_message");
   assert.ok(turn);
   assert.throws(() => process.kill(turn.pid, 0), { code: "ESRCH" });
+});
+
+test("retires an acknowledged Factory turn that outlives its deadline", async (t) => {
+  const { options, calls } = await fixture("ack-only");
+  let turnError: Error | undefined;
+  let refusal: Error | undefined;
+  await assert.rejects(withFactorySession(options, async ({ sendText }) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let acknowledged!: () => void;
+    const seen = new Promise<void>((resolve) => { acknowledged = resolve; });
+    const turn = sendText("first", {
+      onText: ({ text }) => { if (text === "acknowledged") acknowledged(); },
+    }).then(
+      () => assert.fail("sendText resolved without a confirmed result"),
+      (error: Error) => { turnError = error; },
+    );
+    // The fixture writes this delta after the acknowledgment, so the turn is accepted.
+    await seen;
+    t.mock.timers.tick(5 * 60_000);
+    await turn;
+    await sendText("after timeout").then(
+      () => assert.fail("a retired session accepted another turn"),
+      (error: Error) => { refusal = error; },
+    );
+  }), /Factory session creation or operation failed/);
+  assert.match(turnError?.message ?? "", /without a confirmed result/);
+  assert.match(refusal?.message ?? "", /cannot start/);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.add_user_message",
+  ]);
+  for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
 test("aborting a Factory turn closes its process without admitting another turn", async () => {

@@ -373,7 +373,8 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
   if (picks.length) return { kind: "ignored", reason: "ambiguous-pick" };
 
   const names = context.roster.map((target) => ({ target, name: normalized(target.name) }));
-  if (phrase !== null && names.some(({ name }) => sameHeardName(phrase, name))) return { kind: "ignored", reason: "no-message" };
+  // Spelled as one name. A split one ("Bug fix" for Bugfix) leaves no message below, after a shorter exact name had its turn.
+  if (names.some(({ name }) => name === phrase)) return { kind: "ignored", reason: "no-message" };
   const leadingNames = namesStartingAt(text, firstToken, secondToken);
   // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
   const found = matchHeardName(leadingNames, context.roster, { possessiveTalksAbout: context.prefixRecovery });

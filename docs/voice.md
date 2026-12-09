@@ -585,8 +585,9 @@ never offered to a sound-alike of “Bug” such as Buck, and “Bug” is never
 the same way, “Releasecaptain, cut it” addresses Release Captain. A shorter exact name still comes
 first: with both Bug and Bugfix on the roster, “Bug fix the test” is for Bug. A possessive reads
 the same way split or spelled: “Bug fix’s build broke” is about Bugfix, exactly as “Bugfix’s build
-broke” is, and never for Buck. Two call signs that differ only by spacing, such as Bugfix and Bug
-Fix, are both the name said, so the card stays unsure until a pick. Later mentions, the address
+broke” is, and never for Buck. Two call signs that differ only by spacing, such as Anna and Ann A,
+are one spoken name, read as a name several agents share: its sole running owner takes the
+message, and otherwise the card stays unsure until a pick. Later mentions, the address
 window, the resend recipient and the heard log's closest name use the same rule.
 “Release Captain, run tests”
 can address Release Captain, while “Release, Captain needs help” can address Release. A phonetic match such as “Steven” or

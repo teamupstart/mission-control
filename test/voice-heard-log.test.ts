@@ -499,4 +499,6 @@ test("the nearest roster name is found within the first five words, exactly or b
     assert.deepEqual(closestRosterName("Bug fix the test", roster), { name: "Bug", position: 1, match: "exact" });
   }
   assert.deepEqual(closestRosterName("Bug fix's build broke", split), { name: "Bugfix", position: 1, match: "exact" });
+  // The same word count, split elsewhere, is still exact rather than only a sound-alike.
+  assert.deepEqual(closestRosterName("Bug fixbot, check it", [{ name: "Bugfix Bot" }]), { name: "Bugfix Bot", position: 1, match: "exact" });
 });

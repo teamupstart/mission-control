@@ -50,12 +50,13 @@ export const VOICE_PREFIX_NOISE_WORDS: ReadonlySet<string> = new Set(["the", "a"
 
 /**
  * An identical spoken name identifies its sole running owner, else the owners that can take a message
- * (`canTakeSpokenMessage`), else all of them. Sound-alikes stay distinct.
+ * (`canTakeSpokenMessage`), else all of them. Names that differ only by spacing (Anna, Ann A) sound
+ * identical and count as one (`sameHeardName`). Sound-alikes stay distinct.
  */
 export function preferRunningName(candidates: SpokenName[]): SpokenName[] {
   if (candidates.length < 2) return candidates;
-  const name = normalizeSpokenName(candidates[0]!.name);
-  if (!candidates.every(candidate => normalizeSpokenName(candidate.name) === name)) return candidates;
+  const name = heardForm(candidates[0]!.name);
+  if (!candidates.every(candidate => sameHeardName(heardForm(candidate.name), name))) return candidates;
   const running = candidates.filter(candidate => candidate.state === "running");
   if (running.length === 1) return running;
   const reachable = candidates.filter(canTakeSpokenMessage);

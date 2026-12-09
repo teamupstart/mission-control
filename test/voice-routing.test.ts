@@ -396,6 +396,24 @@ test("a call sign the recognizer splits into two words routes to it, never to a 
   }
   assert.deepEqual(decide("Um, bug fix, check the build", ["Bugfix", "Bug Fix"]),
     { kind: "suggest", candidates: [bugfix, agent("Bug Fix")], text: "check the build", prefix: "Um, ", pauseMs: null });
+  // Such names are one spoken name, as identical ones are: in either roster order both stay candidates
+  // while both run, and the sole running one takes the message when the other cannot.
+  const anna = agent("Anna");
+  const annA = agent("Ann A");
+  const collide = (text: string, roster: SpokenName[]) => routeUtterance(
+    VoiceUtteranceSchema.parse({ id: "collide", capturedAt: 1, text, backend: "fluidaudio" }), { roster });
+  for (const roster of [[anna, annA], [annA, anna]]) {
+    for (const text of ["Anna, check the build", "Ann a, check the build"]) {
+      const decision = collide(text, roster);
+      assert.ok(decision.kind === "needs-model" && decision.reason === "ambiguous-name" && decision.match === "exact", text);
+      assert.deepEqual(decision.candidates, roster, text);
+    }
+  }
+  for (const [roster, runner] of [[[stopped("Anna"), annA], annA], [[anna, stopped("Ann A")], anna]] as const) {
+    assert.deepEqual(collide("Ann a, check the build", [...roster]), { kind: "addressed", target: runner, match: "exact", text: "check the build", pauseMs: null });
+  }
+  // A bare split name is still no message, but a shorter exact name it starts with still takes the rest.
+  assert.deepEqual(decide("Bug fix", ["Bug", "Bugfix"], {}), { kind: "addressed", target: agent("Bug"), match: "exact", text: "fix", pauseMs: null });
   // The possessive guard reads the split name as it reads the spelled one: with the window it only talks
   // about Bugfix, and without it reaches Bugfix by sound. It is never for a sound-alike of "Bug" such as Buck.
   for (const text of ["Bug fix's build broke", "Bugfix's build broke"]) {

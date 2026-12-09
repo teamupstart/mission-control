@@ -59,7 +59,7 @@ import {
   resumeTail,
   seedTail,
 } from "../lib/transcript-history.ts";
-import { toolChip, toolLineTarget, transcriptRows } from "../lib/tools.ts";
+import { toolChip, toolLineTarget, transcriptRows } from "@shared/transcript-tools.ts";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import { mergeConversation, type ConversationRow, type ReviewHistory, type ReviewRowDelivery } from "../lib/episodes.ts";
 import type { ReportItem } from "@shared/reports.ts";

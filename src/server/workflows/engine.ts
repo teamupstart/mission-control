@@ -1226,6 +1226,7 @@ export class WorkflowEngine {
       : undefined;
     if (catalog) {
       await catalog;
+      if (this.stopped) return;
       const fresh = this.resolveAttempt(initial);
       if (fresh?.run.status !== "running" || fresh.submission.status !== "running") return;
       run = fresh.run;

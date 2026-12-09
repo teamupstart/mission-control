@@ -142,10 +142,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/setup/service's schema errors (no new route).
   // Leftover checkouts add GET /api/worktrees/leftovers, which answers 404 with
   // `leftover-checkouts` off.
+  // The outcome ledger adds GET /api/outcomes, GET /api/outcomes/:id and GET /api/lessons, which
+  // answer 404 with `outcome-ledger` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 533);
+  assert.equal(others.length, 536);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "303567d81255b3b8da282617672dcb0015f91f0b3dcc85d95e195b3f2fbafb34");
+    "44e487c31a4f62c52a5cdc0d48b86ec5ea1c99cfceee7e21e13480dc63744297");
 });
 
 function sourceFiles(dir: string): string[] {

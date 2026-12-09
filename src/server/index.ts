@@ -15,7 +15,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -99,6 +99,8 @@ import { startPrPoller } from "./pr.ts";
 import { reobserveInspectorPr, startInspector } from "./inspector/worker.ts";
 import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
 import { startRetroWorthinessPoller } from "./retro-worthiness.ts";
+import { setLiveRetroCorrections } from "./outcome-ledger/evidence.ts";
+import { pruneSessionRetroCorrections } from "./outcome-ledger/store.ts";
 import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
@@ -173,6 +175,7 @@ import { StorageUsageMonitor } from "./storage-usage.ts";
 import { STORAGE_BASE_RECONCILE_MS } from "@shared/storage-health.ts";
 import { idleCacheSelection } from "./storage-pools.ts";
 import { initializeExecutableEnvironment } from "./executables/locator.ts";
+import { holdIdleConnections } from "./http-keep-alive.ts";
 import {
   attachSessionTelemetry,
   describeOrganizationOutcome,
@@ -272,6 +275,16 @@ try {
   console.error("[residents] could not install the built-in resident profiles:", error);
 }
 const registry = new Registry();
+// The outcome ledger reads the live transcript-correction flag at completion, from either
+// writer of `done`, and keeps its durable correction rows for 180 days.
+setLiveRetroCorrections((sessionId) => registry.hasRetroCorrections(sessionId));
+if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) {
+  try {
+    pruneSessionRetroCorrections(Date.now());
+  } catch (error) {
+    console.error("[outcome-ledger] could not prune retro corrections:", error);
+  }
+}
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
@@ -543,9 +556,11 @@ const checkScheduler = createCheckScheduler();
 // still writing in it, and only the second authorizes provider release. That seam is injected
 // here with a refusing default, so missing recovery keeps the resource instead of guessing.
 //
-// Awaited rather than fire-and-forget for the ordering itself, and best-effort because a
-// daemon that refused to start over one unreconcilable lease would be worse than one
-// running without it.
+// Not awaited. A recovered row keeps its tree while the pass runs - a native slot stays leased
+// to it until its return, and a Git fallback tree's path names its own attempt - and
+// `reconcileOnStartup` pins every live tree before its first await. Resolving a row runs Git
+// returns and can remove a whole checkout, which would hold the listener back. Best-effort,
+// because one unreconcilable lease must not stop the daemon.
 const checkLeases = new CheckLeaseManager(undefined, {
   ...checkoutStorage,
   manager: worktrees,
@@ -553,11 +568,9 @@ const checkLeases = new CheckLeaseManager(undefined, {
 });
 const commandArtifacts = new WorkflowCommandArtifactService();
 const checkRuntime = new CheckRuntime(checkLeases, { artifacts: commandArtifacts });
-try {
-  await checkLeases.reconcileOnStartup(checkRuntime.groupRecovery);
-} catch (err) {
+checkLeases.reconcileOnStartup(checkRuntime.groupRecovery).catch((err) => {
   console.error("[mission-control] could not reconcile check leases:", err);
-}
+});
 // Assigned once Settings > Storage's measurer exists, below: a cleanup that removed slots
 // lowers its totals at once instead of at the next measurement.
 let onWorktreesChanged = () => {};
@@ -1335,6 +1348,9 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     : `http://${HOST}:5173 (dev) - API on :${info.port}`;
   console.log(`[mission-control] listening on ${where}`);
 });
+// `serve` without a `createServer` option is Node's own `http.Server`. Holding idle sockets
+// does not hold shutdown: the `server.close()` that `shutdown()` awaits closes idle connections.
+holdIdleConnections(server as Server);
 
 async function shutdown(): Promise<void> {
   if (shutdownStarted) return;

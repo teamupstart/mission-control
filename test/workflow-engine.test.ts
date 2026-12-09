@@ -1874,6 +1874,7 @@ const passingExecution = (snapshot: { runner: LlmRunnerId | null; model: string 
  */
 const checkPolicy = (over: Record<string, unknown> = {}) => ({
   skipPassedJudges: true,
+  autoTrustRepos: false,
   liveEnabled: false,
   repoAllowlist: ["/repo"],
   kindWorkflowDefaults: { ship: null },

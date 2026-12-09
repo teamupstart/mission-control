@@ -395,6 +395,26 @@ export function WorkflowSettingsPanel({
     });
   };
 
+  // Turning it on grants Workflows authority in repositories nobody has named yet, so it asks
+  // first, as Live delivery does. Turning it off only stops future grants and needs no confirm.
+  const toggleAutoTrust = (enabled: boolean): void => {
+    if (!config) return;
+    if (!enabled) {
+      void save({ autoTrustRepos: false });
+      return;
+    }
+    setConfirm({
+      title: "Trust repositories Claude Code starts in",
+      body:
+        "Each repository a Claude Code session with Mission Control starts in joins the " +
+        "Workflows allowlist. Workflows there may type repair instructions into agent sessions " +
+        "and run Commands against branch code.",
+      confirmLabel: "Trust automatically",
+      confirmHint: "Add repositories to the Workflows allowlist when Claude Code starts in them",
+      onConfirm: () => void save({ autoTrustRepos: true }),
+    });
+  };
+
   const toggleChecks = (enabled: boolean): void => {
     if (!config) return;
     if (!enabled) {
@@ -807,6 +827,22 @@ export function WorkflowSettingsPanel({
               subject="Workflows may act in"
               onNavigate={onNavigate}
             />
+            <Tooltip label="Add each repository a Claude Code session starts in to this list">
+              <label className="wf-judge-passes">
+                <input
+                  type="checkbox"
+                  checked={config?.autoTrustRepos ?? true}
+                  disabled={!config || busy}
+                  onChange={(event) => toggleAutoTrust(event.target.checked)}
+                />
+                Trust repositories Claude Code starts in
+              </label>
+            </Tooltip>
+            <p className="settings-hint">
+              On by default. When a Claude Code session with Mission Control starts in a
+              repository, that repository joins this list, so its workflows can deliver repairs
+              and run Commands there. Turn this off to grant repositories only in Trust.
+            </p>
           </ConsoleCard>
 
 

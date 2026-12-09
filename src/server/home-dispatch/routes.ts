@@ -7,6 +7,7 @@ import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.
 import { configHandler } from "./config.ts";
 import { confirmDraftHandler, createDraftHandler, updateDraftHandler } from "./drafts.ts";
 import { inboxHandler } from "./inbox.ts";
+import { launchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
 import { listResidentsHandler, residentActionHandler } from "./residents.ts";
@@ -46,5 +47,6 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/residents/:runId/:action", residentActionHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript", transcriptHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps, app));
+  app.get("/dispatch/tasks/:taskId/launch-context", launchContextHandler(deps, app));
   app.post("/dispatch/tasks/:taskId/send", sendHandler(deps, app));
 }

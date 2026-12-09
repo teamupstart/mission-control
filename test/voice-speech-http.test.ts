@@ -21,7 +21,7 @@ import { FIXED_OS_EXECUTABLES } from "../src/server/executables/catalog.ts";
 import { createServer } from "node:http";
 import { getRequestListener } from "@hono/node-server";
 import { Hono } from "hono";
-import { act, app, applyFeatureFlagIntent, capture, home, listenerId, post, readHeard, registry, token, utterancePath, voiceStateStore as store } from "./helpers/voice-http.ts";
+import { act, app, applyFeatureFlagIntent, capture, cards, home, listenerId, post, readHeard, registry, token, utterancePath, voiceStateStore as store } from "./helpers/voice-http.ts";
 import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
 import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
@@ -2184,6 +2184,41 @@ for (const playing of [false, true]) {
     assert.equal(ask.state, "stopped");
     assert.equal(store.speech.held, false);
     assert.equal((await p.poll()).capture, true, "the held shortcut captures once the player confirms silence");
+  });
+}
+
+for (const mode of ["push-to-talk", "always-on"] as const) {
+  test(`${mode === "push-to-talk" ? "a push-to-talk message heard while a reply played gets a Not sent notice with its words"
+    : "Always-on speech heard while a reply played is only recorded as heard while speaking"}`, async t => {
+    const warnings: string[] = [];
+    t.mock.method(console, "warn", (line: unknown) => { warnings.push(String(line)); });
+    const p = player();
+    await p.announce(); await p.hello();
+    const configured = await app.request("/api/voice/config", { method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ listeningMode: mode }) });
+    assert.equal(configured.status, 200);
+    const id = await audition();
+    assert.equal((await p.pickup()).speak?.id, id);
+    assert.equal((await p.event(id, "started")).status, 200);
+    cards.length = 0;
+    const utterance = { ...capture("Steve check the build"), capturedAt: Date.now() };
+    const response = await p.request(utterancePath(crypto.randomUUID()), utterance);
+    assert.deepEqual(await response.json(), { accepted: false });
+    const heard = (await readHeard()).find(entry => entry.id === utterance.id);
+    if (mode === "push-to-talk") {
+      const notice = cards.find(card => card.reason === "not-sent");
+      assert.equal(notice?.detail, "Not sent: this was heard while a spoken reply played. Say it again.");
+      assert.deepEqual(notice?.parts.map(part => part.text), ["Steve check the build"]);
+      assert.equal(heard?.rule, "not-sent");
+      assert.match(warnings.find(line => line.includes("stage=while-speaking")) ?? "",
+        /^\[voice\] declined a push-to-talk utterance stage=while-speaking local=false revision=[\w-]+$/u);
+      assert.ok(!warnings.join("\n").includes("check the build"), "no transcript text in the log");
+    } else {
+      assert.deepEqual(cards.filter(card => card.reason === "not-sent"), []);
+      assert.equal(heard?.rule, "while-speaking");
+      assert.equal(heard?.outcome, "ignored");
+    }
+    assert.equal((await p.event(id, "ended")).status, 200);
   });
 }
 

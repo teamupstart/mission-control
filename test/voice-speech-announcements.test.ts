@@ -575,12 +575,14 @@ test("a capture granted after a line ended is never dated inside it, even a few 
   const line = manager.open("announcement", "", null, job("report:interrupted", "supertonic-3/F1"));
   await finishSynthesis();
   manager.event(line!.id, instance, "started");
+  // A frame dated inside the line, as clock skew dates the first frame of a press that interrupted it.
+  const during = Date.now();
+  while (Date.now() <= during + 5) await new Promise(resolve => setTimeout(resolve, 2));
   manager.event(line!.id, instance, "ended", "stopped");
   const ended = Date.now();
-  // Clock skew can date the first frame of a press that interrupted the line just before its end.
-  assert.equal(manager.captureConflict(ended - 3, ended + 1), null, "the grant came after the line, so the microphone did too");
-  assert.equal(manager.captureConflict(ended - 3), "while-speaking", "without a later grant the frame may be the line");
-  assert.equal(manager.captureConflict(ended - 3, ended - 50), "while-speaking", "a grant from before the line proves nothing");
+  assert.equal(manager.captureConflict(during, ended + 1), null, "the grant came after the line, so the microphone did too");
+  assert.equal(manager.captureConflict(during), "while-speaking", "without a later grant the frame may be the line");
+  assert.equal(manager.captureConflict(during, during - 50), "while-speaking", "a grant from before the line proves nothing");
 });
 
 test("a line handed over once the dictation wait expired says so in its log line", async t => {

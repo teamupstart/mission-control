@@ -65,6 +65,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const onsetChecks: { id: string; reported: boolean }[] = [];
     const drops: { reason: string; released: boolean; holdMs: number; phrases: number; revision: string | null }[] = [];
     const dictationReports: number[] = [];
+    const pollDictation: (string | undefined)[] = [];
     const startAck = new Promise<void>(resolve => { acknowledgeStart = resolve; });
     t.after(acknowledgeStart);
     const heldAttempts: number[] = [];
@@ -85,6 +86,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
       instanceIds.add(req.headers["x-voice-listener-id"] as string | undefined);
       if (url.pathname === "/voice/listener/directive") {
         polls.push({ revision: url.searchParams.get("revision"), response: res });
+        pollDictation.push(req.headers["x-voice-dictation-open"] as string | undefined);
         return;
       }
       let body = "";
@@ -208,7 +210,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     apply(initial, "first", initialCapture);
     return { events, diagnostics, posted, localReleases, captureBounds, child, closed, nextPoll, apply, hellos, instanceIds,
       uploads, stallNextUpload: () => { stallUpload = true; },
-      onsetChecks, drops, dictationReports, stallNextStart: () => { stallStart = true; }, heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
+      onsetChecks, drops, dictationReports, pollDictation, stallNextStart: () => { stallStart = true; }, heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
   }
 
   it("only the granted session opens and releases on the private pipe while the daemon directive is stalled", async t => {
@@ -633,6 +635,35 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     await until(() => peer.posted.length === 1, "the hold to post");
     assert.deepEqual(peer.posted.map(p => p.revision), [`${grant}:${press}`]);
     assert.deepEqual(peer.drops, []);
+  });
+
+  it("an open Always-on microphone is never reported as open dictation, so replies are not held back", async t => {
+    const { events, nextPoll, apply, dictationReports, pollDictation } = await launch(t);
+    await until(() => events.includes("opened 1"), "Always-on microphone to open");
+    apply(await nextPoll("first"), "second", true);
+    await nextPoll("second");
+    assert.ok(pollDictation.length >= 2);
+    assert.deepEqual([...new Set(pollDictation)], ["0"], "every poll reports no open dictation");
+    assert.deepEqual(dictationReports, [], "no dictation change is reported");
+  });
+
+  it("a press older than the hold limit is ignored with a hold-limit notice, and a repeated press only in the log", async t => {
+    const peer = await armedPipe(t, "partial-hold", { holdLimitMs: 1000 });
+    const old = peer.start(voiceHostTimeUs() - 2_000_000);
+    await until(() => peer.drops.length === 1, "over-limit press report");
+    assert.deepEqual({ ...peer.drops[0], holdMs: 0 }, { reason: "hold-limit", released: false, holdMs: 0, phrases: 0, revision: `${peer.grant}:${old}` });
+    assert.ok(peer.diagnostics.some(line => line.startsWith("Voice listener dictation event=press-ignored reason=hold-limit ")));
+    assert.ok(!peer.events.includes("opened 1"));
+
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "fresh hold");
+    peer.release(press);
+    await until(() => peer.posted.length === 1, "fresh hold to post");
+    // The desktop repeating an edge the listener already handled is no lost message: log only.
+    peer.start(press);
+    await until(() => peer.diagnostics.some(line => line.startsWith("Voice listener dictation event=press-ignored reason=stale-press ")), "stale press line");
+    await delay(100);
+    assert.equal(peer.drops.length, 1, "no notice for a stale press");
   });
 
   it("a hold still held at its limit is cut by the deadline and reported as not sent", async t => {

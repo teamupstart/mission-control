@@ -739,9 +739,10 @@ protocol SegmentTranscriber {
     var armedHold: LocalHoldGrant? { armed?.localHold }
     /// Whether a spoken reply holds the speaker.
     var playing: Bool { playback.busy }
-    /// Dictation not yet settled: a hold whose microphone is open, and every released capture still
-    /// decoding or posting. The daemon waits for none before it hands a spoken reply over.
-    var dictationOpen: Int { (current?.mic != nil ? 1 : 0) + draining.count }
+    /// Push-to-talk dictation not yet settled: a hold whose microphone is open, and every released hold
+    /// still decoding or posting. The daemon hands no spoken reply over while any is open. An Always-on
+    /// microphone stays open between messages and is never counted, or it would hold every reply back.
+    var dictationOpen: Int { (current?.held == true && current?.mic != nil ? 1 : 0) + draining.filter(\.held).count }
     private var unarmedPress: HoldEdge?
     /// The unarmed press came while a spoken reply played. It waits for the reply to stop.
     private var pressDuringPlayback = false

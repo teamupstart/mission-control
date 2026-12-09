@@ -71,14 +71,18 @@ for (const scenario of ["none", "released", "held", "playing"] as const) {
     await setupCards(page, daemon, 2);
     await runningAgent(page, daemon, "Steve");
     expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } })).ok()).toBe(true);
-    const { stdout } = await nativeHold(daemon, models!, scenario);
+    const { stdout, stderr } = await nativeHold(daemon, models!, scenario);
+    // The daemon accepted the hold: a declined post would also leave a row, marked Failed.
+    expect(stderr).toMatch(/Voice listener dictation event=posted reason=accepted /u);
+    expect(stderr).not.toMatch(/event=posted reason=declined/u);
     if (scenario !== "none") expect(stdout).toMatch(/Handoff audition status 200/u);
 
     await openVoiceTab(page, "Recently heard", daemon.baseURL);
     const message = page.getByRole("region", { name: "Recently heard" }).getByRole("row").filter({ hasText: /check the build/iu });
     await expect(message).toHaveCount(1);
     await expect(message).toContainText("Steve");
-    await expect(message).not.toContainText("Not routed");
+    await expect(message).toContainText(/Routed|Queued/u);
+    await expect(message).not.toContainText(/Not routed|Failed/u);
     expect(daemonLog(daemon)).not.toMatch(/check the build/iu);
     if (scenario === "none") return;
     if (scenario === "playing") {

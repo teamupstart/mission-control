@@ -24,7 +24,7 @@ import { Hono } from "hono";
 import { act, app, applyFeatureFlagIntent, capture, cards, home, listenerId, post, readHeard, registry, token, utterancePath, voiceStateStore as store } from "./helpers/voice-http.ts";
 import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_LOCAL_HOLDS_FLAG, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_DEFAULT_NEURAL } from "../src/shared/voice-speech.ts";
 
 Object.assign(process.env, fixtureSupervisorEnv);
@@ -2221,6 +2221,58 @@ for (const mode of ["push-to-talk", "always-on"] as const) {
     assert.equal((await p.event(id, "ended")).status, 200);
   });
 }
+
+test("a push-to-talk hold refused after the focus wait gets one Not sent notice with its words, even when retried", async t => {
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: unknown) => { warnings.push(String(line)); });
+  const p = player();
+  await p.announce();
+  assert.equal((await p.request("/voice/listener/hello", { version: "4.3", backend: "fluidaudio", devices: [], modelLoaded: true,
+    microphone: "granted", reconcilesDirectOnsets: true })).status, 200);
+  const configured = await app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ listeningMode: "push-to-talk" }) });
+  assert.equal(configured.status, 200);
+  const { configuredHotkey, pushToTalkSession } = store.state();
+  const report = (down: boolean, at: number) => post("/voice/shell-report", { registeredHotkey: configuredHotkey, pushToTalkSession,
+    capabilities: { hotkey: { available: true } }, pushToTalk: down, reportedAtHostUs: at,
+    ...(down ? { pushToTalkPressedAtHostUs: at } : { pushToTalkReleasedAtHostUs: at }) }, token);
+  assert.equal((await report(false, store.hostNowUs())).status, 200);
+  assert.ok((await p.poll()).localHold);
+  const press = store.hostNowUs();
+  assert.equal((await report(true, press)).status, 200);
+  const armed = await p.poll();
+  assert.equal(armed.revision, `${armed.localHold.grant}:${press}`);
+  const start = store.hostNowUs();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const release = store.hostNowUs();
+  const utterance = { ...capture("Steve check the build"), capturedAt: Date.now() };
+  const submit = () => app.request(`/voice/utterances?revision=${armed.revision}`, { method: "POST", headers: {
+    host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+    [VOICE_INSTANCE_HEADER]: p.instance, "x-voice-local-release-us": String(release), "x-voice-capture-start-host-us": String(start),
+    "x-voice-speech-start-host-us": String(start), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)),
+  }, body: JSON.stringify(utterance) });
+  // The grant is withdrawn while the router waits for focus: the hold's release no longer authorizes it.
+  const router = registry.voiceRouter!;
+  const resolve = router.resolveDictation.bind(router);
+  t.mock.method(router, "resolveDictation", async () => {
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_LOCAL_HOLDS_FLAG, enabled: false });
+    store.directive();
+    return resolve();
+  });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: VOICE_LOCAL_HOLDS_FLAG, enabled: true }));
+  cards.length = 0;
+  assert.deepEqual(await (await submit()).json(), { accepted: false });
+  const notices = () => cards.filter(card => card.reason === "not-sent");
+  assert.equal(notices().length, 1, "the refused hold is announced");
+  assert.deepEqual(notices()[0]!.parts.map(part => part.text), ["Steve check the build"]);
+  assert.equal((await readHeard()).find(entry => entry.id === utterance.id)?.rule, "not-sent");
+  assert.ok(warnings.some(line => line.includes("stage=after-focus")));
+  assert.ok(!warnings.join("\n").includes("check the build"), "no transcript text in the log");
+  // The listener's identical retry is not a second lost message.
+  assert.deepEqual(await (await submit()).json(), { accepted: false });
+  assert.equal(notices().length, 1, "a retry produces no second notice");
+  assert.equal((await report(false, store.hostNowUs())).status, 200);
+});
 
 test("a talk-key press during a reply stops it, then arms that same press as a direct hold that delivers", async t => {
   const warnings: string[] = [];

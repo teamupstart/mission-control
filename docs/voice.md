@@ -3093,7 +3093,9 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   counted. While any is open, no spoken line of any purpose is handed
   to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
   by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
-  reporting cannot silence replies.
+  reporting cannot silence replies. In Push-to-talk a line also waits while a message counts down in its
+  cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
+  it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
   through the listener's stop handshake. Lines still waiting keep their place. Once the stop is
   confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold

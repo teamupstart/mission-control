@@ -595,3 +595,18 @@ test("a line handed over once the dictation wait expired says so in its log line
   assert.deepEqual(claims.handed, ["report:expired"]);
   assert.deepEqual(warnings, ["[voice] speech handoff waited for dictation purpose=announcement waitedMs=0 dictationOpen=1 draining=2 waitExpired=true"]);
 });
+
+test("a line waiting out a push-to-talk message's countdown says so in its log line", async t => {
+  let countdown = true;
+  const { manager, finishSynthesis, claims } = harness(t, { dictation: () => ({ open: countdown, openCount: 0, draining: 1, countdown }) });
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  manager.open("announcement", "", null, job("report:countdown", "supertonic-3/F2"));
+  await finishSynthesis();
+  assert.deepEqual(claims.handed, [], "no handoff while the message counts down");
+  countdown = false;
+  manager.resume();
+  await finishSynthesis();
+  assert.deepEqual(claims.handed, ["report:countdown"]);
+  assert.match(warnings.at(-1) ?? "", /^\[voice\] speech handoff waited for dictation purpose=announcement waitedMs=\d+ dictationOpen=0 draining=1$/u);
+});

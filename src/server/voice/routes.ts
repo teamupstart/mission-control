@@ -545,7 +545,8 @@ export function notSentDetail(reason: ListenerDropReason, captureSeconds?: numbe
     case "hold-limit": case "capture-limit":
       return `Voice capture exceeded ${captureSeconds ?? 60} seconds. Repeat the message in shorter parts.`;
     case "decode-failed": return "Not sent: this hold could not be transcribed. Say it again.";
-    case "post-failed": return "Not sent: the listener could not reach Mission Control. Say it again.";
+    // A lost acknowledgement looks the same as a lost upload, so this cannot claim non-delivery.
+    case "post-failed": return "Delivery unconfirmed: the listener could not confirm Mission Control received this hold. Check the agent before saying it again.";
     case "no-words": return "Not sent: no words were recognized in this hold.";
     case "queue-full": return "Not sent: too many holds were waiting to be transcribed. Say it again.";
     case "input-stopped": case "interrupted": return "Not sent: the microphone stopped during this hold. Say it again.";
@@ -716,13 +717,22 @@ export function registerVoiceUtteranceRoutes(
     admitted.add(id);
     if (admitted.size > 64) admitted.delete(admitted.values().next().value!);
   };
-  /** A push-to-talk message the daemon will not deliver is kept in Recently heard, with its words. */
+  // Utterances already announced as not sent: a retry of one never produces a second notice.
+  const noticed = new Set<string>();
+  /**
+   * A push-to-talk message the daemon will not deliver is kept in Recently heard, with its words.
+   * Before focus, a refused retry of an admitted utterance is a duplicate and says nothing. After the
+   * focus wait the refusal is final for that admission, so it is announced, once.
+   */
   function declined(utterance: VoiceUtterance, releaseUs: number | undefined, revision: string | undefined, afterFocus = false) {
     const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk";
     // A direct hold always posts with its key-up: one without it was refused before key-up, by protocol.
     const grant = voiceStateStore.directive().localHold?.grant;
     const beforeKeyUp = releaseUs === undefined && !!grant && !!revision?.startsWith(grant + ":");
-    if (!pushToTalk || beforeKeyUp || admitted.has(utterance.id) || router.heard.has(utterance.id)) return;
+    if (!pushToTalk || beforeKeyUp || noticed.has(utterance.id) || (!afterFocus && admitted.has(utterance.id)) ||
+      router.heard.has(utterance.id)) return;
+    noticed.add(utterance.id);
+    if (noticed.size > 64) noticed.delete(noticed.values().next().value!);
     console.warn(`[voice] declined a push-to-talk utterance stage=${afterFocus ? "after-focus" : "classify"} ` +
       `local=${releaseUs !== undefined} revision=${logToken(revision)}`);
     router.notSent(NOT_SENT_DECLINED, { id: utterance.id, time: utterance.capturedAt, text: utterance.text });

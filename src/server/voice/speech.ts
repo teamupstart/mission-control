@@ -42,7 +42,7 @@ interface SpeechDeps {
    * accepts. Every spoken line waits while `open` holds and starts at `resume()`, so playback can
    * never cut off a message being dictated.
    */
-  dictation?(): { open: boolean; openCount: number; draining: number };
+  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean };
   /**
    * The call sign to say before a speaker's line, or null for none: null unless the operator
    * turned on "Always say the agent's call sign" and the speaker has a name on the roster.
@@ -533,6 +533,7 @@ export class VoiceSpeechManager {
       console.warn(`[voice] speech handoff waited for dictation purpose=${job.purpose} ` +
         `waitedMs=${item.dictationWaitFrom === undefined ? 0 : this.deps.now() - item.dictationWaitFrom} ` +
         `dictationOpen=${dictation?.openCount ?? 0} draining=${dictation?.draining ?? 0}` +
+        (dictation?.countdown ? " countdown=true" : "") +
         (dictation?.openCount ? " waitExpired=true" : ""));
     }
     item.handoff = this.handoffClock(false);

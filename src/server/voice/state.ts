@@ -209,8 +209,13 @@ export class VoiceStateStore {
       claims: this.deps.announcementClaims,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk",
-      // Any spoken line waits while the listener still holds dictation it has not posted.
-      dictation: () => ({ open: this.dictationOpen(), draining: this.releases.size, openCount: this.dictation?.open ?? 0 }),
+      // Any spoken line waits while the listener still holds dictation it has not posted, and in
+      // Push-to-talk while a message counts down: playback would close the microphone and retire the
+      // hold's grant, so a spoken Cancel could neither be heard nor proved absent.
+      dictation: () => {
+        const countdown = this.cancelWindowOpen && this.deps.config().listeningMode === "push-to-talk";
+        return { open: this.dictationOpen() || countdown, draining: this.releases.size, openCount: this.dictation?.open ?? 0, countdown };
+      },
       // "Always say the agent's call sign": the name the roster knows the speaker by, or nothing.
       callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
       target: (purpose, voice) => {
@@ -507,11 +512,14 @@ export class VoiceStateStore {
     const was = this.dictationOpen();
     const previous = this.dictation;
     const now = this.deps.now();
-    this.dictation = { owner, open, since: open > 0 && previous?.owner === owner && previous.open > 0 ? previous.since : now };
-    clearTimeout(this.dictationExpiry);
-    if (open > 0) {
-      // Bound the wait even for a listener that never reports again, then start what waited.
-      this.dictationExpiry = setTimeout(() => this.publish(), this.dictationWaitMs() + 50);
+    const since = open > 0 && previous?.owner === owner && previous.open > 0 ? previous.since : now;
+    this.dictation = { owner, open, since };
+    if (open === 0) clearTimeout(this.dictationExpiry);
+    else if (since !== previous?.since || previous.open === 0) {
+      // Bound the wait from when dictation opened, however often it is reported again, and then
+      // start what waited: at the bound nothing else would publish for it.
+      clearTimeout(this.dictationExpiry);
+      this.dictationExpiry = setTimeout(() => this.publish(), Math.max(0, since + this.dictationWaitMs() - now) + 50);
       this.dictationExpiry.unref?.();
     }
     if (was && !this.dictationOpen()) this.publish();

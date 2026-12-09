@@ -100,6 +100,14 @@ enum DictationLoss: String, Encodable {
 /// The host clock for log timings only. Capture decisions read `hostTimeUs()`.
 func uptimeUs() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000) }
 
+/// A flag the audio tap sets and the main actor reads, under its own lock.
+final class SpeechFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
+}
+
 /// What a discarded push-to-talk hold reports to the daemon.
 struct DictationDrop: Encodable {
     let reason: DictationLoss
@@ -556,8 +564,10 @@ protocol SegmentTranscriber {
     let held: Bool
     /// The key press for a direct hold, or when the microphone opened for any other capture.
     let openedAtUs: Int64
-    /// Whether the microphone reported any speech onset in this capture.
-    var heardSpeech = false
+    /// Whether the microphone reported any speech onset in this capture. The audio tap sets it, inside
+    /// the microphone's lock, and a discard reads it on the main actor, so one lock guards both.
+    let speechHeard = SpeechFlag()
+    var heardSpeech: Bool { speechHeard.isSet }
     /// The phrases a released capture still holds for decoding or posting.
     var pendingPhrases = 0
 
@@ -828,12 +838,13 @@ protocol SegmentTranscriber {
         case .cancel, .release:
             guard let batch = current, batch.revision == revision else { return }
             deadline?.cancel()
-            current = nil
             guard edge.action == .release, let end = edge.release, end > edge.press else {
+                current = nil
                 discard(batch, .desktopCancel, event: "hold-cancelled")
                 return
             }
             guard end - edge.press < maxHoldUs else {
+                current = nil
                 batch.localReleaseUs = end
                 discard(batch, .holdLimit, event: "hold-cancelled")
                 return
@@ -841,7 +852,9 @@ protocol SegmentTranscriber {
             latestPress = end
             batch.localReleaseUs = end
             if draining.count >= 8 { discard(draining.removeFirst(), .queueFull, event: "decode-cancelled") }
+            // Into `draining` before leaving `current`: open dictation never reads zero between the two.
             draining.append(batch)
+            current = nil
             batch.release(at: end / 1000)
         }
     }
@@ -996,17 +1009,22 @@ protocol SegmentTranscriber {
         batch.firstPreviewVoicedMs = held ? nil : next.firstPreviewVoicedMs
         current = batch
         let limit = try next.limit(fallback: captureLimit)
-        let microphone = try openInput(next.inputDevice, held, duration, limit, { [daemon, weak batch] onset in
-            batch?.heardSpeech = true
+        // Both callbacks run on the audio tap, inside the microphone's lock.
+        let speechHeard = batch.speechHeard
+        let microphone = try openInput(next.inputDevice, held, duration, limit, { [daemon] onset in
+            speechHeard.set()
             daemon.startSpeech(onset, revision: captureRevision, direct: direct)
         }, { [daemon, weak self, weak batch] onset, reason in
             let exceeded = limit != .legacy && reason == .captureLimit
             daemon.settleSpeech(onset, revision: captureRevision, exceededLimit: exceeded)
-            guard let self, let batch else { return }
-            // The daemon shows its own capture-limit notice for an exceeded limit.
-            let loss: DictationLoss = reason == .captureLimit ? .captureLimit : reason == .queueFull ? .queueFull : .interrupted
-            self.report(loss, event: "segment-dropped", revision: captureRevision, holdMs: batch.holdMs, phrases: batch.phrases,
-                        released: batch.keyReleased, notice: batch.held && !exceeded)
+            // Report from the main actor once the tap has let go of the lock: the phrase count reads it.
+            Task { @MainActor in
+                guard let self, let batch else { return }
+                // The daemon shows its own capture-limit notice for an exceeded limit.
+                let loss: DictationLoss = reason == .captureLimit ? .captureLimit : reason == .queueFull ? .queueFull : .interrupted
+                self.report(loss, event: "segment-dropped", revision: captureRevision, holdMs: batch.holdMs, phrases: batch.phrases,
+                            released: batch.keyReleased, notice: batch.held && !exceeded)
+            }
         }, { [weak self] stopped in
             guard let self, let current = self.current, current.mic === stopped else { return }
             self.discard(current, .inputStopped, event: "hold-cancelled")
@@ -1014,6 +1032,8 @@ protocol SegmentTranscriber {
             self.wakeDirectivePoll()
         })
         batch.mic = microphone
+        // `current` was set before the microphone opened, so report the open hold now.
+        dictationChanged()
         batch.previewTask = Task { [daemon, weak batch] in
             let decode = { (phrase: Segment) in try await recognizer.transcribe(phrase, boosting: nil)?.text }
             let report = { (phase: String, onset: Int64?, text: String?) in

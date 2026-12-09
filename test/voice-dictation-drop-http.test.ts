@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
-import { app, cards, post, readHeard, token, voiceStateStore } from "./helpers/voice-http.ts";
+import { app, cards, listenerId, post, readHeard, token, voiceStateStore } from "./helpers/voice-http.ts";
 import { VOICE_LISTENER_PROTOCOL_VERSION } from "../src/shared/voice.ts";
 
 // A push-to-talk message is never silently lost (docs/voice.md#push-to-talk-and-spoken-replies):
@@ -46,7 +46,7 @@ test("each discard reason has its own sentence, and a hold past the limit names 
     ["playback-busy", "a spoken reply was playing when you pressed the talk key"],
     ["no-recognizer", "the speech model was still loading"],
     ["hold-limit", "Voice capture exceeded"],
-    ["post-failed", "could not reach Mission Control"],
+    ["post-failed", "Delivery unconfirmed: the listener could not confirm Mission Control received this hold"],
   ] as const) {
     cards.length = 0;
     const response = await post("/voice/listener/dropped", { reason, released: false, holdMs: 10, phrases: 0 }, token);
@@ -134,4 +134,29 @@ test("open dictation holds speech back only until the hold limit plus the grace,
   await post("/voice/listener/dictation", { open: 1 }, token);
   assert.equal(voiceStateStore.dictationOpen(), true, "dictation that opens again starts a fresh wait");
   await post("/voice/listener/dictation", { open: 0 }, token);
+});
+
+test("the dictation wait ends on time even while the listener keeps reporting it open, and waiting speech is started then", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = performance.now();
+  t.mock.method(performance, "now", () => now);
+  const publishes = t.mock.method(voiceStateStore, "publish");
+  voiceStateStore.noteDictation(listenerId, "1");
+  const limit = voiceStateStore.dictationWaitMs();
+  // A live listener repeats the count on every directive poll, well inside the wait.
+  let elapsed = 0;
+  while (elapsed + 10_000 < limit) {
+    elapsed += 10_000;
+    now += 10_000;
+    t.mock.timers.tick(10_000);
+    voiceStateStore.noteDictation(listenerId, "1");
+  }
+  const before = publishes.mock.callCount();
+  now += limit - elapsed - 1;
+  t.mock.timers.tick(limit - elapsed - 1);
+  assert.equal(publishes.mock.callCount(), before, "nothing fires before the bound");
+  now += 51;
+  t.mock.timers.tick(51);
+  assert.equal(publishes.mock.callCount(), before + 1, "the timer armed when dictation opened fires at the bound");
+  voiceStateStore.noteDictation(listenerId, "0");
 });

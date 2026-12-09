@@ -718,7 +718,8 @@ function leftoverSize(leftovers: WorktreeLeftoversView): string {
  * owns, so no row-driven cleanup ever removes them. Every action here builds the same server
  * preview as any other cleanup and runs on the same queue; nothing is deleted from this list.
  */
-function LeftoverCheckouts({
+/** Settings > Worktrees > Leftover checkouts. Exported for its markup test. */
+export function LeftoverCheckouts({
   leftovers,
   pendingPaths,
   onAction,
@@ -728,11 +729,14 @@ function LeftoverCheckouts({
   onAction: (request: WorktreeActionRequest, trigger: HTMLButtonElement) => void;
 }): React.JSX.Element {
   const removable = leftovers.entries.filter((entry) => entry.removable && !pendingPaths.has(entry.path));
+  // A request names at most BULK_SELECTION_LIMIT targets; a longer list goes in batches.
+  const batch = removable.slice(0, BULK_SELECTION_LIMIT);
+  const unreadable = (["task", "check"] as const).filter((root) => leftovers.roots[root] === "unreadable");
   const registrations = new Map<string, DeadWorktreeRegistrationView[]>();
   for (const entry of leftovers.registrations) {
     registrations.set(entry.repository, [...(registrations.get(entry.repository) ?? []), entry]);
   }
-  const nothing = leftovers.entries.length === 0 && leftovers.registrations.length === 0;
+  const nothing = leftovers.entries.length === 0 && leftovers.registrations.length === 0 && unreadable.length === 0;
   return (
     <section className="wt-group" data-anchor="worktrees/leftovers" aria-label="Leftover checkouts">
       <div className="settings-section-head wt-group-head">
@@ -741,9 +745,11 @@ function LeftoverCheckouts({
           <p className="wt-group-note">Folders, checkouts and Git registrations that no task, check or slot owns, so nothing else removes them.</p>
         </div>
         {removable.length > 1 && (
-          <Tooltip label="Preview removing every removable leftover checkout listed here as one fixed set">
-            <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "removeLeftovers", entries: removable.map((entry) => entry.id) }, event.currentTarget)}>
-              Preview removing all {removable.length}
+          <Tooltip label={removable.length > batch.length
+            ? `Preview removing the first ${batch.length} removable leftover checkouts as one fixed set; the rest follow in later batches`
+            : "Preview removing every removable leftover checkout listed here as one fixed set"}>
+            <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "removeLeftovers", entries: batch.map((entry) => entry.id) }, event.currentTarget)}>
+              {removable.length > batch.length ? `Preview removing ${batch.length} of ${removable.length}` : `Preview removing all ${removable.length}`}
             </button>
           </Tooltip>
         )}
@@ -761,6 +767,11 @@ function LeftoverCheckouts({
       </p>
       {(leftovers.roots.task === "truncated" || leftovers.roots.check === "truncated") && (
         <p className="settings-hint">Only the first entries of a crowded folder are listed. Remove some and refresh to see the rest.</p>
+      )}
+      {unreadable.length > 0 && (
+        <p className="settings-hint">
+          The {unreadable.map((root) => root === "task" ? "task worktrees" : "check worktrees").join(" and ")} folder could not be read, so leftovers in it are not listed.
+        </p>
       )}
       {nothing && <p className="settings-hint">Nothing left over. Every folder and registration here has an owner that cleans it.</p>}
       {leftovers.entries.length > 0 && (
@@ -794,6 +805,7 @@ function LeftoverCheckouts({
         <div className="wt-legacy-list" role="list" aria-label="Dead worktree registrations">
           {[...registrations].map(([repository, entries]) => {
             const prunable = entries.filter((entry) => entry.removable);
+            const pruneBatch = prunable.slice(0, BULK_SELECTION_LIMIT);
             return (
               <article role="listitem" className="wt-legacy-row" key={repository} aria-label={`Dead registrations in ${repository}`}>
                 <div>
@@ -801,13 +813,24 @@ function LeftoverCheckouts({
                   <code>{repository}</code>
                   <ul className="wt-leftover-registrations">
                     {entries.map((entry) => (
-                      <li key={entry.id}><code>{entry.path}</code>{entry.note ? <span> · {entry.note}</span> : null}</li>
+                      <li key={entry.id}>
+                        <code>{entry.path}</code>{entry.note ? <span> · {entry.note}</span> : null}
+                        {entry.removable && (
+                          <Tooltip label="Preview dropping only this dead entry from the repository's Git worktree list">
+                            <button className="btn btn-ghost wt-leftover-prune" type="button" aria-label={`Preview pruning ${entry.path}`} onClick={(event) => onAction({ action: "pruneRegistrations", registrationIds: [entry.id] }, event.currentTarget)}>Prune</button>
+                          </Tooltip>
+                        )}
+                      </li>
                     ))}
                   </ul>
                 </div>
                 {prunable.length > 0 && (
-                  <Tooltip label="Preview dropping these dead entries from the repository's Git worktree list">
-                    <button className="btn btn-ghost" type="button" aria-label={`Preview prune in ${repository}`} onClick={(event) => onAction({ action: "pruneRegistrations", registrationIds: prunable.map((entry) => entry.id) }, event.currentTarget)}>Preview prune</button>
+                  <Tooltip label={prunable.length > pruneBatch.length
+                    ? `Preview dropping the first ${pruneBatch.length} of these dead entries from the repository's Git worktree list; the rest follow in later batches`
+                    : "Preview dropping these dead entries from the repository's Git worktree list"}>
+                    <button className="btn btn-ghost" type="button" aria-label={`Preview prune in ${repository}`} onClick={(event) => onAction({ action: "pruneRegistrations", registrationIds: pruneBatch.map((entry) => entry.id) }, event.currentTarget)}>
+                      {prunable.length > pruneBatch.length ? `Preview prune of ${pruneBatch.length} of ${prunable.length}` : "Preview prune"}
+                    </button>
                   </Tooltip>
                 )}
               </article>

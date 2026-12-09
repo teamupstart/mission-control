@@ -697,7 +697,12 @@ What is listed, all of it read without Git:
   - **unknown repository**: orphaned the same way, but its link points into a repository Mission
     Control does not know about, such as a renamed old clone. Listed, never cleaned here.
   - **still registered** or **unreadable**: Git still lists it, it holds a repository of its own,
-    or a read did not settle. Listed, never cleaned here.
+    or a read did not settle. Listed, never cleaned here. A folder whose `.git` link is gone but
+    that a known repository still registers as a worktree is still registered too: remove it
+    with `git worktree remove` in that repository.
+
+  When `worktrees/` or `check-worktrees/` itself cannot be read, the group says so instead of
+  reporting nothing left over, because the folders in it are not listed.
 
   A folder whose modification time is less than ten minutes old is not offered yet, because a
   checkout being created looks the same for a moment. Sizes come from a background `du`, one
@@ -723,11 +728,14 @@ shrank since is not refused for that alone. A blocked preview cannot be executed
 acknowledgement overrides a blocker.
 
 - **Preview removal** (one folder) and **Preview removing all N** (every removable folder listed,
-  as one fixed set) build a `removeLeftovers` preview. It is blocked for a folder that is now
+  as one fixed set) build a `removeLeftovers` preview. One preview holds at most 128 folders, so
+  with more listed the button reads **Preview removing 128 of N** and previews the first 128. It is blocked for a folder that is now
   owned, no longer listed, queued already, occupied by a process or with unknown occupancy, or
   whose content cannot be read completely. A link, a special file or a nested repository among
-  the files it would keep also blocks, as do more files than one archive can keep (512 files or
-  512 MiB); copy what you need and remove such a folder by hand.
+  the files it would keep also blocks, as does a folder holding a bare repository (`HEAD`,
+  `objects` and `refs` side by side), more files than one archive can keep (512 files or
+  512 MiB), or one file over 64 MiB. The walk stops at the first limit it passes, before reading
+  every file in full. Copy what you need and remove such a folder by hand.
 
   Files no commit holds are never deleted silently. For an orphaned checkout they are every file
   whose content differs from its repository's current `HEAD`, found the way an
@@ -748,7 +756,9 @@ acknowledgement overrides a blocker.
   folder, a folder with no Git link must still have none, the repository must not register a
   worktree at the path again, and the files must be the ones archived. Any refusal renames it
   back.
-- **Preview prune** builds a `pruneRegistrations` preview of one repository's dead entries. It is
+- **Preview prune** builds a `pruneRegistrations` preview of one repository's dead entries, at
+  most 128 of them (**Preview prune of 128 of N** past that), and each entry's own **Prune**
+  previews that entry alone. It is
   blocked for an entry whose administrative folder a process is in or whose occupancy is unknown.
   Execute reads each entry again - still unlocked, still naming the same missing checkout, with no
   process in its administrative folder - and removes

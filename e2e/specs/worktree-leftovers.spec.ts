@@ -120,8 +120,10 @@ test("leftover checkouts are previewed, archived and removed from Settings, and 
   ).all() as Array<{ status: string; title: string }>);
   expect(archived).toEqual([{ status: "published", title: "Local files left in leftover checkout task-gone" }]);
 
-  // The dead registration: pruned alone from the repository's worktree list.
-  await registrations.getByRole("button", { name: `Preview prune in ${pool.root}` }).click();
+  // The dead registration: pruned alone from the repository's worktree list, through its own
+  // Prune beside the repository-wide preview.
+  await expect(registrations.getByRole("button", { name: `Preview prune in ${pool.root}` })).toBeVisible();
+  await registrations.getByRole("button", { name: `Preview pruning ${gone}` }).click();
   const prune = dashboard.getByRole("dialog", { name: "pruneRegistrations worktree preview" });
   await expect(prune.getByRole("heading", { name: "Prune 1 dead registration" })).toBeVisible();
   await expect(prune.getByText(/the way git worktree prune does, and only these/)).toBeVisible();

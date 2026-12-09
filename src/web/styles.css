@@ -45538,4 +45538,11 @@ button.vi { cursor: pointer; }
 
 .wt-leftover-registrations code { margin-left: 0; }
 
+.wt-leftover-registrations .wt-leftover-prune {
+  margin-left: 6px;
+  min-height: 0;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
 .wt-empty-ordinals { margin-top: 6px; }

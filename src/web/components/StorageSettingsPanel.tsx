@@ -470,9 +470,10 @@ function useLeftoverSummary(enabled: boolean, revision: number | string): Worktr
 }
 
 /** The worktrees row's reclaimable cell: what the leftovers that may be removed take up. */
-function leftoverReclaimable(leftovers: WorktreeLeftoversView): string {
+export function leftoverReclaimable(leftovers: WorktreeLeftoversView): string {
   const removable = leftovers.entries.filter((entry) => entry.removable).length;
-  if (removable === 0) return "No leftovers";
+  // A listed leftover nothing may remove (an unknown repository, a recent change) still exists.
+  if (removable === 0) return leftovers.entries.length > 0 ? "No removable leftovers" : "No leftovers";
   const count = `${removable} ${removable === 1 ? "leftover" : "leftovers"}`;
   if (leftovers.unmeasured === removable) return `${count}, not measured yet`;
   return `${leftovers.unmeasured > 0 ? "at least " : ""}${formatBytes(leftovers.bytes)} in ${count}`;

@@ -44,7 +44,8 @@ when that plan deletes nothing. The categories are `STORAGE_CATEGORIES` in
 While the [Leftover checkouts preview](worktrees-and-checks.md#leftover-checkouts-preview) is on,
 the **Disposable and check worktrees** row's Reclaimable column reads what the leftover folders
 nothing owns take up, such as `1.2 GiB in 14 leftovers`, "at least" while some are still being
-measured, and its **Open** button goes to **Settings > Worktrees > Leftover checkouts**. Storage
+measured, and "No removable leftovers" when every listed one is held back, such as one in an
+unknown repository. Its **Open** button goes to **Settings > Worktrees > Leftover checkouts**. Storage
 removes nothing there itself: the leftovers are previewed and removed in Settings > Worktrees, as
 the pool-cache [Cleanup](#cleanup) hands its removals to the Worktrees dialog.
 

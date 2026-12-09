@@ -430,6 +430,11 @@ async function runCheckAttr(scratch: Scratch, worktreePath: string, paths: strin
 /** The entries whose presence together marks a bare repository's own directory. */
 const BARE_REPOSITORY_ENTRIES = ["HEAD", "objects", "refs"] as const;
 
+/** Whether one directory's entry names are a bare repository's: no `.git`, just its metadata. */
+export function looksLikeBareRepository(names: ReadonlySet<string>): boolean {
+  return BARE_REPOSITORY_ENTRIES.every((name) => names.has(name));
+}
+
 /**
  * Whether a directory holds a repository at any depth - a `.git` entry, or a bare repository
  * whose metadata sits at its root - or null when the walk cannot finish.
@@ -453,7 +458,7 @@ export async function containsNestedRepository(directory: string): Promise<boole
         // Dirent types come from the directory itself and never follow a link.
         if (entry.isDirectory()) pending.push(join(current, entry.name));
       }
-      if (BARE_REPOSITORY_ENTRIES.every((name) => names.has(name))) return true;
+      if (looksLikeBareRepository(names)) return true;
     }
     return false;
   } catch {

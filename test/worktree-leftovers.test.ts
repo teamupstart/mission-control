@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Task } from "../src/shared/types.ts";
@@ -53,6 +53,9 @@ function world(t: TestContext, over: Partial<LeftoverDeps> = {}) {
   const tasks: Task[] = [];
   const slots: WorktreeSlotRow[] = [];
   const archiveCalls: ArchiveCall[] = [];
+  /** For each delete: whether an archive hold was active while it ran. */
+  const removedWhileHeld: boolean[] = [];
+  let holding = false;
   let occupancy = idle;
   const deps: LeftoverDeps = {
     roots: { task: tasksRoot, check: checksRoot },
@@ -69,13 +72,21 @@ function world(t: TestContext, over: Partial<LeftoverDeps> = {}) {
       },
       withCheckoutFilesHeld: async (input, removal) => {
         archiveCalls.push({ kind: "held", input });
-        return removal();
+        holding = true;
+        try {
+          return await removal();
+        } finally {
+          holding = false;
+        }
       },
     },
     diskBytes: async () => 2048,
     now: Date.now,
     notifyChanged: () => {},
-    remove: (path) => Promise.resolve(rmSync(path, { recursive: true })),
+    remove: (path) => {
+      removedWhileHeld.push(holding);
+      return Promise.resolve(rmSync(path, { recursive: true }));
+    },
     ...over,
   };
   const leftovers = new WorktreeLeftovers(deps);
@@ -89,7 +100,7 @@ function world(t: TestContext, over: Partial<LeftoverDeps> = {}) {
     return path;
   };
   return {
-    root, tasksRoot, checksRoot, repo, pool, tasks, slots, archiveCalls, leftovers, orphan,
+    root, tasksRoot, checksRoot, repo, pool, tasks, slots, archiveCalls, removedWhileHeld, leftovers, orphan,
     occupy: (next: typeof idle) => { occupancy = next; },
   };
 }
@@ -154,6 +165,8 @@ test("an orphan's local files require an acknowledgement and are archived and he
   await w.leftovers.execute({ action: "removeLeftovers", entries: ["task/task-orphan"] }, preview.affected, preview.plan, () => {});
   assert.equal(existsSync(path), false);
   assert.deepEqual(w.archiveCalls.map((call) => call.kind), ["preserve", "held"]);
+  // The delete ran inside the hold, not after it was released.
+  assert.deepEqual(w.removedWhileHeld, [true]);
   assert.deepEqual(w.archiveCalls[0]!.input.files.map((file) => file.path), ["README.md", "notes.md"]);
   assert.equal(w.archiveCalls[0]!.input.checkout, path);
   assert.equal(w.archiveCalls[0]!.input.source, "leftover-checkout");
@@ -272,6 +285,7 @@ test("a check residue keeps its files in an archive, drops its regenerable folde
   assert.equal(archived.commit, null);
   assert.deepEqual(archived.files.map((file) => file.path).sort(), ["logs/build.log", "report.html"]);
   assert.deepEqual(w.archiveCalls[1]!.input, archived);
+  assert.deepEqual(w.removedWhileHeld, [true]);
   assert.equal(existsSync(path), false);
   assert.deepEqual(readdirSync(w.checksRoot), []);
 });
@@ -590,6 +604,100 @@ test("Git state or content that changes during the archive hold refuses the dele
       assert.deepEqual(readdirSync(parent), [basename(path)]);
     });
   }
+});
+
+test("a residue holding a bare repository, or a file one archive cannot keep, is blocked before anything is read in full", async (t) => {
+  const w = world(t);
+  const bare = join(w.checksRoot, "attempt-vendor");
+  mkdirSync(join(bare, "vendor", "lib.git", "objects"), { recursive: true });
+  mkdirSync(join(bare, "vendor", "lib.git", "refs"));
+  writeFileSync(join(bare, "vendor", "lib.git", "HEAD"), "ref: refs/heads/main\n");
+  settle(bare);
+  const blocked = await w.leftovers.preview({ action: "removeLeftovers", entries: ["check/attempt-vendor"] }, new Set());
+  assert.match(blocked.blockers.join("\n"), /nested repository/);
+
+  // 64 MiB is the archive's per-file limit: one byte more is refused in the preview, from its
+  // size on disk, instead of failing after the operator has acknowledged and queued it.
+  const large = join(w.checksRoot, "attempt-large");
+  mkdirSync(large);
+  writeFileSync(join(large, "core.dump"), "");
+  truncateSync(join(large, "core.dump"), 64 * 1024 * 1024 + 1);
+  settle(large);
+  const tooLarge = await w.leftovers.preview({ action: "removeLeftovers", entries: ["check/attempt-large"] }, new Set());
+  assert.match(tooLarge.blockers.join("\n"), /core\.dump is larger than the 64\.0 MiB one archived file may be/);
+
+  const many = join(w.checksRoot, "attempt-many");
+  mkdirSync(many);
+  for (let index = 0; index <= 512; index += 1) writeFileSync(join(many, `f${index}.txt`), "x");
+  settle(many);
+  const tooMany = await w.leftovers.preview({ action: "removeLeftovers", entries: ["check/attempt-many"] }, new Set());
+  assert.match(tooMany.blockers.join("\n"), /more local files than one archive can keep/);
+
+  // An orphan's local file over the limit is refused the same way.
+  const orphan = w.orphan("task-orphan", { "huge.bin": "" });
+  truncateSync(join(orphan, "huge.bin"), 64 * 1024 * 1024 + 1);
+  settle(orphan);
+  const orphanPreview = await w.leftovers.preview({ action: "removeLeftovers", entries: ["task/task-orphan"] }, new Set());
+  assert.match(orphanPreview.blockers.join("\n"), /huge\.bin is larger than/);
+  for (const path of [bare, large, many, orphan]) assert.ok(existsSync(path));
+});
+
+test("a folder with no Git link that a known repository still registers is not a residue to clear", async (t) => {
+  const w = world(t);
+  const path = join(w.tasksRoot, "task-unlinked");
+  mkdirSync(path);
+  writeFileSync(join(path, "notes.md"), "unfinished\n");
+  settle(path);
+  const adminDir = join(w.pool.gitCommonDirectory, "worktrees", "task-unlinked");
+  mkdirSync(adminDir, { recursive: true });
+  writeFileSync(join(adminDir, "gitdir"), `${join(path, ".git")}\n`);
+  const listed = (await w.leftovers.inventory()).entries.find((entry) => entry.id === "task/task-unlinked");
+  assert.equal(listed?.kind, "registered");
+  assert.equal(listed?.removable, false);
+  assert.match(listed?.note ?? "", /still registers this folder/);
+
+  // Unregistered when previewed, registered again by the time the queue reaches it.
+  rmSync(adminDir, { recursive: true });
+  const request = { action: "removeLeftovers" as const, entries: ["task/task-unlinked"] };
+  const preview = await w.leftovers.preview(request, new Set());
+  assert.deepEqual(preview.blockers, []);
+  mkdirSync(adminDir, { recursive: true });
+  writeFileSync(join(adminDir, "gitdir"), `${join(path, ".git")}\n`);
+  await assert.rejects(w.leftovers.execute(request, preview.affected, preview.plan, () => {}), /registration names .* again/);
+  assert.equal(readFileSync(join(path, "notes.md"), "utf8"), "unfinished\n");
+  assert.deepEqual(readdirSync(w.tasksRoot), ["task-unlinked"]);
+});
+
+test("owners of every dead registration are read in one batch", async (t) => {
+  let reads = 0;
+  const w = world(t, { managedOwned: () => { reads += 1; return new Set(); } });
+  for (const name of ["a", "b", "c"]) {
+    const gone = join(w.root, "elsewhere", name);
+    gitIn(w.repo, "worktree", "add", "--detach", gone);
+    rmSync(gone, { recursive: true });
+  }
+  const view = await w.leftovers.inventory();
+  assert.equal(view.registrations.length, 3);
+  // One read for the root listings, one for all three registrations.
+  assert.equal(reads, 2);
+});
+
+test("a check that throws after the folder is set aside puts the folder back", async (t) => {
+  let tasksRoot = "";
+  const w = world(t, {
+    checkOwned: () => {
+      if (readdirSync(tasksRoot).some((name) => name.includes(".leftover-"))) throw new Error("database is locked");
+      return new Set();
+    },
+  });
+  tasksRoot = w.tasksRoot;
+  const path = w.orphan("task-orphan", { "notes.md": "unfinished\n" });
+  const request = { action: "removeLeftovers" as const, entries: ["task/task-orphan"] };
+  const preview = await w.leftovers.preview(request, new Set());
+  await assert.rejects(w.leftovers.execute(request, preview.affected, preview.plan, () => {}),
+    /could not be checked again after it was set aside: Error: database is locked/);
+  assert.equal(readFileSync(join(path, "notes.md"), "utf8"), "unfinished\n");
+  assert.deepEqual(readdirSync(w.tasksRoot), ["task-orphan"]);
 });
 
 test("request ids are validated, and a partial removal retries only what it left", () => {

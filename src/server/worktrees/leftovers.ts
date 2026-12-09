@@ -30,6 +30,7 @@ import {
   containsNestedRepository,
   hashFile,
   isolatedGit,
+  looksLikeBareRepository,
   REGENERABLE_IGNORED_DIRECTORIES,
   REGENERABLE_IGNORED_PREFIX,
   type LocalOnlyFile,
@@ -231,9 +232,11 @@ async function readResidue(path: string): Promise<Content> {
       const absolute = relative ? join(path, relative) : path;
       const info = await lstat(absolute);
       if (info.isSymbolicLink() || !info.isDirectory()) return { kind: "blocked", reason: "a folder in it changed while it was read" };
+      const names = new Set<string>();
       for await (const entry of await opendir(absolute)) {
         if (++visited > WALK_LIMIT) return { kind: "blocked", reason: "it holds too many entries to read" };
         const child = relative ? `${relative}/${entry.name}` : entry.name;
+        names.add(entry.name);
         if (entry.name === ".git") return { kind: "blocked", reason: "it holds a nested repository" };
         if (entry.name.includes("�")) return { kind: "blocked", reason: "it holds a path that is not representable as text" };
         if (entry.isDirectory()) {
@@ -244,10 +247,19 @@ async function readResidue(path: string): Promise<Content> {
         if (!entry.isFile()) return { kind: "blocked", reason: "it holds a symbolic link or special file outside regenerable folders" };
         const fileInfo = await lstat(join(path, child));
         if (!fileInfo.isFile()) return { kind: "blocked", reason: "a file in it changed while it was read" };
+        // The archive's limits are checked from the size on disk before a byte is read, so a
+        // folder that could never be archived is refused without hashing all of it.
+        const size = Number(fileInfo.size);
+        if (size > ARCHIVE_LIMITS.supportingFileBytes) return { kind: "blocked", reason: tooLargeFile(child) };
+        if (files.length + 1 > ARCHIVE_LIMITS.entries || bytes + size > ARCHIVE_LIMITS.bundleBytes) {
+          return { kind: "blocked", reason: "it holds more local files than one archive can keep; copy what you need and remove it by hand" };
+        }
         const content = await hashFile(join(path, child));
         bytes += content.bytes;
         files.push({ path: child, ...content, mode: (fileInfo.mode & 0o111) !== 0 ? "x" : "-" });
       }
+      // A bare repository has no `.git` entry, only its metadata; it is a repository all the same.
+      if (looksLikeBareRepository(names)) return { kind: "blocked", reason: "it holds a nested repository" };
     }
   } catch {
     return { kind: "blocked", reason: "it could not be read completely" };
@@ -263,6 +275,8 @@ async function readResidue(path: string): Promise<Content> {
   if (files.length > ARCHIVE_LIMITS.entries || bytes > ARCHIVE_LIMITS.bundleBytes) {
     return { kind: "blocked", reason: `its ${plural(files.length, "local file")} (${formatBytes(bytes)}) are more than one archive can keep; copy what you need and remove it by hand` };
   }
+  const oversized = files.find((file) => file.bytes > ARCHIVE_LIMITS.supportingFileBytes);
+  if (oversized) return { kind: "blocked", reason: tooLargeFile(oversized.path) };
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   regenerable.sort();
   return {
@@ -271,6 +285,11 @@ async function readResidue(path: string): Promise<Content> {
     files: files.map(({ path: filePath, sha256, bytes: size }) => ({ path: filePath, sha256, bytes: size })),
     commit: null,
   };
+}
+
+/** One local file the archive cannot keep: it refuses any single file over its per-file limit. */
+function tooLargeFile(path: string): string {
+  return `${path} is larger than the ${formatBytes(ARCHIVE_LIMITS.supportingFileBytes)} one archived file may be; copy it elsewhere and remove the folder by hand`;
 }
 
 /** The commit an orphan's content is compared with: its repository's HEAD right now. */
@@ -293,6 +312,8 @@ async function readOrphan(path: string, commonDir: string): Promise<Content> {
   const compared = await compareOrphanedCheckout(path, commonDir, head);
   if (compared.kind === "unknown") return { kind: "blocked", reason: compared.reason };
   if (compared.ignoredBlocker) return { kind: "blocked", reason: compared.ignoredBlocker };
+  const oversized = compared.localOnly.find((file) => file.bytes > ARCHIVE_LIMITS.supportingFileBytes);
+  if (oversized) return { kind: "blocked", reason: tooLargeFile(oversized.path) };
   const bytes = compared.localOnly.reduce((sum, file) => sum + file.bytes, 0);
   if (compared.localOnly.length > ARCHIVE_LIMITS.entries || bytes > ARCHIVE_LIMITS.bundleBytes) {
     return { kind: "blocked", reason: `its ${plural(compared.localOnly.length, "local file")} (${formatBytes(bytes)}) are more than one archive can keep; copy what you need and remove it by hand` };
@@ -349,6 +370,17 @@ async function registersWithin(commonDir: string, folder: string): Promise<boole
     if (checkout === inside || checkout.startsWith(inside + sep)) return true;
   }
   return false;
+}
+
+/** `registersWithin` over several repositories: true if any does, null if any could not be read. */
+async function registeredByAny(commonDirs: Iterable<string>, folder: string): Promise<boolean | null> {
+  let unknown = false;
+  for (const commonDir of commonDirs) {
+    const registered = await registersWithin(commonDir, folder);
+    if (registered) return true;
+    if (registered === null) unknown = true;
+  }
+  return unknown ? null : false;
 }
 
 export class WorktreeLeftovers {
@@ -501,6 +533,14 @@ export class WorktreeLeftovers {
         : "What it is could not be settled without Git."));
     }
     if (link.kind === "no-link") {
+      // A checkout whose `.git` file was deleted is still registered by its repository. That is
+      // Git's claim on it, so it is not a residue to clear here.
+      const registered = await registeredByAny(known.keys(), path);
+      if (registered !== false) {
+        return settle(make(registered ? "registered" : "unreadable", false, registered
+          ? "A known repository still registers this folder as a worktree, though its .git link is gone. Remove it with git worktree remove in that repository."
+          : "Whether a known repository still registers it could not be read."));
+      }
       const empty = await holdsNothing(path);
       if (empty === null) return settle(make("unreadable", false, "It could not be read completely."));
       return settle(empty
@@ -525,8 +565,7 @@ export class WorktreeLeftovers {
   }
 
   private async deadRegistrations(known: Map<string, string>): Promise<Map<string, Registration>> {
-    const found = new Map<string, Registration>();
-    const slotPaths = new Set(this.deps.slots().map((slot) => canonicalWorktreePath(slot.path)));
+    const candidates: Array<{ id: string; repository: string; name: string; checkout: string; adminDir: string; gitdirTarget: string }> = [];
     for (const [commonDir, repository] of known) {
       const adminRoot = join(commonDir, "worktrees");
       let names: string[];
@@ -546,23 +585,31 @@ export class WorktreeLeftovers {
         if (!text || !isAbsolute(text) || basename(text) !== ".git") continue;
         const checkout = dirname(text);
         if ((await absent(text)) !== true || (await absent(checkout)) !== true) continue;
-        const id = digest({ commonDir, name }).slice(0, 24);
-        const ownedBySlot = slotPaths.has(canonicalWorktreePath(checkout));
-        const ownedByOther = !ownedBySlot && this.ownedPaths([checkout]).has(canonicalWorktreePath(checkout));
-        found.set(id, {
-          view: {
-            id, repository, name, path: checkout,
-            removable: !ownedBySlot && !ownedByOther,
-            note: ownedBySlot
-              ? "A pool slot still names this checkout. Destroy the slot in its pool instead."
-              : ownedByOther
-                ? "A task, check or managed session still names this checkout, and is cleaned with it."
-                : null,
-          },
-          adminDir,
-          gitdirTarget: text,
-        });
+        candidates.push({ id: digest({ commonDir, name }).slice(0, 24), repository, name, checkout, adminDir, gitdirTarget: text });
       }
+    }
+    // Owners are read once for every candidate: each read walks tasks and slots and queries the
+    // check-lease and managed-checkout tables.
+    const found = new Map<string, Registration>();
+    if (candidates.length === 0) return found;
+    const slotPaths = new Set(this.deps.slots().map((slot) => canonicalWorktreePath(slot.path)));
+    const owned = this.ownedPaths(candidates.map((candidate) => candidate.checkout));
+    for (const { id, repository, name, checkout, adminDir, gitdirTarget } of candidates) {
+      const ownedBySlot = slotPaths.has(canonicalWorktreePath(checkout));
+      const ownedByOther = !ownedBySlot && owned.has(canonicalWorktreePath(checkout));
+      found.set(id, {
+        view: {
+          id, repository, name, path: checkout,
+          removable: !ownedBySlot && !ownedByOther,
+          note: ownedBySlot
+            ? "A pool slot still names this checkout. Destroy the slot in its pool instead."
+            : ownedByOther
+              ? "A task, check or managed session still names this checkout, and is cleaned with it."
+              : null,
+        },
+        adminDir,
+        gitdirTarget,
+      });
     }
     return found;
   }
@@ -840,7 +887,8 @@ export class WorktreeLeftovers {
   /**
    * Whether the Git state of a leftover, now at `at`, is still what made it one: an orphan's
    * `.git` still names a missing administrative folder of the same repository, a folder with no
-   * Git link still has none, and the repository registers no worktree at its path again.
+   * Git link still has none, and no repository it could belong to registers a worktree at its
+   * path: the orphan's own, or for a folder with no link every known repository.
    */
   private async gitStateChanged(entry: Entry, at: string): Promise<string | null> {
     const { path } = entry.view;
@@ -854,8 +902,10 @@ export class WorktreeLeftovers {
     } else if (link?.kind !== "no-link") {
       return `${path} gained a Git link after its preview`;
     }
-    if (entry.commonDir) {
-      const registered = await registersWithin(entry.commonDir, path);
+    {
+      // An orphan's own repository, and every known one for a folder with no link at all.
+      const repositories = entry.commonDir ? [entry.commonDir] : [...this.knownRepositories().keys()];
+      const registered = await registeredByAny(repositories, path);
       if (registered !== false) {
         return registered
           ? `a Git worktree registration names ${path} again`
@@ -951,6 +1001,8 @@ export class WorktreeLeftovers {
       }
       throw new LeftoverRefusal(reason);
     };
+    // Every check from here on runs with the folder set aside: one that throws is a refusal
+    // like any other, so the folder is put back rather than left under its private name.
     const refusal = await (async (): Promise<string | null> => {
       const moved = await lstat(aside).catch(() => null);
       if (!moved || Number(moved.dev) !== identity.dev || Number(moved.ino) !== identity.ino) return changed;
@@ -958,7 +1010,7 @@ export class WorktreeLeftovers {
       const inside = await this.occupied(aside);
       if (inside) return inside;
       return await this.stateChanged(entry, aside, content) ?? null;
-    })();
+    })().catch((error: unknown) => `${path} could not be checked again after it was set aside: ${String(error).slice(0, 200)}`);
     if (refusal) return restore(refusal);
     let finished = false;
     const finish = async (): Promise<void> => {

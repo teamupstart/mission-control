@@ -36,9 +36,9 @@ import { projectStages, stageMembers, stageName } from "./workflow-stages.ts";
  *
  * This is the dashboard's stage ladder reduced to the part that decides a TONE, kept here rather
  * than in the web bundle so the daemon can say the same thing about a run that the Board says.
- * The home-dispatch inbox reads `workflowStageProgress` to draw a run's stages in a Claude Code
- * pane, and the dashboard's `WorkflowLadderPeek` reads `walkWorkflowStages` to draw its meter, so
- * the two cannot drift: there is one walk and one fold. Sentences, tooltips beyond the status
+ * The home-dispatch inbox is planned to read `workflowStageProgress` to draw a run's stages in a
+ * Claude Code pane, and the dashboard's `WorkflowLadderPeek` reads `walkWorkflowStages` to draw
+ * its meter, so the two cannot drift: there is one walk and one fold. Sentences, tooltips beyond the status
  * itself, clocks and everything else a person reads stay in `src/web/workflows/run-model.ts`.
  */
 

@@ -95,7 +95,7 @@ interface WorkflowLadderStageProjection {
  * Own the selected submission and its complete stage walk once for both Board representations.
  *
  * The walk itself - which round, each member's status, each stage's fold - is
- * `walkWorkflowStages`, shared with the daemon so the home-dispatch inbox draws the same tones.
+ * `walkWorkflowStages`, shared with the daemon so the planned home-dispatch inbox draws the same tones.
  * What is added here is only what a person reads: member names and the one sentence per stage.
  */
 function projectWorkflowLadderStages(

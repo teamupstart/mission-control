@@ -26,7 +26,7 @@ test("A stage that asked for changes is the stage the run is on", () => {
 
 test("A run whose every stage passed is on none of them", () => {
   const progress = workflowStageProgress(ladderDetail("gate"));
-  assert.ok(progress?.stages.every((stage) => stage.tone === "passed"));
+  assert.deepEqual(progress?.stages.map((stage) => stage.tone), ["passed", "passed", "passed"]);
   assert.equal(progress?.current, null);
 });
 

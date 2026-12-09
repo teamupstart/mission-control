@@ -6,9 +6,50 @@ import { WORKFLOW_EXECUTION_LIMITS } from "@shared/workflow.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { terminateCheckGroup, unwatchCheckGroup } from "../check-group.ts";
 import { spawnCheckProcess, TailRing } from "../check-spawn.ts";
+import type { CheckExecutionResult } from "../checks.ts";
+import { workflowLog } from "../log.ts";
 import type { WorkflowStore } from "../store.ts";
 import type { WorkflowRepositoryArtifactService } from "../repository-artifact/service.ts";
 import { RepositoryCapabilityError, type RepositoryProviderLaunch } from "./providers.ts";
+
+const WORKER_STDERR_BYTES = 8 * 1024;
+const WORKER_DETAIL_CHARS = 300;
+/** Launch variables that carry no credential. Every other value is redacted from diagnostics. */
+const PUBLIC_LAUNCH_KEYS = new Set(["PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
+
+export function redactLaunchValues(text: string, env: Record<string, string | undefined>) {
+  let out = text;
+  for (const [key, value] of Object.entries(env))
+    if (!PUBLIC_LAUNCH_KEYS.has(key) && value && value.length >= 4) out = out.split(value).join("[redacted]");
+  return out;
+}
+
+/** The line that names the failure: a launcher's or runtime's own error line, else the first line. */
+function stderrDetail(stderr: string) {
+  const lines = stderr.split("\n").map(l => l.trim()).filter(Boolean);
+  const line = lines.find(l => /\berror\b/i.test(l)) ?? lines[0] ?? "";
+  return line.length > WORKER_DETAIL_CHARS ? `${line.slice(0, WORKER_DETAIL_CHARS)}…` : line;
+}
+
+/**
+ * Why the worker produced no usable reply, or null when it exited cleanly with a whole reply.
+ * Each cause is named separately so an operator can tell a runtime that never started from a
+ * crash, a kill, an oversized reply and an unreadable one.
+ */
+export function repositoryWorkerFailure(result: CheckExecutionResult, reply: { text: string; truncatedBytes: number },
+  stderr: string, limitBytes: number): string | null {
+  const detail = stderrDetail(stderr);
+  const withDetail = (message: string) => detail ? `${message}: ${detail}` : message;
+  if (result.kind === "unavailable") return "Repository provider worker could not start: its Node.js runtime was not found";
+  if (result.kind !== "exited") {
+    const reason = "reason" in result && typeof result.reason === "string" ? result.reason.replace(/^the check (command|supervisor)/, "the worker") : result.kind;
+    return withDetail(`Repository provider worker did not finish (${reason})`);
+  }
+  if (result.exitCode !== 0) return withDetail(`Repository provider worker exited with code ${result.exitCode} before returning a result`);
+  if (reply.truncatedBytes) return `Repository provider worker reply exceeded the ${limitBytes}-byte limit`;
+  if (!reply.text.trim()) return withDetail("Repository provider worker exited without returning a result");
+  return null;
+}
 
 export class LocalRepositoryWorkloadOwnership {
   constructor(private readonly store: WorkflowStore, private readonly authorized: (id: string) => boolean) {}
@@ -25,13 +66,15 @@ export class LocalRepositoryWorkloadOwnership {
 
   async runProvider(launch: RepositoryProviderLaunch, node: string, bundle: string) {
     const id = launch.request.workloadId;
-    const reply = new TailRing(WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes + 64 * 1024);
+    const replyLimit = WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes + 64 * 1024;
+    const reply = new TailRing(replyLimit);
+    const errors = new TailRing(WORKER_STDERR_BYTES);
     const outcome = await spawnCheckProcess({
       attemptId: id, command: [node, bundle], cwd: launch.cwd, env: launch.env, signal: launch.signal,
       interruptionReason: "Repository reviewer was cancelled",
       timeoutMs: Math.max(1, launch.request.deadline - Date.now()),
       input: JSON.stringify({ request: launch.request, binary: launch.binary, mcp: launch.mcp }),
-      maxOutputBytes: 0, capture: { push: (kind, chunk) => { if (kind === "stdout") reply.push(chunk); } },
+      maxOutputBytes: 0, capture: { push: (kind, chunk) => (kind === "stdout" ? reply : errors).push(chunk) },
       onSupervisorReady: ({ pid, identity }) => {
         this.store.transact(db => {
           if (!this.authorized(id) || Date.now() >= launch.request.deadline) throw new Error("Repository provider launch authorization expired");
@@ -45,10 +88,19 @@ export class LocalRepositoryWorkloadOwnership {
     if (outcome.emptiness !== "empty") throw new Error("Repository provider group cleanup is unconfirmed");
     const supervisor = outcome.supervisor;
     if (supervisor) this.clearEmptyGroup(id, supervisor.pid, supervisor.identity);
-    const { text, truncatedBytes } = reply.read();
-    if (truncatedBytes || outcome.result.kind !== "exited" || outcome.result.exitCode !== 0)
-      throw new Error("Repository provider worker did not return a complete result");
-    const result = PersonaWorkloadResultSchema.parse(JSON.parse(text));
+    const replied = reply.read();
+    const stderr = redactLaunchValues(errors.read().text, launch.env);
+    const fail = (message: string): never => {
+      workflowLog("warn", { event: "repository_provider_worker_failed", call: id, message });
+      throw new Error(message);
+    };
+    const failure = repositoryWorkerFailure(outcome.result, replied, stderr, replyLimit);
+    if (failure) fail(failure);
+    let parsed: unknown;
+    try { parsed = JSON.parse(replied.text); } catch { parsed = undefined; }
+    const reported = PersonaWorkloadResultSchema.safeParse(parsed);
+    if (!reported.success) return fail("Repository provider worker returned an unreadable result");
+    const result = reported.data;
     const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
     if (result.status === "completed") return { verdict: result.result.verdict, ...accounting };
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };

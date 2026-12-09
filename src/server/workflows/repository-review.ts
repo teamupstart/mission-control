@@ -21,6 +21,7 @@ import { WorkflowRepositoryArtifactService } from "./repository-artifact/service
 import { LocalPersonaWorkloadExecutor } from "./persona-workload/executor.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
 import { LocalRepositoryWorkloadOwnership } from "./persona-workload/local-ownership.ts";
+import { repositoryNodeRuntime } from "./persona-workload/node-runtime.ts";
 import { workflowLog } from "./log.ts";
 import { getWorkflowPolicy } from "./config.ts";
 
@@ -37,10 +38,14 @@ function untilAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-async function binary(id: "node" | "git" | "claude" | "codex") {
+async function located(id: "node" | "git" | "claude" | "codex") {
   const resolved = await locateExecutable(id);
   if (!resolved) throw new Error(`Repository reviewer requires ${id}`);
-  return resolved.path;
+  return resolved;
+}
+
+async function binary(id: "git" | "claude" | "codex") {
+  return (await located(id)).path;
 }
 
 type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "accounting" | "prompt" | "citationCorrectionOffset" | "images" | "deadline" | "execution">
@@ -137,7 +142,8 @@ export class RepositoryReview {
   }
 
   private async localExecutor(service: WorkflowRepositoryArtifactService) {
-    const [node, git] = await Promise.all([binary("node"), binary("git")]);
+    // The worker and MCP server start confined, so a version-manager shim cannot pick a version.
+    const [node, git] = await Promise.all([located("node").then(n => repositoryNodeRuntime(n)), binary("git")]);
     const worker = join(dirname(repositoryMcpServerPath()), "provider.mjs");
     const runProvider: import("./persona-workload/providers.ts").RepositoryProvider = launch => this.local.runProvider(launch, node, worker);
     return new LocalPersonaWorkloadExecutor({

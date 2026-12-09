@@ -14,7 +14,8 @@ before(() => ensureNativeStateLockAddon());
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function harness(t: test.TestContext, options: { failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null } = {}) {
+function harness(t: test.TestContext, options: { failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null;
+  dictation?: () => { open: boolean; openCount: number; draining: number } } = {}) {
   const home = tempDir("speech-announcements-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const { instance, proof } = fixtureVoiceSupervisor();
@@ -30,6 +31,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
   const manager = new VoiceSpeechManager({
     directory: join(home, "voice"), now: Date.now, changed() {},
     ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold, callSign: options.callSign,
+    dictation: options.dictation,
     target: (purpose, voice) => purpose === "announcement"
       ? voice && ready.has(voice.id) ? { instance, voice } : null
       : { instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } },
@@ -519,4 +521,75 @@ test("only a line certainly never heard can be withdrawn", async t => {
   assert.equal(manager.withdrawUnplayed("question:b"), false, "it may have been heard");
   assert.equal(fetched?.state, "ready");
   assert.equal(manager.withdrawUnplayed("question:gone"), false, "nothing known is never treated as unheard");
+});
+
+test("no spoken line is handed over while dictation is open, and the wait is logged without words", async t => {
+  let open = true;
+  const { manager, synthesized, finishSynthesis, claims, instance } = harness(t, { dictation: () => ({ open, openCount: open ? 1 : 0, draining: 1 }) });
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  const announcement = manager.open("announcement", "", null, job("report:dictating", "supertonic-3/F2"));
+  await finishSynthesis();
+  assert.equal(announcement?.state, "preparing", "an open hold or a released one still posting keeps the speaker free");
+  assert.equal(synthesized.length, 0);
+  assert.deepEqual(claims.handed, []);
+  assert.equal(manager.speak(instance), null);
+  open = false;
+  manager.resume();
+  await finishSynthesis();
+  assert.equal(announcement?.state, "ready");
+  assert.deepEqual(claims.handed, ["report:dictating"]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /^\[voice\] speech handoff waited for dictation purpose=announcement waitedMs=\d+ dictationOpen=0 draining=1$/u);
+});
+
+test("an audition also waits for open dictation", async t => {
+  let open = true;
+  const { manager, finishSynthesis, instance } = harness(t, { dictation: () => ({ open, openCount: open ? 1 : 0, draining: 0 }) });
+  t.mock.method(console, "warn", () => {});
+  const audition = manager.open("audition", "Steve or Stephen?", null);
+  await finishSynthesis();
+  assert.equal(audition?.state, "preparing");
+  assert.equal(manager.speak(instance), null);
+  open = false;
+  manager.resume();
+  await finishSynthesis();
+  assert.equal(audition?.state, "ready");
+});
+
+test("a talk-key press stops only the line holding the speaker; lines still waiting keep their place", async t => {
+  const { manager, finishSynthesis, instance } = harness(t);
+  const playing = manager.open("announcement", "", null, job("report:playing", "supertonic-3/F1"));
+  await finishSynthesis();
+  manager.event(playing!.id, instance, "started");
+  const waiting = manager.open("announcement", "", null, job("report:waiting", "supertonic-3/F1"));
+  assert.equal(manager.interruptForPress(), true);
+  assert.deepEqual(manager.speak(instance), { id: playing!.id, stop: true });
+  assert.equal(waiting?.state, "preparing");
+  manager.event(playing!.id, instance, "ended", "stopped");
+  assert.equal(manager.interruptForPress(), false, "nothing holds the speaker once the stop is confirmed");
+});
+
+test("a capture granted after a line ended is never dated inside it, even a few milliseconds early", async t => {
+  const { manager, finishSynthesis, instance } = harness(t);
+  const line = manager.open("announcement", "", null, job("report:interrupted", "supertonic-3/F1"));
+  await finishSynthesis();
+  manager.event(line!.id, instance, "started");
+  manager.event(line!.id, instance, "ended", "stopped");
+  const ended = Date.now();
+  // Clock skew can date the first frame of a press that interrupted the line just before its end.
+  assert.equal(manager.captureConflict(ended - 3, ended + 1), null, "the grant came after the line, so the microphone did too");
+  assert.equal(manager.captureConflict(ended - 3), "while-speaking", "without a later grant the frame may be the line");
+  assert.equal(manager.captureConflict(ended - 3, ended - 50), "while-speaking", "a grant from before the line proves nothing");
+});
+
+test("a line handed over once the dictation wait expired says so in its log line", async t => {
+  // The store reports open=false at its bound while the listener still counts open dictation.
+  const { manager, finishSynthesis, claims } = harness(t, { dictation: () => ({ open: false, openCount: 1, draining: 2 }) });
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  manager.open("announcement", "", null, job("report:expired", "supertonic-3/F2"));
+  await finishSynthesis();
+  assert.deepEqual(claims.handed, ["report:expired"]);
+  assert.deepEqual(warnings, ["[voice] speech handoff waited for dictation purpose=announcement waitedMs=0 dictationOpen=1 draining=2 waitExpired=true"]);
 });

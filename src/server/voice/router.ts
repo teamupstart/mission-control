@@ -149,6 +149,7 @@ export class RecentlyHeard {
     return [...this.receipts.values()].filter(entry => entry.revision > revision).map(entry => entry.card);
   }
   list(): readonly HeardEntry[] { return this.entries; }
+  has(id: string): boolean { return this.entries.some(entry => entry.id === id); }
   /** When the list last started empty, and why: the start of what a resend can reach. */
   historyStart: VoiceHistoryStart = { at: Date.now(), reason: "daemon-start", messageSeen: false };
   /** The router made `entry` a message entry. Once one has been in the list, an empty list of them means eviction. */
@@ -484,6 +485,19 @@ export class VoiceRouter {
     this.heard.record({ id, time: Date.now(), text: "", outcome: "ignored", matchedName: null,
       rule: "capture-limit", pauseMs: null, detail });
     this.publish({ id, state: "cancelled", reason: "capture-limit", detail, deadline: null, candidates: [], parts: [], openQuestions: 0 });
+  }
+
+  /**
+   * A push-to-talk message that will not be delivered: Recently heard keeps it, with its words when
+   * the listener had them, and a notice says why. `detail` is the reason, never the words.
+   */
+  notSent(detail: string, entry: { id?: string; time?: number; text?: string } = {}): void {
+    const id = entry.id ?? randomUUID();
+    const text = entry.text ?? "";
+    this.heard.record({ id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
+      rule: "not-sent", pauseMs: null, detail });
+    this.publish({ id, state: "cancelled", reason: "not-sent", detail, deadline: null, candidates: [],
+      parts: text ? [{ target: null, text }] : [], openQuestions: 0 });
   }
 
   private publish(card: VoiceCard): void {

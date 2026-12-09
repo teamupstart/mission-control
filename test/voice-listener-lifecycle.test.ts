@@ -63,6 +63,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     let acknowledgeStart!: () => void;
     let stallStart = false;
     const onsetChecks: { id: string; reported: boolean }[] = [];
+    const drops: { reason: string; released: boolean; holdMs: number; phrases: number; revision: string | null }[] = [];
+    const dictationReports: number[] = [];
     const startAck = new Promise<void>(resolve => { acknowledgeStart = resolve; });
     t.after(acknowledgeStart);
     const heldAttempts: number[] = [];
@@ -123,6 +125,16 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
         return;
       }
       if (req.method === "POST" && url.pathname === "/voice/listener/onset-check") onsetChecks.push(JSON.parse(body));
+      if (req.method === "POST" && url.pathname === "/voice/listener/dropped") {
+        drops.push({ ...JSON.parse(body), revision: url.searchParams.get("revision") });
+        res.end(JSON.stringify({ accepted: true }));
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/voice/listener/dictation") {
+        dictationReports.push(JSON.parse(body).open);
+        res.end(JSON.stringify({ accepted: true }));
+        return;
+      }
       if (req.method === "POST" && url.pathname === "/voice/listener/speech") {
         const report = JSON.parse(body);
         speechReports.push({ ...report, revision: url.searchParams.get("revision") });
@@ -196,7 +208,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     apply(initial, "first", initialCapture);
     return { events, diagnostics, posted, localReleases, captureBounds, child, closed, nextPoll, apply, hellos, instanceIds,
       uploads, stallNextUpload: () => { stallUpload = true; },
-      onsetChecks, stallNextStart: () => { stallStart = true; }, heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
+      onsetChecks, drops, dictationReports, stallNextStart: () => { stallStart = true; }, heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
   }
 
   it("only the granted session opens and releases on the private pipe while the daemon directive is stalled", async t => {
@@ -562,6 +574,104 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.equal(pending.writableEnded, false);
   });
 
+  it("a spoken reply handed over while a released hold decodes still posts the hold", async t => {
+    const peer = await armedPipe(t, "blocked-decoder", { speechInstance: crypto.randomUUID() });
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to buffer speech");
+    peer.release(press);
+    await until(() => peer.events.includes("decode queued hold"), "released hold to enter the blocked decoder");
+    // The daemon is told dictation is open, so it can hold a reply back.
+    await until(() => peer.dictationReports.includes(1), "open dictation report");
+
+    const id = crypto.randomUUID();
+    peer.armedPoll.end(JSON.stringify({ revision: "speaking", capture: false, inputDevice: "blocked-decoder", roster: [],
+      speak: { id, kind: "system", voiceId: "fixture", text: "Build finished." } }));
+    await peer.nextPoll("speaking");
+    await until(() => peer.speechEvents.some(event => event.type === "started"), "reply to start");
+    writeFileSync(join(dir, "decode-" + peer.child.pid), "");
+    await until(() => peer.posted.length === 1, "the released hold to post despite the reply");
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${press}`]);
+    await until(() => peer.dictationReports.at(-1) === 0, "settled dictation report");
+    assert.deepEqual(peer.drops, []);
+    assert.ok(!peer.diagnostics.some(line => line.includes("decode-cancelled")));
+  });
+
+  it("a hold still open when a spoken reply arrives is logged and reported as not sent, without its words", async t => {
+    const peer = await armedPipe(t, "partial-hold", { speechInstance: crypto.randomUUID() });
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to hear speech");
+    peer.armedPoll.end(JSON.stringify({ revision: "speaking", capture: false, inputDevice: "partial-hold", roster: [],
+      speak: { id: crypto.randomUUID(), kind: "system", voiceId: "fixture", text: "Build finished." } }));
+    await peer.nextPoll("speaking");
+    await until(() => peer.drops.length === 1, "discarded hold report");
+    assert.deepEqual({ ...peer.drops[0], holdMs: 0 }, { reason: "speech-to-play", released: false, holdMs: 0, phrases: 0,
+      revision: `${peer.grant}:${press}` });
+    const line = peer.diagnostics.find(entry => entry.includes("event=hold-cancelled"));
+    assert.match(line ?? "", new RegExp(`^Voice listener dictation event=hold-cancelled reason=speech-to-play revision=${peer.grant}:${press} holdMs=\\d+ phrases=0 released=false$`, "u"));
+    assert.ok(!peer.diagnostics.join("\n").includes("completed hold"), "no transcript text in the log");
+  });
+
+  it("a press while a reply plays waits for the reply to stop, then records the hold under that press", async t => {
+    const peer = await armedPipe(t, "built-in", { speechInstance: crypto.randomUUID() });
+    const id = crypto.randomUUID();
+    peer.armedPoll.end(JSON.stringify({ revision: "speaking", capture: false, inputDevice: "built-in", roster: [],
+      speak: { id, kind: "system", voiceId: "fixture", text: "Build finished." } }));
+    const speaking = await peer.nextPoll("speaking");
+    await until(() => peer.speechEvents.some(event => event.type === "started"), "reply to start");
+    const press = peer.start();
+    await until(() => peer.diagnostics.some(line => line.includes("event=press-deferred reason=playback-busy")), "deferred press");
+    assert.ok(!peer.events.includes("opened 1"));
+
+    // The daemon stops the reply for the press, then arms a grant that serves it.
+    speaking.end(JSON.stringify({ revision: "stopping", capture: false, inputDevice: "built-in", roster: [], speak: { id, stop: true } }));
+    await until(() => peer.speechEvents.some(event => event.type === "ended"), "reply to stop");
+    const grant = crypto.randomUUID();
+    (await peer.nextPoll("stopping")).end(JSON.stringify({ revision: "rearmed", capture: false, inputDevice: "built-in", roster: [],
+      localHold: { session: peer.session, grant } }));
+    await until(() => peer.events.includes("opened 1"), "the deferred press to open the microphone");
+    peer.release(press);
+    await until(() => peer.posted.length === 1, "the hold to post");
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${grant}:${press}`]);
+    assert.deepEqual(peer.drops, []);
+  });
+
+  it("a hold still held at its limit is cut by the deadline and reported as not sent", async t => {
+    const peer = await armedPipe(t, "partial-hold", { holdLimitMs: 400 });
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to hear speech");
+    // The key stays down: the deadline task, not a release, ends the hold.
+    await until(() => peer.drops.length === 1, "deadline hold report", 3000);
+    assert.deepEqual({ ...peer.drops[0], holdMs: 0 }, { reason: "hold-limit", released: false, holdMs: 0, phrases: 0, revision: `${peer.grant}:${press}` });
+    assert.ok(peer.drops[0]!.holdMs >= 400, "reported at or after the limit");
+    await until(() => peer.events.includes("stopped 1"), "deadline to close the microphone");
+    assert.ok(peer.diagnostics.some(line => /event=hold-cancelled reason=hold-limit .* released=false$/u.test(line)));
+    peer.release(press);
+    await delay(100);
+    assert.deepEqual(peer.posted, [], "a key-up after the deadline sends nothing");
+  });
+
+  it("a hold released just under its limit still posts and reports nothing", async t => {
+    const peer = await armedPipe(t, "partial-hold", { holdLimitMs: 1000 });
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to hear speech");
+    peer.release(press, press + 999_000);
+    await until(() => peer.posted.length === 1, "under-limit hold to post");
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${press}`]);
+    assert.deepEqual(peer.drops, []);
+  });
+
+  it("a hold released past its limit is reported as not sent instead of vanishing", async t => {
+    const peer = await armedPipe(t, "partial-hold", { holdLimitMs: 1000 });
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to hear speech");
+    peer.release(press, press + 1_000_000);
+    await until(() => peer.drops.length === 1, "over-limit hold report");
+    assert.equal(peer.drops[0]!.reason, "hold-limit");
+    assert.equal(peer.drops[0]!.released, true);
+    assert.deepEqual(peer.posted, []);
+    assert.ok(peer.diagnostics.some(line => /event=hold-cancelled reason=hold-limit .* released=true$/u.test(line)));
+  });
+
   it("withdrawing the native grant closes active capture before key-up and discards the delayed release", async t => {
     const peer = await armedPipe(t);
     const press = peer.start();
@@ -583,7 +693,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.deepEqual(peer.posted, []);
   });
 
-  it("withdrawing the native grant during decoding discards the released hold and only posts the fresh hold", async t => {
+  it("withdrawing the native grant during decoding still posts the released hold under its own revision, then the fresh hold", async t => {
     const peer = await armedPipe(t, "blocked-decoder");
     const first = peer.start();
     await until(() => peer.events.includes("holding audio"), "first hold to buffer speech");
@@ -596,7 +706,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.ok(!peer.events.includes("released queued hold"));
     writeFileSync(join(dir, "decode-" + peer.child.pid), "");
     await until(() => peer.events.includes("released queued hold"), "withdrawn decode to finish and release its segment");
-    assert.equal(peer.posted.length, 0);
+    // Its audio was captured before the withdrawal: the daemon decides, and shows a refusal with its words.
+    await until(() => peer.posted.length === 1, "released hold to reach the utterance endpoint");
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${first}`]);
 
     const grant = crypto.randomUUID();
     withdrawnPoll.end(JSON.stringify({ revision: "rearmed", capture: false, inputDevice: "built-in", roster: [],
@@ -605,10 +717,10 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const fresh = peer.start();
     await until(() => peer.events.includes("opened 2"), "fresh hold to open the microphone");
     peer.release(fresh);
-    await until(() => peer.posted.length > 0, "fresh hold to reach the utterance endpoint");
+    await until(() => peer.posted.length === 2, "fresh hold to reach the utterance endpoint");
     peer.child.stdin.end();
     assert.deepEqual(await peer.closed, [0, null]);
-    assert.deepEqual(peer.posted.map(p => p.revision), [`${grant}:${fresh}`]);
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${first}`, `${grant}:${fresh}`]);
   });
 
   it("replacing the native grant cancels active capture and discards its delayed release", async t => {
@@ -1295,7 +1407,11 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const { events, diagnostics, posted } = await launch(t, { inputDevice: "two-utterances", firstPostAccepted: false });
     await until(() => events.includes("released second"), "second utterance to finish");
     assert.deepEqual(posted.map(p => p.text), ["first", "second"]);
-    assert.deepEqual(diagnostics, ["Voice daemon declined an utterance."]);
+    // One structured line per post, with its answer and never the words.
+    assert.deepEqual(diagnostics.map(line => line.replace(/ holdMs=\d+/u, "")), [
+      "Voice listener dictation event=posted reason=declined revision=first phrases=1 released=false",
+      "Voice listener dictation event=posted reason=accepted revision=first phrases=1 released=false",
+    ]);
   });
 
   it("posts the next utterance on the same active microphone after the daemon rejects the first POST", async (t) => {

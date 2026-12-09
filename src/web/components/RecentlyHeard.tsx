@@ -18,7 +18,7 @@ const OLDER_PAGE = 100;
 const ruleLabels: Record<string, string> = {
   exact: "exact first word", phonetic: "sounds like", "near-miss": "near miss rejected",
   "no-name": "no opening name", "no-message": "name without a message",
-  "capture-limit": "duration limit", "nothing-pending": "nothing to cancel", "ambiguous-name": "ambiguous name",
+  "capture-limit": "duration limit", "not-sent": "not sent", "nothing-pending": "nothing to cancel", "ambiguous-name": "ambiguous name",
   "second-name": "second name", cancel: "spoken cancel", pick: "spoken selection",
   "separator-only": "separator word only",
   "recovered-prefix": "name within the first five words", "suggested-prefix": "possible name within the first five words",

@@ -2187,6 +2187,54 @@ for (const playing of [false, true]) {
   });
 }
 
+test("a talk-key press during a reply stops it, then arms that same press as a direct hold that delivers", async t => {
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: unknown) => { warnings.push(String(line)); });
+  const p = player();
+  await p.announce();
+  assert.equal((await p.request("/voice/listener/hello", { version: "4.3", backend: "fluidaudio", devices: [], modelLoaded: true,
+    microphone: "granted", reconcilesDirectOnsets: true, speech: { audio: true, systemVoices: [
+      { id: "sample", name: "Sample", language: "en", quality: "default" }] } })).status, 200);
+  const configured = await app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ listeningMode: "push-to-talk" }) });
+  assert.equal(configured.status, 200);
+  const { configuredHotkey, pushToTalkSession } = store.state();
+  const report = (down: boolean, at: number) => post("/voice/shell-report", { registeredHotkey: configuredHotkey, pushToTalkSession,
+    capabilities: { hotkey: { available: true } }, pushToTalk: down, reportedAtHostUs: at,
+    ...(down ? { pushToTalkPressedAtHostUs: at } : { pushToTalkReleasedAtHostUs: at }) }, token);
+  assert.equal((await report(false, store.hostNowUs())).status, 200);
+  assert.ok((await p.poll()).localHold, "armed for direct holds before the reply");
+
+  const id = await audition();
+  const speaking = await p.pickup();
+  assert.equal(speaking.speak?.id, id);
+  assert.equal((await p.event(id, "started")).status, 200);
+
+  const press = store.hostNowUs();
+  assert.equal((await report(true, press)).status, 200);
+  const stopping = await p.poll();
+  assert.deepEqual(stopping.speak, { id, stop: true }, "the press stops the reply");
+  assert.equal(stopping.localHold, undefined, "nothing captures until the speaker is silent");
+  assert.ok(warnings.some(line => line === `[voice] talk key interrupted a spoken reply pressUs=${press}`));
+  assert.equal((await p.event(id, "ended")).status, 200);
+
+  const armed = await p.poll();
+  assert.ok(armed.localHold, "the speaker is free: a grant is served while the key is still down");
+  assert.equal(armed.revision, `${armed.localHold.grant}:${press}`, "the grant serves the press that interrupted");
+
+  // The hold recorded under that press is accepted on release, although the press predates the grant.
+  const start = store.hostNowUs();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const release = store.hostNowUs();
+  const delivered = await app.request(`/voice/utterances?revision=${armed.revision}`, { method: "POST", headers: {
+    host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+    [VOICE_INSTANCE_HEADER]: p.instance, "x-voice-local-release-us": String(release), "x-voice-capture-start-host-us": String(start),
+    "x-voice-speech-start-host-us": String(start), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)),
+  }, body: JSON.stringify({ ...capture("Steve check the build"), capturedAt: Date.now() }) });
+  assert.deepEqual(await delivered.json(), { accepted: true });
+  assert.equal((await report(false, store.hostNowUs())).status, 200);
+});
+
 for (const playing of [false, true]) {
   test(`a call that starts stops a ${playing ? "playing" : "ready"} focus confirmation through the holder`, async t => {
     const p = player();

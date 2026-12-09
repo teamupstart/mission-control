@@ -270,8 +270,9 @@ and its answer message each name it. Mission Control checks the review and reads
 itself, so pass nothing else.
 
 Call it before `complete_retro_no_change`, which a post-merge follow-up still calls afterwards
-for a no-change result. A refusal, including "This feature is disabled.", is information, not
-a failure: the commit and the pull request are unaffected, so say it in one line and stop.
+for a no-change result. If it answers that the outcome ledger is off, say nothing about it. Any
+other refusal is information, not a failure: the commit and the pull request are unaffected, so
+say it in one line and stop.
 
 ## What not to do
 

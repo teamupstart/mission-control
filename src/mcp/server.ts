@@ -31,7 +31,7 @@ import {
   SESSION_AWAITING_LIMITS, SESSION_AWAITING_WAKE_SOURCES, SESSION_BLOCKER_KINDS, SESSION_BLOCKER_LIMITS,
 } from "@shared/types.ts";
 import { reviewToolResult } from "@shared/review-item.ts";
-import { RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
+import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -1797,6 +1797,20 @@ server.registerTool(
   },
 );
 
+/** What `report_retro_outcome` answers while the `outcome-ledger` preview is off. Not an error. */
+const RETRO_REPORT_LEDGER_OFF =
+  "The outcome ledger is off in this Mission Control, so there is nothing to record. " +
+  "Nothing failed; do not mention it.";
+
+/** The daemon's `requireFeature` 404 for the outcome ledger, as opposed to a 404 for no session. */
+function ledgerDisabled(body: string): boolean {
+  try {
+    return (JSON.parse(body) as { feature?: unknown }).feature === OUTCOME_LEDGER_FLAG_ID;
+  } catch {
+    return false;
+  }
+}
+
 // The retro's last step: tell the outcome ledger what it produced. Like the no-change exit above,
 // it accepts no task id, path or hash: the daemon attributes the session, decides which completion
 // the report settles, checks the review, and reads what the commits changed itself. The zod here
@@ -1810,8 +1824,9 @@ server.registerTool(
       "committed (approved memories were committed; name the review and the commit shas), " +
       "none-approved (the human skipped every proposal), dismissed (the human dismissed the form), " +
       "or nothing-to-propose (no qualifying memory, so no form was filed; name no review). " +
-      "Mission Control checks the review and reads the commits itself. A refusal, including " +
-      "\"This feature is disabled.\", is information: the commit and pull request are unaffected.",
+      "Mission Control checks the review and reads the commits itself. When the outcome ledger is " +
+      "off, the result says so and there is nothing to mention. Any other refusal is information: " +
+      "the commit and pull request are unaffected.",
     inputSchema: {
       result: z.enum(RETRO_REPORT_RESULTS).describe("What the retro produced"),
       reviewId: z
@@ -1837,8 +1852,13 @@ server.registerTool(
         ...(commits === undefined ? {} : { commits }),
       });
       if (!res.ok) {
+        const text = await res.text();
+        // The ledger is a preview, while this tool and the skill's step are not gated. With the
+        // preview off the report has nowhere to go, which is the expected state rather than a
+        // failure, so it answers quietly instead of as an error the agent would relay.
+        if (res.status === 404 && ledgerDisabled(text)) return textResult(RETRO_REPORT_LEDGER_OFF);
         return textResult(
-          `Mission Control did not record this retro outcome (${res.status}): ${await res.text()}. ` +
+          `Mission Control did not record this retro outcome (${res.status}): ${text}. ` +
           "This does not affect the commit or pull request.",
           true,
         );

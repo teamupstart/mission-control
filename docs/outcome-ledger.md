@@ -108,8 +108,10 @@ hash. `src/server/outcome-ledger/report.ts` is the one place a report is checked
    touched it. A file larger than 256 KiB, an unknown or unreachable sha, or commits that change
    no memory file refuse the report. The daemon only reads git; it never commits.
 
-A refused report is 409 with the reason. The skill treats every refusal, including the 404 of a
-disabled flag, as information: the commit and the pull request are unaffected.
+A refused report is 409 with the reason. The skill treats a refusal as information: the commit
+and the pull request are unaffected. With the preview off, the route's 404 is the expected
+state, not a refusal. The MCP tool answers it as a plain result saying the ledger is off, not
+as an error, and the skill says nothing about it, so a retro outside the preview ends silently.
 
 ### When a report reaches its row
 

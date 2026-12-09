@@ -1489,8 +1489,8 @@ function withArtifactTool(env: Record<string, string | undefined>): Record<strin
 }
 
 /**
- * Keep an `auto` session running when auto mode cannot check an action, as before Claude Code
- * 2.1.337, which ends that run with `is_error: true`. An operator's own setting is left as set.
+ * The unchecked action stays refused; this only stops 2.1.337 failing the turn, which ends the session.
+ * Set in every mode because a session can switch into `auto` after launch. An operator's value wins.
  */
 function withUncheckedActionsKept(env: Record<string, string | undefined>): Record<string, string | undefined> {
   return env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR === undefined

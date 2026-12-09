@@ -371,11 +371,16 @@ test("an embedded session opts in to the Artifact tool, unless the operator set 
   assert.equal((await off.started).options.env.CLAUDE_CODE_ARTIFACT, "0");
 });
 
-// Claude Code 2.1.337 ends an `auto` run whose action auto mode could not check; sessions keep the earlier behaviour.
+// The unchecked action stays refused either way; 2.1.337 also fails the turn, which would end the session.
 test("an embedded session keeps running past an unchecked auto-mode action, unless the operator set it", async () => {
   const plain = fakeDeps();
   await claudeSdkSpec(plain.deps).launch(launchOpts({ permissionMode: "auto" }));
   assert.equal((await plain.started).options.env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR, "1");
+
+  // Set outside `auto` too: a running session can switch into it, and the environment is fixed at launch.
+  const manual = fakeDeps();
+  await claudeSdkSpec(manual.deps).launch(launchOpts({ permissionMode: "default" }));
+  assert.equal((await manual.started).options.env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR, "1");
 
   const operator = fakeDeps();
   operator.deps.env = () => ({ PATH: "/usr/bin", CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR: "0" });

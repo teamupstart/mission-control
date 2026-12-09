@@ -93,8 +93,9 @@ separate check of account access. The probe is a development entry point for
 The server-side Factory session client keeps one verified Droid process open for
 a bounded caller. The client can stream text from serial turns. A turn settles
 after Droid acknowledges the prompt and reports a terminal outcome for its
-message ID. If the child exits, the caller aborts, or completion times out,
-the client retires the connection before it can accept another prompt.
+message ID. The client retires the connection if the child exits. If the caller
+aborts or completion times out, the client retires the connection and starts
+shutting down Droid immediately, even while the caller's callback is still running.
 
 ### Terminal registry
 

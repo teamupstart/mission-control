@@ -96,13 +96,30 @@ async function withFactoryTransport<T>(
   const lifetime = new AbortController();
   let listener: ((params: unknown) => void) | undefined;
   let pending: { id: string; resolve(result: unknown): void; reject(reason: Error): void } | undefined;
+  let closing = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (closing) return;
+    closing = true;
+    killTimer = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, CLOSE_GRACE_MS);
+    child.stdin.end();
+  };
   const fail = () => {
     lifetime.abort();
     pending?.reject(new Error(failure));
+    stop();
   };
-  const closed = new Promise<void>((resolve) => child.once("close", resolve));
+  const closed = new Promise<void>((resolve) => child.once("close", () => {
+    closing = true;
+    clearTimeout(killTimer);
+    fail();
+    resolve();
+  }));
   child.once("error", fail);
-  child.once("close", fail);
   child.stdin.on("error", fail);
   child.stdout.on("error", fail);
   child.stderr.on("error", fail);
@@ -168,17 +185,8 @@ async function withFactoryTransport<T>(
     // Protocol frames, launch failures and stderr can carry vendor or credential data.
     throw new Error(failure);
   } finally {
-    child.stdin.end();
-    const kill = setTimeout(() => {
-      child.kill("SIGKILL");
-      child.stdout.destroy();
-      child.stderr.destroy();
-    }, CLOSE_GRACE_MS);
-    try {
-      await closed;
-    } finally {
-      clearTimeout(kill);
-    }
+    stop();
+    await closed;
   }
 }
 

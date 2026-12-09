@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { listFactoryModels, probeFactorySession, withFactorySession } from "../src/server/factory-sdk.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -13,7 +14,7 @@ const framingFailures = [
   "no response",
 ] as const;
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | typeof framingFailures[number]) {
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | "stuck-turn" | typeof framingFailures[number]) {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -105,8 +106,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       notify(delta("foreign"), "another-session");
       notify(complete("error", "older-turn"));
       notify(delta("reply to " + params.text));
-      if (mode === "ack-only") {
-        // Accept the turn, then stay silent until stdin closes.
+      if (mode === "ack-only" || mode === "stuck-turn") {
+        // A stuck turn keeps the process alive even after stdin closes.
+        if (mode === "stuck-turn") setInterval(() => {}, 60_000);
         console.log(JSON.stringify({ ...envelope, result: {} }));
         notify(delta("acknowledged"));
         return;
@@ -303,16 +305,33 @@ test("retires an acknowledged Factory turn that outlives its deadline", async (t
   for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
-test("aborting a Factory turn closes its process without admitting another turn", async () => {
-  const { options, calls } = await fixture("success");
+test("aborting a Factory turn stops a stuck process before the callback returns", async () => {
+  const { options, calls } = await fixture("stuck-turn");
   const abort = new AbortController();
+  let exitError: unknown;
   await assert.rejects(withFactorySession(options, async ({ sendText }) => {
     await assert.rejects(
-      sendText("first", { signal: abort.signal, onText: () => abort.abort() }),
-      /without a confirmed result|Factory session creation or operation failed/,
+      sendText("first", {
+        signal: abort.signal,
+        onText: ({ text }) => { if (text === "acknowledged") abort.abort(); },
+      }),
+      /without a confirmed result/,
     );
     await assert.rejects(sendText("after abort"), /cannot start/);
+    const [request] = await calls();
+    assert.ok(request);
+    const deadline = performance.now() + 5_000;
+    while (performance.now() < deadline) {
+      try {
+        process.kill(request.pid, 0);
+      } catch (error) {
+        exitError = error;
+        break;
+      }
+      await delay(25);
+    }
   }), /Factory session creation or operation failed/);
+  assert.equal((exitError as NodeJS.ErrnoException | undefined)?.code, "ESRCH", "Droid should exit before the callback returns");
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
     "droid.initialize_session", "droid.load_session", "droid.add_user_message",

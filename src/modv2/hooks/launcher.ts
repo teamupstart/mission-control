@@ -3,10 +3,9 @@ import type { EngineInterface, PromptBox, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
-import { fetchLaunchContext, type DaemonResult } from "../../mod/client.ts";
+import type { DaemonResult } from "../../mod/client.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
-import { drawLaunchToolRow, homeSummaryLine, waitForLaunch, type LaunchSummary, type SummaryElements } from "./launch-summary.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
 import { CHIP_BUSY, CHIP_TAKEN, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
 import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, initialState, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
@@ -34,7 +33,7 @@ import {
  * Every function handed `$` is declared at the top of the module, as the engine requires.
  */
 
-/** Bumped on every change, so the band, the picker and a confirmed call's tool row redraw. */
+/** Bumped on every change, so the band and the picker redraw. */
 const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as const, 0, { shape: "launcher-1" });
 
 export const PICKER_PANE_ID = "mission-controller-task";
@@ -50,8 +49,6 @@ export interface LauncherWiring {
   session: FlowSession;
   /** Registers the session with the daemon (shared with the poller and the inbox); its answer carries the flag. */
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
-  /** Where to read a started task's launch sections, as the chip's summary line ends (`readHint`). */
-  readHint: (taskId: string) => Promise<string>;
 }
 
 let wiring: LauncherWiring | null = null;
@@ -78,12 +75,6 @@ let pickerOpen = false;
 let parked: PromptBox | null = null;
 /** Each start or stop makes the work of the one before it stale. */
 let generation = 0;
-/**
- * Each confirmed `start_dispatch` call's launch summary, by its tool use id, which the tool row's
- * render reads. Only the latest few are kept: an older row draws as the engine draws it.
- */
-const toolSummaries = new Map<string, LaunchSummary>();
-const TOOL_SUMMARIES_KEPT = 20;
 
 function redraw($: EngineInterface): Promise<unknown> {
   return update($, launcherAtom, (n) => n + 1);
@@ -116,7 +107,6 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   facts = NO_FACTS;
   factsKind = null;
   pending = null;
-  toolSummaries.clear();
   await syncPicker($);
 }
 
@@ -186,52 +176,6 @@ async function fileInBackground($: EngineInterface, task: Parameters<typeof file
   await launcherEvent($, filed.ok
     ? { type: "filed", line: filed.line }
     : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }) });
-  // The receipt is a line in the conversation; what the task was given follows it as another.
-  if (filed.ok && filed.started) void summariseChip($, filed.started);
-}
-
-/** Reads a started task's launch context for as long as `waitForLaunch` waits, in this session only. */
-async function readLaunch($: EngineInterface, taskId: string): Promise<Awaited<ReturnType<typeof waitForLaunch>>> {
-  const current = wiring;
-  if (!current) return null;
-  const mine = generation;
-  return waitForLaunch(() => fetchLaunchContext(current.fetcher, { taskId, sessionId: current.session.sessionId }), {
-    sleep: (ms) => new Promise((resolve) => void $.clock.after(ms, () => resolve())),
-    current: () => mine === generation,
-  });
-}
-
-/** A chip's task: one dim line under its receipt, once the worker has its first turn. */
-async function summariseChip($: EngineInterface, taskId: string): Promise<void> {
-  const current = wiring;
-  const context = await readLaunch($, taskId);
-  if (!context || !current || wiring !== current) return;
-  const hint = await current.readHint(taskId).catch(() => null);
-  if (wiring !== current || hint === null) return;
-  $.ui.log(homeSummaryLine(context, hint));
-}
-
-/** A confirmed call's task: its tool row shows the summary while it is read, then what was read. */
-async function summariseTool($: EngineInterface, toolUseId: string, taskId: string): Promise<void> {
-  toolSummaries.set(toolUseId, "waiting");
-  for (const old of [...toolSummaries.keys()].slice(0, Math.max(0, toolSummaries.size - TOOL_SUMMARIES_KEPT))) toolSummaries.delete(old);
-  await redraw($);
-  const mine = generation;
-  const context = await readLaunch($, taskId);
-  if (mine !== generation || !toolSummaries.has(toolUseId)) return;
-  toolSummaries.set(toolUseId, context ?? "none");
-  await redraw($);
-}
-
-/**
- * A `start_dispatch` result row: the engine's drawing (`next`) with the launch summary under it, or
- * the engine's drawing alone for a call that started nothing (a proposal, a refusal, a backlog save).
- */
-export async function renderLaunchToolResult($: EngineInterface, ui: SummaryElements, toolUseId: string, expanded: boolean, receipt: () => Promise<RenderElement>): Promise<RenderElement> {
-  await read($, launcherAtom);
-  const summary = toolSummaries.get(toolUseId);
-  const drawn = await receipt();
-  return summary === undefined ? drawn : (drawLaunchToolRow(ui, drawn, summary, expanded) as RenderElement);
 }
 
 async function clearPromptIf($: EngineInterface, text: string): Promise<void> {
@@ -428,8 +372,7 @@ export function launcherPromptSubmitted(prompt: SubmittedPrompt): void {
 export async function launcherTool($: EngineInterface, input: Record<string, unknown>): Promise<string> {
   if (!wiring) return TOOL_UNAVAILABLE;
   const code = confirmCodeFrom(input);
-  const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : null;
-  return code === undefined ? proposeTask($, wiring, input) : confirmTask($, wiring, code, toolUseId);
+  return code === undefined ? proposeTask($, wiring, input) : confirmTask($, wiring, code);
 }
 
 async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<string> {
@@ -447,7 +390,7 @@ async function proposeTask($: EngineInterface, current: LauncherWiring, input: R
   return confirmationText(task, offered, repoName, pending.code);
 }
 
-async function confirmTask($: EngineInterface, current: LauncherWiring, code: string, toolUseId: string | null): Promise<string> {
+async function confirmTask($: EngineInterface, current: LauncherWiring, code: string): Promise<string> {
   const refused = confirmRefusal(pending, code);
   if (refused !== null) return refused;
   if (chipOwnsKeys(state)) return TOOL_BUSY;
@@ -468,6 +411,5 @@ async function confirmTask($: EngineInterface, current: LauncherWiring, code: st
   await launcherEvent($, filed.ok
     ? { type: "filed", line: filed.line }
     : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }) });
-  if (filed.ok && filed.started && toolUseId) void summariseTool($, toolUseId, filed.started);
   return filed.line;
 }

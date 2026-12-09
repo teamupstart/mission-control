@@ -7,8 +7,7 @@ import { createDaemonFetcher } from "./daemon.ts";
 import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
 import { LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
-import { HEADLESS_SHORTCUTS, PANE_SHORTCUT_COMMAND, SHORTCUT_SLOTS, slotCommand, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
-import { readHint, type SummaryElements } from "./launch-summary.ts";
+import { HEADLESS_SHORTCUTS, PANE_SHORTCUT_COMMAND, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import {
   LAUNCHER_TOOL_ID,
@@ -20,7 +19,6 @@ import {
   launcherSubmit,
   launcherTool,
   launcherToolReady,
-  renderLaunchToolResult,
   renderLauncherBand,
   renderLauncherPicker,
   startLauncher,
@@ -37,7 +35,6 @@ import {
   inboxAvailable,
   inboxChord,
   inboxJump,
-  inboxSessionSlot,
   inboxToList,
   refreshInboxChords,
   renderInbox,
@@ -209,7 +206,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   };
   registerNow = register;
   const session = { sessionId, cwd };
-  await startLauncher($, { fetcher, session, register, readHint: launchReadHint }, fresh && turns === 0);
+  await startLauncher($, { fetcher, session, register }, fresh && turns === 0);
   // The menu needs the daemon's answer even when neither the banner nor the inbox polls.
   if (fresh && turns === 0) void register();
   startInbox($, { fetcher, sessionId, cwd, register });
@@ -337,16 +334,6 @@ function toastRefusal($: EngineInterface, text: string): Record<string, never> {
   return {};
 }
 
-/**
- * Where a chip's launch summary sends the person to read the sections: the task's own slot chord
- * while the shortcuts are on and the task holds a slot, else the pane's chord, else its command.
- */
-async function launchReadHint(taskId: string): Promise<string> {
-  const slot = await inboxSessionSlot(taskId);
-  const slotChord = slot !== null && slot <= SHORTCUT_SLOTS ? inboxChord(slotCommand("session", slot)) ?? null : null;
-  return readHint({ slot: slotChord, pane: inboxChord(PANE_SHORTCUT_COMMAND) ?? null });
-}
-
 /** Shows the inbox pane and remembers it shown, as `/mission-control-inbox` would, without moving the keyboard. */
 async function showInbox($: EngineInterface): Promise<void> {
   if ((await currentVisibility($)).inbox) return;
@@ -453,10 +440,6 @@ export function register(on: On, options: PluginOptions): void {
 
   // The run comes after the person's permission: a first call proposes, a confirm files.
   on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
-
-  // A confirmed call's row carries what the started task was given; ctrl+o shows every section.
-  on("ui.render", { component: "ToolResult", props: { tool: LAUNCHER_TOOL_ID } }, async ($, e, next) =>
-    renderLaunchToolResult($, $.ui.resolve(e) as unknown as SummaryElements, e.props.tool_use_id, e.props.isExpanded === true, () => next(e)));
 
   on("turn.complete", async ($, e, next) => {
     poller?.noteActivity(await $.clock.now());

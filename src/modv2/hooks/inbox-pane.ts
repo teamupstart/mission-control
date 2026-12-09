@@ -155,11 +155,6 @@ export async function inboxJump(target: { kind: "session" | "resident"; slot: nu
   return target.kind === "step" ? ctl.step(target.delta) : ctl.slot(target.kind, target.slot);
 }
 
-/** The running-session slot a task has now, from a list read fresh; null with no inbox or no slot. */
-export async function inboxSessionSlot(taskId: string): Promise<number | null> {
-  return (await controller?.slotOf(taskId)) ?? null;
-}
-
 /** Shows or hides the shortcut sheet; whether it now shows, or null with no inbox in this session. */
 export function toggleInboxSheet(): boolean | null {
   return controller?.toggleSheet() ?? null;

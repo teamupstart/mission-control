@@ -284,7 +284,7 @@ const harnessEffortSchema = (agent: (typeof AGENT_TYPES)[number]) =>
 export const HOOK_PR_URLS_MAX = 100;
 
 /** Terminal env the hook / MCP client captures, used to bind an event to a session. */
-const EnvSchema = z
+export const EnvSchema = z
   .object({
     tmuxPane: z.string().optional(),
     weztermPane: z.string().optional(),

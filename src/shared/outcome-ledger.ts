@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { OUTCOME_LEDGER_FLAG_ID } from "./feature-flag-registry.ts";
+import { EnvSchema } from "./protocol.ts";
 import { TASK_KINDS } from "./types.ts";
 
 /**
@@ -170,3 +171,54 @@ export const LessonPageSchema = z.object({
   nextCursor: z.string().nullable(),
 });
 export type LessonPage = z.infer<typeof LessonPageSchema>;
+
+/**
+ * What a retro tells the ledger happened (`report_retro_outcome`). Each settles its task's row as
+ * one outcome and reason: `committed` reads `lesson`/`committed`, `none-approved` reads
+ * `no-lesson`/`none-approved`, `dismissed` reads `dismissed`/`dismissed`, and
+ * `nothing-to-propose` reads `no-lesson`/`nothing-to-propose`. Fixed, like every enum here: also
+ * a CHECK in `src/server/db.ts`.
+ */
+export const RETRO_REPORT_RESULTS = ["committed", "none-approved", "dismissed", "nothing-to-propose"] as const;
+export type RetroReportResult = (typeof RETRO_REPORT_RESULTS)[number];
+
+/** A retro proposes at most three memories, so it names at most three commits. */
+export const RETRO_REPORT_MAX_COMMITS = 3;
+
+/** A commit sha as an agent may abbreviate it: 7 to 40 hex characters. */
+const commitSha = z.string().regex(/^[0-9a-fA-F]{7,40}$/, "must be a 7 to 40 character hex commit sha");
+
+/**
+ * The body the bundled MCP bridge posts to `POST /mcp/retros/outcome`.
+ *
+ * There is no task id, path or hash: the daemon attributes the calling session from its
+ * evidence (`env`, `sessionId`, `cwd`), decides which completion the report belongs to, checks
+ * the review, and reads what the commits changed itself. The claims are bounded:
+ *
+ * - `reviewId` is the retro's `request_plan_decisions` review. Required for every result but
+ *   `nothing-to-propose`, which had no form to answer, and refused there.
+ * - `commits` (one to three) only for `committed`, and required there.
+ */
+export const ReportRetroOutcomeSchema = z
+  .object({
+    env: EnvSchema,
+    sessionId: z.string().nullable().optional().default(null),
+    cwd: z.string().nullable().optional().default(null),
+    result: z.enum(RETRO_REPORT_RESULTS),
+    reviewId: z.string().trim().min(1).max(200).optional(),
+    commits: z.array(commitSha).min(1).max(RETRO_REPORT_MAX_COMMITS).optional(),
+  })
+  .strict()
+  .superRefine((body, ctx) => {
+    if (body.result === "nothing-to-propose") {
+      if (body.reviewId !== undefined) ctx.addIssue({ code: "custom", path: ["reviewId"], message: "nothing-to-propose had no review to name" });
+    } else if (body.reviewId === undefined) {
+      ctx.addIssue({ code: "custom", path: ["reviewId"], message: `${body.result} requires the retro's review id` });
+    }
+    if (body.result === "committed") {
+      if (body.commits === undefined) ctx.addIssue({ code: "custom", path: ["commits"], message: "committed requires the memory commit sha" });
+    } else if (body.commits !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["commits"], message: "commits are named only for a committed result" });
+    }
+  });
+export type ReportRetroOutcome = z.infer<typeof ReportRetroOutcomeSchema>;

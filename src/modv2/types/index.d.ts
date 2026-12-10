@@ -1,0 +1,30 @@
+// The mod's `$.state` contract, named in `plugin.json` as `types`. The engine holds every `$.state`
+// key the hooks module names to it. A script file with no top-level import or export, so it ships
+// beside the bundle as it is. The shapes are structural copies of `MissionStatus` (hooks/status.ts)
+// and `Visibility` (hooks/visibility.ts); `atom(...)` in hooks/register.ts takes values of those types,
+// so the compiler fails there if the two drift.
+//
+// Each key is `Shaped`: bump the atom's `shape` tag when a value's shape changes, and a hot reload
+// reads the old value as absent instead of handing new code an old shape.
+
+declare module "claude-code" {
+  interface PluginState {
+    "mission-controller": {
+      status: Shaped<
+        | {
+            health: "healthy";
+            counts: { running: number; needsYou: number; backlog: number };
+            kinds: { ship: number; scout: number; plan: number; bugfix: number; document: number; resident: number; pipeline: number } | null;
+            foreman: "running" | "stopped" | "off" | null;
+            daemonUrl: string;
+          }
+        | { health: "degraded"; degradedBy: "token" | "error" | "modApi"; daemonUrl: string }
+        | { health: "connecting" | "unreachable" | "off"; daemonUrl: string }
+      >;
+      /** `null` until `session.start` has read the person's overrides. */
+      visibility: Shaped<{ banner: boolean } | null>;
+      /** A redraw counter for the launcher (hooks/launcher.ts), whose state lives in the module. */
+      launcher: Shaped<number>;
+    };
+  }
+}

@@ -20,12 +20,12 @@ export interface ExecResult {
   stderr: string;
 }
 
-export type Exec = (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<ExecResult>;
+export type Exec = (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; maxBuffer?: number }) => Promise<ExecResult>;
 
 /** Runs a program without a shell. A start failure is a result, never a throw. */
 export const realExec: Exec = (executable, args, options = {}) =>
   new Promise((resolve) => {
-    execFile(executable, [...args], { cwd: options.cwd, timeout: options.timeoutMs ?? 30_000, encoding: "utf8", ...(options.env ? { env: options.env } : {}) }, (error, stdout, stderr) => {
+    execFile(executable, [...args], { cwd: options.cwd, timeout: options.timeoutMs ?? 30_000, encoding: "utf8", ...(options.env ? { env: options.env } : {}), ...(options.maxBuffer ? { maxBuffer: options.maxBuffer } : {}) }, (error, stdout, stderr) => {
       if (!error) return resolve({ code: 0, stdout, stderr });
       const code = typeof error.code === "number" ? error.code : -1;
       resolve({ code, stdout: stdout ?? "", stderr: stderr || error.message });

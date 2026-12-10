@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import type { DaemonEnv } from "../mod/daemon-link.ts";
@@ -70,6 +70,13 @@ async function changeTrust(deps: TrustDeps, body: { op: "grant"; repo: string; e
  * trees names that path, which stays right when the git directory lives elsewhere (`--separate-git-dir`),
  * where the parent of a directory called `.git` would be some unrelated folder.
  */
+/** Room for `git ls-tree` of a top level with tens of thousands of long names. */
+const TREE_LISTING_MAX_BYTES = 64 * 1024 * 1024;
+
+const isFile = (path: string): boolean => {
+  try { return lstatSync(path).isFile(); } catch { return false; }
+};
+
 /** The environment git runs in: the caller's, without the variables that relocate a repository (`GIT_DIR`, `GIT_WORK_TREE`, ...), so the path named is the path resolved. */
 function gitEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
@@ -100,13 +107,17 @@ export async function resolveRepoRoot(exec: Exec, path: string): Promise<string 
   const [candTop, candCommon, headTree] = await Promise.all([
     exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], opts),
     exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], opts),
-    exec("git", ["ls-tree", "-z", "--name-only", "HEAD"], opts),
+    // Top-level entries only, with room for a flat repository of many long names (the default buffer is 1 MiB).
+    exec("git", ["ls-tree", "-z", "HEAD"], { ...opts, maxBuffer: TREE_LISTING_MAX_BYTES }),
   ]);
-  const names = headTree.code === 0 ? headTree.stdout.split("\0").filter(Boolean) : [];
+  // A file the candidate's own HEAD tracks must be there as a file: a directory of the same name proves nothing.
+  const tracked = headTree.code === 0
+    ? headTree.stdout.split("\0").flatMap((entry) => (/^\d+ blob [0-9a-f]+\t/.test(entry) ? [entry.slice(entry.indexOf("\t") + 1)] : []))
+    : [];
   const genuine =
     candTop.code === 0 && candTop.stdout.trim() === main &&
     candCommon.code === 0 && candCommon.stdout.trim() === commonDir &&
-    names.some((name) => existsSync(resolve(main, name)));
+    tracked.some((name) => isFile(resolve(main, name)));
   return genuine ? main : toplevel;
 }
 

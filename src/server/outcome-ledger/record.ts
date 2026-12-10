@@ -6,6 +6,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { RETRO_NO_CHANGE_OUTCOME } from "../retro-tool.ts";
 import { classifyCompletion, NO_CHANGE_SETTLEMENT } from "./classify.ts";
 import { gatherCompletionEvidence } from "./evidence.ts";
+import { lessonPrUrlOf, queueLessonPublication } from "./publish.ts";
 import {
   episodeKeyOf,
   insertReportLessons,
@@ -44,9 +45,12 @@ import {
  * failure is rolled back to the savepoint, logged, and swallowed, so the ledger can never block
  * or roll back the completion it describes. Off while the `outcome-ledger` flag is off.
  *
- * It returns nothing and leaves no work for after the commit: the ledger emits no server event.
- * Post-commit work a later phase needs belongs to the ledger itself, so no caller of either
- * writer of `done` has to remember to run it.
+ * It returns nothing and leaves its caller no work for after the commit: the ledger emits no
+ * server event. Its one post-commit step belongs to the ledger itself, so no caller of either
+ * writer of `done` has to remember to run it: lessons it attached are queued for publication
+ * (`queueLessonPublication`), which runs after the completion's transaction has committed and
+ * publishes those whose carrying pull request has already merged. That is the in-session case,
+ * where the merge that completes the task is stamped just before this write attaches the report.
  */
 export function recordCompletionOutcome(task: Task, previous: Task | null): void {
   if (!featureEnabled(OUTCOME_LEDGER_FLAG_ID)) return;
@@ -59,6 +63,7 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): void
     console.error("[outcome-ledger] could not open a savepoint for task", task.id, err);
     return;
   }
+  let attached: string | null = null;
   try {
     const evidence = gatherCompletionEvidence(task);
     const waiting = waitingRetroReportForCompletion(task.id, episodeKeyOf(evidence.episodeId));
@@ -87,15 +92,18 @@ export function recordCompletionOutcome(task: Task, previous: Task | null): void
         recordedAt: now,
       });
       if (inserted && waiting) {
-        insertReportLessons(id, waiting, now);
+        insertReportLessons(id, waiting, now, lessonPrUrlOf(waiting, task.repoRoot));
         markRetroReportAttached(waiting.id, id, now);
         // This completion ends the cycle the other open reports were filed in.
         retireWaitingRetroReports(task.id, waiting.id, now);
+        if (waiting.lessons.length > 0) attached = id;
       }
     } else if (verdict.skip === "retro-followup" && task.outcome === RETRO_NO_CHANGE_OUTCOME) {
       settleSourceWithoutReport(task, now);
     }
     d.exec("RELEASE outcome_ledger");
+    // Queued, not run: it reads git, and runs once the completion's transaction has committed.
+    if (attached !== null) queueLessonPublication({ outcomeIds: [attached] });
   } catch (err) {
     try {
       d.exec("ROLLBACK TO outcome_ledger");

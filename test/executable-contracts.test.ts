@@ -160,6 +160,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/util/exec.ts": [
     { operation: "execFile", command: "resolved", contract: "locator-result", reason: "shared locator-backed execution primitive" },
   ],
+  "src/server/voice-practice/agent.ts": [
+    { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "the scripted practice agent starts Mission Control's MCP server from the absolute Node or Electron runtime the daemon recorded in its MCP descriptor" },
+  ],
   "src/server/voice/macos-supervisor.ts": [
     { operation: "execFileSync", command: "command", contract: "fixed-os-utility", reason: "Only the macOS process table can establish that no listener executable remains during recovery." },
   ],

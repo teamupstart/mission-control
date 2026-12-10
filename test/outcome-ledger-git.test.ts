@@ -24,7 +24,7 @@ test("an added memory in a root commit is one lesson with the hash of its bytes;
   assert.deepEqual(read, {
     ok: true,
     commits: [{ repoRoot: repo.root, sha }],
-    lessons: [{ repoRoot: repo.root, path: `${MEMORY}/a-trap.md`, change: "added", contentSha256: sha256(body), commit: sha }],
+    lessons: [{ repoRoot: repo.root, path: `${MEMORY}/a-trap.md`, change: "added", contentSha256: sha256(body), commit: sha, approval: null }],
   });
 });
 
@@ -53,8 +53,8 @@ test("several commits make one lesson per path, from the state before the first 
   assert.equal(read.ok, true);
   assert.deepEqual(read.ok && read.commits.map((c) => c.sha), [second, first], "duplicates resolve once");
   assert.deepEqual(read.ok && read.lessons, [
-    { repoRoot: repo.root, path: `${MEMORY}/existing.md`, change: "updated", contentSha256: sha256("e2\n"), commit: second },
-    { repoRoot: repo.root, path: `${MEMORY}/new.md`, change: "added", contentSha256: sha256("n2\n"), commit: second },
+    { repoRoot: repo.root, path: `${MEMORY}/existing.md`, change: "updated", contentSha256: sha256("e2\n"), commit: second, approval: null },
+    { repoRoot: repo.root, path: `${MEMORY}/new.md`, change: "added", contentSha256: sha256("n2\n"), commit: second, approval: null },
   ], "a file added and removed again is no lesson");
 });
 

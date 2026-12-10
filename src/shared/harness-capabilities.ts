@@ -13,6 +13,7 @@ import type {
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { GEMINI_UNSUPPORTED_ACCOUNT_REMEDY } from "./gemini-sign-in.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
 
@@ -1202,8 +1203,10 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // `gemini --resume <sessionId>` reopens a saved conversation in a terminal.
     resumes: true,
     discoversModels: true,
+    // Never "run gemini to sign in": Google refuses every personal account in the Gemini CLI,
+    // so that advice cannot work (`unsupported-account` in `auth-diagnosis.ts`).
     modelProviderSignIn:
-      "Gemini CLI only lists models available to your signed-in Google account or API key. Run gemini in a terminal to sign in, or set GEMINI_API_KEY, and try again.",
+      `Gemini CLI only lists models available to your Gemini API key or Vertex AI environment. Set GEMINI_API_KEY and try again. ${GEMINI_UNSUPPORTED_ACCOUNT_REMEDY}.`,
     permissionModes: {
       pickable: ["default", "acceptEdits", "plan", "bypassPermissions"],
       // No verified live terminal TUI mode control (`geminiTui` is null): a terminal session

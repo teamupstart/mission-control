@@ -1,5 +1,6 @@
 import { residentMarkerColor, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
+import { voicePracticeRole } from "@shared/voice-practice.ts";
 import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import { canonicalVoiceRoster } from "@shared/voice.ts";
 import {
@@ -136,6 +137,11 @@ export function computeVoiceRoster(inputs: VoiceRosterInputs): VoiceRosterResult
   const retiredNames = new Map<string, string>();
   for (const task of inputs.tasks) {
     if (!taskKindTakesCallSign(task.kind) || task.dispatchedAt === null || task.status === "backlog") continue;
+    // A voice practice agent the practice closed leaves at once rather than after a day: its call
+    // sign was only ever the practice's, and "Echo isn't running" an hour later would teach
+    // nothing. One whose session merely ended (`failed`) stays listed as not running until the
+    // practice closes it: the resend step needs Nova there.
+    if ((task.status === "done" || task.status === "cancelled") && voicePracticeRole(task) !== null) continue;
     const live = sessionForTask.get(task.id) ?? null;
     // Provisioning or cancelling an attempt before it had a session cannot claim a name.
     if (!live && !task.sessionId && (task.status === "dispatching" || task.status === "cancelled" || task.launchFailure)) continue;

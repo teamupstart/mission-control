@@ -271,6 +271,8 @@ export interface ClaudeSdkDeps {
   /** A failed constructor reports outstanding child lifetimes separately from its rejection. */
   query(params: {
     childOwner?: import("../types.ts").SdkChildOwner;
+    /** Start the CLI path as a script on this runtime: the voice practice agent. */
+    scriptedRuntime?: import("../types.ts").ScriptedAgentLaunch["runtime"];
     onFailedStartClosure?: (closed: Promise<void>) => void;
     prompt: AsyncIterable<ClaudeSdkUserMessage>;
     options: ClaudeSdkQueryOptions;

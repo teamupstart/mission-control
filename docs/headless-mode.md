@@ -83,7 +83,7 @@ mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
 
 ## The v2 mod foundation (alpha)
 
-The v2 mod is a second Claude Code plugin, `mission-controller`, built from `src/modv2` beside the v1 mod in `src/mod`. Its foundation is the banner above the prompt, the poller that feeds it and the notices it toasts; [the inbox pane](#the-v2-mods-inbox-pane) sits beside the chat. The launcher and the keyboard shortcuts are added to it later. **Nothing installs it yet.** `mctl setup` and the packaged app's staged marketplace still carry the v1 mod only, so v1 stays the mod that ships. v2 is built, tested and packed so it can be loaded by hand.
+The v2 mod is a second Claude Code plugin, `mission-controller`, built from `src/modv2` beside the v1 mod in `src/mod`. Its foundation is the banner above the prompt, the poller that feeds it and the notices it toasts; [the inbox pane](#the-v2-mods-inbox-pane) sits beside the chat. [The launcher](#the-v2-mods-launcher-preview) is described below; the keyboard shortcuts are added to it later. **Nothing installs it yet.** `mctl setup` and the packaged app's staged marketplace still carry the v1 mod only, so v1 stays the mod that ships. v2 is built, tested and packed so it can be loaded by hand.
 
 | Command | What it does |
 | --- | --- |
@@ -138,6 +138,53 @@ A followed resident is its detail view. Its card leads with a status line: `Runn
 
 When the mod and the daemon disagree on version the pane reads "Mission Control needs a newer mod. Run `npm run build:modv2` in the matching checkout, then restart Claude Code with `claude --plugin-dir dist/modv2/mission-controller`." and reads no inbox, the same refusal the banner shows.
 
+## The v2 mod's launcher (preview)
+
+The `modv2-launcher` preview flag gives the v2 mod one way to start Mission Control work that needs no command and no task vocabulary. It needs Headless mode as well. With the flag off the mod draws no menu, registers no tool, and `/mission-dispatch` says the preview is off instead of opening the launcher.
+
+**The first menu.** A brand-new interactive session (never a resume, a `/clear` or a reload) shows one menu under the banner once the daemon answers its registration:
+
+| Row | Description |
+| --- | --- |
+| Ship a change | Build it and open a PR · ship |
+| Fix a bug | Reviewed fix, then a PR · bugfix |
+| Make a plan | A reviewed plan · plan |
+| Scout it out | Investigate and report · scout |
+| Update the docs | Reviewed docs, then a PR · document |
+| Just chat | Work here in this session |
+
+The task rows are the kinds a home session can dispatch, in their usual order, and the wording lives in `src/shared/launcher-menu.ts`. Just chat is the last row, set apart from the tasks by a rule, and its digit is its row number (6 with today's five kinds). The highlight starts on the first task. The prompt keeps the keyboard. On an empty prompt, each row's digit picks it and ↑ ↓ and Enter move and pick; Just chat, Esc and the first character typed all put the menu away and continue in this session. The menu has no inbox row. The menu waits 1.5 seconds for the daemon: a slower, absent or refusing daemon gives plain chat, while the banner still fills in when the daemon answers.
+
+**The task chip.** Picking a task row replaces the menu with a chip (`● Fix a bug · mission-control · then Bug Fix Review`) and the prompt becomes the task's description; the chip says what to describe (`Describe the bug below`). Enter creates the draft and confirms it in one pass without a model turn. The mod takes Enter at the prompt key and reads the description from the box, so no prompt is submitted and none is dropped, and the prompt empties at once, as a sent prompt does. Until the daemon answers, the chip shows the description sent and a progress line behind Claude Code's working glyph (still `✻` where the surface cannot animate it): `Sending to Mission Control…` while the draft is created, then `Starting Fix a bug in mission-control…` (or `Saving … to the backlog…`) while it is confirmed. The task is named by kind and repository, or by Claude's title, never by a task id. Once the daemon has the task, the receipt stays in the conversation as a dim line that Claude never reads, and a toast repeats it. A refusal ends the progress line: the chip shows the daemon's sentence and the description goes back in the prompt. A description holding a collapsed paste (`[Pasted text #1 …]`) is expanded only when it is submitted, so that Enter goes on to the submission. The chip takes the description there, and Claude Code prints `Prompt dropped by a hook: taken as the Mission Control task's description.` The progress and the receipt are the same. The task's later states (running, ready) belong to the banner and its notices. Esc on a chip picked from the menu goes back to the menu on that row, keeping the choices made (the hint reads `esc back`); a chip opened by `/mission-dispatch {kind}` leaves on Esc, back to plain chat. Outside a repository, Task details also offers a typed repo (`Repo`, or `Other repo` beside the daemon's list). A refusal about the repository keeps the draft and says to press Tab; the next Enter updates that draft in place with the new repository instead of creating another. Task details takes the keyboard even with a description typed: the engine gives a pane focus only over an empty prompt, so opening it lifts the description out of the box, the chip quotes it while the pane is open, and closing the pane puts it back with anything typed meanwhile after it. A description holding an attached image stays in the box, because only the engine can turn its `[Image #1]` reference back into the image. Outside a repository, Repo starts on `Choose a repo` rather than on the first repository listed, so a repository is never filed without being chosen. A Task details pane the engine will not place is a failure, not a dismissal: the chip shows `The Task details pane could not open. Press Tab to try again.` and the cause goes to the debug log. Tab opens **Task details**, a focused pane (seated above the prompt, or docked beside the conversation in fullscreen) with a choice for the kind, the repository (outside a repository), After work (when the kind has more than one choice) and **When** (Start now or Save to backlog). The chip's key hint follows When. Option+Enter stays the newline it always is.
+
+**Asking Claude.** With the flag on, the mod registers `start_dispatch`. Claude calls it only when you ask for Mission Control work in your own words, and it takes two calls with your reply between them. The first call creates nothing: it answers Claude with what the task would be, which Claude tells you in a line or two before asking whether to go ahead or change anything:
+
+```text
+Kind: Ship a change (ship)
+Repo: mission-control
+After work: No Mistakes Review (the default for ship); other choices: None
+When: start now
+```
+
+After work names the kind's default and the other choices the daemon offers, so a change is one reply away. Any change you ask for (a kind, a repository, After work, start now or save to the backlog) is a fresh first call, and Claude tells you the new summary. When you approve, Claude makes the second call with the confirmation code the first one gave, and the mod files the task at once: the chip shows Claude's title, your words and the filing's progress (there is nothing to press), and Claude is told the receipt, which a toast repeats. The worker receives your words and Claude's context as separate parts.
+
+The mod refuses a confirmation unless it names the latest proposal and you sent a message after it, typed at the terminal or through Remote Control. A slash command, a notification or another session's message does not count, so Claude cannot approve its own proposal. Neither call waits on you. Claude Code ends a `tool.run` hook that holds a call past its 10-second budget, and Claude then reads `no hook answered this call`, which is why the tool no longer holds the call open behind a chip. A refusal of either call tells Claude what to ask you, and the tool's description tells Claude never to create the task another way. A prompt that asks for Mission Control also carries the existing one-line nudge to the tool. You confirm in the conversation because you asked for the task and are at the terminal; this is not a session-initiated request for an absent operator, which belongs in the attention inbox.
+
+**Dispatching at any time.** `/mission-dispatch` opens the same launcher at any point in the session, including a resume or after `/clear`, where the first menu never shows by itself. It keeps v1's name and arguments but draws v2's menu and chip instead of v1's dialogs:
+
+| Arguments | Does |
+| --- | --- |
+| none | Opens the menu |
+| `{kind}` | Opens that kind's chip; the prompt is the description |
+| `{kind} {text}` | Opens that kind's chip with the text in the prompt, for you to send with Enter |
+| any other text | Opens the chip for the kind the text suggests, with the text in the prompt |
+| `inbox`, `check` | Opens and focuses the inbox pane |
+| `pane` | Shows or hides the inbox pane, as `/mission-control-inbox` does |
+
+An inbox word counts only when it is the whole argument, so `check the flaky logs` is a brief. Nothing is filed until you press Enter on the chip. The menu and the chip belong to the `modv2-launcher` flag, so before drawing anything the command registers the session again and reads the flag from the daemon's answer, as it stands now. With the flag off it draws nothing and answers `The Mission Control launcher is a preview that is turned off. Turn on Claude Code launcher in Mission Control under Settings > Feature flags, then try again.` A daemon that is down, has Headless mode off or refuses the token is told in v1's words. While a chip or a filing is open the command leaves it alone and says to press Enter or Esc first. The command is terminal only. Unlike v1, it does not open a task by its id, and `check` does not choose a tab. The parsing and its lines are in `src/modv2/hooks/launcher-command.ts`, covered by `test/modv2-launcher-command.test.ts`.
+
+The daemon decides whether to offer the menu (`offerLauncher`) with the same rule as v1's launcher, plus the flag for a client that sends `launcherMenu: true`, and answers `launcherMenu` with the flag's state so the mod knows whether to register the tool. The state machine is `src/modv2/hooks/launcher-model.ts`. `test/modv2-launcher-model.test.ts`, `test/modv2-launcher-draw.test.ts` and `test/modv2-launcher-tool.test.ts` cover it, the trees and the tool, and `src/modv2/engine-tests/launcher.test.ts` runs the menu, the chip, the tool path (the first call answering at once, a confirm refused before your reply and filed after it) and `/mission-dispatch` (mid-session, with a kind and words, with the flag off, and over an open chip) in the engine.
+
 ## The packaged app
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.
@@ -168,3 +215,31 @@ With the flag on, **Settings > Feature flags** shows an expandable **mctl setup*
 Green means ready, amber means not set up (including a Foreman service that is not installed), and grey means unknown or waiting on an earlier row. The header says Ready only when every row is green, so install the Foreman service in Settings > Setup to reach it. The header says `N to fix` or `Ready`. **Run full setup** runs the same steps as `mctl setup`, and **Check again** reads every row again; both refresh every row when they finish. A failed action shows its message in its own row.
 
 When the `mctl` command is installed but `~/.local/bin` is not on your PATH, the row stays amber (`Not on PATH`) and shows the line to add to `~/.zprofile`, with a Copy button. Mission Control does not edit the file; paste the line, then press Check again. When everything is green, open a new Claude Code session, or run `/reload-plugins` in one that is already open.
+
+## Developing headless mode
+
+`npm run dev:headless-mode` runs headless mode from a checkout beside the installed app, with no Electron shell or dashboard. It starts a daemon on port 7417 with its state in `.dev-state/` (gitignored), the v2 mod's watch build, and Foreman with autopilot switched on, then opens the selected agent in the directory you ran it from. Leaving the agent stops the stack. The daemon and Foreman restart when their source changes, and the logs are in `.dev-state/logs/`.
+
+Five checks run, in this order, before anything builds, and each failure names its fix:
+
+1. **Not inside the agent's own terminal.** Claude Code refuses to start inside its integrated terminal (it sets `CLAUDECODE`), so run the command from a standalone terminal.
+2. **The agent can start.** The script runs the agent with `--version` first. If it is not on `PATH`, put it there or set `MISSION_CLAUDE_BIN` to its path.
+3. **One run per checkout.** `.dev-state.lock/` is held until the script exits, so a second launch is refused rather than sharing the first one's daemon and token. A lock left by a dead run is replaced, and a lock that is a symlink is refused.
+4. **The scratch state stays in the checkout.** `.dev-state` must be a real directory in the checkout: a symlink to somewhere else, such as the installed app's state home, is refused, and so is a symlink at any file the run writes to (its logs, token and telemetry settings).
+5. **Port 7417 is free.** If something else is listening, the script stops and says how to find it.
+
+Once the daemon answers, the script also checks that it is this run's own daemon (another checkout may have taken the port first) before it sends any setup or settings.
+
+Choose the agent with its flag:
+
+```sh
+npm run dev:headless-mode -- --claude
+```
+
+`--claude` opens Claude with the v2 mod loaded, and it is the default when no agent flag is given. The agents the stack can open are the entries of `LAUNCHERS` in `scripts/dev-headless-mode.mjs`, and `--help` lists them. Naming two different agents is refused before anything builds.
+
+Before the agent opens, the stack runs the real `mctl setup` against the dev daemon, from the directory the agent opens in, so it takes every step an installed machine does: the flag, trust for that repository, the mod and doctor. The one difference is the mod. `MISSION_MOD_PLUGIN_DIR` names the folder Claude loads with `--plugin-dir`, so the mod step and doctor check that build (`mod-dev`) and install nothing; your own user-scope mod is left as it is. A failed step is printed and the stack still starts.
+
+The state is kept between runs, so tasks you create are still there next time. `npm run dev:headless-mode -- --fresh` starts from an empty fleet. Any other argument is passed to the agent, as in `npm run dev:headless-mode -- --claude --resume`. After a second `--`, every remaining argument is the agent's, including words the script would otherwise take, as in `npm run dev:headless-mode -- --claude -- --fresh`. `MISSION_CLAUDE_BIN` names a different Claude binary.
+
+Claude reaches the dev daemon through `MISSION_PORT` and `MISSION_HOME`, which the mod, the hook script and the `mission-control` MCP server all read, so the hooks and MCP server already in your Claude configuration report to it. The dev daemon leaves your own `~/.claude` alone: skills and the Pi extension stay inside its state home, and `CLAUDE_SETTINGS_PATH` sends its telemetry settings to `.dev-state/claude-settings.json`. Foreman's autopilot is live, so an enabled backlog task launches a real agent session.

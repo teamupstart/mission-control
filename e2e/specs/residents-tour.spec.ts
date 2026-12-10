@@ -8,6 +8,7 @@ import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { ANNOUNCED_TOURS } from "../../src/shared/protocol.ts";
 
 /**
  * Meet your residents, driven through the real dashboard against a real daemon.
@@ -23,6 +24,11 @@ const EVIDENCE = artifactsDir("residents-tour");
 const TOUR_COMMAND = /Start Meet your residents tour, command/;
 const SHEPHERD_HASH = "#/residents/builtin%3Aagent-shepherd";
 const PICKER = "Explore Mission Control";
+/**
+ * A fresh profile's record: born with every announced tour already seen. Voice practice is among
+ * them even with voice off, so a fresh profile is never told it is new.
+ */
+const FRESH = [...ANNOUNCED_TOURS];
 
 test.describe.configure({ timeout: 120_000 });
 
@@ -310,7 +316,7 @@ test("under Board and Console the tour borrows the drawer and gives it back", as
   expect(config.residentPlacement).toBe("fleet");
   expect(config.residentDrawerPinned).toBe(false);
   // Exit on the last stop is seeing it through, not dismissing it midway: still announced.
-  expect(config.announcedTours).toEqual(["residents"]);
+  expect(config.announcedTours).toEqual(FRESH);
   // The top bar's button still opens the dock in this placement.
   await residentsButton(page).click();
   await expect(page.getByRole("button", { name: "Manage residents" })).toBeVisible();
@@ -383,7 +389,7 @@ test("dismissing the tour midway shows it again in the next window, and seeing i
 }) => {
   // The dashboard fixture's profile: picker opted out, every tour already announced.
   const picker = page.getByRole("dialog", { name: PICKER });
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   const writes = recordAnnouncementWrites(page);
   await startFromPalette(page);
   await tourStep(page, "Agents that stay on the job").getByRole("button", { name: "Next" }).click();
@@ -396,7 +402,7 @@ test("dismissing the tour midway shows it again in the next window, and seeing i
   await expect.poll(() => owedAnnouncements(page)).toEqual(["residents"]);
   await expect.poll(() => hash(page)).toBe("#/fleet");
   expect(writes()).toEqual([]);
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   expect((await uiConfig(daemon)).showToursOnStartup).toBe(false);
   await expect(picker).toBeHidden();
 
@@ -429,7 +435,7 @@ test("dismissing the tour midway shows it again in the next window, and seeing i
   const last = tourStep(page, "Pin it open");
   await last.getByRole("button", { name: "Finish tour" }).click();
   await expect(last).toBeHidden();
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   await page.reload();
   await expectDashboardReady(page);
   await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
@@ -514,7 +520,7 @@ test("a midway dismissal in one window cannot undo another window's announcement
   // Window A never sent anything that could arrive afterwards, so the announcement stands: the
   // daemon still reads it as seen, and the next window honors the opt-out.
   expect(writes()).toEqual([]);
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   const third = await context.newPage();
   await third.goto(`${daemon.baseURL}/#/fleet`);
   await expectDashboardReady(third);
@@ -538,7 +544,7 @@ test("a midway dismissal in one window cannot undo another window's announcement
   expect(writes()).toEqual([]);
   await firstPicker.getByRole("button", { name: "Dismiss", exact: true }).click();
   expect(writes()).toEqual([]);
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
 });
 
 test("a picker save still in flight cannot clear a midway dismissal made after it began", async ({
@@ -844,6 +850,6 @@ test.describe("a fresh profile", () => {
     await expect(picker).toBeHidden();
     // Nothing was owed, so nothing was recorded.
     expect(writes()).toEqual([]);
-    expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+    expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   });
 });

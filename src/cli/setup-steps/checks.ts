@@ -318,19 +318,71 @@ export async function checkModCallsAt(claude: ClaudeCli | null, deps: SetupDeps,
   return { name: "mod-calls", status: "ok", message: paths.length > 0 ? `the staged mod calls only these daemon paths, all allowed: ${paths.join(", ")}` : "the staged mod names no daemon paths" };
 }
 
-/** Every kept check, in the order `mctl doctor` prints them. */
-export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
+/**
+ * Whether a built hooks module exports `register`, the name Claude Code calls: `export { x as register }`
+ * counts, `export { register as x }` does not, and an export that only appears in a comment does not.
+ * This reads the text rather than parsing it: the CLI bundle carries no JavaScript parser, and the
+ * module is the output of `build:modv2`, so the check is for a missing or stale build, not hostile source.
+ */
+export function exportsRegister(source: string): boolean {
+  // Block comments, and line comments that start a line or follow whitespace or a statement end (a
+  // `//` inside a URL string follows a colon, so a minified bundle's code is never cut off).
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[\s;{}])\/\/.*$/gm, "$1");
+  if (/\bexport\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+register\b/.test(code)) return true;
+  for (const [, list] of code.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+    for (const specifier of list!.split(",")) {
+      if (specifier.trim().split(/\s+as\s+/).pop() === "register") return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * `mod-dev`: the folder Claude loads the mod from with `--plugin-dir` holds a plugin whose
+ * hooks.json names modules that exist and export `register`. It stands in for the installed-mod checks while
+ * `devPluginDir` is set, because nothing is installed then.
+ */
+export async function checkDevPlugin(pluginDir: string): Promise<DoctorCheck> {
+  const fix = "Build the mod (`npm run build:modv2`), then run `mctl setup` again.";
+  try {
+    await readFile(join(pluginDir, ".claude-plugin", "plugin.json"), "utf8");
+    const { modules } = JSON.parse(await readFile(join(pluginDir, "hooks", "hooks.json"), "utf8")) as { modules?: unknown };
+    if (!Array.isArray(modules) || modules.length === 0) return { name: "mod-dev", status: "fail", message: `${pluginDir} names no hooks module`, fix };
+    for (const name of modules) {
+      if (typeof name !== "string" || name === "") return { name: "mod-dev", status: "fail", message: `${pluginDir} names a hooks module that is not a path`, fix };
+      const source = await readFile(join(pluginDir, "hooks", name), "utf8");
+      if (!exportsRegister(source)) return { name: "mod-dev", status: "fail", message: `${join(pluginDir, "hooks", name)} does not export register`, fix };
+    }
+  } catch {
+    return { name: "mod-dev", status: "fail", message: `no built mod at ${pluginDir}`, fix };
+  }
+  return { name: "mod-dev", status: "ok", message: `Claude loads the mod from ${pluginDir} with --plugin-dir; the installed mod is left as it is` };
+}
+
+/**
+ * The checks every doctor run starts with, in order: claude, the daemon, the flag, the token and the
+ * mods-can-load family. `modsListing` is the installed-mod listing those last checks read; a run with
+ * nothing installed passes `null`. `claude` is returned for the checks that follow.
+ */
+async function baselineChecks(deps: SetupDeps, modsListing: (claude: ClaudeCli | null) => Parameters<typeof checkModsCanLoad>[2]): Promise<{ checks: DoctorCheck[]; claude: ClaudeCli | null; listing: Parameters<typeof checkModsCanLoad>[2] }> {
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
+  const listing = modsListing(claude);
+  return { claude, listing, checks: [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...(await checkModsCanLoad(claude, deps, listing))] };
+}
+
+/** Every kept check, in the order `mctl doctor` prints them. */
+export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
+  if (deps.devPluginDir) return runDevChecks(deps, deps.devPluginDir);
   // mods-can-load and mod-enabled need the same installed-mod listing, so it is read once per run.
   // Inside `mctl setup` the mod step's own reading is already in runCache and is used instead.
   // A listing that cannot run (the spawn fails or times out) is an error answer both checks report, never a thrown read.
-  const listing = claude
-    ? deps.runCache?.installed
-      ? Promise.resolve(deps.runCache.installed)
-      : readInstalledMod(claude, deps).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
-    : null;
-  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...(await checkModsCanLoad(claude, deps, listing))];
+  const { checks, claude, listing } = await baselineChecks(deps, (found) =>
+    found
+      ? deps.runCache?.installed
+        ? Promise.resolve(deps.runCache.installed)
+        : readInstalledMod(found, deps).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
+      : null);
   if (claude) checks.push(...(await checkInstalled(claude, deps, listing!)));
   else {
     checks.push({ name: "mod-enabled", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
@@ -339,4 +391,15 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   checks.push(await checkModCalls(claude, deps));
   checks.push(checkForemanLaunchAgent(deps));
   return checks;
+}
+
+/**
+ * The checks for a mod loaded with `--plugin-dir`: the same baseline as `runChecks`, minus
+ * `mods-can-load` (nothing is installed to load), with `mod-dev` in place of the installed and staged mod checks.
+ */
+async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorCheck[]> {
+  // Nothing is installed in dev mode, and the `mods-can-load` row is dropped below, so hand it an
+  // answer rather than let it run `claude plugin list` to produce a row nobody reads.
+  const { checks } = await baselineChecks(deps, () => Promise.resolve({ mod: null }));
+  return [...checks.filter((c) => c.name !== "mods-can-load"), await checkDevPlugin(pluginDir), checkForemanLaunchAgent(deps)];
 }

@@ -1,0 +1,40 @@
+{
+  "source": "Minimal error strings from the scout archive report 'Gemini CLI personal sign-in moved to Antigravity: impact on Mission Control's Gemini integration' (2026-12-08), measured against Gemini CLI 0.72.1. Home paths are replaced with <home> and OAuth request parameters with <redacted>.",
+  "t2HeadlessNoAuth": {
+    "command": "gemini -p say ok --output-format json",
+    "exitCode": 41,
+    "envelope": {
+      "session_id": "166b3b95-4204-4c37-8fa9-73a18dc9bf8f",
+      "error": {
+        "type": "Error",
+        "message": "Please set an Auth method in your <home>/.gemini/settings.json or specify one of the following environment variables before running: GEMINI_API_KEY, GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_GENAI_USE_GCA",
+        "code": 41
+      }
+    }
+  },
+  "t3AcpNoAuth": {
+    "method": "session/new",
+    "error": { "code": -32000, "message": "Gemini API key is missing or not configured." }
+  },
+  "t4AcpPersonalAccount": {
+    "method": "session/new",
+    "error": {
+      "code": -32000,
+      "message": "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google"
+    },
+    "stderr": "Authentication failed: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google"
+  },
+  "t9PreviousDiagnosis": {
+    "personalAccountLaunchError": "Gemini CLI could not start a session: This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google. Run gemini in a terminal to sign in, or set GEMINI_API_KEY (or your Vertex AI environment), then try again.",
+    "personalAccountKind": "authentication"
+  },
+  "t12bSavedOauthPersonal": {
+    "settings": { "security": { "auth": { "selectedType": "oauth-personal" } } },
+    "stdoutBeforeInitialize": [
+      "Please visit the following URL to authorize the application:",
+      "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode&access_type=offline&code_challenge_method=S256&code_challenge=<redacted>&state=<redacted>&response_type=code",
+      "Enter the authorization code: "
+    ],
+    "observed": "initialize timed out after 45000 ms"
+  }
+}

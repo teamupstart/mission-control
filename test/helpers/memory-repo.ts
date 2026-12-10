@@ -26,7 +26,7 @@ export function memoryRepo(prefix: string): MemoryRepo {
 
 /** Commit through an existing checkout, such as a worktree attached to a `memoryRepo`. */
 export function checkoutAt(root: string): MemoryRepo {
-  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   return {
     root,
     git,

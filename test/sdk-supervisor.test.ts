@@ -4,7 +4,7 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -46,6 +46,8 @@ const { pipelineCredentialFromDescriptor } = await import("./helpers/pipeline-cr
 const { reportBucket } = await import("../src/shared/session.ts");
 const { stateDisplay } = await import("../src/web/lib/format.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
+const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
+const { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } = await import("../src/shared/voice-practice.ts");
 
 type Handle = import("../src/server/harness/types.ts").LaunchedSdkSession;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
@@ -720,6 +722,43 @@ test("Codex SDK sessions carry their synthetic identity into Mission MCP", async
     secondHandle.end();
     fake.restore();
   }
+});
+
+// A voice practice task runs the scripted player instead of `claude` (docs/voice.md, "The practice
+// agents"), on a fresh start and on a restart's resume alike; every other task launches as before.
+test("start and restore hand a practice task's launch the scripted player, and no other task's", async (t) => {
+  const script = join(home, "voice-practice-agent.mjs");
+  writeFileSync(script, "// fixture: the driver is faked, so this never runs\n");
+  process.env.MISSION_VOICE_PRACTICE_AGENT = script;
+  t.after(() => { delete process.env.MISSION_VOICE_PRACTICE_AGENT; });
+  const fake = withFakeDriver(async () => fakeHandle());
+  t.after(fake.restore);
+  const registry = new Registry();
+  const practice = (id: string, over: Partial<import("../src/shared/types.ts").Task> = {}) => mkTask({
+    id, kind: "chat", title: VOICE_PRACTICE_TITLES.agent, intent: voicePracticeIntent("agent", "Echo"),
+    labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], callSign: "Echo", ...over,
+  });
+  registry.upsertTask(practice("task-practice"));
+  registry.upsertTask(mkTask({ id: "task-ordinary", kind: "chat" }));
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+
+  await supervisor.start({ ...START, taskId: "task-practice" });
+  await supervisor.start({ ...START, cwd: "/wt/two", taskId: "task-ordinary" });
+  assert.equal(fake.calls[0]?.scriptedAgent?.script, script);
+  assert.equal(fake.calls[0]?.scriptedAgent?.runtime.command, process.execPath);
+  assert.equal(fake.calls[1]?.scriptedAgent, undefined);
+
+  registry.upsertTask(practice("task-practice-restored", { status: "running", sessionId: "sdk:practice-restored" }));
+  upsertSdkSession({
+    id: "sdk:practice-restored", agent: "claude", agentSessionId: "practice-conversation",
+    cwd: "/wt/practice-restored", taskId: "task-practice-restored", model: null,
+    effort: null, permissionMode: null, status: "suspended", turnInProgress: false,
+  });
+  await supervisor.restore();
+  const resumed = fake.calls.find((call) => call.resume === "practice-conversation");
+  assert.ok(resumed, "the restart resumed the practice agent");
+  assert.equal(resumed.scriptedAgent?.script, script);
 });
 
 test("start persists a row, registers the card, and records the binding", async () => {

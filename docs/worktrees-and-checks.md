@@ -852,7 +852,7 @@ and a short blocker for a hold. The event carries no checkout path or claim deta
 
 The window is the [configured retention](configuration.md#task-worktree-retention),
 **Settings > Worktrees > Task worktree retention** (`worktrees.taskRetentionDays`), seven days
-by default. The worker adopts a change on its next successful observation and checks the current
+by default and adjustable from 1 to 90 days. The worker adopts a change on its next successful observation and checks the current
 window again before returning a checkout. A provider operation already issued can finish.
 
 The daemon environment setting `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates due

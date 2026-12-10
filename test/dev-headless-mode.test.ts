@@ -91,7 +91,7 @@ test("the stack runs beside the installed app and writes nothing into the operat
 test("the daemon is told where the mod is loaded from, so its own setup never installs over the user-scope mod", () => {
   assert.equal(stackEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_MOD_PLUGIN_DIR, paths.pluginDir);
   assert.equal(setupEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_MOD_PLUGIN_DIR, paths.pluginDir);
-  assert.equal("MISSION_MOD_PLUGIN_DIR" in claudeEnv({ PATH: "/bin" }, DEV_PORT, paths), false, "the agent loads the mod by flag");
+  assert.equal(claudeEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_MOD_PLUGIN_DIR, paths.pluginDir, "an mctl setup run from inside the agent checks the build too");
 });
 
 test("setup waits for the watch build's first publish, because every build deletes the plugin folder first", async () => {
@@ -107,7 +107,7 @@ test("setup waits for the watch build's first publish, because every build delet
 
 test("Claude reaches the dev daemon by its port and home, and keeps its own settings path", () => {
   const env = claudeEnv({ PATH: "/bin" }, DEV_PORT, paths);
-  assert.deepEqual(env, { PATH: "/bin", MISSION_PORT: "7417", MISSION_HOME: paths.stateHome });
+  assert.deepEqual(env, { PATH: "/bin", MISSION_PORT: "7417", MISSION_HOME: paths.stateHome, MISSION_MOD_PLUGIN_DIR: paths.pluginDir });
 });
 
 test("Claude opens with the v2 mod and the arguments passed through", () => {

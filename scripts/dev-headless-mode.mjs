@@ -130,10 +130,12 @@ export function stackEnv(base, port, paths) {
 
 /**
  * The Claude session's environment. The mod, and the installed app's hooks and MCP server that
- * every Claude session runs, find the daemon and its token through these two names.
+ * every Claude session runs, find the daemon and its token through the port and home. The plugin
+ * folder is named too, because the session can run `mctl setup` itself: without it that setup would
+ * take the install path against this home and could replace the operator's user-scope mod.
  */
 export function claudeEnv(base, port, paths) {
-  return { ...withoutTokenOverrides(base), MISSION_PORT: String(port), MISSION_HOME: paths.stateHome };
+  return { ...withoutTokenOverrides(base), MISSION_PORT: String(port), MISSION_HOME: paths.stateHome, MISSION_MOD_PLUGIN_DIR: paths.pluginDir };
 }
 
 /**

@@ -47,6 +47,6 @@ export const intentEditHandler = (deps: HomeDispatchDeps): Handler => async (c) 
   if (!parsed.ok) return parsed.res;
   const result = editIntent(deps.registry, gate.sessionId, parsed.data, { actor: "mctl", surface: "mctl" });
   return result.ok
-    ? c.json({ goal: result.goal, change: result.change })
+    ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
     : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
 };

@@ -1,6 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
-import type { SessionIntentRead } from "@shared/intent.ts";
+import type { IntentNoticeStatus, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -1198,7 +1198,7 @@ async function acceptGoal(id: string): Promise<AcceptGoalResult> {
 
 /** What an intent edit or revert answered: the new Goal, or the refusal and the Goal it saw. */
 export type EditIntentResult =
-  | { ok: true; goal: SessionGoal }
+  | { ok: true; goal: SessionGoal; notice: IntentNoticeStatus }
   | { ok: false; error: string; status?: number; goal?: SessionGoal };
 
 /** PUT an intent edit or revert (`editable-intent`). Its own fetch for `acceptGoal`'s reason. */
@@ -1209,13 +1209,15 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const data = (await res.json().catch(() => ({}))) as
-      & SessionGoal
-      & { error?: string; goal?: SessionGoal };
-    if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      goal?: SessionGoal;
+      notice?: IntentNoticeStatus;
+    };
+    if (!res.ok || !data.goal) {
       return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status, ...(data.goal ? { goal: data.goal } : {}) };
     }
-    return { ok: true, goal: data };
+    return { ok: true, goal: data.goal, notice: data.notice ?? "skipped" };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

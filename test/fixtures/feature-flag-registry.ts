@@ -21,6 +21,7 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
+export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

@@ -3,8 +3,10 @@ import {
   INTENT_EDITED_RATIONALE,
   INTENT_REVERTED_RATIONALE,
   INTENT_SUPERSEDED_RATIONALE,
+  dropsOperatorHandoffHold,
   intentChangedNotice,
   revertableIntentChange,
+  type IntentNoticeStatus,
   type IntentSurface,
   type SessionIntentChange,
 } from "@shared/intent.ts";
@@ -35,7 +37,7 @@ export interface IntentEditor {
 }
 
 export type IntentEditResult =
-  | { ok: true; goal: SessionGoal; change: SessionIntentChange | null }
+  | { ok: true; goal: SessionGoal; change: SessionIntentChange | null; notice: IntentNoticeStatus }
   | { ok: false; status: 400 | 404 | 409; error: string; goal?: SessionGoal };
 
 export const INTENT_EDIT_ERRORS = {
@@ -47,6 +49,8 @@ export const INTENT_EDIT_ERRORS = {
   unchanged: "The intent is unchanged.",
   tooLong: `The intent can be at most ${INTENT_MAX} characters.`,
   notRevertable: "That change can no longer be reverted.",
+  revertLiftsHold:
+    "Reverting that change would lift the operator's hold on automatic handoff. Edit the intent instead.",
 } as const;
 
 export function editIntent(
@@ -72,6 +76,11 @@ export function editIntent(
     reverted = revertableIntentChange(loadSessionIntentChanges(noteKeyFor(session)));
     if (!reverted || reverted.id !== input.revertChangeId || reverted.previousObjective === null) {
       return { ok: false, status: 409, error: INTENT_EDIT_ERRORS.notRevertable, goal };
+    }
+    // Revert has no confirmation step, so it never lifts the hold the Edit box would warn about:
+    // the operator's "Automatic handoff: operator only" line comes back only through an edit.
+    if (dropsOperatorHandoffHold(goal.objective, reverted.previousObjective)) {
+      return { ok: false, status: 409, error: INTENT_EDIT_ERRORS.revertLiftsHold, goal };
     }
     objective = reverted.previousObjective;
   } else {
@@ -118,6 +127,7 @@ export function editIntent(
   const change = prepared.persist();
   prepared.publish();
   // After the commit, like every daemon turn: the notice reports a change that already happened.
-  sendIntentNotice(sessionId, intentChangedNotice(version, objective), change?.id);
-  return { ok: true, goal: prepared.goal, change };
+  // The caller gets the outcome too, so the operator learns when the session was not told.
+  const notice = sendIntentNotice(sessionId, intentChangedNotice(version, objective), change?.id);
+  return { ok: true, goal: prepared.goal, change, notice };
 }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
-import { INTENT_CHANGE_ORIGINS } from "./intent.ts";
+import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
@@ -664,10 +664,14 @@ export const HomeDispatchIntentReadSchema = z.object({
   steering: z.array(z.unknown()),
 });
 
-/** `POST /dispatch/tasks/{taskId}/intent`: the Goal after the edit and its change-log row. */
+/**
+ * `POST /dispatch/tasks/{taskId}/intent`: the Goal after the edit, its change-log row, and whether
+ * the session was sent the intent notice (`skipped` when it cannot take messages).
+ */
 export const HomeDispatchIntentEditResultSchema = z.object({
   goal: HomeDispatchIntentGoalSchema,
   change: HomeDispatchIntentChangeSchema.nullable(),
+  notice: z.enum(INTENT_NOTICE_STATUSES),
 });
 
 /* ------------------------------------------------------------------ route table */

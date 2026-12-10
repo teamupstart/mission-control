@@ -84,6 +84,7 @@ test("mctl reads and edits a task's intent, and the change is logged as mctl", a
   assert.equal(edit.status, 200, await edit.clone().text());
   const result = HomeDispatchIntentEditResultSchema.parse(await edit.json());
   assert.equal(result.goal.objectiveVersion, 2);
+  assert.equal(result.notice, "sent");
   const row = loadSessionIntentChanges(noteKeyFor(registry.getSession(sessionId)!))[0]!;
   assert.deepEqual([row.origin, row.actor, row.surface, row.clicked], ["operator_edit", "mctl", "mctl", true]);
   assert.equal(sent.length, 1, "the session hears about it");

@@ -121,7 +121,9 @@ test("an operator edit from the browser is logged as browser; an armed desktop c
   const s = opened(registry, "surfaces");
   const browser = await put(app, s.id, { objective: "Ship the parser and docs", expectedObjectiveVersion: 1 });
   assert.equal(browser.status, 200);
-  assert.equal(((await browser.json()) as SessionGoal).objectiveVersion, 2);
+  const saved = (await browser.json()) as { goal: SessionGoal; notice: string };
+  assert.equal(saved.goal.objectiveVersion, 2);
+  assert.equal(saved.notice, "sent", "the response says the session was told");
   assert.deepEqual(
     [loadSessionIntentChanges(noteKeyFor(s))[0]!.surface, loadSessionIntentChanges(noteKeyFor(s))[0]!.clicked],
     ["browser", true],

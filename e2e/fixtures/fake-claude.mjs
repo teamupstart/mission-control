@@ -907,8 +907,6 @@ function headlessAnswer(prompt) {
         goal: "Ship the steering context feature", focus: objective,
         reason: "The human deferred a step while its harness is broken" });
     }
-    // A pick between offered options, misread as an amendment whose objective does not keep
-    // the current one as its prefix: the shape that used to latch a session's goal for good.
     // An amendment that keeps the current objective as its prefix: the classifier's own change
     // to the intent, with no click, which the Intent tab logs and offers to revert.
     if (objective.includes("E2E_AMEND_EXTEND")) {
@@ -917,6 +915,16 @@ function headlessAnswer(prompt) {
       return JSON.stringify({ relationship: "amend", objective: amended, goal: amended,
         focus: "Add the changelog", reason: "The human added the changelog to the deliverable" });
     }
+    // Steering that keeps the current objective. Paired with a handoff restriction such as
+    // "Do not open a PR." in the same turn, the refiner adds the operator's hold to the intent
+    // itself: a change with no click whose revert would lift that hold.
+    if (objective.includes("E2E_STEER_KEEP")) {
+      const current = prompt.match(/## Current durable objective\n([\s\S]*?)\n\n## /)?.[1]?.trim() || "Complete the e2e task";
+      return JSON.stringify({ relationship: "steer", objective: current, goal: current,
+        focus: "Keep going", reason: "The human steered without changing the deliverable" });
+    }
+    // A pick between offered options, misread as an amendment whose objective does not keep
+    // the current one as its prefix: the shape that used to latch a session's goal for good.
     if (objective.includes("E2E_AMEND_SHRINK")) {
       return JSON.stringify({ relationship: "amend", objective: "Implement option B only",
         goal: "Implement option B only", focus: "Implement option B",

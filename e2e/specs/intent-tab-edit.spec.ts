@@ -38,12 +38,13 @@ async function setFlag(page: Page, daemon: DaemonHandle, enabled: boolean): Prom
 }
 
 /** Dispatch one agent from the modal, and wait for its opening instruction to be classified. */
-async function dispatch(page: Page, daemon: DaemonHandle): Promise<string> {
+async function dispatch(page: Page, daemon: DaemonHandle, objective = OBJECTIVE): Promise<string> {
+  const known = new Set((await api<Array<{ id: string }>>(daemon, "/api/sessions")).map((session) => session.id));
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
   await page.keyboard.press("Escape");
-  await dialog.getByPlaceholder("What should this agent do?").fill(OBJECTIVE);
+  await dialog.getByPlaceholder("What should this agent do?").fill(objective);
   await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
   await dialog.getByRole("button", { name: "Dispatch now" }).click();
   await expect(dialog).toBeHidden();
@@ -51,7 +52,7 @@ async function dispatch(page: Page, daemon: DaemonHandle): Promise<string> {
   let sessionId = "";
   await expect.poll(async () => {
     const sessions = await api<Array<{ id: string; state: string }>>(daemon, "/api/sessions");
-    const live = sessions.find((session) => session.state !== "exited");
+    const live = sessions.find((session) => session.state !== "exited" && !known.has(session.id));
     sessionId = live?.id ?? "";
     return live?.state ?? "";
   }, { message: "the dispatched session should settle" }).toBe("idle");
@@ -213,6 +214,80 @@ test("an edit opened on an older version is refused as stale, and a failed rerea
   const goal = await api<Goal>(daemon, `/api/sessions/${sessionId}/goal`);
   expect(goal.objective).toBe(`${LATEST} and reviewed`);
   expect(goal.objectiveVersion).toBe(4);
+});
+
+test("a revert that would lift the handoff hold is not offered, and a save the session could not hear says so", async ({ dashboard, daemon }) => {
+  await setFlag(dashboard, daemon, true);
+  const sessionId = await dispatch(dashboard, daemon);
+  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  const detail = dashboard.locator(".console-detail");
+  const tabs = detail.getByRole("tablist", { name: "Session detail" }).getByRole("tab");
+
+  // A steer that also says "Do not open a PR.": the refiner adds the operator's hold itself.
+  const reply = detail.getByPlaceholder(/^Reply to this session/);
+  await expect(reply).toBeEnabled();
+  await reply.fill("E2E_STEER_KEEP keep going. Do not open a PR.");
+  await reply.press("Enter");
+  await settled(daemon, sessionId);
+  await expect.poll(async () => (await api<Goal>(daemon, `/api/sessions/${sessionId}/goal`)).objective ?? "",
+    { message: "the refiner should add the hold" }).toContain("Automatic handoff: operator only");
+
+  await tabs.nth(1).click();
+  const intent = detail.getByRole("region", { name: "Intent" });
+  const history = detail.getByRole("region", { name: "History" });
+  await expect(intent.locator(".intent-version")).toHaveText("v2");
+  const held = history.locator(".intent-change").first();
+  await expect(held).toContainText("no click");
+  // The newest unclicked change, but reverting it would lift the hold: no Revert, and why.
+  await expect(history.getByRole("button", { name: "Revert" })).toHaveCount(0);
+  await expect(held).toContainText("reverting would lift your hold on automatic handoff");
+  if (process.env.MC_E2E_EVIDENCE) {
+    const dir = artifactsDir("intent-tab-edit");
+    mkdirSync(dir, { recursive: true });
+    await detail.screenshot({ path: `${dir}hold-not-revertable.png` });
+  }
+
+  // A save the session could not be told about: the response says `skipped`, and the tab says so.
+  const intentPath = `**/api/sessions/${encodeURIComponent(sessionId)}/intent`;
+  await dashboard.route(intentPath, async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const response = await route.fetch();
+    const body = (await response.json()) as Record<string, unknown>;
+    return route.fulfill({ response, json: { ...body, notice: "skipped" } });
+  });
+  await intent.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = intent.getByLabel("Intent", { exact: true });
+  await editor.fill(`${OBJECTIVE} and its docs\nAutomatic handoff: operator only`);
+  await intent.getByRole("button", { name: "Save intent" }).click();
+  await expect(intent.locator(".intent-version")).toHaveText("v3");
+  await expect(intent.getByRole("status")).toContainText(
+    "Version 3 is saved, but the session was not sent an intent notice");
+  await dashboard.unroute(intentPath);
+  if (process.env.MC_E2E_EVIDENCE) {
+    await detail.screenshot({ path: `${artifactsDir("intent-tab-edit")}notice-skipped.png` });
+  }
+});
+
+test("switching sessions shows the new session's intent and closes the other's Edit box", async ({ dashboard, daemon }) => {
+  await setFlag(dashboard, daemon, true);
+  const OTHER = "Write the release notes";
+  await dispatch(dashboard, daemon);
+  await dispatch(dashboard, daemon, OTHER);
+  const rail = dashboard.getByRole("navigation", { name: "Sessions" });
+  const detail = dashboard.locator(".console-detail");
+  const intent = detail.getByRole("region", { name: "Intent" });
+
+  await rail.locator("button.rail-row", { hasText: "Ship the intent tab" }).first().click();
+  await detail.getByRole("tablist", { name: "Session detail" }).getByRole("tab").nth(1).click();
+  await expect(intent.locator(".intent-doc-body")).toContainText(OBJECTIVE);
+  await intent.getByRole("button", { name: "Edit", exact: true }).click();
+  await intent.getByLabel("Intent", { exact: true }).fill("A draft for the first session");
+
+  await rail.locator("button.rail-row", { hasText: OTHER }).first().click();
+  await detail.getByRole("tablist", { name: "Session detail" }).getByRole("tab").nth(1).click();
+  await expect(intent.locator(".intent-doc-body")).toContainText(OTHER);
+  await expect(intent.getByLabel("Intent", { exact: true })).toHaveCount(0);
+  await expect(intent.getByRole("button", { name: "Save intent" })).toHaveCount(0);
 });
 
 test("with the flag off there is no Intent tab", async ({ dashboard, daemon }) => {

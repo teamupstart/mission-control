@@ -1087,7 +1087,7 @@ export function ConsoleDetail({
 
         {tab === "intent" && editableIntent && (
           <div ref={paneRef} className="detail-pane">
-            <IntentView sessionId={session.id} refreshStamp={intentRefreshStamp(session.goal)} />
+            <IntentView key={session.id} sessionId={session.id} refreshStamp={intentRefreshStamp(session.goal)} />
           </div>
         )}
 

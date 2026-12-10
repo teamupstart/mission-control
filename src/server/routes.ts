@@ -8315,7 +8315,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     const result = editIntent(registry, id, parsed.data, { actor: "human", surface: desktop ? "desktop" : "browser" });
     return result.ok
-      ? c.json(result.goal)
+      ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
       : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
   });
 

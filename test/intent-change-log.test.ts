@@ -170,6 +170,7 @@ test("an operator edit replaces the intent, logs a clicked row, confirms it and 
   assert.match(result.goal.rationale ?? "", /^Edited by you:/);
   assert.equal(result.goal.operatorConfirmedVersion, 2);
   assert.ok((result.goal.operatorConfirmedAt ?? 0) >= before);
+  assert.equal(result.notice, "sent", "the caller learns the session was told");
   const row = history(s)[0]!;
   assert.deepEqual([row.origin, row.actor, row.surface, row.clicked, row.notice], ["operator_edit", "human", "browser", true, "sent"]);
   assert.equal(sent.length, 1);
@@ -185,6 +186,7 @@ test("a session that cannot take the notice records it as skipped", () => {
   outbox(false);
   const result = editIntent(registry, s.id, { objective: "Ship it differently", expectedObjectiveVersion: 1 }, OPERATOR);
   assert.ok(result.ok);
+  assert.equal(result.notice, "skipped", "the caller learns the session was not told, so the tab can say so");
   assert.equal(history(s)[0]!.notice, "skipped");
 });
 
@@ -265,6 +267,33 @@ test("only the newest text change, made with no click, can be reverted (C11)", (
   assert.equal(sent.length, 1);
   // The newest change is now the operator's own, so nothing is offered for revert.
   assert.equal(revertableIntentChange(history(s)), null);
+});
+
+test("a revert that would lift the operator's handoff hold is refused, and nothing is written", () => {
+  const registry = new Registry();
+  const s = opened(registry, "revert-hold");
+  const sent = outbox();
+  // The classifier adds the operator's hold: the newest unclicked text change, so C11 offers it.
+  registry.captureAcceptedPrompt(s.id, "do not hand off without me", "agent:revert-hold");
+  registry.resolveGoal(s.id, {
+    objective: "Ship the parser\nAutomatic handoff: operator only", text: "Ship the parser", source: "model",
+    relationship: "amend", rationale: "a handoff restriction", objectiveVersion: 2, resolvedPromptRevision: 2, pendingPrompts: [],
+  }, "do not hand off without me");
+  const held = revertableIntentChange(history(s));
+  assert.equal(held?.origin, "handoff_update");
+  const before = structuredClone(registry.getGoal(s.id)!);
+  const rowsBefore = history(s).length;
+
+  const result = editIntent(registry, s.id, { revertChangeId: held!.id, expectedObjectiveVersion: 2 }, OPERATOR);
+  assert.deepEqual(result.ok ? null : [result.status, result.error], [409, INTENT_EDIT_ERRORS.revertLiftsHold]);
+  assert.deepEqual(registry.getGoal(s.id), before, "the Goal keeps its hold");
+  assert.equal(history(s).length, rowsBefore, "no change-log row");
+  assert.deepEqual(sent, [], "no notice sent");
+
+  // An edit, which warns first, can still lift it.
+  const edited = editIntent(registry, s.id, { objective: "Ship the parser", expectedObjectiveVersion: 2 }, OPERATOR);
+  assert.ok(edited.ok);
+  assert.equal(edited.goal.objective, "Ship the parser");
 });
 
 test("History is capped, task rows go with their task, and task-less rows go with their Goal", () => {

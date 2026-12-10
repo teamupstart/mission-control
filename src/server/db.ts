@@ -6481,45 +6481,7 @@ function migrate(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_outcome ON retro_outcome_reports(outcome_id);
   `);
 
-  // The intent change log (schema 124, `Registry.prepareIntentChange` writes it through
-  // `insertSessionIntentChange`, the one INSERT). One row per change to a Goal's objective, by
-  // any path, written in the transaction that writes the Goal row, whether the `editable-intent`
-  // flag is on or off. `origin` holds `INTENT_CHANGE_ORIGINS` ids, append-only. A row with a
-  // `task_id` lives as long as its task (`deleteTask`); a task-less row goes with its
-  // conversation's Goal row (`pruneSessionGoals`). `notice` is set once, after an intent
-  // notice was attempted (`markIntentNotice`). Old Goals have no rows: History says so.
-  d.exec(`
-    CREATE TABLE IF NOT EXISTS session_intent_changes (
-      id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-      note_key            TEXT NOT NULL,
-      session_id          TEXT,
-      task_id             TEXT,
-      objective_version   INTEGER NOT NULL,
-      previous_version    INTEGER NOT NULL,
-      objective           TEXT NOT NULL,
-      previous_objective  TEXT,
-      origin              TEXT NOT NULL,
-      source              TEXT,
-      actor               TEXT NOT NULL,
-      surface             TEXT,
-      clicked             INTEGER NOT NULL DEFAULT 0,
-      instruction         TEXT,
-      review_id           TEXT,
-      reverted_change_id  INTEGER,
-      notice              TEXT,
-      created_at          INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_session_intent_changes_note ON session_intent_changes(note_key, created_at);
-    CREATE INDEX IF NOT EXISTS idx_session_intent_changes_task ON session_intent_changes(task_id, created_at);
-    CREATE INDEX IF NOT EXISTS idx_session_intent_changes_clicked ON session_intent_changes(clicked, created_at);
-  `);
-  // When the operator last confirmed the intent, and at which objective version (schema 124).
-  // Set by a clicked intent change and, with the flag on, by an operator's accept.
-  addColumn(d, "session_goals", "operator_confirmed_at", "INTEGER");
-  addColumn(d, "session_goals", "operator_confirmed_version", "INTEGER");
-  // When the task's saved prompt last changed through an edit (schema 124). NULL for a task never
-  // edited, which reads as its creation time.
-  addColumn(d, "tasks", "intent_edited_at", "INTEGER");
+  migrateIntentChangeLog(d);
 
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:
   // a report outlives the session that posted it, so nothing here is keyed to a live session and
@@ -6739,6 +6701,61 @@ function rebuildDerivedPartialIndexIfStale(
       `[db] could not rebuild ${name} (rows may already violate ` +
         `${label}); keeping the previous index: ${String(err)}`,
     );
+  }
+}
+
+/**
+ * The intent change log and its columns (schema 124), in one transaction: outside one, each of
+ * its seven statements is its own commit and WAL sync on every fresh state home.
+ */
+function migrateIntentChangeLog(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    // The intent change log (schema 124, `Registry.prepareIntentChange` writes it through
+    // `insertSessionIntentChange`, the one INSERT). One row per change to a Goal's objective, by
+    // any path, written in the transaction that writes the Goal row, whether the `editable-intent`
+    // flag is on or off. `origin` holds `INTENT_CHANGE_ORIGINS` ids, append-only. A row with a
+    // `task_id` lives as long as its task (`deleteTask`); a task-less row goes with its
+    // conversation's Goal row (`pruneSessionGoals`). `notice` is set once, after an intent
+    // notice was attempted (`markIntentNotice`). Old Goals have no rows: History says so.
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS session_intent_changes (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        note_key            TEXT NOT NULL,
+        session_id          TEXT,
+        task_id             TEXT,
+        objective_version   INTEGER NOT NULL,
+        previous_version    INTEGER NOT NULL,
+        objective           TEXT NOT NULL,
+        previous_objective  TEXT,
+        origin              TEXT NOT NULL,
+        source              TEXT,
+        actor               TEXT NOT NULL,
+        surface             TEXT,
+        clicked             INTEGER NOT NULL DEFAULT 0,
+        instruction         TEXT,
+        review_id           TEXT,
+        reverted_change_id  INTEGER,
+        notice              TEXT,
+        created_at          INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_intent_changes_note ON session_intent_changes(note_key, created_at);
+      CREATE INDEX IF NOT EXISTS idx_session_intent_changes_task ON session_intent_changes(task_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_session_intent_changes_clicked ON session_intent_changes(clicked, created_at);
+    `);
+    // When the operator last confirmed the intent, and at which objective version (schema 124).
+    // Set by a clicked intent change and, with the flag on, by an operator's accept.
+    addColumn(d, "session_goals", "operator_confirmed_at", "INTEGER");
+    addColumn(d, "session_goals", "operator_confirmed_version", "INTEGER");
+    // When the task's saved prompt last changed through an edit (schema 124). NULL for a task never
+    // edited, which reads as its creation time.
+    addColumn(d, "tasks", "intent_edited_at", "INTEGER");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
   }
 }
 

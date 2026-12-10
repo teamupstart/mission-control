@@ -2387,7 +2387,9 @@ drawer and Goal line work as described above.
 The tab shows the intent the session is judged against as a document, with its version and the
 last change. **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
 session is sent an **Intent notice** in its conversation with the new text, and its byline says
-Intent notice rather than you, so the notice is never read back as a new instruction. Any
+Intent notice rather than you, so the notice is never read back as a new instruction. If the
+session cannot take messages, the tab says the version is saved but the session was not
+notified, and that it keeps working to the previous text until it is told. Any
 instruction still waiting to be reconciled is recorded as steering, superseded by your edit. If
 the text you save drops the line `Automatic handoff: operator only`, the box warns that saving
 lifts the hold. While the intent is reconciling or `unclear`, **Accept intent as is** does what
@@ -2398,7 +2400,9 @@ classifier's amendment or replacement, a relayed amendment, your edit, a revert)
 **your click** for a change you made, **no click** for one made without you. **Diff** shows the
 lines each change removed and added. The newest change, if it was made with no click and had
 earlier text, offers **Revert**, which restores that text as a new version and notifies the
-session the same way. A Goal from before this history was kept has no rows, and History says
+session the same way. Revert asks nothing first, so it is not offered, and the daemon refuses it,
+when the restored text would drop `Automatic handoff: operator only`: use **Edit**, which warns
+before lifting the hold. A Goal from before this history was kept has no rows, and History says
 so. The opening request and the steering notes are shown below, read-only.
 
 The edit is the operator's alone: an agent, a session acting through session control and

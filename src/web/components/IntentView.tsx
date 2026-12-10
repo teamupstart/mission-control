@@ -96,9 +96,17 @@ function IntentDocument({
   const [editBase, setEditBase] = useState<{ version: number; objective: string } | null>(null);
   const editing = editBase !== null;
   const [error, setError] = useState<string | null>(null);
+  // The version a saved change could not tell the session about, so the operator knows the agent
+  // still works to the previous text. Cleared by the next change.
+  const [unnotified, setUnnotified] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const latest = history[0] ?? null;
-  const revertable = revertableIntentChange(history);
+  const newestUnclicked = revertableIntentChange(history);
+  // Revert has no confirmation step, so it is not offered where it would lift the operator's hold
+  // on automatic handoff; the server refuses it too. The Edit box, which warns first, still can.
+  const revertLiftsHold = !!newestUnclicked?.previousObjective
+    && dropsOperatorHandoffHold(goal.objective, newestUnclicked.previousObjective);
+  const revertable = revertLiftsHold ? null : newestUnclicked;
 
   /** Send one edit or revert, arming the desktop click inside this same click handler. */
   async function send(
@@ -110,6 +118,7 @@ function IntentDocument({
     const clicked = authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
     setBusy(true);
     setError(null);
+    setUnnotified(null);
     const res = await api.editIntent(sessionId, {
       ...body,
       expectedObjectiveVersion,
@@ -117,7 +126,10 @@ function IntentDocument({
     });
     setBusy(false);
     reload();
-    if (res.ok) return true;
+    if (res.ok) {
+      if (res.notice === "skipped") setUnnotified(res.goal.objectiveVersion);
+      return true;
+    }
     setError(`The intent was not changed: ${res.error.replace(/[.\s]+$/, "")}.`);
     return false;
   }
@@ -207,11 +219,18 @@ function IntentDocument({
             {error}
           </p>
         )}
+        {unnotified !== null && (
+          <p className="intent-warning" role="status">
+            Version {unnotified} is saved, but the session was not sent an intent notice because it
+            cannot take messages right now. It keeps working to the previous text until it is told.
+          </p>
+        )}
       </section>
 
       <IntentHistory
         history={history}
         revertable={revertable}
+        holdBlocksRevert={revertLiftsHold ? newestUnclicked : null}
         busy={busy}
         onRevert={(change) => void send({ revertChangeId: change.id }, goal.objectiveVersion)}
       />
@@ -331,11 +350,14 @@ function actorLabel(change: SessionIntentChange): string {
 function IntentHistory({
   history,
   revertable,
+  holdBlocksRevert,
   busy,
   onRevert,
 }: {
   history: SessionIntentChange[];
   revertable: SessionIntentChange | null;
+  /** The newest unclicked change, when reverting it would lift the operator's handoff hold. */
+  holdBlocksRevert: SessionIntentChange | null;
   busy: boolean;
   onRevert: (change: SessionIntentChange) => void;
 }): React.JSX.Element {
@@ -376,6 +398,12 @@ function IntentHistory({
                   </button>
                 )}
               </div>
+              {holdBlocksRevert?.id === change.id && (
+                <p className="intent-meta intent-revert-held">
+                  Not revertable here: reverting would lift your hold on automatic handoff. Use Edit to
+                  change the text.
+                </p>
+              )}
               {change.instruction && change.origin !== "opening" && (
                 <p className="intent-meta intent-change-instruction">From: {change.instruction}</p>
               )}

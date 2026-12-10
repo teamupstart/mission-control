@@ -1854,7 +1854,16 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // control request requires its argument to be a strict subdirectory of cwd or of
         // a directory named here, so a sibling checkout is unreachable to a session that
         // did not start with it.
-        ...((opts.extraDirs.length > 0 || opts.residentStateDir) ? { additionalDirectories: [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])] } : {}),
+        //
+        // This session's private skill folder rides the same option: Claude loads the
+        // `.claude/skills` of every additional directory (`sessionSkills` in the capability).
+        ...((opts.extraDirs.length > 0 || opts.residentStateDir || opts.sessionSkillsDir)
+          ? { additionalDirectories: [
+            ...opts.extraDirs,
+            ...(opts.residentStateDir ? [opts.residentStateDir] : []),
+            ...(opts.sessionSkillsDir ? [opts.sessionSkillsDir] : []),
+          ] }
+          : {}),
         // Makes `bypassPermissions` REACHABLE for this session. It does not enter it, and
         // reading it as "skip permissions" is the mistake to avoid: the CLI has two
         // separate flags, and this option compiles to the weaker one.

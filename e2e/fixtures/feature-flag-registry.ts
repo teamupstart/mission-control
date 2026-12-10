@@ -20,6 +20,7 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
+export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 

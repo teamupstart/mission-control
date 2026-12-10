@@ -2909,6 +2909,16 @@ the agent should do independent work first, check near the expected finish, and 
 subsequent checks within the harness's limits. A command waiting for input or reporting an
 error can need attention sooner.
 
+The same instructions tell the agent to declare every wait on background work with
+`report_awaiting` before it waits, so the card shows the wait and its estimate rather than
+reading as idle or stuck. That covers ending a turn, or pausing inside one, for more than about
+two minutes while a background test run or build, CI checks on a pull request it pushed, a
+monitor, or a sleep or scheduled wakeup it set is still running. The agent gives a realistic
+`expectedBy`, declares again with a new estimate when it wakes and the work is still running,
+and calls `clear_awaiting` when the wait ends inside the same turn or it cancels the work.
+`report_blocker` is for someone other than you, or for something that will not wake the session
+when it is done; see [Sessions awaiting a background process](#sessions-awaiting-a-background-process).
+
 Codex exposes separate controls for the code cell, the subprocess, and the turn.
 
 - Code-mode `functions.wait` observes an existing cell. It accepts a `yield_time_ms` of

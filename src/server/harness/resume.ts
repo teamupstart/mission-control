@@ -16,11 +16,17 @@ import { beginResumeLaunch, createResumeLease, reconcileResumeLeases, resumeLeas
   revokeResumeLease, writeResumeRecord, type ResumeLease } from "../terminal/resume-lease.ts";
 import { harnessFor, resumeArgvFor } from "./index.ts";
 import { standingInstructionsForResume } from "../instructions/resume.ts";
+import { prepareSessionSkills, sessionSkillsTrustTarget } from "../skills/delivery.ts";
 
 export interface ResumeContext {
   managed: boolean;
   directoryGrants?: readonly import("../terminal/directory-grant.ts").DirectoryGrant[];
   resolveNamedEnvironment?: (launchHome: string) => Promise<NamedAgentEnvironment | undefined>;
+  /**
+   * Whether `resolveNamedEnvironment` hands the agent the saved agent environment: a managed
+   * resume that is not a resident's. Omitted: whenever a resolver is given.
+   */
+  forwardsAgentEnvironment?: boolean;
   requiredTools: readonly MissionMcpTool[];
   extraDirs: readonly string[];
   /**
@@ -152,6 +158,13 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     }
     const scope = harness.multiRepoDispatch;
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));
+    // A resumed terminal agent gets a fresh private skill folder, owned by this lease's home,
+    // which its guard holds for as long as the agent runs. Nothing unless session delivery holds.
+    argv.push(...prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
+      trustTarget: await sessionSkillsTrustTarget(session.agent, "terminal", {
+        forwardsAgentEnvironment: context.forwardsAgentEnvironment ?? context.resolveNamedEnvironment !== undefined,
+      }),
+    }).args);
     const advisor = context.advisorModel && harness.advisor
       ? { args: harness.advisor.launchArgs(context.advisorModel), env: harness.advisor.launchEnv(context.advisorModel) }
       : { args: [], env: {} };

@@ -1509,8 +1509,9 @@ The periodic scan records why it is not confirming a pending delivery as a code 
 code only when it changes. A read condition means the scan could not reach or read the
 transcript; the next successful read of that delivery clears it, so the code names a current
 cause. A final outcome means the scan saw a final and could not accept it; it stays until a later
-final confirms the delivery. Confirmation clears every code. A delivery with no code and no
-confirmed final is still in progress. Each confirmed final also records how it was
+final confirms the delivery. Confirmation clears every code. No code means no blocker was
+recorded, not that the delivery is still watched: an unstaged request whose turn ended, or whose
+turn another input joined, stops being watched without a code. Each confirmed final also records how it was
 attributed in `final_evidence`: `receipt`, `exact-prose`, `parent-chain`, `turn-only` or
 `unstaged-single-input`. The codes and the evidence kinds are metadata only and never hold
 request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
@@ -1528,7 +1529,7 @@ request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
 | `scan-error` | Read condition | Reading the transcript failed. |
 | `receipt-missing` | Final outcome | A final arrived without the receipt the reply was issued. |
 | `prose-mismatch` | Final outcome | The final's prose differs from the exact prose the agent proposed. |
-| `shared-turn` | Final outcome | The final could not be attributed to this request alone, including one final that carries several receipts. |
+| `shared-turn` | Final outcome | The final could not be attributed to this request alone. A final that carries more than one receipt line settles none of their requests. |
 | `cancelled` | Final outcome | The turn was interrupted or replaced before the final. |
 
 ### Spoken inbox announcements (preview)

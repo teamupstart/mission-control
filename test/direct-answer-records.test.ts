@@ -244,7 +244,7 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   const { appendFileSync, writeFileSync } = await import("node:fs");
   const { tempDir } = await import("./temp-root.mjs");
   const { mkSession } = await import("./helpers/session-fixture.ts");
-  const { anchorOperatorRequest } = await import("../src/server/db.ts");
+  const { anchorOperatorRequest, openDb } = await import("../src/server/db.ts");
   const { injectionFingerprint } = await import("../src/server/injections.ts");
   const { sessionMessages } = await import("../src/server/harness/index.ts");
   const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
@@ -272,6 +272,8 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
     const snapshot = transcript.read.snapshot!(path)!;
     anchorOperatorRequest(id, turn.revision, snapshot.fileId!, snapshot.size, injectionFingerprint(prompt));
     retireDeliveredPendingTurnKey(id, turn.revision, 3, null, session.id, identity);
+    // The outbox clock above is synthetic; the unstaged watch window is measured from wall time.
+    openDb().prepare("UPDATE operator_request_deliveries SET delivered_at = ? WHERE request_id = ?").run(Date.now(), id);
     return prompt;
   };
   const stage = (requestId: string, afterAdditionalInput?: true, writtenAnswer?: string, kind: SpokenReplyKind = "information") => stageWrittenReply(session.id, identity, { requestId, afterAdditionalInput, writtenAnswer, final: true, kind }, transcript, session.agentSessionId);
@@ -1424,8 +1426,9 @@ test("a Claude final settles its staged reply through parallel tool results and 
   scan();
   scan();
   assert.deepEqual(finals.map(f => [f.requestId, f.evidence, f.final]), [[id, "parent-chain", { recordId: "final", text: "CI passed on every check." }]]);
-  assert.deepEqual({ ...await deliveryRow(id), settle_blocker_at: null }, { final_record_id: "final", final_evidence: "parent-chain",
-    settle_blocker: null, settle_blocker_at: null, cancelled_at: null, native_reply_cursor: (await deliveryRow(id)).native_reply_cursor });
+  const settled = await deliveryRow(id);
+  assert.deepEqual([settled.final_record_id, settled.final_evidence, settled.settle_blocker, settled.settle_blocker_at, settled.cancelled_at],
+    ["final", "parent-chain", null, null, null]);
 });
 
 test("descent from the request is still required: another input, a foreign queued message or an off-chain parent keeps the reply unconfirmed", async () => {
@@ -1487,8 +1490,6 @@ for (const agent of ["claude", "codex", "pi"] as const) {
     const onFinal = admitWrittenAnswer.bind(null, registry);
     const request = (id: string, turn: string) => {
       const prompt = deliver(id, null, "Fix CI");
-      // The fixture's outbox clock is synthetic; the watch window is measured from wall time.
-      openDb().prepare("UPDATE operator_request_deliveries SET delivered_at = ? WHERE request_id = ?").run(Date.now(), id);
       if (agent === "codex") {
         append({ type: "event_msg", payload: { type: "task_started", turn_id: turn } });
         append({ type: "event_msg", payload: { type: "user_message", turn_id: turn, message: prompt } });
@@ -1602,6 +1603,7 @@ test("each reason the scan gives up on a pending row is recorded as one metadata
   assert.deepEqual(claude.finals.at(-1), { requestId: "unsigned", evidence: "receipt",
     final: { recordId: "unsigned-final", text: secret + " landed." } }, "the callback's text drops the receipt line");
   await record("settled", "unsigned");
+  assert.equal((await deliveryRow("unsigned")).settle_blocker_at, null, "settlement clears the blocker's time with its code");
 
   const shared = staged(claude, "shared", true)!;
   final(claude, "shared", "Both answered.\n\n" + finalReceiptLine(shared) + "\n" + finalReceiptLine("11111111-2222-4333-8444-555555555555"));
@@ -1713,4 +1715,45 @@ test("a read condition clears on the next successful read, while a rejected fina
   fixture.scan();
   assert.equal(await code(signed), null);
   assert.equal((await deliveryRow(signed)).final_evidence, "receipt");
+});
+
+test("an unstaged final settles only inside its window, alone, and survives a work-start check that reads it first", async () => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { recordWorkStart, workStartHandoffReady } = await import("../src/server/voice/direct-answer-records.ts");
+  const { finalReceiptLine } = await import("../src/shared/voice-direct-answers.ts");
+  const { append, scan, deliver, finals, session, identity } = await nativeReplyFixture("claude");
+  const request = (id: string) => append({ type: "user", uuid: id + "-request", parentUuid: null, message: { role: "user", content: deliver(id, null, "Fix CI") } });
+  const final = (id: string, text: string) => append({ type: "assistant", uuid: id + "-final", parentUuid: id + "-request",
+    message: { role: "assistant", stop_reason: "end_turn", content: text } });
+
+  // A work-start check that reaches the final first stops without consuming it.
+  const started = "start-reads-first";
+  request(started);
+  scan();
+  assert.ok(recordWorkStart(session, identity, started));
+  final(started, "CI is green.");
+  assert.equal(workStartHandoffReady(session, identity, started), false, "the final makes the start obsolete");
+  scan();
+  assert.deepEqual(finals.map(f => [f.requestId, f.evidence]), [[started, "unstaged-single-input"]]);
+
+  // A final carrying other requests' receipts answers several requests: it settles none.
+  const multi = "multiple-receipts";
+  request(multi);
+  scan();
+  final(multi, "Both done.\n\n" + finalReceiptLine("11111111-2222-4333-8444-555555555555") + "\n"
+    + finalReceiptLine("66666666-7777-4888-9999-000000000000"));
+  scan();
+  assert.equal((await deliveryRow(multi)).final_record_id, null);
+  assert.equal((await deliveryRow(multi)).settle_blocker, "shared-turn");
+
+  // A transcript first readable after the window: the request still binds, its final does not settle.
+  const late = "late-transcript";
+  request(late);
+  final(late, "Late.");
+  openDb().prepare("UPDATE operator_request_deliveries SET delivered_at = ? WHERE request_id = ?").run(Date.now() - 25 * 60 * 60_000, late);
+  scan();
+  scan();
+  const row = openDb().prepare("SELECT request_record_id, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(late);
+  assert.deepEqual({ ...row }, { request_record_id: late + "-request", final_record_id: null });
+  assert.deepEqual(finals.map(f => f.requestId), [started]);
 });

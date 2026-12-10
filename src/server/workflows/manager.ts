@@ -249,6 +249,7 @@ import {
 } from "./external-binding.ts";
 import {
   WorkflowStore,
+  WorkflowRunLifecycleError,
   WORKFLOW_RETENTION_BATCH_SIZE,
   type RunCursor,
   type ForemanCompletionStoreInput,
@@ -4063,12 +4064,14 @@ export class WorkflowManager {
         },
       }, now);
     } catch (error) {
-      // The transaction rolled back, so the run is untouched. A restore the lifecycle table
-      // refuses is a refusal the operator can read, never a 500 from the route.
+      // Only the lifecycle table's refusal is a refusal. The transaction rolled back, so the
+      // run is untouched. Any other store failure is a server fault and keeps its 500.
+      if (!(error instanceof WorkflowRunLifecycleError)) throw error;
+      console.warn(`[workflow] run=${run.id} grant refused by lifecycle: ${error.message}`);
       return {
         ok: false,
         reason: "conflict",
-        message: `The run cannot be restored after this grant: ${error instanceof Error ? error.message : String(error)}`,
+        message: "The run cannot be moved back into its parked phase after this grant. Resubmit it instead.",
       };
     }
     if (!updated) {

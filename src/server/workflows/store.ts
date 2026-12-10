@@ -554,6 +554,18 @@ function runLifecycleRecord(run: WorkflowRunMetadata): {
  * produced. Silently rewriting it would persist a run its author did not mean, in a phase
  * nobody would think to look for.
  */
+/**
+ * The lifecycle table refused a state a writer tried to persist. Typed so a caller can turn
+ * exactly this rejection into a refusal and let every other store failure (disk, constraint,
+ * corruption) reach the server error handler as the server fault it is.
+ */
+export class WorkflowRunLifecycleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowRunLifecycleError";
+  }
+}
+
 function assertRunLifecycle(
   id: string,
   status: WorkflowRun["status"],
@@ -562,7 +574,7 @@ function assertRunLifecycle(
 ): void {
   const violation = workflowRunLifecycleViolation({ status, phase, gateState });
   if (violation) {
-    throw new Error(`Workflow run ${id} cannot be persisted as ${status}/${phase}: ${violation}`);
+    throw new WorkflowRunLifecycleError(`Workflow run ${id} cannot be persisted as ${status}/${phase}: ${violation}`);
   }
 }
 

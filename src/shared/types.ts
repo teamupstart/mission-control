@@ -16,6 +16,7 @@ import type { ResidentProfile, ResidentRunSummary } from "./residents.ts";
 import type { TaskLaunchFailure } from "./launch-failure.ts";
 import type { TaskShaping } from "./shaping.ts";
 import type { TaskHibernation } from "./hibernation.ts";
+import type { IntentProposalDetails } from "./intent.ts";
 import type { CheapAction, Divergence, SkipReason } from "./foreman.ts";
 import type { ForemanHealthStatus } from "./foreman-health.ts";
 import type { ForemanModelRole, ResolvedForemanModel } from "./foreman-models.ts";
@@ -3373,6 +3374,8 @@ export interface GoalAmendmentDetails {
 export interface ReviewItem {
   /** Present only for a review backed by a stored Goal amendment proposal. */
   goalAmendment?: GoalAmendmentDetails;
+  /** Present only for an intent card (`isIntentProposalReview`), from its stored proposal. */
+  intentProposal?: IntentProposalDetails;
   id: string;
   sessionId: string;
   kind: ReviewKind;

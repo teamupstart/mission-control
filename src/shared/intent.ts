@@ -80,6 +80,10 @@ export interface SessionIntentRead {
   opening: string | null;
   /** Instructions recorded as steering rather than as a change to the intent. */
   steering: WorkflowSteeringNote[];
+  /** The conversation's open intent card, if any (phase 2). */
+  proposal: SessionIntentProposalSummary | null;
+  /** The task's stop-asking grant (phase 2). */
+  stopAsking: IntentStopAsking;
 }
 
 export function isIntentActor(value: unknown): value is IntentActor {
@@ -149,3 +153,101 @@ export function intentChangedNotice(objectiveVersion: number, objective: string)
 export function dropsOperatorHandoffHold(current: string | null, next: string): boolean {
   return hasOperatorHandoffHold(current) && !hasOperatorHandoffHold(next);
 }
+
+// ---- Proposals (phase 2: docs/plans/editable-intent/phase-2-proposal-cards.md) ----
+
+/**
+ * The one decision an intent card asks. Persisted in a review's decisions: never rename it, or an
+ * open card reads back as an ordinary question.
+ */
+export const INTENT_PROPOSAL_DECISION = "decide-intent-proposal";
+/** The card's two answers, as option ids. Persisted with the answer; append-only. */
+export const INTENT_PROPOSAL_ACCEPT = "accept";
+export const INTENT_PROPOSAL_KEEP = "keep";
+
+/** How a card ended. Null while it is open. Persisted in `intent_proposals.outcome`; append-only. */
+export const INTENT_PROPOSAL_OUTCOMES = ["accepted", "kept", "superseded"] as const;
+export type IntentProposalOutcome = (typeof INTENT_PROPOSAL_OUTCOMES)[number];
+
+/** The most alternative wordings one card carries, beside its own proposed text. */
+export const INTENT_PROPOSAL_ALTERNATIVES_MAX = 3;
+
+/** A later proposal that joined an open card: its wording, who proposed it and why. */
+export interface IntentProposalAlternative {
+  source: IntentProposalSource;
+  text: string;
+  instruction: string | null;
+}
+
+/** What an intent card shows (`ReviewItem.intentProposal`), hydrated from its stored proposal. */
+export interface IntentProposalDetails {
+  source: IntentProposalSource;
+  /** The task the conversation belongs to, or null for a session with no task. */
+  taskId: string | null;
+  /** The intent version the card was filed against. An answer is refused once it moves. */
+  objectiveVersion: number;
+  /** The intent as it stands, read-only on the card. */
+  currentIntent: string | null;
+  /** What caused the card: the operator's message, or the session's reason. */
+  instruction: string | null;
+  /** The text the box starts with. */
+  proposed: string;
+  alternatives: IntentProposalAlternative[];
+  /** The card offers "Stop asking about intent changes for this task". */
+  canStopAsking: boolean;
+  outcome: IntentProposalOutcome | null;
+}
+
+/** The open card a session's Intent tab links to (contract C6). */
+export interface SessionIntentProposalSummary {
+  reviewId: string;
+  source: IntentProposalSource;
+  objectiveVersion: number;
+  proposed: string;
+  createdAt: number;
+}
+
+/** A task's stop-asking grant (`intent_standing_approvals`), as the Intent tab reads it. */
+export interface IntentStopAsking {
+  /** Null for a session with no task: the tab shows no switch. */
+  taskId: string | null;
+  enabled: boolean;
+  grantedAt: number | null;
+}
+
+/** Whether a review is an intent card. Keys on the decision id, which is all a review carries. */
+export function isIntentProposalReview(
+  review: { kind: string; decisions?: ReadonlyArray<{ id: string }> | null },
+): boolean {
+  return review.kind === "input" && review.decisions?.[0]?.id === INTENT_PROPOSAL_DECISION;
+}
+
+/** The rationale prefix of a card's instruction kept as steering by the operator's Keep. */
+export const INTENT_KEPT_RATIONALE = "Kept by you:";
+/** The rationale prefix of an `unclear` instruction kept as steering under a stop-asking grant. */
+export const INTENT_KEPT_AUTOMATICALLY_RATIONALE = "Kept automatically:";
+/** The rationale prefix an accepted card writes on the Goal. */
+export const INTENT_ACCEPTED_RATIONALE = "Accepted by you:";
+/** The rationale prefix of a session's proposal applied under a stop-asking grant. */
+export const INTENT_AUTO_APPROVED_RATIONALE = "Approved automatically:";
+
+/**
+ * The notice a session is sent when the operator keeps the current intent over the session's own
+ * proposal (contract C4): the fixed lead, the version kept, and not to propose it again.
+ */
+export function intentKeptNotice(objectiveVersion: number): string {
+  return `${INTENT_NOTICE_LEAD} The operator kept the current intent (version ${objectiveVersion}) instead of the change you proposed. Keep working to it, and do not propose that change again.`;
+}
+
+/** The card's title, so the inbox reads it as an intent card. */
+export function intentProposalTitle(source: IntentProposalSource): string {
+  return source === "session" ? "The session proposes a new intent" : "Change this session's intent?";
+}
+
+/**
+ * The launch guidance a judged session receives while the preview is on (plan section 4b): when to
+ * propose a change itself, and when to leave it to the classifier.
+ */
+export const INTENT_PROPOSAL_GUIDANCE = `## Proposing a change to your intent
+
+Mission Control judges this session's work against its intent. Read it with \`get_intent\`. If the work shows the intent cannot or should not be met as written, call \`propose_intent_change\` with the whole revised intent and a one-line reason; the operator decides. Do not use it to restate the operator's own steering, which Mission Control already reconciles. Keep working while a proposal waits.`;

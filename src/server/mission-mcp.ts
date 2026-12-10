@@ -101,6 +101,8 @@ export const MISSION_MCP_TOOLS = [
   "mission_settings",
   "report_awaiting",
   "clear_awaiting",
+  "get_intent",
+  "propose_intent_change",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
   // scrapes `registerTool("...")` out of the server and compares the two lists by value, and
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
@@ -169,6 +171,30 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
 };
 
 /**
+ * Which kinds something can judge (Foreman invited, or a workflow bound), and so which may be asked
+ * to propose an intent change (docs/plans/editable-intent, plan section 4b). A resident has no
+ * completion to judge. A `Record` so a new kind says which it is.
+ */
+export const KIND_CAN_BE_JUDGED: Record<TaskKind, boolean> = {
+  document: true,
+  ship: true,
+  bugfix: true,
+  scout: true,
+  plan: true,
+  pipeline: true,
+  chat: true,
+  resident: false,
+};
+
+/**
+ * The intent tools a launch pre-approves: only while `editable-intent` is on at launch, so every
+ * dispatch's argv is unchanged with the preview off, and only for a kind something can judge.
+ */
+export function intentMissionMcpTools(task: Pick<Task, "kind">, editableIntent: boolean): readonly MissionMcpTool[] {
+  return editableIntent && KIND_CAN_BE_JUDGED[task.kind] ? ["get_intent", "propose_intent_change"] : [];
+}
+
+/**
  * The Mission tools Grill me first needs, whatever the task's kind: the interview asks every
  * round with `request_plan_decisions`. THE one statement of that rule - a fresh launch reads it
  * through `kindMissionMcpRequirement`, and assigning to a live session asks that session's
@@ -195,13 +221,17 @@ export function kindMissionMcpRequirement(
   task: Pick<Task, "kind" | "workflowId" | "planInputs" | "grillFirst">,
   requested: MissionMcpRequirement | null,
   workflowEvidence = false,
+  /** `editable-intent` is on at launch: pre-approve the intent tools (`intentMissionMcpTools`). */
+  editableIntent = false,
 ): MissionMcpRequirement | null {
   const required = KIND_MISSION_MCP_TOOLS[task.kind];
   const grillFirst = grillFirstMissionMcpTools(task);
-  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length && grillFirst.length === 0) return requested;
+  const intent = intentMissionMcpTools(task, editableIntent);
+  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length && grillFirst.length === 0 && intent.length === 0) return requested;
   const tools = new Set<MissionMcpTool>(requested?.tools ?? []);
   for (const tool of required) tools.add(tool);
   for (const tool of grillFirst) tools.add(tool);
+  for (const tool of intent) tools.add(tool);
   if (workflowEvidence) tools.add(SUBMIT_WORKFLOW_EVIDENCE_TOOL);
   if (task.planInputs?.length) tools.add(PLAN_READ_TOOL);
   return { tools: [...tools] };

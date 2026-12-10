@@ -6364,6 +6364,7 @@ export function App(): React.JSX.Element {
                 workflowRunsBySession={workflowRunsBySession}
                 onClose={() => setWorkflowBindingTarget(null)}
                 onRun={openWorkflowRun}
+                onOpenReview={openSessionAsks}
               />
             </>
           )}

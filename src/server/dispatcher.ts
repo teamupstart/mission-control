@@ -142,7 +142,7 @@ import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type L
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -657,7 +657,7 @@ export class Dispatcher {
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
       const missionMcp = withOperatorInputTools(
-        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence),
+        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, featureEnabled(EDITABLE_INTENT_FLAG_ID)),
         capabilitiesFor(task.agent).missionTools?.mechanism,
       );
       // Which runtime this launch takes, resolved ONCE and read twice: the guard below and

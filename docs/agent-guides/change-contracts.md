@@ -1244,6 +1244,31 @@ The callers after phase 1 of `docs/plans/editable-intent`:
   Foreman are refused. A desktop click armed with `intentClick` labels the change `desktop`;
   otherwise it is `browser`.
 
+Phase 2 (`src/server/intent/proposals.ts`) adds these:
+
+- An accepted intent card, `resolveIntentProposal` through `prepareAccept`: `proposal_accepted`,
+  the card's source (`classifier` or `session`), actor `human` or `mctl`, clicked, the
+  operator-confirmed fields set. A classifier card's instruction resolves with it and the
+  instructions queued behind it resume. It is the one answer path for the
+  `decide-intent-proposal` decision, from the dashboard's resolve route and `mctl`'s
+  `/dispatch/answers` alike; an editable-intent operator test (`isIntentOperator`) guards the
+  `/api` door, and any actor but the operator or `mctl` is refused with 403.
+- A session's own proposal under the task's stop-asking grant, `proposeSessionIntent`:
+  `proposal_auto_approved`, source `session`, actor `session:<id>`, unclicked.
+- `editIntent` closes the conversation's open card as superseded in the transaction of its write.
+
+Two writes change no objective and so log no row through the writer: `Registry.prepareIntentKeep`
+(a card's **Keep**, a dismissal, or Accept with the current text; for a classifier card it records
+the instruction as one steering note with the rationale prefix `Kept by you:`, and it sets the
+operator-confirmed fields), and the refiner's `unclear` verdict under a stop-asking grant, which
+resolves as steering with the prefix `Kept automatically:` and no operator-confirmed fields. While
+an intent card is open for a conversation the refiner classifies nothing for it, and for a judged
+session with the preview on a `replace` or `unclear` verdict files a card instead of writing. A
+stop-asking grant or revoke writes its row directly through `insertSessionIntentChange`
+(`stop_asking_granted`, `stop_asking_revoked`, equal versions, clicked), from the card's answer
+or `setIntentStopAsking` in `src/server/intent/stop-asking.ts`. With the preview on, the accept
+route answers 409 while an intent card is open for the conversation.
+
 After an operator's edit or revert the session is sent an intent notice through
 `sendIntentNotice` (`src/server/intent/notice.ts`), the only sender of a turn with origin
 `intent`. The turn is queued through the composer outbox, so the Goal pipeline never captures

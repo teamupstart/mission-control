@@ -1,4 +1,5 @@
 import { isGoalAmendmentReview } from "@shared/goal.ts";
+import { isIntentProposalReview } from "@shared/intent.ts";
 import { createHash } from "node:crypto";
 import { managedPlanPreview, PLAN_APPROVAL_DECISION, PLAN_APPROVAL_OPTION } from "@shared/managed-plans.ts";
 import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
@@ -68,7 +69,10 @@ export function reviewShapeOf(review: ReviewItem): ReviewShape {
       : { type: "dashboard-only", decisions: decisions.length };
   }
   // An `input` review: a free-text question, or one with a single set of discrete options.
-  if (isGoalAmendmentReview(review) || isInstructionProposal(review.id)) return { type: "dashboard-only", decisions: Math.max(decisions.length, 1) };
+  // An intent card is answered with text in a box: the dashboard's, or `mctl`'s own path in `answers.ts`.
+  if (isGoalAmendmentReview(review) || isInstructionProposal(review.id) || isIntentProposalReview(review)) {
+    return { type: "dashboard-only", decisions: Math.max(decisions.length, 1) };
+  }
   if (decisions.length > 1 || decisions[0]?.multiSelect) {
     return { type: "dashboard-only", decisions: decisions.length };
   }

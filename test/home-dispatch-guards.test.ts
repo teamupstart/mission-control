@@ -30,8 +30,9 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent.
-  assert.equal(dispatch.length, 17);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent and its
+  // POST /dispatch/tasks/:taskId/intent-stop-asking.
+  assert.equal(dispatch.length, 18);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -157,12 +158,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
-  // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
-  // `editable-intent` off.
+  // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
+  // /api/tasks/:id/intent-stop-asking, which answer 404 with `editable-intent` off, and the session
+  // tools' POST /mcp/intent/read and POST /mcp/intent/propose, which answer 401 without a token.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 550);
+  assert.equal(others.length, 553);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a631067d2b3e107ced2427e1ddc9ed02eb0958057788cb64f0dd95420a3485c5");
+    "9636dbe0ca30e260338de6033de7469923dadb064a84fcf50f8ebec51e4da053");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -149,6 +149,8 @@ When given a log row, `sendIntentNotice` records `sent` or `skipped` on it throu
 Phase 3 takes the next for `workflow_run_intent_adoptions`. Phases 4 and 5 add no schema.
 Phase 1 landed as schema **124**: `main` took 123 (`merge_commit_sha`) while phase 1 was open,
 so phases 2 and 3 take the next free version after 124.
+Phase 2 took **125** on top of phase 1's 124. `main` has since taken 124 for
+`worktree_slots.prepared_layer`, so phases 1 and 2 renumber when they merge.
 `tasks.intent_edited_at` is written from phase 1 and first read in phase 5, so the timestamp
 is accurate for edits made between the two.
 

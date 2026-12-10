@@ -1136,6 +1136,15 @@ export const ResolveReviewSchema = z.object({
    * only beside `action: "answer"`.
    */
   approveFutureBundles: z.boolean().optional(),
+  /**
+   * An intent card's answer (docs/plans/editable-intent, plan section 4): the text in the card's
+   * box, which **Accept** applies. Checked against `INTENT_MAX` when parsed (declared further down).
+   */
+  intentText: z.string().refine((text) => text.length <= INTENT_MAX, "The intent is too long.").optional(),
+  /** "Stop asking about intent changes for this task", ticked on an intent card. Honoured with either answer. */
+  stopAskingIntent: z.boolean().optional(),
+  /** The request id of a desktop click armed for the card's session (contract C7). Labels the surface only. */
+  intentClick: z.uuid().optional(),
 }).transform((resolution) => ({
   ...resolution,
   response: resolution.action === "dismiss" ? null : resolution.response,
@@ -6067,6 +6076,35 @@ export const IntentEditSchema = z.union([
   z.strictObject({ revertChangeId: z.number().int().positive(), ...IntentEditBase }),
 ]);
 export type IntentEdit = z.infer<typeof IntentEditSchema>;
+
+/**
+ * `PUT /api/tasks/:id/intent-stop-asking` (plan section 5): turn the task's stop-asking grant on or
+ * off. `sessionId` names the conversation whose History records the change; `intentClick` labels a
+ * desktop click (contract C7). `mctl` sends `{ enabled }` to `POST /dispatch/tasks/:taskId/intent-stop-asking`.
+ */
+export const IntentStopAskingSchema = z.strictObject({
+  enabled: z.boolean(),
+  sessionId: z.string().min(1).max(200),
+  intentClick: z.uuid().optional(),
+});
+export type IntentStopAskingRequest = z.infer<typeof IntentStopAskingSchema>;
+export const DispatchIntentStopAskingSchema = z.strictObject({ enabled: z.boolean() });
+
+/** The most a session's reason for proposing an intent change may hold. */
+export const INTENT_PROPOSAL_REASON_MAX = 2000;
+
+/** `POST /mcp/intent/read`: the calling session's own intent (`get_intent`). */
+export const McpIntentReadSchema = z.object({
+  env: EnvSchema,
+  sessionId: z.string().nullable().optional().default(null),
+  cwd: z.string().nullable().optional().default(null),
+});
+
+/** `POST /mcp/intent/propose`: the calling session proposes a new intent (`propose_intent_change`). */
+export const McpIntentProposeSchema = McpIntentReadSchema.extend({
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+  reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX),
+});
 
 /**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -

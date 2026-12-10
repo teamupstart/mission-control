@@ -39606,6 +39606,94 @@ body.foreman-sidecar-open .modal-backdrop {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* The Intent tab's banner while an intent card is open, and its stop-asking switch. */
+.intent-proposal-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in oklab, var(--attention) 45%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--attention) 9%, var(--panel-2));
+  color: var(--fg);
+  font-size: 12.5px;
+}
+.intent-proposal-banner > span {
+  flex: 1 1 260px;
+}
+.intent-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+/* The intent card in the review modal (`ReviewModal.tsx`). The modal shell supplies the
+   horizontal inset, so nothing here declares one. */
+.intent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /* The bordered body box's own padding, as `.question` gives an input review's body. */
+  padding: 12px 14px 14px;
+}
+.intent-card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.intent-card-label {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.intent-card-current {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.intent-card-current :first-child {
+  margin-top: 0;
+}
+.intent-card-current :last-child {
+  margin-bottom: 0;
+}
+.intent-card .intent-editor-text {
+  min-height: 140px;
+}
+.intent-card-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+/* The checkbox leads the row here: it qualifies both answers, not only the last button. */
+.intent-card-actions .decisions-standing-approval {
+  margin-left: 0;
+}
+.wf-error-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.wf-error-row .wf-error {
+  flex: 1 1 240px;
+}
 .fd-history-head {
   margin-top: 4px;
   padding: 0 2px;

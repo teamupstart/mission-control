@@ -14,6 +14,9 @@ import {
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem } from "@shared/types.ts";
 import { openDb } from "../db.ts";
+import { INTENT_PROPOSAL_ACCEPT, INTENT_PROPOSAL_DECISION, isIntentProposalReview } from "@shared/intent.ts";
+import { ResolveReviewSchema } from "@shared/protocol.ts";
+import { resolveIntentProposal } from "../intent/proposals.ts";
 import { parseBody } from "../http-body.ts";
 import { ReviewResolutionError } from "../reviews.ts";
 import {
@@ -266,6 +269,14 @@ function answer(
     return refuse(409, "this review was already settled");
   }
 
+  // An intent card (docs/plans/editable-intent): `mctl` answers it through the same function the
+  // dashboard does, an option for the choice and text for the intent. A home session is an agent,
+  // and answers it in the dashboard like any other card it cannot read as a question.
+  if (isIntentProposalReview(review)) {
+    if (surface !== "cli") return refuse(400, ANSWER_IN_DASHBOARD);
+    return intentCardAnswer(deps, review, task.id, identity, body);
+  }
+
   const shape = reviewShapeOf(review);
   if (shape.type === "dashboard-only") return refuse(400, ANSWER_IN_DASHBOARD);
 
@@ -297,6 +308,48 @@ function answer(
   if (!updated) return refuse(404, "no such review");
   if (updated.status === "pending" || updated.status === "snoozed") return refuse(409, "the review could not be settled");
   return { receipt: { reviewId: review.id, taskId: task.id, sent: settlement.sent, at } };
+}
+
+/**
+ * `mctl`'s answer to an intent card: `option` is `Accept` or `Keep current intent`, and `text`,
+ * beside Accept, is the intent to apply (the card's proposed text without it). Settled through
+ * `resolveIntentProposal` with actor `mctl`, its receipt committed with the answer.
+ */
+function intentCardAnswer(
+  deps: HomeDispatchDeps,
+  review: ReviewItem,
+  taskId: string,
+  identity: string,
+  body: HomeDispatchAnswerRequest,
+): { receipt: HomeDispatchReceipt } | { refusal: Refusal } {
+  if (body.action !== "answer") return refuse(400, "an intent card takes an answer: Accept, or Keep current intent");
+  const option = review.decisions?.[0]?.options.find((o) => o.label === body.option);
+  if (!option) return refuse(400, `choose one of the options: ${(review.decisions?.[0]?.options ?? []).map((o) => o.label).join(", ")}`);
+  const text = body.text?.trim() ? body.text : undefined;
+  if (text !== undefined && option.id !== INTENT_PROPOSAL_ACCEPT) return refuse(400, "only Accept takes the intent's text");
+  const parsed = ResolveReviewSchema.safeParse({
+    action: "answer",
+    selections: [{ decisionId: INTENT_PROPOSAL_DECISION, selected: [option.id], other: null }],
+    ...(text !== undefined ? { intentText: text } : {}),
+  });
+  if (!parsed.success) return refuse(400, parsed.error.issues[0]?.message ?? "the answer is not valid");
+  const at = Date.now();
+  const sent = text !== undefined ? `${option.label}: ${text}` : option.label;
+  const result = resolveIntentProposal(deps.registry, deps.reviews, review.id, parsed.data, "mctl", {
+    operator: false,
+    surface: "mctl",
+    alsoPersist: () => {
+      openDb()
+        .prepare(
+          `INSERT INTO home_dispatch_receipts (review_id, task_id, session_id, surface, sent, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(review.id, taskId, identity, "cli", sent, at);
+    },
+  }, at);
+  if (!result) return refuse(404, "no such review");
+  if (result.kind === "refused") return refuse(result.status, result.error);
+  return { receipt: { reviewId: review.id, taskId, sent, at } };
 }
 
 /** `POST /dispatch/answers` (7.8). The actor is `home:{sessionId}`, `home-approval:{sessionId}` or `mctl`. */

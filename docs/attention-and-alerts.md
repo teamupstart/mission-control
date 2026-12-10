@@ -80,6 +80,17 @@ A plan the agent [revised](sessions.md#revising-a-filed-plan) replaces its earli
 than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so on), and
 **Earlier version** beside the tag shows the form it replaced, read-only.
 
+With the `editable-intent` preview on, an [intent card](sessions.md#intent-cards-preview) is filed
+by Mission Control, not by the agent: **Change this session's intent?** when the classifier reads
+your message in a judged session as replacing the intent or cannot tell, or **The session proposes
+a new intent** when the session asked. It is listed among that session's questions and counts in
+**to answer**. The card holds the session's completion like an open question (prompted
+completion, workflow resumption and evidence preparation wait, and a manual workflow submission
+and Foreman's completion claim are refused) while the session keeps working. Foreman never
+answers it, and neither does a session acting through session control; only you, or `mctl`,
+decide it. It offers no **Remind me later**. A card that went stale, or one closed by your edit in
+the Intent tab, leaves the inbox as superseded.
+
 ### One name for an agent
 
 One rule names an agent wherever the inbox and its alerts name one: alert titles (the toast and the Away digest alike),

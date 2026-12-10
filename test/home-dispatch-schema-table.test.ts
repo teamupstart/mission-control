@@ -88,6 +88,9 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchConfigSchema", { launcher: { prompt: true } }, { launcher: {} }],
   ["HomeDispatchIntentReadSchema", { goal: intentGoal, history: [intentChange], opening: null, steering: [] }, { goal: intentGoal, history: [{ ...intentChange, origin: "guessed" }], opening: null, steering: [] }],
   ["HomeDispatchIntentEditResultSchema", { goal: intentGoal, change: intentChange, notice: "sent" }, { goal: intentGoal, change: intentChange }],
+  ["HomeDispatchIntentStopAskingResultSchema",
+    { stopAsking: { taskId: "t1", enabled: true, grantedAt: 1 }, change: { ...intentChange, origin: "stop_asking_granted" } },
+    { stopAsking: { taskId: "t1", enabled: "yes", grantedAt: 1 }, change: null }],
 ];
 
 type Parser = { safeParse: (value: unknown) => { success: boolean } };

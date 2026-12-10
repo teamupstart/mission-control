@@ -13,11 +13,12 @@ import {
 import { INTENT_MAX, type IntentEdit } from "@shared/protocol.ts";
 import type { SessionGoal } from "@shared/types.ts";
 import type { WorkflowSteeringNote } from "@shared/workflow.ts";
-import { loadSessionIntentChanges } from "../db.ts";
+import { inSessionGoalTransaction, loadOpenIntentProposal, loadSessionIntentChanges } from "../db.ts";
 import { waitingHandoffChange, waitingInstructions } from "../goal/waiting.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
 import { sendIntentNotice } from "./notice.ts";
+import { intentProposalSupersession } from "./proposals.ts";
 
 /**
  * The operator's direct edit of a session's intent, and its revert (docs/plans/editable-intent,
@@ -124,8 +125,19 @@ export function editIntent(
     ...(steering.length ? { steering } : {}),
   }, now);
   if (!prepared) return { ok: false, status: 404, error: INTENT_EDIT_ERRORS.noSession };
-  const change = prepared.persist();
+  // An open intent card for this conversation is closed as superseded by the edit, in its
+  // transaction (phase 2). A session whose wording had joined it is sent nothing more: the
+  // intent notice below already tells it the new intent.
+  const open = loadOpenIntentProposal(noteKeyFor(session));
+  const closing = open ? intentProposalSupersession(registry, open) : null;
+  const written: { change: SessionIntentChange | null } = { change: null };
+  inSessionGoalTransaction(() => {
+    written.change = prepared.persist();
+    closing?.persist();
+  });
+  const { change } = written;
   prepared.publish();
+  closing?.publish();
   // After the commit, like every daemon turn: the notice reports a change that already happened.
   // The caller gets the outcome too, so the operator learns when the session was not told.
   const notice = sendIntentNotice(sessionId, intentChangedNotice(version, objective), change?.id);

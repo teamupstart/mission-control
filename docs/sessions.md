@@ -2393,7 +2393,9 @@ notified, and that it keeps working to the previous text until it is told. Any
 instruction still waiting to be reconciled is recorded as steering, superseded by your edit. If
 the text you save drops the line `Automatic handoff: operator only`, the box warns that saving
 lifts the hold. While the intent is reconciling or `unclear`, **Accept intent as is** does what
-the drawer's accept button does.
+the drawer's accept button does. It is hidden while an [intent card](#intent-cards-preview) is
+open for the session, because the card is where that decision is made, and the daemon refuses
+the accept route with 409 until the card is answered.
 
 **History** lists every change, newest first, with what made it (the opening request, the
 classifier's amendment or replacement, a relayed amendment, your edit, a revert) and a tag:
@@ -2408,6 +2410,79 @@ so. The opening request and the steering notes are shown below, read-only.
 The edit is the operator's alone: an agent, a session acting through session control and
 Foreman cannot edit or revert an intent. `mctl` reaches the same edit through
 [its own door](headless-mode.md).
+
+#### Intent cards (preview)
+
+With the **Editable intent** preview on, a large change to a judged session's intent asks you
+first. A **judged session** is one something decides is done: Foreman is invited, or a workflow
+is bound to its conversation. Other sessions behave as before.
+
+When the classifier reads your message in a judged session, it asks before anything moves:
+
+| The classifier reads it as | What happens |
+|---|---|
+| `steer` | The focus changes and the intent stays, as before |
+| `amend` | The intent is extended on its own, as before, tagged **no click** in History |
+| `replace` | One inbox card, **Change this session's intent?**, with the classifier's text in the box. The intent does not move until you answer |
+| `unclear` | One card whose box holds the current intent, so you can write what you meant |
+
+A message that restricts or releases automatic handoff never files a card. While a card is
+open, its message stays unresolved, so the Goal reads as reconciling and Foreman skips the
+session, and the classifier reads no further messages for that conversation: they wait in order
+and are classified once you answer. The tactical focus still updates at once.
+
+The card shows what caused it, the current intent read-only and the proposed intent in an
+editable box. **Accept** applies whatever is in the box as a new version, tagged **your click**
+in History, and sends the session an intent notice. Accept with the current text unchanged is
+treated as **Keep current intent**, and so is dismissing the card. **Keep current intent** leaves
+the intent as it is and records a classifier card's message as a steering note whose rationale
+starts `Kept by you:`; messages waiting behind it stay queued. Both answers record that you
+confirmed the intent at that version. The box warns when its text drops the line
+`Automatic handoff: operator only`, as the Edit box does.
+
+There is at most one open card per conversation. A proposal that arrives while one is open joins
+it: its wording is listed as an alternative you can load into the box, up to three alternatives,
+and its reason is added to the card. A card goes stale once the intent version it was filed
+against changes, or, for a classifier card, once its message is no longer next in the queue. A
+stale card holds nothing, cannot be accepted, and is closed as superseded the next time it is
+read or answered. Saving an edit in the Intent tab closes an open card the same way. A card stays
+open and answerable if its session later stops being judged.
+
+While a card is open the session keeps working, but completion waits for you, as it does for an
+open question: prompted completion, workflow resumption and automatic evidence preparation hold,
+a manual workflow submission is refused, and Foreman's completion claim is refused (see
+[Foreman](foreman.md)). Foreman never answers the card. The Intent tab's pip shows 1 and a banner
+links to the card, so a waiting card is visible without opening the inbox.
+
+A session can propose a change itself with two Mission Control tools, launched pre-approved
+while the preview is on: `get_intent` returns the intent, its version, whether something judges
+the session and whether a card is open, and `propose_intent_change({ proposedIntent, reason })`
+files a proposal. A session launched with the preview on is told to propose only when its work
+shows the intent cannot or should not be met as written, never to restate your steering. The
+first matching row applies:
+
+| Situation | Result |
+|---|---|
+| A card is already open for the conversation | Joins that card as an alternative wording |
+| Judged session, no stop-asking grant | A card, **The session proposes a new intent**, is filed. The tool returns a receipt and the answer arrives later |
+| Judged session, stop-asking granted | Applied at once, logged as **Proposal approved automatically**, **no click** |
+| Nothing judges the session | Refused: the intent was left unchanged |
+
+On Accept the session receives the intent notice. On Keep it is told you kept the current intent
+and not to propose that change again, and the tool refuses the same text for the same version.
+
+**Stop asking.** A card for a session with a task offers **Stop asking about intent changes for
+this task**, honoured with either answer, and the Intent tab has the same switch. While it is on,
+a `replace` applies as before (tagged **no click**), an `unclear` message is kept as steering on
+its own with a rationale that starts `Kept automatically:`, and a session's proposal applies at
+once. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
+History row. A session with no task shows neither the checkbox nor the switch.
+
+With the preview off, no card is filed and the classifier behaves as before. A card already open
+stays listed for reference but holds nothing and cannot be accepted; dismissing it closes it with
+no change to the intent, and the classifier reads its waiting message as before. If the preview
+is turned on again, a card that is still current holds and can be answered again. `mctl` answers
+cards and turns the switch through [its own doors](headless-mode.md).
 
 What it deliberately isn't:
 

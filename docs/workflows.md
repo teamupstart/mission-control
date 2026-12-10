@@ -1238,6 +1238,13 @@ forward and names the other:
 - **Submit bound version** is the dialog's existing footer button, which the notice names rather
   than repeats. The run freezes the objective as it stands.
 
+With the `editable-intent` preview on, a manual submission is refused while an
+[intent card](sessions.md#intent-cards-preview) is open for the conversation: the daemon answers
+409 with the code `workflow_intent_proposal_open` and the card's `reviewId` in `current`, and the
+dialog shows the refusal with a link to the card. Answer the card, then submit again. A run
+already in progress does not start another round until the card is answered, the existing rule
+for any open question.
+
 Whether that manual run carries the `unreconciled` badge described below depends on which stall
 it is. While the latest instruction is still reconciling, an accepted instruction is waiting for
 the goal refiner, so the run is badged, and the notice says so. Once that instruction has been

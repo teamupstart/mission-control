@@ -674,6 +674,12 @@ export const HomeDispatchIntentEditResultSchema = z.object({
   notice: z.enum(INTENT_NOTICE_STATUSES),
 });
 
+/** `POST /dispatch/tasks/{taskId}/intent-stop-asking`: the grant after the switch, and its change-log row. */
+export const HomeDispatchIntentStopAskingResultSchema = z.object({
+  stopAsking: z.object({ taskId: z.string().nullable(), enabled: z.boolean(), grantedAt: z.number().nullable() }),
+  change: HomeDispatchIntentChangeSchema.nullable(),
+});
+
 /* ------------------------------------------------------------------ route table */
 
 /**
@@ -701,4 +707,6 @@ export const HOME_DISPATCH_ROUTES = [
   // The editable intent's `mctl` door (docs/plans/editable-intent, phase 1).
   { method: "GET", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
   { method: "POST", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
+  // Phase 2: the task's stop-asking grant. An intent card is answered through `/dispatch/answers`.
+  { method: "POST", path: "/dispatch/tasks/:taskId/intent-stop-asking", owner: "editable-intent" },
 ] as const;

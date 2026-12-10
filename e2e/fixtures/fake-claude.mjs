@@ -923,6 +923,16 @@ function headlessAnswer(prompt) {
       return JSON.stringify({ relationship: "steer", objective: current, goal: current,
         focus: "Keep going", reason: "The human steered without changing the deliverable" });
     }
+    // A replacement: the objective is the text after the marker. In a judged session (Foreman
+    // invited, or a workflow bound) with the editable-intent preview on, this opens an intent
+    // card instead of moving the intent; under the task's stop-asking grant it applies with no
+    // click (docs/plans/editable-intent, phase 2).
+    if (objective.includes("E2E_INTENT_REPLACE")) {
+      const replaced = objective.slice(objective.indexOf("E2E_INTENT_REPLACE") + "E2E_INTENT_REPLACE".length).trim()
+        || "Replace the e2e task";
+      return JSON.stringify({ relationship: "replace", objective: replaced, goal: replaced,
+        focus: replaced, reason: "The human replaced the deliverable" });
+    }
     // A pick between offered options, misread as an amendment whose objective does not keep
     // the current one as its prefix: the shape that used to latch a session's goal for good.
     if (objective.includes("E2E_AMEND_SHRINK")) {

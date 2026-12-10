@@ -1,10 +1,11 @@
 import type { Context, Handler } from "hono";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { IntentEditSchema } from "@shared/protocol.ts";
+import { DispatchIntentStopAskingSchema, IntentEditSchema } from "@shared/protocol.ts";
 import { disabledFeatureResponse } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { editIntent } from "../intent/edit.ts";
 import { readSessionIntent } from "../intent/read.ts";
+import { setIntentStopAsking } from "../intent/stop-asking.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
 import { reach } from "./chat.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
@@ -49,4 +50,20 @@ export const intentEditHandler = (deps: HomeDispatchDeps): Handler => async (c) 
   return result.ok
     ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
     : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
+};
+
+/**
+ * `POST /dispatch/tasks/{taskId}/intent-stop-asking`: turn the task's stop-asking grant on or off
+ * (phase 2), recorded in the task's live conversation with actor and surface `mctl`.
+ */
+export const intentStopAskingHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
+  const gate = await intentGate(deps, c);
+  if (!gate.ok) return gate.res;
+  const parsed = await parseBody(c, DispatchIntentStopAskingSchema);
+  if (!parsed.ok) return parsed.res;
+  const result = setIntentStopAsking(deps.registry, c.req.param("taskId") ?? "", gate.sessionId, parsed.data.enabled,
+    { actor: "mctl", surface: "mctl" });
+  return result.ok
+    ? c.json({ stopAsking: result.stopAsking, change: result.change })
+    : c.json({ error: result.error }, result.status);
 };

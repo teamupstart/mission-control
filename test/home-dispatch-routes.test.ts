@@ -56,7 +56,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 17);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 18);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -83,6 +83,7 @@ const FILLED = new Set([
   "/dispatch/drafts/:id/confirm",
   // The editable intent's door: 404 while `editable-intent` is off, never 501.
   "/dispatch/tasks/:taskId/intent",
+  "/dispatch/tasks/:taskId/intent-stop-asking",
 ]);
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {

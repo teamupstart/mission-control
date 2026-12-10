@@ -1,6 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
-import type { IntentNoticeStatus, SessionIntentRead } from "@shared/intent.ts";
+import type { IntentNoticeStatus, IntentStopAsking, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -1218,6 +1218,29 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
       return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status, ...(data.goal ? { goal: data.goal } : {}) };
     }
     return { ok: true, goal: data.goal, notice: data.notice ?? "skipped" };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What the stop-asking switch answered: the grant as it now stands, or the refusal. */
+export type SetIntentStopAskingResult =
+  | { ok: true; stopAsking: IntentStopAsking }
+  | { ok: false; error: string; status?: number };
+
+async function setIntentStopAsking(
+  taskId: string,
+  body: { enabled: boolean; sessionId: string; intentClick?: string },
+): Promise<SetIntentStopAskingResult> {
+  try {
+    const res = await actionFetch(`/api/tasks/${encodeURIComponent(taskId)}/intent-stop-asking`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; stopAsking?: IntentStopAsking };
+    if (!res.ok || !data.stopAsking) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, stopAsking: data.stopAsking };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -2461,9 +2484,11 @@ export const api = {
     voiceSubmitId?: string,
     workflowDecisionRequestId?: string,
     goalAmendmentClick?: string,
+    /** An intent card's answer: the box's text, the stop-asking checkbox and a desktop click id. */
+    intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
   ) =>
     post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
-      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick }),
+      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent }),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -2979,6 +3004,12 @@ export const api = {
     fetchJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
+  /**
+   * Turn a task's stop-asking grant on or off (`editable-intent`), recorded in `sessionId`'s
+   * History. `intentClick` is a desktop click armed for that session. Never throws.
+   */
+  setIntentStopAsking: (taskId: string, body: { enabled: boolean; sessionId: string; intentClick?: string }) =>
+    setIntentStopAsking(taskId, body),
 
   /**
    * The answers this session's human gave, oldest first - the durable half of the

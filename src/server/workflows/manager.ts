@@ -365,6 +365,17 @@ export type WorkflowValidationMutation =
       current: WorkflowDefinition | null;
     };
 
+/** Why a run does not start, or a completion claim waits, while an intent card is open. */
+export const INTENT_PROPOSAL_OPEN_MESSAGE = "An intent card is waiting for you. Answer it in the inbox, then submit again.";
+
+/** Foreman's completion claim refused while an intent card is open; the route answers its code. */
+export class IntentProposalOpenError extends Error {
+  readonly code = "intent_proposal_open";
+  constructor(readonly reviewId: string) {
+    super(INTENT_PROPOSAL_OPEN_MESSAGE);
+  }
+}
+
 export type WorkflowRuntimeMutation<T> =
   | { ok: true; value: T; idempotent?: boolean }
   | {
@@ -386,7 +397,8 @@ export type WorkflowRuntimeMutation<T> =
         | "invalid_delivery_state"
         | "confirmation_required"
         | "ineligible_session"
-        | "artifact_mismatch";
+        | "artifact_mismatch"
+        | "intent_proposal_open";
       message: string;
       current?: unknown;
     };
@@ -2646,6 +2658,12 @@ export class WorkflowManager {
             idempotent: true,
           };
     }
+    // An intent card waiting for the operator holds the start of a new run, as any open question
+    // holds a round (docs/plans/editable-intent, finding F4). The refusal names the card.
+    const card = this.registry.openIntentProposal(binding.noteKey);
+    if (card) {
+      return { ok: false, reason: "intent_proposal_open", message: INTENT_PROPOSAL_OPEN_MESSAGE, current: { reviewId: card.reviewId } };
+    }
     let alreadyRunning: WorkflowRun | null = null;
     let replayedLead: PreparedWorkflowRun | undefined;
     let expiredReservation = false;
@@ -4816,6 +4834,9 @@ export class WorkflowManager {
     if (!session || session.state === "exited") {
       throw new Error("The completion target session is not live");
     }
+    // Foreman's claim waits on an open intent card too (finding F4): the operator decides the intent first.
+    const card = this.registry.openIntentProposal(noteKeyFor(session));
+    if (card) throw new IntentProposalOpenError(card.reviewId);
     if (
       (claim.completionKind === "prompted" && !claim.expectedIntent) ||
       (claim.completionKind === "prompted" && !claim.expectedWorkCycle) ||

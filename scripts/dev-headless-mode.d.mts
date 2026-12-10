@@ -1,5 +1,6 @@
 export const DEV_PORT: number;
 export const STATE_DIR_NAME: string;
+export const LOCK_DIR_NAME: string;
 export const USAGE: string;
 
 export interface DevPaths {
@@ -8,10 +9,13 @@ export interface DevPaths {
   tokenFile: string;
   claudeSettings: string;
   pluginDir: string;
+  lockDir: string;
 }
 
 export interface Launcher {
   label: string;
+  /** The variable the agent's own terminal sets and the agent refuses to start under. */
+  refusesEnv?: string;
   command(env: NodeJS.ProcessEnv, paths: DevPaths, args: string[]): { command: string; args: string[] };
 }
 
@@ -28,3 +32,6 @@ export function setupCommand(repoRoot: string): { command: string; args: string[
 export function claudeEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
 export function claudeCommand(env: NodeJS.ProcessEnv, paths: DevPaths, claudeArgs: string[]): { command: string; args: string[] };
 export function assertScratchHome(repoRoot: string, stateHome: string): void;
+export function assertScratchInCheckout(repoRoot: string, stateHome: string): void;
+export function nestedLaunchError(env: NodeJS.ProcessEnv, launcher: Pick<Launcher, "label" | "refusesEnv">): string | null;
+export function acquireRunLock(lockDir: string, isAlive?: (pid: number) => boolean): () => void;

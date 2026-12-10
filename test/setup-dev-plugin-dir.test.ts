@@ -16,7 +16,7 @@ function writePlugin(root: string, modules: unknown): void {
   mkdirSync(join(root, "hooks"), { recursive: true });
   writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "mission-controller" }));
   writeFileSync(join(root, "hooks", "hooks.json"), JSON.stringify({ modules }));
-  writeFileSync(join(root, "hooks", "register.js"), "");
+  writeFileSync(join(root, "hooks", "register.js"), "export function register() {}\n");
 }
 
 test("MISSION_MOD_PLUGIN_DIR becomes devPluginDir, and an empty value does not", () => {
@@ -39,6 +39,22 @@ test("a built plugin folder passes mod-dev, and each way it can be broken fails 
     assert.match(bad.fix ?? "", /build:modv2/);
   }
   assert.equal((await checkDevPlugin(join(root, "absent"))).status, "fail");
+});
+
+test("a hooks module that does not export register fails mod-dev, because Claude requires it", async () => {
+  const root = tempDir("dev-plugin-register-");
+  writePlugin(root, ["./register.js"]);
+  for (const source of ["", "const register = 1;\n", "export { register as other };\n", "export default function register() {}\n"]) {
+    writeFileSync(join(root, "hooks", "register.js"), source);
+    const bad = await checkDevPlugin(root);
+    assert.equal(bad.status, "fail", JSON.stringify(source));
+    assert.match(bad.message, /does not export register/);
+  }
+  // What the bundler writes, and the other spellings of a named export.
+  for (const source of ["function a(){}export{a as register}", "var register=()=>{};export{register}", "export async function register() {}", "export const register = () => {};"]) {
+    writeFileSync(join(root, "hooks", "register.js"), source);
+    assert.equal((await checkDevPlugin(root)).status, "ok", source);
+  }
 });
 
 test("the mod step checks the folder and never looks for claude or installs", async () => {

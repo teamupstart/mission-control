@@ -137,6 +137,8 @@ When the `mctl` command is installed but `~/.local/bin` is not on your PATH, the
 
 `npm run dev:headless-mode` runs headless mode from a checkout beside the installed app, with no Electron shell or dashboard. It starts a daemon on port 7417 with its state in `.dev-state/` (gitignored), the v2 mod's watch build, and Foreman with autopilot switched on, then opens the selected agent in the directory you ran it from. Leaving the agent stops the stack. The daemon and Foreman restart when their source changes, and the logs are in `.dev-state/logs/`.
 
+Three checks run before anything builds. Run it from a standalone terminal: Claude Code refuses to start inside its own integrated terminal (it sets `CLAUDECODE`), so the script says so instead of building first. One run holds the checkout at a time (`.dev-state.lock/`, released when the script exits), so a second launch is refused rather than sharing the first one's daemon and token; a lock left by a dead run is replaced. And `.dev-state` must be a real directory in the checkout: a symlink to somewhere else, such as the installed app's state home, is refused.
+
 Choose the agent with its flag:
 
 ```sh

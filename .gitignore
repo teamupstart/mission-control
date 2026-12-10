@@ -21,3 +21,4 @@ e2e/.artifacts/
 native/voice-listener/.build/
 # `npm run dev:headless-mode` scratch state
 /.dev-state/
+/.dev-state.lock/

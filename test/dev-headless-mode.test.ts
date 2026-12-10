@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { tempDir } from "./temp-root.mjs";
 import {
   DEFAULT_AGENT,
   DEV_PORT,
   LAUNCHERS,
+  acquireRunLock,
   assertScratchHome,
+  assertScratchInCheckout,
+  nestedLaunchError,
   claudeCommand,
   claudeEnv,
   devPaths,
@@ -70,6 +75,7 @@ test("the scratch state, its logs and the v2 mod live in the checkout", () => {
     tokenFile: join(REPO, ".dev-state", "token"),
     claudeSettings: join(REPO, ".dev-state", "claude-settings.json"),
     pluginDir: join(REPO, "dist", "modv2", "mission-controller"),
+    lockDir: join(REPO, ".dev-state.lock"),
   });
 });
 
@@ -98,6 +104,46 @@ test("an inherited daemon token override never outranks the dev home's own token
     assert.equal("MISSION_API_TOKEN_FILE" in env, false);
     assert.equal(env.PATH, "/bin");
   }
+});
+
+test("a second run in the same checkout is refused while the first holds the lock, and a dead holder's lock is replaced", () => {
+  const lockDir = join(tempDir("dev-lock-"), ".dev-state.lock");
+  const release = acquireRunLock(lockDir, () => true);
+  assert.equal(existsSync(lockDir), true);
+  assert.throws(() => acquireRunLock(lockDir, () => true), /another dev:headless-mode is running in this checkout \(pid \d+\)/);
+  release();
+  assert.equal(existsSync(lockDir), false);
+
+  // A lock whose holder died is taken over, and the new holder is then refused its peers.
+  mkdirSync(lockDir);
+  writeFileSync(join(lockDir, "pid"), "999999");
+  const taken = acquireRunLock(lockDir, () => false);
+  assert.throws(() => acquireRunLock(lockDir, () => true), /another dev:headless-mode/);
+  taken();
+
+  // A holder that has made its directory but not yet written its pid is starting, not stale.
+  mkdirSync(lockDir);
+  assert.throws(() => acquireRunLock(lockDir, () => false), /another dev:headless-mode is running/);
+});
+
+test("scratch state that is a symlink out of the checkout is refused, and an absent or real one is fine", () => {
+  const repo = tempDir("dev-scratch-repo-");
+  const elsewhere = tempDir("dev-scratch-app-home-");
+  const home = join(repo, ".dev-state");
+  assert.doesNotThrow(() => assertScratchInCheckout(repo, home), "absent is created later");
+  mkdirSync(home);
+  assert.doesNotThrow(() => assertScratchInCheckout(repo, home), "a real directory in the checkout");
+  const linked = tempDir("dev-scratch-link-");
+  symlinkSync(elsewhere, join(linked, ".dev-state"));
+  assert.throws(() => assertScratchInCheckout(linked, join(linked, ".dev-state")), /refusing to use .* resolves to /);
+});
+
+test("a launch from the agent's own terminal is refused before anything starts", () => {
+  assert.equal(LAUNCHERS.claude.refusesEnv, "CLAUDECODE");
+  assert.match(nestedLaunchError({ CLAUDECODE: "1" }, LAUNCHERS.claude) ?? "", /standalone terminal/);
+  assert.equal(nestedLaunchError({ PATH: "/bin" }, LAUNCHERS.claude), null);
+  assert.equal(nestedLaunchError({ CLAUDECODE: "" }, LAUNCHERS.claude), null);
+  assert.equal(nestedLaunchError({ CLAUDECODE: "1" }, { label: "Other" }), null, "an agent with no marker is never refused");
 });
 
 test("--fresh deletes only the checkout's own scratch home", () => {

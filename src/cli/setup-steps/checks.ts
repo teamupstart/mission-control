@@ -318,9 +318,20 @@ export async function checkModCallsAt(claude: ClaudeCli | null, deps: SetupDeps,
   return { name: "mod-calls", status: "ok", message: paths.length > 0 ? `the staged mod calls only these daemon paths, all allowed: ${paths.join(", ")}` : "the staged mod names no daemon paths" };
 }
 
+/** Whether a built hooks module exports `register`, the name Claude Code calls: `export { x as register }` counts, `export { register as x }` does not. */
+export function exportsRegister(source: string): boolean {
+  if (/\bexport\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+register\b/.test(source)) return true;
+  for (const [, list] of source.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+    for (const specifier of list!.split(",")) {
+      if (specifier.trim().split(/\s+as\s+/).pop() === "register") return true;
+    }
+  }
+  return false;
+}
+
 /**
  * `mod-dev`: the folder Claude loads the mod from with `--plugin-dir` holds a plugin whose
- * hooks.json names modules that exist. It stands in for the installed-mod checks while
+ * hooks.json names modules that exist and export `register`. It stands in for the installed-mod checks while
  * `devPluginDir` is set, because nothing is installed then.
  */
 export async function checkDevPlugin(pluginDir: string): Promise<DoctorCheck> {
@@ -331,7 +342,8 @@ export async function checkDevPlugin(pluginDir: string): Promise<DoctorCheck> {
     if (!Array.isArray(modules) || modules.length === 0) return { name: "mod-dev", status: "fail", message: `${pluginDir} names no hooks module`, fix };
     for (const name of modules) {
       if (typeof name !== "string" || name === "") return { name: "mod-dev", status: "fail", message: `${pluginDir} names a hooks module that is not a path`, fix };
-      await readFile(join(pluginDir, "hooks", name), "utf8");
+      const source = await readFile(join(pluginDir, "hooks", name), "utf8");
+      if (!exportsRegister(source)) return { name: "mod-dev", status: "fail", message: `${join(pluginDir, "hooks", name)} does not export register`, fix };
     }
   } catch {
     return { name: "mod-dev", status: "fail", message: `no built mod at ${pluginDir}`, fix };

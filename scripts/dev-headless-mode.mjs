@@ -7,7 +7,7 @@
 // The decisions live in the exported functions, which `test/dev-headless-mode.test.ts` covers; `main`
 // only starts processes and waits on them.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,17 +16,21 @@ import { fileURLToPath } from "node:url";
 export const DEV_PORT = 7417;
 /** The scratch state home, in the checkout and gitignored. */
 export const STATE_DIR_NAME = ".dev-state";
+/** The lock a run holds on its checkout, beside the scratch state so `--fresh` never deletes it. */
+export const LOCK_DIR_NAME = ".dev-state.lock";
 const HEALTH_TIMEOUT_MS = 90_000;
 const FOREMAN_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 5_000;
 
 /**
  * The agents the stack can open, keyed by the flag that selects one (`--claude`). Each entry names
- * the agent in log lines and builds the command that opens it wired to the stack. Adding an agent
- * is one entry here and nothing else.
+ * the agent in log lines and builds the command that opens it wired to the stack. `refusesEnv`, when
+ * set, names the variable the agent's own terminal sets and the agent refuses to start under. Adding
+ * an agent is one entry here and nothing else.
  */
 export const LAUNCHERS = {
-  claude: { label: "Claude", command: claudeCommand },
+  // Claude Code sets CLAUDECODE in its integrated terminal and rejects a nested launch.
+  claude: { label: "Claude", command: claudeCommand, refusesEnv: "CLAUDECODE" },
 };
 /** The agent opened when no agent flag is given, so `npm run dev:headless-mode` alone still works. */
 export const DEFAULT_AGENT = "claude";
@@ -92,6 +96,8 @@ export function devPaths(repoRoot) {
     // whenever MISSION_HOME is set (`skillsDirFor`).
     claudeSettings: join(stateHome, "claude-settings.json"),
     pluginDir: join(repoRoot, "dist", "modv2", "mission-controller"),
+    // One run per checkout: held from before the scratch state is touched until this process exits.
+    lockDir: join(repoRoot, LOCK_DIR_NAME),
   };
 }
 
@@ -144,6 +150,71 @@ export function assertScratchHome(repoRoot, stateHome) {
   if (dirname(home) !== resolve(repoRoot) || basename(home) !== STATE_DIR_NAME) {
     throw new Error(`refusing to delete ${home}: only ${join(resolve(repoRoot), STATE_DIR_NAME)} is scratch state`);
   }
+}
+
+/**
+ * The scratch state must be a real directory in the checkout. A symlink named `.dev-state` that
+ * points at the installed app's home would otherwise let the dev daemon open that database, change
+ * its setup state and switch on Foreman for its backlog. Absent is fine: it is created later.
+ */
+export function assertScratchInCheckout(repoRoot, stateHome) {
+  try {
+    lstatSync(stateHome);
+  } catch {
+    return;
+  }
+  const expected = join(realpathSync(repoRoot), STATE_DIR_NAME);
+  const actual = realpathSync(stateHome);
+  if (actual !== expected) {
+    throw new Error(`refusing to use ${stateHome}: it resolves to ${actual}, not ${expected}. Remove it and run again.`);
+  }
+}
+
+/**
+ * Why this launch cannot open the agent, or null. Checked before anything builds, because the agent
+ * would reject the launch only after the builds, setup and Foreman had already run.
+ */
+export function nestedLaunchError(env, launcher) {
+  const marker = launcher.refusesEnv;
+  if (!marker || !env[marker]) return null;
+  return `${launcher.label} refuses to start inside its own terminal (${marker} is set). Run npm run dev:headless-mode from a standalone terminal.`;
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+/**
+ * Takes the checkout's run lock, or throws when another live run holds it. The lock is a directory
+ * made atomically; its pid file names the holder, so a lock left by a dead process is replaced.
+ * Returns the function that releases it.
+ */
+export function acquireRunLock(lockDir, isAlive = pidAlive) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      mkdirSync(lockDir);
+      writeFileSync(join(lockDir, "pid"), String(process.pid));
+      return () => rmSync(lockDir, { recursive: true, force: true });
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    let holder = Number.NaN;
+    try {
+      holder = Number.parseInt(readFileSync(join(lockDir, "pid"), "utf8"), 10);
+    } catch { /* the holder is between mkdir and writing its pid */ }
+    // An unreadable pid is a holder still starting, never a stale lock.
+    if (!Number.isInteger(holder) || isAlive(holder)) {
+      const who = Number.isInteger(holder) ? ` (pid ${holder})` : "";
+      throw new Error(`another dev:headless-mode is running in this checkout${who}. Stop it first; if none is, remove ${lockDir}.`);
+    }
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+  throw new Error(`could not take the run lock at ${lockDir}; another dev:headless-mode just started`);
 }
 
 // ---- process work -------------------------------------------------------------------------
@@ -237,6 +308,13 @@ async function main() {
   const paths = devPaths(repoRoot);
   const port = DEV_PORT;
 
+  const nested = nestedLaunchError(process.env, LAUNCHERS[agent]);
+  if (nested) throw new Error(nested);
+  // Held until this process exits, which every stop path reaches, so a second run cannot share the
+  // first one's daemon, token or scratch state while it builds.
+  const releaseLock = acquireRunLock(paths.lockDir);
+  process.on("exit", releaseLock);
+  assertScratchInCheckout(repoRoot, paths.stateHome);
   if (!(await portFree(port))) {
     throw new Error(`port ${port} is in use. Is another dev:headless-mode running? \`lsof -nP -iTCP:${port} -sTCP:LISTEN\` names it.`);
   }

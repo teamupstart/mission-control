@@ -10,7 +10,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectEpisodeStatus } from "../fixtures/session-history.ts";
 import { scopedProcessInventory } from "../fixtures/process-scope.ts";
 import type { ManagedEpisodeView, Session, Task } from "../../src/shared/types.ts";
-import { readResumeLease, resumeLeaseRoot, resumeLeaseStatus } from "../../src/server/terminal/resume-lease.ts";
+import { readResumeAgentLaunch, readResumeLease, resumeLeaseRoot, resumeLeaseStatus } from "../../src/server/terminal/resume-lease.ts";
 
 test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1" } });
 
@@ -602,6 +602,8 @@ test.describe("guarded history resume", () => {
       const lease = readResumeLease(resumeLeaseRoot(daemon.home), basename(home));
       guardPid = (JSON.parse(readFileSync(join(home, "terminal-launch.json"), "utf8")) as { pid: number }).pid;
       expect(resumeLeaseStatus(lease)).toMatchObject({ state: "claimed", owner: { pid: guardPid } });
+      // The guard recorded the agent it spawned, so its exit can be verified without adoption.
+      await expect.poll(() => readResumeAgentLaunch(lease)?.pid ?? 0).toBeGreaterThan(0);
       expect(processGone(guardPid)).toBe(false);
 
       // 2. The guard can no longer finish its lease (held here so it cannot win a race to

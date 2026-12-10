@@ -70,6 +70,25 @@ export function readResumeEnvironmentSocket(lease: ResumeLease): string | null {
   return record<string>(join(lease.home, "environment-socket.json"));
 }
 
+/**
+ * The agent the guard started: its PID and the guard's clock just after the spawn returned.
+ * The daemon reads it to verify that agent exited when the guard could not complete its lease,
+ * because a resumed agent can rewrite its process title and drop the conversation from argv.
+ */
+export interface ResumeAgentLaunch { pid: number; spawnedAt: number }
+
+export function writeResumeAgentLaunch(lease: ResumeLease, pid: number, spawnedAt: number): void {
+  writeResumeRecord(join(lease.home, "agent-launch.json"), { pid, spawnedAt } satisfies ResumeAgentLaunch);
+}
+
+export function readResumeAgentLaunch(lease: ResumeLease): ResumeAgentLaunch | null {
+  const launch = record<ResumeAgentLaunch>(join(lease.home, "agent-launch.json"));
+  if (launch && !(Number.isSafeInteger(launch.pid) && launch.pid > 0 && Number.isFinite(launch.spawnedAt))) {
+    throw new Error("invalid managed resume agent record; retained for inspection");
+  }
+  return launch;
+}
+
 /** Whether a token can name a managed resume attempt. */
 export function isResumeLeaseId(id: string): boolean {
   return ID.test(id);

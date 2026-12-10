@@ -69,7 +69,7 @@ import { taskResourceGeneration } from "../src/server/task-resource-generation.t
 import { markWorkEpisodeMerged, updateWorkEpisodePr, recordManagedPrObservation, recordTaskWorktreeObservation, claimTaskWorktreeCleanup, bindTaskWorkEpisode, getTask, getTaskSessionClosure, openTaskSessionClosure, closeDb, openDb, sessionWorkEpisodeFor, replaceSessionWorkEpisode, upsertTask } from "../src/server/db.ts";
 import { TaskManager } from "./helpers/task-manager-fixture.ts";
 import { managedResumeRoot } from "../src/server/harness/resume.ts";
-import { beginResumeLaunch, claimResumeLease, completeResumeLease, createResumeLease } from "../src/server/terminal/resume-lease.ts";
+import { beginResumeLaunch, claimResumeLease, completeResumeLease, createResumeLease, writeResumeAgentLaunch } from "../src/server/terminal/resume-lease.ts";
 import { adoptManagedReceipt, joinEpisodeLauncher, reconcileManagedReceipt, settleAbandonedManagedReceipt } from "../src/server/managed-episodes.ts";
 
 /** A resume guard that is still running: receipt reconciliation checks the claiming PID. */
@@ -377,9 +377,24 @@ test("an ended episode releases a receipt claimed by an exited guard only once n
   confirmManagedShutdown(id, session.id);
   assert.equal(managedEpisode(id)?.state, "ending");
 
+  // Births are read in UTC, and a process born in the lease's own second (rounded down by ps) still holds.
+  const reads: unknown[] = [];
+  const recordingInventory = (...processes: ReturnType<typeof observedProcess>[]) =>
+    async (_run?: unknown, options?: unknown) => { reads.push(options); return inventory(...processes)(); };
+  assert.match(await settle(recordingInventory(resumedAgent(4246, lease.createdAt - 900, nativeId)) as never) ?? "",
+    /its agent \(PID 4246\) is still running/);
+  assert.deepEqual(reads, [{utcStart: true}]);
+  // The guard recorded the agent it spawned. That agent retitled itself, as Pi reports `pi`, and
+  // still holds; an older process that merely holds the same PID number does not.
+  writeResumeAgentLaunch(lease, 4247, lease.createdAt + 2000);
+  assert.match(await settle(inventory({...observedProcess(4247, lease.createdAt + 2000), command: "pi"})) ?? "",
+    /its agent \(PID 4247\) is still running/);
+  assert.equal(managedEpisode(id)?.receipt, lease.id);
+
   // A conversation process from before the lease, an exited zombie and an unrelated process do not hold it.
   assert.equal(await settle(inventory(resumedAgent(4243, lease.createdAt - 5000, nativeId),
-    resumedAgent(4244, lease.createdAt, nativeId, true), observedProcess(4245, lease.createdAt))), null);
+    resumedAgent(4244, lease.createdAt, nativeId, true), observedProcess(4245, lease.createdAt),
+    {...observedProcess(4247, lease.createdAt - 60000), command: "pi"})), null);
   assert.equal(managedEpisode(id)?.receipt, null);
   assert.equal(managedEpisode(id)?.receiptPending, false);
   // Only the receipt is released: the claimed lease and its prepared home are retained.

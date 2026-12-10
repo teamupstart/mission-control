@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { managedResumeRoot } from "./harness/resume.ts";
-import { isResumeLeaseId, readResumeLease, resumeLeaseStatus, revokeResumeLease } from "./terminal/resume-lease.ts";
+import { isResumeLeaseId, readResumeAgentLaunch, readResumeLease, resumeLeaseStatus, revokeResumeLease } from "./terminal/resume-lease.ts";
 import { listProcessesSnapshot } from "./discovery/processes.ts";
 import { realpathSync } from "node:fs";
 import { supportsGuardedEpisodeReturn } from "./worktrees/episode-admission.ts";
@@ -17,7 +17,7 @@ import { carrySessionRetroCorrection } from "./outcome-ledger/store.ts";
 import { OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ResumeSource } from "./harness/resume.ts";
 import type { StateOwnership } from "./state-ownership.ts";
-import { processBirth, processGone } from "./util/process-birth.ts";
+import { processBirth, processGone, psStartUpperBound } from "./util/process-birth.ts";
 import { confirmRetiredSdkProcessAbsence, retiredSdkChildrenDeparted } from "./sdk/child-lifetime.ts";
 import { getSdkSession, getSdkSessionProcess, recoverRetiredSdkDrivers, sdkRuntimeClosed } from "./sdk/store.ts";
 import { providerOwnsTaskCompletion } from "@shared/task.ts";
@@ -385,9 +385,12 @@ const RECEIPT_WAIT = "Waiting for the resume launcher and terminal guard to fini
  * so a closed terminal, a killed guard or a descendant it could not rule out leaves the lease
  * claimed with nobody left to finish it. The agent the guard started may still be running
  * without having been adopted, and then the episode still names its earlier runtime, whose
- * departure proves nothing about this one. That agent carries the conversation's native id in
- * its argv on every harness (`resumeArgvFor`), so a complete process inventory must show no live
- * process naming that id that started after the lease was created. Only the receipt is
+ * departure proves nothing about this one. A complete inventory, with births read in UTC, must
+ * show neither the agent the guard recorded right after spawning it (its PID, born no earlier
+ * than that spawn) nor a live process that names the conversation's native id in its argv and
+ * started after the lease. Every harness's `resumeArgvFor` passes that id, but an agent may
+ * retitle itself (Pi reports `pi`), so the recorded PID is the identity that survives; the argv
+ * match covers a guard that died before its record was written. Only the receipt is
  * released. The lease and its prepared home stay as the guard left them, and shutdown still
  * verifies the episode's own runtime departure and checkout occupancy before confirming.
  */
@@ -402,13 +405,18 @@ export async function settleAbandonedManagedReceipt(e: ManagedEpisode, processSn
     return `Waiting for the terminal guard (PID ${guard}) of the resumed session to exit. Close the resumed agent in its terminal, then retry shutdown.`;
   }
   const nativeId = e.source.agentSessionId;
-  const snapshot = await processSnapshot();
+  let agent;
+  try { agent = readResumeAgentLaunch(lease); } catch { return RECEIPT_WAIT; } // Retained for inspection.
+  // UTC births: a local wall-clock read is ambiguous in the repeated hour of a DST change.
+  const snapshot = await processSnapshot(undefined, {utcStart: true});
   if (!nativeId || snapshot.unknownReason || snapshot.incompleteLifetimes) {
     return `The terminal guard (PID ${guard}) of the resumed session exited, but the process list was incomplete, so the resumed agent's exit is not verified. Retry shutdown.`;
   }
-  // ps reports whole seconds: a process started in the lease's own second sorts before it.
-  const launchedFrom = Math.floor(lease.createdAt / 1000) * 1000;
-  const survivor = snapshot.processes.find(p => !p.zombie && p.startMs >= launchedFrom && p.command.includes(nativeId));
+  // ps rounds births down to whole seconds (on Linux, by up to two), so compare upper bounds.
+  // The recorded spawn time comes just after the spawn; allow for the guard being descheduled.
+  const bornBy = (p: { startMs: number }, at: number) => p.startMs <= 0 || psStartUpperBound(p.startMs) >= at;
+  const survivor = snapshot.processes.find(p => !p.zombie && ((agent && p.pid === agent.pid && bornBy(p, agent.spawnedAt - 5000))
+    || (bornBy(p, lease.createdAt) && p.command.includes(nativeId))));
   if (survivor) {
     return `The terminal guard (PID ${guard}) of the resumed session exited, but its agent (PID ${survivor.pid}) is still running. Close it in its terminal, then retry shutdown.`;
   }

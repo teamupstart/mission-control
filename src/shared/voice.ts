@@ -335,10 +335,50 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
-export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">, callActive: boolean): boolean {
-  return !!state.localHoldPolicy && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
-    (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
+/**
+ * Whether the shortcut may open the listener's microphone over the private pipe. Only dedicated
+ * Push-to-talk publishes a policy, and a hold there captures during a call, as a daemon-directed
+ * hold does: call auto-mute applies to Always-on alone (Settings disables its row in Push-to-talk).
+ */
+export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">): boolean {
+  return !!state.localHoldPolicy && (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
 }
+
+/**
+ * Why a dedicated Push-to-talk hold that the desktop reports down has no capture the daemon will
+ * accept: `grant` the hold's grant was withdrawn or never covered this press, `speaker` a spoken
+ * reply still holds the speaker, `listener` no listener reading is fresh enough to serve the hold,
+ * `microphone` the listener has no microphone access.
+ */
+export const VOICE_HOLD_BLOCKS = ["grant", "speaker", "listener", "microphone"] as const;
+export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
+
+/** What the indicator says during such a hold (`now`), and what Recently heard says after it (`notSent`). */
+export const VOICE_HOLD_BLOCK_TEXT: Record<VoiceHoldBlock, { now: string; notSent: string }> = {
+  grant: {
+    now: "Voice capture changed during this hold. Release and press again.",
+    notSent: "Not sent: voice capture changed during this hold, so it was not heard. Say it again.",
+  },
+  speaker: {
+    now: "Waiting for the spoken reply to stop.",
+    notSent: "Not sent: a spoken reply held the speaker for this whole hold. Say it again.",
+  },
+  listener: {
+    now: "The voice listener is not ready.",
+    notSent: "Not sent: the voice listener was not ready during this hold. Say it again.",
+  },
+  microphone: {
+    now: "The voice listener has no microphone access.",
+    notSent: "Not sent: the microphone was not available during this hold. Say it again.",
+  },
+};
+
+/**
+ * After key-up, how long the daemon waits for the listener's own outcome for a hold it could not
+ * authorize (a post or a drop report) before it records the hold as not sent itself. Open dictation
+ * extends the wait, up to the hold limit plus `VOICE_DICTATION_HANDOFF_GRACE_MS`.
+ */
+export const VOICE_HOLD_NOT_SENT_GRACE_MS = 1500;
 
 /**
  * Whether cards title agents by the names a person says to them: while Always-on listens, and in
@@ -487,9 +527,19 @@ export interface VoiceState {
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
   holdLimitMs?: number;
+  /**
+   * Present while dedicated Push-to-talk can capture over the desktop's private pipe. An older
+   * desktop requires `autoMuteDuringCalls` and withholds a hold during a call when it is on; this
+   * build still publishes it for that desktop and never reads it.
+   */
   localHoldPolicy?: { autoMuteDuringCalls: boolean };
   /** Present only in dedicated push-to-talk. The desktop echoes this generation on each edge. */
   pushToTalkSession?: string;
+  /**
+   * Dedicated Push-to-talk only, while the desktop reports the key down: why the daemon authorizes
+   * no capture for this press. The indicators must not say they are listening while it is set.
+   */
+  pushToTalkBlocked?: VoiceHoldBlock;
   /** Saved manual mute for Always-on, including while unavailable. */
   muted?: boolean;
   planFormsByVoice?: boolean;
@@ -632,6 +682,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.localHoldPolicy?.autoMuteDuringCalls,
     state.holdLimitMs,
     state.pushToTalkSession,
+    state.pushToTalkBlocked,
     state.planFormsByVoice ?? true,
     state.reasons,
     capabilities,
@@ -769,6 +820,13 @@ export const VoiceShellReportSchema = z.object({
   /** Physical key event on the same monotonic microsecond clock as the snapshot. */
   pushToTalkPressedAtHostUs: z.number().int().nonnegative().optional().catch(undefined),
   pushToTalkReleasedAtHostUs: z.number().int().nonnegative().optional().catch(undefined),
+  /**
+   * The desktop did not hand the press it reports down to the listener's private hold pipe: no
+   * listener, a closed pipe, or a shell reading that did not allow a direct hold. Sent only when
+   * true. The daemon reads it only while it publishes `localHoldPolicy`, where the listener opens a
+   * hold on that pipe alone, and an older daemon drops the unknown key.
+   */
+  pushToTalkUndelivered: z.boolean().optional().catch(undefined),
   registeredHotkey: ChordSchema.nullable().optional(),
   hotkeyError: z.object({
     reason: z.string().min(1).max(VOICE_LIMITS.reasonChars),

@@ -37,6 +37,7 @@ import {
   VOICE_DICTATION_SEQ_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
+  VOICE_HOLD_BLOCK_TEXT,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
   VOICE_RELEASE_REVISION_HEADER,
@@ -531,7 +532,7 @@ export function registerVoiceRoutes(
 const ListenerDropSchema = z.object({
   reason: z.enum(["playback-busy", "microphone-permission", "no-recognizer", "hold-limit", "speech-to-play",
     "directive-change", "desktop-cancel", "protocol-change", "decode-failed", "post-failed", "no-words", "queue-full",
-    "input-stopped", "interrupted", "capture-limit"]),
+    "input-stopped", "interrupted", "capture-limit", "no-speech"]),
   released: z.boolean(),
   holdMs: z.number().int().nonnegative().max(24 * 3_600_000),
   phrases: z.number().int().nonnegative().max(10_000),
@@ -540,6 +541,7 @@ type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 
 const NOT_SENT_WHILE_SPEAKING = "Not sent: this was heard while a spoken reply played. Say it again.";
 const NOT_SENT_DECLINED = "Not sent: voice capture changed before this message could be delivered. Say it again.";
+const NOT_SENT_FOCUS_UNCONFIRMED = "Not sent: Mission Control could not confirm which field to type this into. Say it again.";
 
 /** The Recently heard sentence for a hold the listener discarded. */
 export function notSentDetail(reason: ListenerDropReason, captureSeconds?: number): string {
@@ -554,12 +556,16 @@ export function notSentDetail(reason: ListenerDropReason, captureSeconds?: numbe
     // A lost acknowledgement looks the same as a lost upload, so this cannot claim non-delivery.
     case "post-failed": return "Delivery unconfirmed: the listener could not confirm Mission Control received this hold. Check the agent before saying it again.";
     case "no-words": return "Not sent: no words were recognized in this hold.";
+    case "no-speech": return "Not sent: no speech was heard during this hold. Say it again.";
     case "queue-full": return "Not sent: too many holds were waiting to be transcribed. Say it again.";
     case "input-stopped": case "interrupted": return "Not sent: the microphone stopped during this hold. Say it again.";
     case "directive-change": case "desktop-cancel": case "protocol-change":
       return "Not sent: voice capture changed during this hold. Say it again.";
   }
 }
+
+// The store is a singleton and a test registers these routes more than once: only the latest router reports.
+let stopHoldNotices: (() => void) | undefined;
 
 /** A revision for a log line: an opaque grant and press time, bounded and never a word. */
 function logToken(revision: string | undefined): string {
@@ -606,6 +612,9 @@ export function registerVoiceUtteranceRoutes(
     mode: () => heardCaptureMode(voiceStateStore.routingState().mode),
   });
   router.heard.log = heardLog;
+  // A dedicated hold the daemon authorized no capture for: the listener never heard it, so it cannot say so.
+  stopHoldNotices?.();
+  stopHoldNotices = voiceStateStore.onHoldNotSent(({ reason }) => router.notSent(VOICE_HOLD_BLOCK_TEXT[reason].notSent));
   app.post("/api/voice/form-submit/:id/refuse", gate, limitBody, async c => {
     const parsed = await parseBody(c, z.object({ missing: z.int().positive() }).strict());
     if (!parsed.ok) return parsed.res;
@@ -750,7 +759,8 @@ export function registerVoiceUtteranceRoutes(
    * Before focus, a refused retry of an admitted utterance is a duplicate and says nothing. After the
    * focus wait the refusal is final for that admission, so it is announced, once.
    */
-  function declined(utterance: VoiceUtterance, releaseUs: number | undefined, revision: string | undefined, afterFocus = false) {
+  function declined(utterance: VoiceUtterance, releaseUs: number | undefined, revision: string | undefined, afterFocus = false,
+    detail = NOT_SENT_DECLINED, stage = afterFocus ? "after-focus" : "classify") {
     const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk";
     // A direct hold always posts with its key-up: one without it was refused before key-up, by protocol.
     const grant = voiceStateStore.directive().localHold?.grant;
@@ -759,9 +769,9 @@ export function registerVoiceUtteranceRoutes(
       router.heard.has(utterance.id)) return;
     noticed.add(utterance.id);
     if (noticed.size > 64) noticed.delete(noticed.values().next().value!);
-    console.warn(`[voice] declined a push-to-talk utterance stage=${afterFocus ? "after-focus" : "classify"} ` +
+    console.warn(`[voice] declined a push-to-talk utterance stage=${stage} ` +
       `local=${releaseUs !== undefined} revision=${logToken(revision)}`);
-    router.notSent(NOT_SENT_DECLINED, { id: utterance.id, time: utterance.capturedAt, text: utterance.text });
+    router.notSent(detail, { id: utterance.id, time: utterance.capturedAt, text: utterance.text });
   }
   // A push-to-talk hold the listener discarded or ignored. The log line is the diagnosis; the
   // Recently heard notice tells the operator to say it again. Neither carries any words.
@@ -772,8 +782,10 @@ export function registerVoiceUtteranceRoutes(
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
     if (!voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
     const { reason, released, holdMs, phrases } = parsed.data;
+    const revision = c.req.query("revision");
+    voiceStateStore.noteListenerOutcome(revision);
     console.warn(`[voice] listener dropped dictation reason=${reason} released=${released} holdMs=${holdMs} ` +
-      `phrases=${phrases} revision=${logToken(c.req.query("revision"))}`);
+      `phrases=${phrases} revision=${logToken(revision)}`);
     if (!featureEnabled(VOICE_FLAG)) return c.json({ accepted: false });
     router.notSent(notSentDetail(reason, voiceStateStore.routingState().captureSeconds));
     return c.json({ accepted: true });
@@ -788,6 +800,8 @@ export function registerVoiceUtteranceRoutes(
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
     if (!voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
     const submitted = c.req.query("revision");
+    // Whatever becomes of it, the listener has spoken for this hold: the daemon's own notice stands down.
+    voiceStateStore.noteListenerOutcome(submitted);
     const releaseHeader = c.req.header("x-voice-local-release-us");
     const releaseUs = releaseHeader === undefined ? undefined : Number(releaseHeader);
     const startHeader = c.req.header(VOICE_CAPTURE_START_HEADER);
@@ -851,6 +865,9 @@ export function registerVoiceUtteranceRoutes(
         return c.json({ accepted: false });
       }
       if (dictation === false) {
+        // The native listener drops a direct hold on this header and never posts it again, so the hold
+        // says so in Recently heard. Other posters may retry the same utterance: they get the header alone.
+        if (releaseUs !== undefined) declined(parsed.data, releaseUs, submitted, true, NOT_SENT_FOCUS_UNCONFIRMED, "focus-unconfirmed");
         c.header(VOICE_FOCUS_UNCONFIRMED_HEADER, "1");
         return c.json({ accepted: false });
       }

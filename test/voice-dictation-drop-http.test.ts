@@ -47,6 +47,7 @@ test("each discard reason has its own sentence, and a hold past the limit names 
     ["no-recognizer", "the speech model was still loading"],
     ["hold-limit", "Voice capture exceeded"],
     ["post-failed", "Delivery unconfirmed: the listener could not confirm Mission Control received this hold"],
+    ["no-speech", "Not sent: no speech was heard during this hold"],
   ] as const) {
     cards.length = 0;
     const response = await post("/voice/listener/dropped", { reason, released: false, holdMs: 10, phrases: 0 }, token);

@@ -699,6 +699,30 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     });
   }
 
+  it("a released hold that heard no speech is reported as not sent, and a tap is only logged", async t => {
+    const peer = await armedPipe(t, "no-speech-hold");
+    const press = peer.start();
+    const revision = `${peer.grant}:${press}`;
+    await until(() => peer.events.includes("holding audio"), "hold to open the microphone");
+    await until(() => peer.diagnostics.includes(`Voice listener dictation event=opened reason=direct revision=${revision}`), "opened line");
+    await delay(600);
+    peer.release(press);
+    await until(() => peer.drops.length === 1, "no-speech report");
+    assert.deepEqual({ ...peer.drops[0], holdMs: 0 }, { reason: "no-speech", released: true, holdMs: 0, phrases: 0, revision });
+    assert.ok(peer.drops[0]!.holdMs >= 600, "the hold's length is reported");
+    assert.match(peer.diagnostics.find(line => line.includes("event=no-speech")) ?? "",
+      new RegExp(`^Voice listener dictation event=no-speech reason=no-speech revision=${revision} holdMs=\\d+ phrases=0 released=true$`, "u"));
+    assert.deepEqual(peer.posted, []);
+
+    // A brief tap is no message: the log line is enough.
+    const tap = peer.start();
+    await until(() => peer.events.includes("opened 2"), "tap to open the microphone");
+    peer.release(tap, tap + 1_000);
+    await until(() => peer.diagnostics.filter(line => line.includes("event=no-speech")).length === 2, "tap line");
+    await delay(100);
+    assert.equal(peer.drops.length, 1, "no notice for a tap");
+  });
+
   it("evicting a hold whose upload is in flight says delivery is unconfirmed, not that it was not sent", async t => {
     const peer = await armedPipe(t, "partial-hold");
     peer.stallNextUpload();

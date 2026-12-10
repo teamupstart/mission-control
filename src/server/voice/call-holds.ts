@@ -9,7 +9,8 @@ import { openDb } from "../db.ts";
 // through the speech manager; this module keeps the list, its bound and its read marks, and
 // sequences Play all. Unlike every other spoken line, a held line's words are stored, because
 // the operator reads and plays them after the call, possibly after a restart. They are deleted
-// when the line is cleared or dropped, and when the next call starts once the line was read.
+// when the line is cleared or dropped, when the next call starts once the line was read, and all
+// at once whenever Voice or the preview is off (`discardIfAny`).
 
 /** Where the list is kept. The daemon's is the database; a test hands in `memoryCallHoldStore`. */
 export interface CallHoldStore {
@@ -199,6 +200,16 @@ export class CallHoldQueue {
     if (marked.length) this.persist(store => store.markRead(marked.map(line => line.id), at));
     this.playError = null;
     this.bump();
+  }
+
+  /**
+   * The list is out of reach (Voice or the Spoken inbox announcements preview is off, so no panel or
+   * route can show or clear it): delete what it holds, words included. Nothing happens when empty.
+   */
+  discardIfAny(): void {
+    this.ensureLoaded();
+    if (!this.lines.length && !this.dropped) return;
+    this.clear();
   }
 
   /** Empty the list, stopping any line it is playing. */

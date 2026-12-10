@@ -279,6 +279,31 @@ test("while the operator muted Voice a call holds nothing, since nothing would h
   assert.equal(synthesized.length, 0);
 });
 
+test("turning the preview off deletes held words, and so does a restart with it off", async t => {
+  settle(t);
+  const store = memoryCallHoldStore();
+  const { voice, player, held, call } = rig(t, store);
+  await player.start();
+  call(true);
+  reviews.create("sdk:Will", "input", "Purged question", "Kept while the preview is off?");
+  await flush();
+  assert.equal(store.snapshot().lines.length, 1);
+  enable(false);
+  voice.publish();
+  assert.deepEqual(store.snapshot(), { lines: [], dropped: 0 }, "no panel can show or clear them, so the words are deleted");
+
+  // A list left by an earlier build, read by a daemon that starts with the preview off.
+  enable(true);
+  call(true);
+  reviews.create("sdk:Will", "input", "Left behind", "Still stored after the preview is gone?");
+  await flush();
+  assert.equal((await held()).body.summary.unread, 1);
+  voice.reset();
+  enable(false);
+  rig(t, store).voice.publish();
+  assert.deepEqual(store.snapshot(), { lines: [], dropped: 0 });
+});
+
 test("the held routes and the summary exist only with the Spoken inbox announcements preview", async t => {
   settle(t);
   const { voice, held } = rig(t);

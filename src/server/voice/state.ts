@@ -317,7 +317,7 @@ export class VoiceStateStore {
     if (text === null) return false;
     const name = speakerCallSign(announcement.speaker, this.rosterSource?.() ?? []) ?? announcement.speakerName ?? "An agent";
     this.callHolds.hold({ speaker: announcement.speaker, name, voiceId: announcement.voice.id,
-      kind: announcement.kind?.() ?? "reply", text });
+      kind: announcement.kind, text });
     return true;
   }
 
@@ -333,7 +333,7 @@ export class VoiceStateStore {
       let ended = false;
       const job = this.speech.open("announcement", "", null, {
         eventKey: "held:" + line.id + ":" + randomUUID(), priority: "interactive", heldLineId: line.id,
-        voice: { engine: "neural", id: line.voiceId }, speaker: line.speaker, speakerName: line.name, kind: () => line.kind,
+        voice: { engine: "neural", id: line.voiceId }, speaker: line.speaker, speakerName: line.name, kind: line.kind,
         valid: () => this.deps.enabled(VOICE_FLAG) && this.deps.config().speech.playback && !this.callActive() &&
           this.callHolds.has(line.id),
         render: () => line.text,
@@ -1143,6 +1143,9 @@ export class VoiceStateStore {
       this.lastDirective = undefined;
     }
     const enabled = this.deps.enabled(VOICE_FLAG);
+    // Held lines store spoken words, and only Voice with the preview on can show or clear them.
+    // Without either, they are deleted: at daemon start, when a flag turns off, or once the preview is retired.
+    if (!enabled || !this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG)) this.callHolds.discardIfAny();
     this.manager?.setEnabled(enabled);
     const config = enabled ? this.deps.config() : undefined;
     const automatic = config?.listeningMode === "always-on";

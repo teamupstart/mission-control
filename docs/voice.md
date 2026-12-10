@@ -1864,7 +1864,10 @@ read is removed first, then the oldest unread line, and the panel says how many 
 list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
 `voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
 words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
-starts once read, and they are never logged.
+starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
+since no panel or route can then show or clear it; so does a daemon that starts with either off. A
+session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+because it is what stores the words.
 
 `GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`
 takes `{ ids? }` (all unread lines when absent) and answers 409 with a `reason` when it cannot

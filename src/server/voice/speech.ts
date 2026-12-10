@@ -81,8 +81,11 @@ export interface AnnouncementJob {
   speaker: string;
   /** The speaker's display name, for the held list when the roster knows no call sign for it. */
   speakerName?: string;
-  /** What the line is, as the held list's chip shows it when a call holds it. A reply if absent. */
-  kind?(): HeldLineKind;
+  /**
+   * What the line is, as the held list's chip shows it when a call holds it. Required: every line
+   * can be held, and a question waiting on the operator must not read as a plain reply.
+   */
+  kind: HeldLineKind;
   /** This job plays a line the held list keeps. A call that starts retires it unread, never holds it again. */
   heldLineId?: string;
   /** Apply live opt-outs to the producer's queued decision before evaluating it. */

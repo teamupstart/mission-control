@@ -138,7 +138,7 @@ export class InboxAnnouncer {
       speaker: entry.speaker.sourceKey,
       speakerName: entry.speaker.name,
       // A question or decision form waits on the operator; a report only tells them something.
-      kind: () => entry.category === "report" ? "update" : "needs-you",
+      kind: entry.category === "report" ? "update" : "needs-you",
       valid: () => this.valid(entry),
       render: () => this.render(entry),
       handedOff: () => { entry.handedTopic = this.topic(entry); },

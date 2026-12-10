@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>187</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>189</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -556,7 +556,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Sessions, reviews, and operator state</strong><span>45 tables</span></summary>
+              <summary><strong>Sessions, reviews, and operator state</strong><span>47 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>pr_branch_update_attempts</code><p>Durable GitHub branch-update claims keyed by PR URL, head SHA, and target SHA, with attempt time, status, and refusal reason. Claims survive daemon restarts so refused or uncertain updates are not retried for the same commit pair.</p></div>
                 <div class="table-row"><code>reviews</code><p>Human review requests and resolutions, including kind, body, structured decisions, answer selections, status, response, and attribution.</p></div>
@@ -598,7 +598,8 @@ LIMIT 20;
                 <div class="table-row"><code>report_mutes</code><p>One record per agent whose reports the operator muted: the author key its reports carry, its name when muted, and when. Muting never changes a report, so unmuting lists every report still waiting. See <a href="attention-and-alerts.md#when-reports-get-chatty">When reports get chatty</a>.</p></div>
                 <div class="table-row"><code>voice_announcements</code><p>One row per claimed logical key. Questions use the review ID and reports use the chain root. Each row records the claim time. Mission Control adds the handoff time when it sends audio to a listener. Spoken text stays out of the table. See the <a href="voice.md#spoken-inbox-announcements-preview">start and final slot rules in the voice reference</a> and <a href="voice.md#direct-spoken-answers-preview">Direct spoken answers</a>.</p></div>
                 <div class="table-row"><code>voice_heard_log</code><p>The heard log: the text of what voice heard, one row per Recently heard entry while Settings &gt; Voice keeps the log on, rewritten by its ID as its card settles. Each row records when it was heard, Push-to-talk or Always-on, the transcript, outcome, deciding rule, matched name, the words prefix recovery looked past, and the roster name nearest the first five words with its position. Never audio. Rows older than seven days and past the newest 5,000 are deleted when a capture is saved, at startup and by Clear, never by a rewrite. See <a href="voice.md#the-heard-log">The heard log</a>.</p></div>
-                <div class="table-row"><code>voice_call_holds</code><p>Spoken replies held during a call: one row per line a session or resident would have spoken while a call was detected, with when it was held, the speaker, the name shown, the speaker&#39;s voice, the kind (Done, Update, Reply or Needs you), the words, an estimated play length and when it was played or marked read. Unlike every other spoken line the words are stored, so the list survives a restart. Rows are deleted by Clear all, past the newest 50, and when the next call starts once read. <code>voice_call_hold_state</code> keeps one row: how many unread lines that bound dropped. See <a href="voice.md#holding-spoken-replies-during-a-call-preview">Holding spoken replies during a call</a>.</p></div>
+                <div class="table-row"><code>voice_call_holds</code><p>Spoken replies held during a call: one row per line a session or resident would have spoken while a call was detected, with when it was held, the speaker, the name shown, the speaker&#39;s voice, the kind (Done, Update, Reply or Needs you), the words, an estimated play length and when it was played or marked read. Unlike every other spoken line the words are stored, so the list survives a restart. Rows are deleted by Clear all, past the newest 50, when the next call starts once read, and all at once whenever Voice or the Spoken inbox announcements preview is off. See <a href="voice.md#holding-spoken-replies-during-a-call-preview">Holding spoken replies during a call</a>.</p></div>
+                <div class="table-row"><code>voice_call_hold_state</code><p>One row for the held list: how many unread lines the newest-50 bound dropped since the list was last emptied, shown as the panel&#39;s dropped note. Cleared with the list.</p></div>
                 <div class="table-row"><code>voice_speakers</code><p>The built-in Mission Control voice each speaker was assigned once, keyed by <code>session:&lt;id&gt;</code> or <code>resident:&lt;profile&gt;</code>, and when the operator muted it. A row is created on first need; a session that moved runtimes inherits its predecessor's row.</p></div>
                 <div class="table-row"><code>app_config</code><p>Generic JSON-encoded application settings stored as key and value text.</p></div>
                 <div class="table-row"><code>personas</code><p>Reusable, revisioned model-review definitions with exact operator-authored Markdown guidance and optional provider/model choices.</p></div>

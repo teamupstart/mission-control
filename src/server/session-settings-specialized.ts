@@ -160,6 +160,10 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         if (patch.spokenReplies?.privateAnnouncements === false) {
           throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
+        // Holding replies during calls stores their words until cleared: only the operator may turn it on.
+        if (patch.spokenReplies?.holdDuringCalls === true) {
+          throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
+        }
         // The heard log keeps ambient speech as text: only the operator may turn it on.
         if (patch.heardLog === true) {
           throw new ProtectedSettingValue(controlMetadata("voice-heard-log").destination);

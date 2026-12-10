@@ -35,7 +35,7 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
       return !!session && workStartHandoffReady(session, row.caller_identity, requestId);
     } : undefined,
     priority: event === "start" ? "background" : "interactive",
-    voice: { engine: "neural", id: speaker.voiceId }, speaker: speaker.sourceKey, speakerName: speaker.name, kind: () => kind,
+    voice: { engine: "neural", id: speaker.voiceId }, speaker: speaker.sourceKey, speakerName: speaker.name, kind,
     refreshPolicy, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
   });
 }

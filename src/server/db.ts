@@ -6476,8 +6476,8 @@ function migrate(d: DatabaseSync): void {
 
   // Spoken replies held during a call (schema 124, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
-  // kept until the operator clears it, until it is dropped past the newest 50, or until the next
-  // call starts once it was played or marked read. Unlike every other spoken line, the words are
+  // kept until the operator clears it, until it is dropped past the newest 50, until the next
+  // call starts once it was played or marked read, or until Voice or its preview is off. Unlike every other spoken line, the words are
   // stored, so the list survives a restart; `kind` spellings are append-only (`HELD_LINE_KINDS`).
   // `voice_call_hold_state` holds one row: how many unread lines the bound dropped since the list
   // was last emptied. New tables, created here beside their upgrade path; an upgraded database

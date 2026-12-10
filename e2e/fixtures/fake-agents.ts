@@ -36,6 +36,8 @@ export interface FakeAgents {
     codex: string;
     pi: string;
     gemini: string;
+    /** The Antigravity CLI stand-in (`fake-agy.mjs`), shaped from the recorded agy frames. */
+    agy: string;
     cmux: string;
     herdr: string;
     wezterm: string;
@@ -1116,6 +1118,10 @@ export function writeFakeAgents(home: string): FakeAgents {
   copyFileSync(fileURLToPath(new URL("./fake-gemini.mjs", import.meta.url)), gemini);
   chmodSync(gemini, 0o755);
 
+  const agy = join(binDir, "fake-agy");
+  copyFileSync(fileURLToPath(new URL("./fake-agy.mjs", import.meta.url)), agy);
+  chmodSync(agy, 0o755);
+
   const cmux = writeNativeTerminalProbe(binDir, "cmux", FAKE_CMUX);
   const herdr = writeNativeTerminalProbe(binDir, "herdr", FAKE_HERDR);
 
@@ -1139,5 +1145,5 @@ export function writeFakeAgents(home: string): FakeAgents {
   writeFileSync(acli, FAKE_ACLI);
   chmodSync(acli, 0o755);
 
-  return { recordDir, bins: { claude, codex, pi, gemini, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
+  return { recordDir, bins: { claude, codex, pi, gemini, agy, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
 }

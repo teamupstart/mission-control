@@ -38,7 +38,7 @@ These were settled with the operator in two rounds before drafting. They are req
 | D5 | Terminal (tmux) runtime for agy | ACP sessions only. A terminal runtime is a later, optional phase. |
 | D6 | Offline LLM jobs | Keep the `@google/genai` API-key transport and add an `agy -p` headless transport on the operator's login. |
 | D7 | Live prompts in the spike | Allowed: a handful of tiny prompts, after the operator signs in, recorded as fixtures. |
-| D8 | Telemetry | Always launch agy with `--disable-telemetry`. |
+| D8 | Telemetry | Always launch agy with `--disable-telemetry`. (Phase 2 measured that only `agy acp` accepts the flag and `agy -p` rejects it; Phase 6 chooses the offline route. See `spike-findings.md` answer 24.) |
 | D9 | Plan location | This new plan, which names what it supersedes in `docs/plans/gemini-integration`. |
 | D10 | Choosing between engines | A hard flip: switch to agy in the phase where the agy driver lands, with no switch back. |
 | D11 | Sessions saved under the Gemini CLI | Leave them as they are. Their resume simply fails. |

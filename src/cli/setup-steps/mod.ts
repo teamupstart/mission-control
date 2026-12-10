@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { MOD_NAME } from "../../mod/constants.ts";
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { publishedIsCurrent, readModVersion, refuseCheckoutDestination, stageMod, withModLock } from "../../server/mod-stage.ts";
-import { MOD_PLUGIN_ID, checkModCallsAt, claudeCommand, readInstalledMod, readModMarketplace, recoveryCommands } from "./checks.ts";
+import { MOD_PLUGIN_ID, checkDevPlugin, checkModCallsAt, claudeCommand, readInstalledMod, readModMarketplace, recoveryCommands } from "./checks.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
 import type { DoctorCheck, SetupStepOptions, SetupStepResult } from "./types.ts";
 
@@ -45,6 +45,11 @@ async function claudeStep(claude: ClaudeCli, deps: SetupDeps, args: string[]): P
 
 export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const deps = resolveDeps(options.deps);
+  if (deps.devPluginDir) {
+    // Claude loads this build with --plugin-dir, so there is nothing to stage or install.
+    const check = await checkDevPlugin(deps.devPluginDir);
+    return check.status === "ok" ? { id, status: "ok", message: check.message } : failed(check.message + ". " + (check.fix ?? ""));
+  }
   const found = await findClaude({ env: deps.env, exec: deps.exec, home: deps.home });
   if (!found.claude) {
     const why = found.rejected.length > 0 ? " (" + found.rejected.join("; ") + ")" : "";

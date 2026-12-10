@@ -4366,7 +4366,8 @@ export type ServerEvent =
   /**
    * A schedule was created, edited, enabled/paused, or had a live occurrence settle -
    * anything the catalog must reflect. Carries the whole `MissionSchedule`, so a browser
-   * never fetches to reconcile. `schedule_remove` fires on archive, AFTER the durable write.
+   * never fetches to reconcile. `schedule_remove` fires on archive and on delete (an archived
+   * mission's too, so open panels drop it from Archived), AFTER the durable write.
    */
   | { type: "schedule_upsert"; schedule: MissionSchedule }
   | { type: "schedule_remove"; id: string }

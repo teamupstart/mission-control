@@ -123,7 +123,8 @@ const DISPLAY_GROUPS: Record<HeadlessDisplayId, (id: string) => boolean> = {
   mctl: (id) => id === "mctl",
   claude: (id) => id === "claude",
   mods: (id) => id.startsWith("mods-"),
-  mod: (id) => id === "mod-enabled" || id === "mod-calls",
+  // `mod-dev` stands in for the installed-mod checks when the mod is loaded with `--plugin-dir`, so a missing build shows on this row.
+  mod: (id) => id === "mod-enabled" || id === "mod-calls" || id === "mod-dev",
   current: (id) => id === "mod-current",
   foreman: (id) => id === "foreman-launch-agent",
 };

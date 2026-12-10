@@ -148,6 +148,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `outcome-ledger` off.
   // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // Recurring missions add GET /api/schedules/archived, POST /api/schedules/:id/{unarchive,delete}
+  // and the MCP-token aliases POST /mcp/schedules/:id/{set-enabled,archive}.
   // Voice practice adds POST /api/tours/voice-practice/start and POST /api/voice/practice/utterance,
   // which answer 404 with Voice off, and POST /api/tours/voice-practice/stop, which is not gated;
   // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
@@ -158,9 +160,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
   // `editable-intent` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 545);
+  assert.equal(others.length, 550);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "91a663c724849df1c68ff413a917d2d1d3827e19f4102108ab74ca59f373737f");
+    "a631067d2b3e107ced2427e1ddc9ed02eb0958057788cb64f0dd95420a3485c5");
 });
 
 function sourceFiles(dir: string): string[] {

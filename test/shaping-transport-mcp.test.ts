@@ -638,12 +638,22 @@ test("a stdio server that exits during the handshake after echoing a passed valu
 });
 
 test("one call's interrupted response stream fails only that call, never another call on the same connection", async () => {
+  // Ordered by the server, not by a timer: the calls are told apart only by which arrives first,
+  // and a slow shared initialize lets either reach the server first. The second call starts once
+  // the first call's request has arrived, and the first stream ends only once the second is in
+  // flight on the same connection.
+  let firstArrived!: () => void;
+  const firstSeen = new Promise<void>((done) => { firstArrived = done; });
+  let secondArrived!: () => void;
+  const secondSeen = new Promise<void>((done) => { secondArrived = done; });
   const raw = await startRawMcpServer((res, id, index) => {
     if (index === 0) {
-      res.writeHead(200, { "content-type": "text/event-stream" })
-        .end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "working" } })}\n\n`);
+      firstArrived();
+      void secondSeen.then(() => res.writeHead(200, { "content-type": "text/event-stream" })
+        .end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "working" } })}\n\n`));
       return;
     }
+    secondArrived();
     // The healthy call answers on its own stream a little later, after the other stream ended.
     res.writeHead(200, { "content-type": "text/event-stream" });
     setTimeout(() => res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: OK_RESULT })}\n\n`), 400);
@@ -652,7 +662,7 @@ test("one call's interrupted response stream fails only that call, never another
     const run = ctx();
     const [first, second] = await Promise.all([
       callMcp(request(false), shaper({ type: "http", url: raw.url }), run),
-      new Promise((done) => setTimeout(done, 50)).then(() => callMcp(request(false), shaper({ type: "http", url: raw.url }), run)),
+      firstSeen.then(() => callMcp(request(false), shaper({ type: "http", url: raw.url }), run)),
     ]);
     assert.deepEqual(first, { kind: "failed", reason: "The MCP server's response stream ended before the reply arrived." });
     assert.deepEqual(data(second), { guidance: [{ id: "raw", body: "raw reply" }] });

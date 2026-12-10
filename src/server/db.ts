@@ -205,6 +205,8 @@ import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import { noteAchievementActivity } from "./achievements/activity.ts";
+import { noteWorkEpisodeMerged } from "./outcome-ledger/merge-signal.ts";
+import { LESSON_RECORDED_BEFORE_APPROVAL_KEYS } from "./outcome-ledger/problems.ts";
 import {
   parseReviewEnvelope,
   REVIEW_MESSAGE_TURN_PREFIX,
@@ -425,11 +427,13 @@ let db: DatabaseSync | undefined;
 //      three new empty tables written only while the `outcome-ledger` flag is on.
 // 122: `retro_outcome_reports`, what each retro told the outcome ledger, a new empty table
 //      written only while the `outcome-ledger` flag is on.
-// 123: the intent change log (`session_intent_changes`), a new empty table written for every
+// 123: a nullable `merge_commit_sha` beside `merged_at` in every table `markWorkEpisodeMerged`
+//      stamps, and the lesson rows recorded before approval keys marked as such.
+// 124: the intent change log (`session_intent_changes`), a new empty table written for every
 //      objective change whatever the `editable-intent` flag says, `session_goals`'
 //      `operator_confirmed_at` and `operator_confirmed_version`, and `tasks.intent_edited_at`.
 //      All nullable, with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 123;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 124;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -655,6 +659,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
+  migrateLessonsBeforeApprovalKeys(d);
   if (databaseSchemaVersion(d) < 63) {
     const key = APP_CONFIG_ENTRIES.voice.key;
     const row = d.prepare("SELECT value FROM app_config WHERE key = ?").get(key) as { value: string } | undefined;
@@ -946,6 +951,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       pr_observed_state TEXT,
       pr_observed_at    INTEGER,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       prompted_at      INTEGER,
       awaiting_agent_rebind INTEGER NOT NULL DEFAULT 0,
       rebind_from_transcript_path TEXT,
@@ -985,6 +991,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       pr_state    TEXT,               -- open | merged, as of the last observation
       pr_head_sha TEXT,
       merged_at   INTEGER,
+      merge_commit_sha TEXT,
       updated_at  INTEGER NOT NULL,
       PRIMARY KEY (episode_id, repo_root)
     );
@@ -1011,6 +1018,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       needs_decision INTEGER NOT NULL DEFAULT 0, -- 1 when opened from a branch not built on the episode's own branch: the operator decides
       pr_state    TEXT,               -- open | merged | closed, as of the last observation
       merged_at   INTEGER,
+      merge_commit_sha TEXT,
       closed_at   INTEGER,
       resolved_at INTEGER,            -- an operator's stated completion released it
       recorded_at INTEGER NOT NULL,
@@ -1031,6 +1039,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       work_head_sha    TEXT,
       repo_changes     TEXT,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       bound_at         INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
@@ -1048,6 +1057,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       work_head_sha    TEXT,
       repo_changes     TEXT,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       bound_at         INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL,
       ended_at         INTEGER,
@@ -4126,6 +4136,19 @@ function createSchemaObjects(d: DatabaseSync): void {
   createTelemetryTables(d);
 }
 
+/**
+ * Every outcome-ledger lesson row that exists before schema 123 was recorded by a build that
+ * wrote no `approval:` key and checked none, so its receipt says so (`docs/outcome-ledger.md#the-receipt`).
+ * Once, at the upgrade: a row written after it was checked by the receipt, and its problem (or
+ * none) is its own.
+ */
+function migrateLessonsBeforeApprovalKeys(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 123) return;
+  d.prepare(`UPDATE task_outcome_lessons SET receipt_problem = ? WHERE approval IS NULL AND receipt_problem IS NULL`)
+    .run(LESSON_RECORDED_BEFORE_APPROVAL_KEYS);
+}
+
 /** One rollout, not a default applied again whenever the app is upgraded. */
 function migrateMockupsSkill(d: DatabaseSync): void {
   // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
@@ -4326,6 +4349,10 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
         WHERE final_record_id IS NULL AND receipt IS NULL AND proposed_final_hash IS NULL
           AND native_reply_cursor LIKE 'turn:%' AND instr(legacy_final_hash, '/') = 0`);
     }
+    // Metadata only: why the scan last gave up on a pending row, and the evidence that settled it.
+    addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
+    addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
     addColumn(d, "pending_turns", "answer_command", "INTEGER");
     addColumn(d, "pending_turns", "answer_choice", "INTEGER");
@@ -5324,6 +5351,20 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "historical_task_work_episode_bindings", "work_head_sha", "TEXT");
   addColumn(d, "task_work_episode_bindings", "repo_changes", "TEXT");
   addColumn(d, "historical_task_work_episode_bindings", "repo_changes", "TEXT");
+  // Schema 123: the merge commit `gh` reported beside `merged_at`, written with it by
+  // `markWorkEpisodeMerged`. Null on every existing row, which is exact: no build before this
+  // one asked for it. The outcome ledger reads a lesson at this sha to publish it. A fresh
+  // database already has the column from each table's CREATE block, inside the one schema
+  // transaction, so this only alters an upgraded database and costs a fresh one no commits.
+  for (const table of [
+    "session_work_episodes",
+    "task_work_episode_bindings",
+    "historical_task_work_episode_bindings",
+    "work_episode_prs",
+    "work_episode_sibling_prs",
+  ]) {
+    addColumn(d, table, "merge_commit_sha", "TEXT");
+  }
   d.exec("SAVEPOINT managed_episode_upgrade");
   try {
     addColumn(d, "sdk_sessions", "driver_instance", "TEXT");
@@ -6440,7 +6481,7 @@ function migrate(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_outcome ON retro_outcome_reports(outcome_id);
   `);
 
-  // The intent change log (schema 123, `Registry.prepareIntentChange` writes it through
+  // The intent change log (schema 124, `Registry.prepareIntentChange` writes it through
   // `insertSessionIntentChange`, the one INSERT). One row per change to a Goal's objective, by
   // any path, written in the transaction that writes the Goal row, whether the `editable-intent`
   // flag is on or off. `origin` holds `INTENT_CHANGE_ORIGINS` ids, append-only. A row with a
@@ -6472,11 +6513,11 @@ function migrate(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_session_intent_changes_task ON session_intent_changes(task_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_session_intent_changes_clicked ON session_intent_changes(clicked, created_at);
   `);
-  // When the operator last confirmed the intent, and at which objective version (schema 123).
+  // When the operator last confirmed the intent, and at which objective version (schema 124).
   // Set by a clicked intent change and, with the flag on, by an operator's accept.
   addColumn(d, "session_goals", "operator_confirmed_at", "INTEGER");
   addColumn(d, "session_goals", "operator_confirmed_version", "INTEGER");
-  // When the task's saved prompt last changed through an edit (schema 123). NULL for a task never
+  // When the task's saved prompt last changed through an edit (schema 124). NULL for a task never
   // edited, which reads as its creation time.
   addColumn(d, "tasks", "intent_edited_at", "INTEGER");
 
@@ -8447,7 +8488,7 @@ export function sessionsBoundToAgents(agentSessionIds: Iterable<string>): Set<st
 // ---- tasks ----
 
 interface TaskRow {
-  /** Optional: a row read before schema 123 has none. */
+  /** Optional: a row read before schema 124 has none. */
   intent_edited_at?: number | null;
   workspace_kind: string | null;
   id: string;
@@ -9490,6 +9531,8 @@ function writeSessionWorkEpisode(d: DatabaseSync, episode: SessionWorkEpisode): 
        pr_observed_state = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_state END,
        pr_observed_at    = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_at END,
        merged_at         = excluded.merged_at,
+       merge_commit_sha  = CASE WHEN episode_id = excluded.episode_id AND excluded.merged_at IS NOT NULL
+         THEN merge_commit_sha END,
        prompted_at       = excluded.prompted_at,
        awaiting_agent_rebind = excluded.awaiting_agent_rebind,
        rebind_from_transcript_path = excluded.rebind_from_transcript_path,
@@ -9759,9 +9802,9 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
     d.prepare(
       `INSERT INTO historical_task_work_episode_bindings
          (task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-          merged_at, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
+          merged_at, merge_commit_sha, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
        SELECT task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-              merged_at, bound_at, updated_at, ?, work_head_sha, repo_changes
+              merged_at, merge_commit_sha, bound_at, updated_at, ?, work_head_sha, repo_changes
        FROM task_work_episode_bindings
        WHERE task_id = ? AND episode_id <> ? AND (pr_url IS NOT NULL OR branch IS NOT NULL)
        ON CONFLICT(task_id, episode_id) DO UPDATE SET
@@ -9773,6 +9816,7 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
          work_head_sha    = excluded.work_head_sha,
          repo_changes     = excluded.repo_changes,
          merged_at        = COALESCE(excluded.merged_at, historical_task_work_episode_bindings.merged_at),
+         merge_commit_sha = COALESCE(excluded.merge_commit_sha, historical_task_work_episode_bindings.merge_commit_sha),
          bound_at         = excluded.bound_at,
          updated_at       = excluded.updated_at,
          ended_at         = COALESCE(historical_task_work_episode_bindings.ended_at, excluded.ended_at)`,
@@ -9786,9 +9830,9 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
     d.prepare(
       `INSERT INTO historical_task_work_episode_bindings
          (task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-          merged_at, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
+          merged_at, merge_commit_sha, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
        SELECT task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-              merged_at, bound_at, updated_at, ?, work_head_sha, repo_changes
+              merged_at, merge_commit_sha, bound_at, updated_at, ?, work_head_sha, repo_changes
        FROM task_work_episode_bindings
        WHERE session_id = ? AND task_id <> ? AND (pr_url IS NOT NULL OR branch IS NOT NULL)
        ON CONFLICT(task_id, episode_id) DO UPDATE SET
@@ -9800,6 +9844,7 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
          work_head_sha    = excluded.work_head_sha,
          repo_changes     = excluded.repo_changes,
          merged_at        = COALESCE(excluded.merged_at, historical_task_work_episode_bindings.merged_at),
+         merge_commit_sha = COALESCE(excluded.merge_commit_sha, historical_task_work_episode_bindings.merge_commit_sha),
          bound_at         = excluded.bound_at,
          updated_at       = excluded.updated_at,
          ended_at         = COALESCE(historical_task_work_episode_bindings.ended_at, excluded.ended_at)`,
@@ -9810,8 +9855,14 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
     d.prepare(
       `INSERT INTO task_work_episode_bindings
          (task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-          merged_at, bound_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          merged_at, merge_commit_sha, bound_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+         -- A binding written already merged (a task bound to an episode after its merge was
+         -- stamped) takes that merge's commit from the session episode it was built from, so
+         -- the sha is not left behind on a row the next rollover overwrites.
+         CASE WHEN ? IS NOT NULL THEN (SELECT merge_commit_sha FROM session_work_episodes
+           WHERE session_id = ? AND episode_id = ? AND pr_url = ? AND merged_at IS NOT NULL) END,
+         ?, ?)
        ON CONFLICT(task_id) DO UPDATE SET
          episode_id       = excluded.episode_id,
          session_id       = excluded.session_id,
@@ -9830,6 +9881,13 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
            AND task_work_episode_bindings.branch IS excluded.branch
            THEN task_work_episode_bindings.work_head_sha ELSE NULL END,
          merged_at        = excluded.merged_at,
+         -- The merge commit belongs to the merge it was stamped with: kept while this write
+         -- keeps that merge on the same episode, taken from the session episode for a binding
+         -- that arrives already merged, and dropped with the merge otherwise.
+         merge_commit_sha = CASE WHEN excluded.merged_at IS NULL THEN NULL
+           WHEN task_work_episode_bindings.episode_id = excluded.episode_id
+             THEN COALESCE(task_work_episode_bindings.merge_commit_sha, excluded.merge_commit_sha)
+           ELSE excluded.merge_commit_sha END,
          -- Keep the earliest binding for this episode, including a recovered earlier start.
          bound_at         = CASE WHEN task_work_episode_bindings.episode_id = excluded.episode_id
            AND task_work_episode_bindings.agent_session_id = excluded.agent_session_id
@@ -9844,6 +9902,7 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
       binding.prUrl,
       binding.prHeadSha,
       binding.mergedAt,
+      binding.mergedAt, binding.sessionId, binding.episodeId, binding.prUrl,
       binding.boundAt,
       binding.updatedAt,
     );
@@ -10101,6 +10160,43 @@ export function updateWorkEpisodePr(
      WHERE session_id = ? AND episode_id = ? AND (pr_url IS NULL OR pr_url = ?)`,
   ).run(branch, prUrl, prHeadSha, now, sessionId, episodeId, prUrl);
   return true;
+}
+
+/** A work episode's pull request in one repository, as merge tracking last recorded it. */
+export interface EpisodePullRequest {
+  prUrl: string;
+  mergedAt: number | null;
+  mergeCommitSha: string | null;
+}
+
+/**
+ * The pull request one task's work episode opened in one repository: its primary binding (the
+ * current one, or the historical row it rolled to) when `repoRoot` is null, or the secondary
+ * repository's `work_episode_prs` row otherwise. A merged binding wins over an unmerged copy of
+ * the same episode. Null when the episode opened none there.
+ */
+export function episodePullRequest(taskId: string, episodeId: string, repoRoot: string | null): EpisodePullRequest | null {
+  const d = openDb();
+  const row = (repoRoot === null
+    ? d.prepare(
+        `SELECT pr_url, merged_at, merge_commit_sha FROM (
+           SELECT pr_url, merged_at, merge_commit_sha FROM task_work_episode_bindings
+             WHERE task_id = ? AND episode_id = ? AND pr_url IS NOT NULL
+           UNION ALL SELECT pr_url, merged_at, merge_commit_sha FROM historical_task_work_episode_bindings
+             WHERE task_id = ? AND episode_id = ? AND pr_url IS NOT NULL)
+         ORDER BY merged_at IS NULL, merge_commit_sha IS NULL LIMIT 1`,
+      ).get(taskId, episodeId, taskId, episodeId)
+    : d.prepare(
+        `SELECT pr_url, merged_at, merge_commit_sha FROM work_episode_prs
+         WHERE episode_id = ? AND repo_root = ? AND (task_id IS NULL OR task_id = ?)`,
+      ).get(episodeId, repoRoot, taskId)) as
+    { pr_url: string; merged_at: number | null; merge_commit_sha: string | null } | undefined;
+  if (!row) return null;
+  return {
+    prUrl: row.pr_url,
+    mergedAt: row.merged_at === null ? null : Number(row.merged_at),
+    mergeCommitSha: row.merge_commit_sha,
+  };
 }
 
 /** One secondary repository's pull request on one work episode. */
@@ -11026,6 +11122,8 @@ export function markWorkEpisodeMerged(
   episodeId: string,
   prUrl: string,
   now: number,
+  /** The merge commit `gh` reported, when it did. Written beside `merged_at`, never replaced. */
+  mergeCommitSha: string | null = null,
 ): boolean {
   const d = openDb();
   const ownsTransaction = !d.isTransaction;
@@ -11034,17 +11132,19 @@ export function markWorkEpisodeMerged(
     const session = d
       .prepare(
         `UPDATE session_work_episodes
-         SET merged_at = COALESCE(merged_at, ?), updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     const binding = d
       .prepare(
         `UPDATE task_work_episode_bindings
-         SET merged_at = COALESCE(merged_at, ?), updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     // The SAME stamp over the historical row, in this one transaction. A binding that
     // rolled to a new episode before the merge was seen keeps its provenance ONLY here -
     // the current binding was overwritten with the new episode, and session_work_episodes
@@ -11055,10 +11155,11 @@ export function markWorkEpisodeMerged(
     const historical = d
       .prepare(
         `UPDATE historical_task_work_episode_bindings
-         SET merged_at = COALESCE(merged_at, ?), updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     // And the SECONDARY repositories' row for the same episode, in the same transaction and
     // on the same key. A url either belongs to the primary (the three statements above) or
     // to exactly one secondary (this one), never both - one owner per repo - so this is a
@@ -11066,10 +11167,11 @@ export function markWorkEpisodeMerged(
     const repo = d
       .prepare(
         `UPDATE work_episode_prs
-         SET merged_at = COALESCE(merged_at, ?), pr_state = 'merged', updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             pr_state = 'merged', updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     // The episode's record of the pull requests its agent created, so a primary merged on its
     // own branch no longer reads as open work there either - under whichever spelling of the
     // pull request its creation was recorded.
@@ -11078,9 +11180,10 @@ export function markWorkEpisodeMerged(
     for (const row of created) {
       d.prepare(
         `UPDATE work_episode_sibling_prs
-         SET merged_at = COALESCE(merged_at, ?), pr_state = 'merged', closed_at = NULL, updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?), pr_state = 'merged',
+             closed_at = NULL, updated_at = MAX(updated_at, ?)
          WHERE episode_id = ? AND pr_url = ?`,
-      ).run(now, now, episodeId, row.pr_url);
+      ).run(now, mergeCommitSha, now, episodeId, row.pr_url);
     }
     if (session.changes || binding.changes || historical.changes) {
       recordManagedPrObservation(prUrl, "merged", {episodeId, sessionId});
@@ -11093,6 +11196,8 @@ export function markWorkEpisodeMerged(
       Number(repo.changes) > 0;
     // A merge is what most achievements count, and a stamp raises no registry event of its own.
     if (stamped || created.length > 0) noteAchievementActivity();
+    // The outcome ledger publishes the lessons this pull request carried, off this path.
+    if (stamped) noteWorkEpisodeMerged(prUrl);
     return stamped;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
@@ -11142,7 +11247,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_source_sync WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_shaping_text WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
-    // A task's intent history lives exactly as long as the task (schema 123).
+    // A task's intent history lives exactly as long as the task (schema 124).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
@@ -15342,7 +15447,7 @@ export function getSessionGoal(noteKey: string): SessionGoal | undefined {
   return r ? rowToGoal(r) : undefined;
 }
 
-// ---- intent change log (schema 123) ----
+// ---- intent change log (schema 124) ----
 
 interface SessionIntentChangeRow {
   id: number;

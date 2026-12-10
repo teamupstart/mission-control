@@ -1118,6 +1118,30 @@ function appendQueuedCommand(prompt) {
   );
 }
 
+/**
+ * The records Claude Code writes between a request and its final when the model runs two
+ * tools at once and a hook reports back, in the CLI's own shapes: each tool result hangs
+ * off its own `tool_use` record, the later-finishing result is written last, and a
+ * scaffolding attachment continues the parent chain. Returns the record the final follows.
+ */
+function appendParallelChecks(parentUuid) {
+  const tool = (id, command, parent) => appendTurn("assistant",
+    [{ type: "tool_use", id, name: "Bash", input: { command } }], { parentUuid: parent }, { stop_reason: "tool_use" });
+  const result = (id, source) => appendTurn("user", [{ type: "tool_result", tool_use_id: id, content: "ok" }],
+    { parentUuid: source, sourceToolAssistantUUID: source, toolUseResult: { stdout: "ok" } });
+  const lint = tool("toolu_parallel_lint", "npm run lint", parentUuid);
+  const typecheck = tool("toolu_parallel_typecheck", "npm run typecheck", lint);
+  result("toolu_parallel_typecheck", typecheck);
+  const finishedLast = result("toolu_parallel_lint", lint);
+  turn += 1;
+  const attachment = `attachment-${turn}`;
+  appendFileSync(transcriptPath, `${JSON.stringify({
+    type: "attachment", uuid: attachment, parentUuid: finishedLast, isSidechain: false, userType: "external",
+    timestamp: new Date().toISOString(), attachment: { type: "edited_text_file", filename: "README.md", snippet: "" },
+  })}\n`);
+  return attachment;
+}
+
 // --- the control protocol -------------------------------------------------------------
 
 function emit(frame) {
@@ -2325,8 +2349,13 @@ rl.on("line", (line) => {
       return;
     }
     if (prompt.includes("spoken adapter probe")) {
+      const finalRecord = workProbe ? { parentUuid: userId } : {};
+      const parallelChecks = workProbe && prompt.includes("with parallel checks");
       beginHeldTurn(import("./spoken-reply-probe.mjs").then(({ probeFinal, stdioBridge }) =>
-        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))), { stop_reason: "end_turn" }, workProbe ? { parentUuid: userId } : {});
+        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))).then((text) => {
+        if (parallelChecks) finalRecord.parentUuid = appendParallelChecks(userId);
+        return text;
+      }), { stop_reason: "end_turn" }, finalRecord);
       return;
     }
     if (prompt.startsWith("Show the fixture receipt example")) {

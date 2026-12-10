@@ -1,0 +1,207 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  HEADLESS_SHORTCUTS,
+  PANE_SHORTCUT_COMMAND,
+  SHORTCUT_CONTEXT,
+  commandAction,
+  keybindingBlocks,
+  keybindingsDir,
+  shortcutActions,
+  type KeybindingBlock,
+} from "../shared/headless-shortcuts.ts";
+
+/**
+ * Claude Code's keybindings file, which `mctl setup` adds the mod's shortcuts to. The file is the
+ * person's own: a chord they bound is never replaced, anything this does not understand is kept as
+ * written, and `--off` takes away only the entries whose action is one of the mod's commands.
+ */
+
+/**
+ * What an earlier build wrote for the pane chord, before it had a command of its own: the inbox's
+ * typed command. Only this exact chord and action is taken as the mod's, so a person who bound
+ * `/mission-control-inbox` to a chord of their own keeps it.
+ */
+const EARLIER_ENTRIES: Readonly<Record<string, string>> = { "ctrl+x i": "command:mission-control-inbox" };
+
+const SCHEMA_URL = "https://www.schemastore.org/claude-code-keybindings.json";
+const DOCS_URL = "https://code.claude.com/docs/en/keybindings";
+
+/** Where Claude Code reads keybindings: `$CLAUDE_CONFIG_DIR/keybindings.json`, else `~/.claude/keybindings.json`. */
+export function keybindingsPath(env: Readonly<Record<string, string | undefined>>, home: string): string {
+  return join(keybindingsDir(env.CLAUDE_CONFIG_DIR, home) ?? join(home, ".claude"), "keybindings.json");
+}
+
+/** A chord the person already bound to something else, so the shortcut was left unbound there. */
+export interface SkippedChord {
+  context: string;
+  chord: string;
+  /** What the chord runs now; `null` is a chord the person unbound on purpose. */
+  action: string | null;
+}
+
+export interface MergeResult {
+  /** The file to write, or `null` when nothing changed. */
+  next: Record<string, unknown> | null;
+  /** The default chords newly bound. */
+  added: string[];
+  /** The mod's chords taken out of another context and bound in `Chat` on the chord they had. */
+  moved: string[];
+  skipped: SkippedChord[];
+}
+
+export interface RemoveResult {
+  next: Record<string, unknown> | null;
+  removed: number;
+}
+
+/** The file as an object to edit, or an empty one with Claude Code's own header. */
+function asFile(file: unknown): Record<string, unknown> {
+  if (file !== null && typeof file === "object" && !Array.isArray(file)) return { ...(file as Record<string, unknown>) };
+  return { $schema: SCHEMA_URL, $docs: DOCS_URL, bindings: [] };
+}
+
+/**
+ * The file's `bindings` list with each block copied, so editing one never edits the caller's. A
+ * block this cannot read is carried over untouched.
+ */
+function copiedBindings(file: Record<string, unknown>): unknown[] {
+  const list = Array.isArray(file.bindings) ? file.bindings : [];
+  return list.map((block) => {
+    const read = keybindingBlocks({ bindings: [block] })[0];
+    return read ? { ...(block as object), bindings: { ...read.bindings } } : block;
+  });
+}
+
+/** The blocks of `context`, copies already, creating one at the end when the file has none. */
+function blocksFor(list: unknown[], context: string): KeybindingBlock[] {
+  const found = list.filter((block): block is KeybindingBlock => keybindingBlocks({ bindings: [block] })[0]?.context === context);
+  if (found.length > 0) return found;
+  const made: KeybindingBlock = { context, bindings: {} };
+  list.push(made);
+  return [made];
+}
+
+/** What an entry of the mod's runs now, or null when the entry is not the mod's. */
+function modAction(chord: string, action: string | null, ours: ReadonlySet<string>): string | null {
+  if (typeof action !== "string") return null;
+  if (ours.has(action)) return action;
+  return EARLIER_ENTRIES[chord] === action ? commandAction(PANE_SHORTCUT_COMMAND) : null;
+}
+
+/**
+ * Takes the mod's entries out of the file, in file order, and drops a block that leaves empty. With
+ * `keepRight`, an entry already as the mod wants it (a current command, in `Chat`) stays. Returns each
+ * one taken, its action as the mod runs it now.
+ */
+function takeModEntries(list: unknown[], keepRight: boolean): { chord: string; action: string }[] {
+  const ours = shortcutActions();
+  const taken: { chord: string; action: string }[] = [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const read = keybindingBlocks({ bindings: [list[i]] })[0];
+    if (!read) continue;
+    const bindings = (list[i] as KeybindingBlock).bindings;
+    const before = Object.keys(bindings).length;
+    const here: { chord: string; action: string }[] = [];
+    for (const [chord, action] of Object.entries(bindings)) {
+      const now = modAction(chord, action, ours);
+      if (now === null || (keepRight && read.context === SHORTCUT_CONTEXT && now === action)) continue;
+      delete bindings[chord];
+      here.push({ chord, action: now });
+    }
+    taken.unshift(...here);
+    if (before > 0 && Object.keys(bindings).length === 0) list.splice(i, 1);
+  }
+  return taken;
+}
+
+/** What `chord` runs in `blocks`, first block first; `undefined` when none binds it. */
+function boundIn(blocks: readonly KeybindingBlock[], chord: string): string | null | undefined {
+  return blocks.find((block) => chord in block.bindings)?.bindings[chord];
+}
+
+/**
+ * Binds every shortcut in the `Chat` context, where Claude Code runs a command binding.
+ *
+ * - The mod's entries in any other context (an earlier build's `Global` and `Pane`) move to `Chat` on
+ *   the chord they had, so a chord the person moved there stays moved.
+ * - A shortcut whose command `Chat` already binds, on any chord, is bound: a rebinding is the
+ *   person's, and its default chord is not added back beside it.
+ * - A default chord bound to something else in `Chat` or `Global` (or unbound with `null`) is left as
+ *   it is and reported. A file may hold two blocks for one context; a new chord goes in the first.
+ */
+export function mergeShortcuts(file: unknown): MergeResult {
+  const out = asFile(file);
+  const list = copiedBindings(out);
+  const misplaced = takeModEntries(list, true);
+  const chat = blocksFor(list, SHORTCUT_CONTEXT);
+  const global = keybindingBlocks({ bindings: list }).filter((block) => block.context === "Global");
+  const chatActions = () => new Set(chat.flatMap((block) => Object.values(block.bindings)));
+
+  const moved: string[] = [];
+  for (const { chord, action } of misplaced) {
+    if (chatActions().has(action) || boundIn(chat, chord) !== undefined) continue;
+    chat[0]!.bindings[chord] = action;
+    moved.push(chord);
+  }
+
+  const added: string[] = [];
+  const skipped: SkippedChord[] = [];
+  for (const shortcut of HEADLESS_SHORTCUTS) {
+    const wanted = commandAction(shortcut.command);
+    if (chatActions().has(wanted)) continue;
+    const inChat = boundIn(chat, shortcut.chord);
+    const inGlobal = boundIn(global, shortcut.chord);
+    if (inChat !== undefined) skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord, action: inChat });
+    else if (inGlobal !== undefined) skipped.push({ context: "Global", chord: shortcut.chord, action: inGlobal });
+    else {
+      chat[0]!.bindings[shortcut.chord] = wanted;
+      added.push(shortcut.chord);
+    }
+  }
+  const changed = added.length > 0 || misplaced.length > 0;
+  return { next: changed ? { ...out, bindings: list } : null, added, moved, skipped };
+}
+
+/**
+ * Takes away every entry, in any context, whose action runs one of the shortcuts' commands (and an
+ * earlier build's pane entry), and a block that leaves empty.
+ */
+export function removeShortcuts(file: unknown): RemoveResult {
+  if (file === null || typeof file !== "object" || Array.isArray(file)) return { next: null, removed: 0 };
+  const out = asFile(file);
+  const list = copiedBindings(out);
+  const removed = takeModEntries(list, false).length;
+  return { next: removed > 0 ? { ...out, bindings: list } : null, removed };
+}
+
+/** What reading the file found: its contents, nothing there yet, or a file that is not JSON. */
+export type KeybindingsRead = { kind: "file"; file: unknown } | { kind: "missing" } | { kind: "invalid"; error: string };
+
+export async function readKeybindings(path: string): Promise<KeybindingsRead> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing" };
+    return { kind: "invalid", error: error instanceof Error ? error.message : String(error) };
+  }
+  if (text.trim() === "") return { kind: "missing" };
+  try {
+    return { kind: "file", file: JSON.parse(text) };
+  } catch (error) {
+    return { kind: "invalid", error: `not valid JSON: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/**
+ * Writes the file through a temporary sibling and a rename, so Claude Code, which reloads it as it
+ * changes, never reads half of it.
+ */
+export async function writeKeybindings(path: string, file: Record<string, unknown>): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(temp, `${JSON.stringify(file, null, 2)}\n`, "utf8");
+  await rename(temp, path);
+}

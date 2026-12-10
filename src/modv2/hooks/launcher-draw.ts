@@ -24,8 +24,10 @@ export interface LauncherElements {
 
 export const MENU_TITLE = "Mission Control · What's next?";
 export const MENU_HINT = "↑↓ choose · ⏎ select · or just start typing";
-export const CHIP_KEYS_NOW = "⏎ start now · ⇥ details · esc cancel";
-export const CHIP_KEYS_BACKLOG = "⏎ save to backlog · ⇥ details · esc cancel";
+/** Tab's part of the chip's hint before the daemon offers an agent or model to choose. */
+export const TAB_DETAILS = "⇥ details";
+export const CHIP_KEYS_NOW = `⏎ start now · ${TAB_DETAILS} · esc cancel`;
+export const CHIP_KEYS_BACKLOG = `⏎ save to backlog · ${TAB_DETAILS} · esc cancel`;
 export const ESC_CANCEL = "esc cancel";
 export const ESC_BACK = "esc back";
 /** The chip's progress line while the description is on its way to the daemon. */
@@ -121,6 +123,20 @@ export function offeredAgent(facts: ChipFacts, value: string | undefined): Agent
 }
 
 /**
+ * Tab's part of the chip's hint. The chip names the agent and model it will use, so the hint says
+ * Tab is where they change: a default that reads as fixed is a choice nobody finds.
+ */
+export function tabHint(facts: ChipFacts): string {
+  const changes = [...(facts.agents.length > 1 ? ["agent"] : []), ...(facts.models.length > 1 ? ["model"] : [])];
+  return changes.length === 0 ? TAB_DETAILS : `⇥ ${changes.join(", ")} & more`;
+}
+
+/** The model as the chip names it: the daemon's `Default (Opus 5.5)` reads `default model (Opus 5.5)`. */
+function chipModelLabel(option: PickOption): string {
+  return option.value === MODEL_DEFAULT_VALUE ? option.label.replace(/^Default/, "default model") : option.label;
+}
+
+/**
  * The chip's first line: kind, repo, After work, then the agent and the model the task will run on,
  * each named only once the daemon has said what they are.
  */
@@ -134,7 +150,7 @@ export function chipSummary(task: TaskProposal, facts: ChipFacts, repoName: stri
     repo ?? "choose a repo",
     ...(then ? [`then ${then}`] : []),
     ...(agent ? [agent.label] : []),
-    ...(model ? [model.label] : []),
+    ...(model ? [chipModelLabel(model)] : []),
   ].join(" · ");
 }
 
@@ -163,7 +179,7 @@ export function drawChip(
   if (state.error) lines.push(ui.Text({ key: "chip:error", color: "warning", children: `  ${state.error}` }));
   const chosen = task.when === "backlog" ? CHIP_KEYS_BACKLOG : CHIP_KEYS_NOW;
   // A chip picked from the menu goes back to it on Esc, so its hint says back rather than cancel.
-  const keys = state.from === undefined ? chosen : chosen.replace(ESC_CANCEL, ESC_BACK);
+  const keys = (state.from === undefined ? chosen : chosen.replace(ESC_CANCEL, ESC_BACK)).replace(TAB_DETAILS, tabHint(facts));
   const ask = `${describePrompt(task.kind)} · `;
   lines.push(ui.Text({ key: "chip:keys", dimColor: true, children: `  ${ask}${keys}` }));
   return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });

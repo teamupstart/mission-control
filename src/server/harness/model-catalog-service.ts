@@ -71,6 +71,20 @@ export class HarnessModelCatalogService {
     return this.readOne(agent, options.refresh === true);
   }
 
+  /**
+   * One harness's catalog as it stands, without waiting: the cached choices (even stale ones), else
+   * the shipped list. A missing or stale cache starts the probe `getCatalog` would wait on, so a
+   * later read finds it. For a caller drawn while the person waits (the headless launcher's chip),
+   * where a cold discovery would hold every other choice back for seconds.
+   */
+  peekCatalog(agent: AgentType): HarnessModelCatalog {
+    const spec = this.specs[agent];
+    const cached = this.cache.get(agent);
+    if (spec.discover && !this.isFresh(cached)) void this.readOne(agent, false).catch(() => undefined);
+    if (!cached) return { choices: [...spec.shipped], source: "shipped", refreshedAt: null, problem: null };
+    return { choices: [...cached.choices], source: "cached", refreshedAt: new Date(cached.refreshedAtMs).toISOString(), problem: null };
+  }
+
   /** Abort and drain every daemon-owned discovery child before process shutdown. */
   async stop(): Promise<void> {
     this.stopped = true;
@@ -95,13 +109,7 @@ export class HarnessModelCatalogService {
     if (running) return await running;
 
     const cached = this.cache.get(agent);
-    const now = this.now();
-    if (
-      !refresh &&
-      cached &&
-      now >= cached.refreshedAtMs &&
-      now - cached.refreshedAtMs < this.freshForMs
-    ) {
+    if (!refresh && cached && this.isFresh(cached)) {
       return {
         choices: [...cached.choices],
         source: "cached",
@@ -117,6 +125,11 @@ export class HarnessModelCatalogService {
     } finally {
       if (this.inFlight.get(agent) === probe) this.inFlight.delete(agent);
     }
+  }
+
+  private isFresh(cached: CacheEntry | undefined): boolean {
+    const now = this.now();
+    return cached !== undefined && now >= cached.refreshedAtMs && now - cached.refreshedAtMs < this.freshForMs;
   }
 
   private async refresh(agent: AgentType, spec: ModelCatalogSpec): Promise<HarnessModelCatalog> {

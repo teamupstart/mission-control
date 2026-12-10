@@ -177,7 +177,7 @@ test("a task row opens its chip, and the prompt becomes its description and file
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
   // Picked from the menu, the chip's Esc is Back to it.
-  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ details · esc back/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ agent, model & more · esc back/ })).toBeDefined();
 
   const submitted = await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
@@ -199,7 +199,9 @@ test("the chip names the agent and model the daemon offers, and an unchanged def
   const ui = await $.ui.mount(BAND);
   await ui.press({ key: "launcher:kind:bugfix" });
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review · Claude Code · Default \(Opus 5\.5\)/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review · Claude Code · default model \(Opus 5\.5\)/ })).toBeDefined();
+  // The defaults stand, and the hint says where they change.
+  expect(await ui.find({ type: "Text", text: /⇥ agent, model & more/ })).toBeDefined();
   expect(seen.posts.find((post) => post.path === "/dispatch/dispatch-options")?.body).toMatchObject({ kind: "bugfix", entry: "command" });
   await send($, prompt, "the retry test flakes on CI");
   await clock.settle();

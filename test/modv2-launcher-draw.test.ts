@@ -162,12 +162,22 @@ test("the agent and model choices are flattened from their pages like the rest",
 });
 
 test("the chip names the agent and the model the task will run on", () => {
-  assert.equal(chipSummary(TASK, HARNESS_FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Claude Code · Default (Opus 5.5)", "the defaults read as such");
+  assert.equal(chipSummary(TASK, HARNESS_FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Claude Code · default model (Opus 5.5)", "the defaults read as such");
+  assert.equal(chipSummary(TASK, { ...HARNESS_FACTS, models: [{ value: "default", label: "Default" }, { value: "claude-sonnet-5-5", label: "Sonnet 5.5" }] }, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Claude Code · default model", "an unnamed default still says it is the model");
   assert.equal(chipSummary({ ...TASK, model: "claude-sonnet-5-5" }, HARNESS_FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Claude Code · Sonnet 5.5");
   const codex: ChipFacts = { ...HARNESS_FACTS, models: [{ value: "default", label: "Default" }, { value: "gpt-6.2-astra", label: "GPT-6.2 Astra" }] };
   assert.equal(chipSummary({ ...TASK, agent: "codex", model: "gpt-6.2-astra" }, codex, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Codex · GPT-6.2 Astra");
   assert.equal(chipSummary({ ...TASK, agent: "codex" }, { ...HARNESS_FACTS, models: [] }, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Codex", "no model named while its list loads");
   assert.equal(chipSummary(TASK, FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review", "nothing said before the daemon answers");
+});
+
+test("the chip's Tab hint names the agent and model it changes, once the daemon offers a choice", () => {
+  const chip = (facts: ChipFacts, from?: number) => texts(drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false, from }, facts, "mission-control"));
+  assert.ok(chip(HARNESS_FACTS).includes("  Describe the bug below · ⏎ start now · ⇥ agent, model & more · esc cancel"));
+  assert.ok(chip(HARNESS_FACTS, 1).includes("  Describe the bug below · ⏎ start now · ⇥ agent, model & more · esc back"));
+  const oneAgent: ChipFacts = { ...HARNESS_FACTS, agents: [{ value: "claude", label: "Claude Code" }] };
+  assert.ok(chip(oneAgent).includes("  Describe the bug below · ⏎ start now · ⇥ model & more · esc cancel"), "one agent is no choice to name");
+  assert.ok(chip(FACTS).includes(`  Describe the bug below · ${CHIP_KEYS_NOW}`), "before the daemon answers, Tab opens the details it has");
 });
 
 test("the picker offers Agent and Model after After work, with the defaults standing until changed", () => {

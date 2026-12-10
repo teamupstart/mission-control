@@ -66,16 +66,16 @@ export function agentRefusal(kind: TaskKind, agent: AgentType | undefined): stri
 }
 
 /**
- * What the Agent and Model pages need. The models are the dashboard's catalog for that agent, or the
- * shipped list when the catalog service is not running; the default is named by the same ladder a
- * launch resolves (`launchModelFor`), so the page never guesses at it.
+ * What the Agent and Model pages need. The models are the dashboard's catalog for that agent as it
+ * stands, or the shipped list until its first discovery lands (or when the catalog service is not
+ * running); the default is named by the same ladder a launch resolves (`launchModelFor`), so the page
+ * never guesses at it.
  */
-async function harnessFacts(deps: HomeDispatchDeps, kind: TaskKind, requested: AgentType | undefined): Promise<DispatchHarnessFacts> {
+function harnessFacts(deps: HomeDispatchDeps, kind: TaskKind, requested: AgentType | undefined): DispatchHarnessFacts {
   const defaultAgent = resolveTaskAgent(kind);
   const agent = requested ?? defaultAgent;
-  // The listed agent's catalog alone: probing every harness made each chip wait on all of them.
-  const live = deps.modelCatalogs ? await deps.modelCatalogs.getCatalog(agent).catch(() => null) : null;
-  const choices = live?.choices ?? MODEL_CATALOG[agent];
+  // Never awaited: a cold discovery takes seconds, and the chip's After work and Agent wait on this answer.
+  const choices = deps.modelCatalogs?.peekCatalog(agent).choices ?? MODEL_CATALOG[agent];
   return {
     agents: offeredAgents(kind),
     defaultAgent,
@@ -108,7 +108,7 @@ export const dispatchOptionsHandler: HomeDispatchHandler = (deps): Handler => as
       workflows: publishedWorkflows(deps),
       configured: getWorkflowPolicy().kindWorkflowDefaults,
       planStorage: defaultPlanStorage(),
-      ...(body.kind === undefined ? {} : { harness: await harnessFacts(deps, body.kind, body.agent) }),
+      ...(body.kind === undefined ? {} : { harness: harnessFacts(deps, body.kind, body.agent) }),
     }),
   };
   return c.json(response);

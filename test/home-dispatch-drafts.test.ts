@@ -752,3 +752,36 @@ test("dispatch-options probes only the listed agent's catalog, and none without 
   assert.equal((await ask({})).status, 200);
   assert.deepEqual(probed, ["codex", "claude"], "the kind page needs no models");
 });
+
+test("dispatch-options answers at once while the agent's model discovery is still running", async () => {
+  const { HarnessModelCatalogService } = await import("../src/server/harness/model-catalog-service.ts");
+  const { MODEL_CATALOG } = await import("../src/shared/model.ts");
+  const never = (signal: AbortSignal) => new Promise<{ ok: false; problem: "process_failed" }>((resolve) => {
+    signal.addEventListener("abort", () => resolve({ ok: false, problem: "process_failed" }));
+  });
+  const modelCatalogs = new HarnessModelCatalogService({
+    specs: {
+      claude: { shipped: MODEL_CATALOG.claude, discover: never },
+      codex: { shipped: MODEL_CATALOG.codex, discover: never },
+      pi: { shipped: MODEL_CATALOG.pi, discover: null },
+      gemini: { shipped: MODEL_CATALOG.gemini, discover: null },
+    },
+  });
+  const catalogApp = buildApp({ registry, reviews: new ReviewManager(registry), tasks, queues: new QueueManager(registry), workflows, focusTerminals, modelCatalogs });
+  await register("s1", repo);
+  try {
+    const timeout = new Promise<"timed out">((resolve) => setTimeout(() => resolve("timed out"), 2_000).unref());
+    const answered = await Promise.race([
+      catalogApp.request("/dispatch/dispatch-options", { method: "POST", headers, body: JSON.stringify({ sessionId: "s1", cwd: repo, entry: "command", kind: "ship" }) }),
+      timeout,
+    ]);
+    assert.notEqual(answered, "timed out", "the chip's facts never wait on a cold discovery");
+    const res = answered as Response;
+    assert.equal(res.status, 200);
+    const { questions } = (await res.json()) as { questions: Array<{ id: string; options: Array<{ value: string }> }> };
+    const models = questions.filter((q) => q.id === "model").flatMap((q) => q.options.map((o) => o.value));
+    assert.ok(models.includes(MODEL_CATALOG.claude[0]!.id), "the shipped catalog stands in until discovery lands");
+  } finally {
+    await modelCatalogs.stop();
+  }
+});

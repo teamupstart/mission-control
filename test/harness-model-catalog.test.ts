@@ -385,3 +385,51 @@ test("one agent's catalog probes that agent alone and shares the same cache", as
   assert.equal(all.codex.source, "cached", "the whole-catalog read reuses the single read's probe");
   assert.deepEqual([...probed].sort(), ["claude", "codex", "gemini", "pi"]);
 });
+
+test("a peek answers at once with the shipped list, starts one probe, and serves its result once it lands", async () => {
+  let land: (value: { ok: true; choices: [typeof liveChoice] }) => void = () => undefined;
+  let probes = 0;
+  const service = new HarnessModelCatalogService({
+    specs: {
+      claude: { shipped: MODEL_CATALOG.claude, discover: () => { probes += 1; return new Promise((resolve) => { land = resolve; }); } },
+      codex: { shipped: MODEL_CATALOG.codex, discover: null },
+      pi: { shipped: MODEL_CATALOG.pi, discover: null },
+      gemini: { shipped: MODEL_CATALOG.gemini, discover: null },
+    },
+  });
+
+  const first = service.peekCatalog("claude");
+  assert.equal(first.source, "shipped", "nothing cached yet, so the shipped list paints first");
+  assert.deepEqual(first.choices, [...MODEL_CATALOG.claude]);
+  assert.equal(service.peekCatalog("claude").source, "shipped");
+  assert.equal(probes, 1, "a second peek joins the probe already running");
+
+  land({ ok: true, choices: [liveChoice] });
+  await service.getCatalog("claude");
+  const later = service.peekCatalog("claude");
+  assert.equal(later.source, "cached");
+  assert.deepEqual(later.choices, [liveChoice]);
+  assert.equal(probes, 1, "a fresh cache starts no probe");
+  assert.equal(service.peekCatalog("codex").source, "shipped", "a harness without discovery is its shipped list");
+});
+
+test("a stale peek serves the last catalog while one probe refreshes it", async () => {
+  let clock = 0;
+  let probes = 0;
+  const service = new HarnessModelCatalogService({
+    now: () => clock,
+    freshForMs: 10,
+    specs: {
+      claude: { shipped: MODEL_CATALOG.claude, discover: async () => { probes += 1; return { ok: true, choices: [liveChoice] }; } },
+      codex: { shipped: MODEL_CATALOG.codex, discover: null },
+      pi: { shipped: MODEL_CATALOG.pi, discover: null },
+      gemini: { shipped: MODEL_CATALOG.gemini, discover: null },
+    },
+  });
+  await service.getCatalog("claude");
+  clock = 50;
+  const stale = service.peekCatalog("claude");
+  assert.equal(stale.source, "cached", "the stale catalog still beats the shipped list");
+  assert.deepEqual(stale.choices, [liveChoice]);
+  assert.equal(probes, 2, "and a refresh is under way");
+});

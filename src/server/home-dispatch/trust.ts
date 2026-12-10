@@ -4,7 +4,7 @@
 // a dispatched agent before registration, so an agent cannot trust a repository by starting in it.
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import type { HomeSessionTrust } from "@shared/home-dispatch.ts";
-import type { WorkflowPolicyPatch } from "@shared/protocol.ts";
+import { REPO_ALLOWLIST_MAX, type WorkflowPolicyPatch } from "@shared/protocol.ts";
 import type { WorkflowPolicy } from "@shared/workflow.ts";
 import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 
@@ -37,6 +37,18 @@ export function autoTrustRepository(
   if (covered || !grant || !policy.autoTrustRepos) {
     return { repoTrusted: covered, autoTrusted: false, liveEnabled: policy.liveEnabled };
   }
-  const next = store.patch({ repoAllowlist: [...policy.repoAllowlist, repoRoot] });
-  return { repoTrusted: true, autoTrusted: true, liveEnabled: next.liveEnabled };
+  // Registration must go on whatever the policy's state: a full list would be refused (and a read
+  // of an over-long one resets the whole policy), and a policy that needs repair makes the patch
+  // throw. Either way the repository is simply not trusted, and the operator's policy is untouched.
+  if (policy.repoAllowlist.length >= REPO_ALLOWLIST_MAX) {
+    console.error(`[trust] not trusting ${repoRoot}: the Workflows allowlist already holds ${REPO_ALLOWLIST_MAX} repositories`);
+    return { repoTrusted: false, autoTrusted: false, liveEnabled: policy.liveEnabled };
+  }
+  try {
+    const next = store.patch({ repoAllowlist: [...policy.repoAllowlist, repoRoot] });
+    return { repoTrusted: true, autoTrusted: true, liveEnabled: next.liveEnabled };
+  } catch (err) {
+    console.error(`[trust] not trusting ${repoRoot}:`, err instanceof Error ? err.message : String(err));
+    return { repoTrusted: false, autoTrusted: false, liveEnabled: policy.liveEnabled };
+  }
 }

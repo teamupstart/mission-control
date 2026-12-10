@@ -217,8 +217,16 @@ export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy 
  */
 function keepStoredCommandConsent(input: WorkflowPolicyInput): WorkflowPolicyInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
-  if (Object.prototype.hasOwnProperty.call(input, "checksEnabled")) return input;
-  return { ...input, checksEnabled: getWorkflowPolicy().checksEnabled };
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(input, key);
+  if (has("checksEnabled") && has("autoTrustRepos")) return input;
+  // Both fields are consent a request that is silent about them must not grant: `.default()` would
+  // answer "on" for a stored policy that reads them as off (an install from before they existed).
+  const stored = getWorkflowPolicy();
+  return {
+    ...input,
+    ...(has("checksEnabled") ? {} : { checksEnabled: stored.checksEnabled }),
+    ...(has("autoTrustRepos") ? {} : { autoTrustRepos: stored.autoTrustRepos }),
+  };
 }
 
 /** One legacy `checkCommands` row that survived validation, ready to become an override. */

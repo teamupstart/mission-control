@@ -110,6 +110,14 @@ test("a request that also occurs in the contract's heading is replaced where it 
   assert.equal(section(context, "contract").text, `${MANIFEST}${REQUEST_PLACEHOLDER}\n\n${CONTRACT}`);
 });
 
+test("a request of words that also occur later in Mission Control's text is cut at its first occurrence", () => {
+  const request = "the work";
+  const tail = "\nWhen done, report that " + request + " is complete.";
+  const turn = MANIFEST + "Please finish " + request + " today\n\n" + CONTRACT + tail;
+  const context = composeLaunchContext(input({ turn, request, skills: null, shaping: { enabled: false, summary: null, delivered: null } }));
+  assert.equal(section(context, "contract").text, MANIFEST + "Please finish " + REQUEST_PLACEHOLDER + " today\n\n" + CONTRACT + tail);
+});
+
 test("a shaped launch still shows its delivered context after Task shaping is turned off", async () => {
   const { shapingOf } = await import("../src/server/home-dispatch/launch-context.ts");
   const task = { id: "t-shaped", sessionId: "w-1", shaping: shaping({ sessionId: "w-1", deliveryId: "d-1" }), shapingDelivery: "d-1" } as never;

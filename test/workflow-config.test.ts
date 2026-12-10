@@ -598,6 +598,9 @@ test("auto-trust is on for a fresh install, off for a stored policy that predate
   // hand; an upgrade must not let opening Claude Code elsewhere widen it.
   setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: ["/repo"], checksEnabled: true });
   assert.equal(getWorkflowPolicy().autoTrustRepos, false);
+  // A write that is silent about it (an older client, a script) must not turn it on.
+  const { autoTrustRepos: _omitted, ...silent } = { ...getWorkflowPolicy(), repoAllowlist: ["/repo"] };
+  assert.equal(setWorkflowPolicy(silent as never).autoTrustRepos, false);
   setWorkflowPolicy({ autoTrustRepos: true });
   assert.equal(getWorkflowPolicy().autoTrustRepos, true);
   setWorkflowPolicy({ autoTrustRepos: false });

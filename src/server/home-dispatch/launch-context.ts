@@ -74,7 +74,8 @@ function cutLast(text: string, part: string, replacement = ""): string | null {
  * request between the repository manifest and the kind's contract, so a request such as "Fix a
  * bug" also occurs inside "## Task kind contract: Fix a bug", and the last occurrence of the
  * bytes is the contract's. Only when no occurrence stands as a block does it fall back to the
- * last one, which keeps a turn the parser reshaped readable.
+ * first one: the request comes before the contract and the skill, so a later occurrence (a request
+ * of "the work" inside "report that the work is complete") belongs to Mission Control's text.
  */
 function cutRequest(text: string, request: string, replacement: string): string | null {
   const forms = new Set([request, request.trim(), request.replace(/\n{3,}/g, "\n\n").trim()]);
@@ -87,7 +88,11 @@ function cutRequest(text: string, request: string, replacement: string): string 
       if (startsLine && endsLine) return text.slice(0, at) + replacement + text.slice(end);
     }
   }
-  return cutLast(text, request, replacement);
+  for (const form of forms) {
+    const at = form ? text.indexOf(form) : -1;
+    if (at !== -1) return text.slice(0, at) + replacement + text.slice(at + form.length);
+  }
+  return null;
 }
 
 function cutTurn(input: LaunchContextInput, turn: string): TurnParts {

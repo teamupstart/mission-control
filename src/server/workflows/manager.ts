@@ -292,6 +292,7 @@ import {
   workflowDecisionRecordingOrder,
   newestOpenInspectorPr,
   primaryRepoPrForTask,
+  sessionGoalSteeringCovers,
   workEpisodeRepoPr,
   taskReposFor,
   workCycleFor,
@@ -5081,14 +5082,20 @@ export class WorkflowManager {
     return observed.checks === session.prChecks ? observed : null;
   }
 
-  /** The completed run's due publication handoff for this exact claim, or null. */
+  /**
+   * The completed run's due publication handoff for this exact claim, or null.
+   *
+   * The claim's intent must be the run's frozen intent, or that intent advanced only by recorded
+   * steering. Steering never changes acceptance criteria, so it cannot make unchanged accepted
+   * content need another review; any amendment, replacement or unclear revision still does.
+   */
   private completedPublication(binding: WorkflowBinding, run: WorkflowRun | null, claim: WorkflowCompletionClaim) {
     if (claim.completionKind !== "prompted" || !claim.expectedIntent || !claim.expectedWorkCycle) return null;
     const source = run?.intent?.intentSource;
     if (!run || run.status !== "completed" || run.workflowVersionId !== binding.workflowVersionId
       || source?.objectiveVersion !== claim.expectedIntent.objectiveVersion
-      || source.promptRevision !== claim.expectedIntent.promptRevision
-      || source.resolvedPromptRevision !== source.promptRevision) return null;
+      || source.resolvedPromptRevision !== source.promptRevision
+      || !sessionGoalSteeringCovers(binding.noteKey, source.promptRevision, claim.expectedIntent.promptRevision)) return null;
     const handoff = this.store.publicationHandoff(run.id, claim.expectedWorkCycle.generation);
     if (!handoff) return null;
     const terminal = this.store.latestSubmission(run.id);

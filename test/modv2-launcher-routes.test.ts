@@ -128,3 +128,17 @@ test("a refusal that is not about the repository drops the draft, so a retry sta
   const confirms = calls.filter((call) => call.path.endsWith("/confirm"));
   assert.deepEqual(confirms.map((call) => call.body.choice), ["start", "cancel"]);
 });
+
+test("a session that ends while the draft is being created never confirms it", async () => {
+  let live = true;
+  const { fetcher, calls } = daemon({ create: [{ status: 200, body: summary("d-6", "/code/web") }] });
+  const original = fetcher.fetch;
+  fetcher.fetch = async (path, init) => {
+    const reply = await original(path, init);
+    live = false;
+    return reply;
+  };
+  const filed = await fileTask(fetcher, { ...SESSION, live: () => live }, TASK, "add a flag");
+  assert.equal(filed.ok, false);
+  assert.ok(!calls.some((call) => call.path.endsWith("/confirm") && call.body.choice !== "cancel"), "nothing is started for a session that has gone");
+});

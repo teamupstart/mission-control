@@ -8,7 +8,7 @@ import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
 import { CHIP_BUSY, CHIP_TAKEN, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, initialState, openPickerPane, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, openPickerPane, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, loadChipFacts, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
 import {
   LAUNCHER_TOOL,
@@ -37,9 +37,13 @@ import {
 const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as const, 0, { shape: "launcher-1" });
 
 export const PICKER_PANE_ID = "mission-controller-task";
+/** Said when a chip's description holds an attached image, which Mission Control cannot take. */
+export const IMAGE_REFUSED = "A task description is text only. Remove the attached image, then press Enter.";
 /** How long a fresh start waits for the daemon before the menu gives its moment up. */
 export const MENU_WAIT_MS = 1500;
 export const LAUNCHER_TOOL_ID = `mcp__mission-controller__${LAUNCHER_TOOL}`;
+/** Said to Claude when the preview is turned off after the tool was registered. */
+export const TOOL_OFF = "The Mission Control launcher preview is turned off, so nothing was created. Tell the person it can be turned on in Mission Control under Settings > Feature flags.";
 export const TOOL_UNAVAILABLE = "Mission Control is not connected in this session, so nothing was created.";
 /** Said to Claude when the session ended or swapped while its confirmed task was being filed. */
 export const TOOL_ENDED = "The session changed before Mission Control answered, so whether the task was created is unknown. Tell the person to check Mission Control.";
@@ -59,9 +63,13 @@ let repoName: string | null = null;
 let outsideRepo = false;
 let facts: ChipFacts = NO_FACTS;
 let factsKind: string | null = null;
+/** The kind whose options request failed: it is asked again when Task details opens, not on every event. */
+let factsFailedKind: string | null = null;
 /** The menu's rows: fixed for the life of the mod, since they are the offered kinds and Just chat. */
 const rows = launcherMenuRows();
 let toolRegistered = false;
+/** The daemon's latest answer: the flag is on. The tool stays registered for the session, but only works while this holds. */
+let toolEnabled = false;
 /** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
 let pending: PendingProposal | null = null;
 let proposals = 0;
@@ -106,6 +114,7 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   outsideRepo = false;
   facts = NO_FACTS;
   factsKind = null;
+  factsFailedKind = null;
   pending = null;
   await syncPicker($);
 }
@@ -115,6 +124,9 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   if (!wiring) return;
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   outsideRepo = !answer.repoRoot;
+  toolEnabled = answer.launcherMenu === true;
+  // The preview was turned off: a proposal Claude made while it was on can no longer be confirmed.
+  if (!toolEnabled) pending = null;
   if (answer.launcherMenu === true && !toolRegistered) {
     toolRegistered = true;
     await $.tool.register({ name: LAUNCHER_TOOL, description: LAUNCHER_TOOL_DESCRIPTION, inputSchema: LAUNCHER_TOOL_SCHEMA })
@@ -128,7 +140,7 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
 
 /** Whether Claude has `start_dispatch` in this session: the flag was on when the daemon answered. */
 export function launcherToolReady(): boolean {
-  return toolRegistered && wiring !== null;
+  return toolRegistered && toolEnabled && wiring !== null;
 }
 
 /** Runs one event through the state machine and carries out what it asks. */
@@ -144,7 +156,7 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
         if (wiring) void confirmDraft(wiring.fetcher, wiring.session, effect.draftId, "cancel").catch(() => undefined);
         break;
       case "fillPrompt":
-        void $.prompt.fill({ text: effect.text, mode: "replace" }).catch(() => undefined);
+        void restorePrompt($, effect.text);
         break;
       case "clearPrompt":
         void clearPromptIf($, effect.text);
@@ -171,7 +183,9 @@ async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session
   const progressed = (line: string): void => {
     if (mine === generation) void launcherEvent($, { type: "progress", line });
   };
-  const filed: Filed = await fileTask(fetcher, session, task, words, draftId, progressed, audience).catch((error: unknown) => ({
+  // The daemon calls stop at the session's end: a draft created while the conversation changed is never confirmed.
+  const live = { ...session, live: () => mine === generation };
+  const filed: Filed = await fileTask(fetcher, live, task, words, draftId, progressed, audience).catch((error: unknown) => ({
     ok: false as const,
     line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
   }));
@@ -187,6 +201,17 @@ async function fileInBackground($: EngineInterface, task: TaskProposal, words: s
   await fileAndReport($, wiring.fetcher, wiring.session, task, words, draftId, "chip");
 }
 
+/**
+ * Puts a refused description back in the box. Filing leaves the box open for typing, so whatever the
+ * person started meanwhile stays: the restored description goes first and their newer text after it.
+ */
+async function restorePrompt($: EngineInterface, text: string): Promise<void> {
+  const box = await $.prompt.read().catch(() => null);
+  const newer = box?.text ?? "";
+  const joined = newer.trim() === "" || newer.trim() === text.trim() ? text : text + "\n" + newer;
+  await $.prompt.fill({ text: joined, mode: "replace" }).catch(() => undefined);
+}
+
 async function clearPromptIf($: EngineInterface, text: string): Promise<void> {
   const box = await $.prompt.read().catch(() => null);
   if (box && box.text.trim() === text.trim()) await $.prompt.fill({ text: "", mode: "replace" }).catch(() => undefined);
@@ -196,15 +221,19 @@ async function clearPromptIf($: EngineInterface, text: string): Promise<void> {
 function ensureFacts($: EngineInterface): void {
   if ((state.phase !== "chip" && state.phase !== "filing") || !wiring) return;
   const kind = state.task.kind;
-  if (factsKind === kind) return;
+  const retry = factsFailedKind === kind && state.phase === "chip" && state.picker;
+  if (factsKind === kind && !retry) return;
   factsKind = kind;
-  facts = NO_FACTS;
+  factsFailedKind = null;
+  if (!retry) facts = NO_FACTS;
   const mine = generation;
-  void loadChipFacts(wiring.fetcher, wiring.session, kind).then(async (loaded) => {
+  void fetchChipFacts(wiring.fetcher, wiring.session, kind).catch(() => null).then(async (loaded) => {
     if (mine !== generation || factsKind !== kind) return;
-    facts = loaded;
+    // A failed request is not cached: the next time Task details opens it asks again.
+    if (loaded === null) factsFailedKind = kind;
+    else facts = loaded;
     await redraw($);
-  }, () => undefined);
+  });
 }
 
 /** Opens or closes the picker pane to match the state. */
@@ -306,6 +335,11 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
   let event = decision.event;
   if (decision.withPromptText && event?.type === "submit") {
     const { text } = await $.prompt.read();
+    // An attached image cannot travel with a description: the key is taken, the box left as it is.
+    if (hasImageChip(text)) {
+      $.ui.toast(IMAGE_REFUSED);
+      return true;
+    }
     if (!takesPromptText(text)) return false;
     event = { ...event, words: text };
   }
@@ -322,6 +356,8 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
  */
 export async function launcherSubmit($: EngineInterface, text: string): Promise<{ drop: string } | null> {
   if (state.phase === "chip" && state.origin === "menu") {
+    // A description is text only: an attachment cannot travel with it, so nothing is filed.
+    if (hasImageChip(text)) return { drop: IMAGE_REFUSED };
     await launcherEvent($, { type: "submit", words: text });
     // Read again: the submit moved the state on.
     const after: LauncherState = state;
@@ -381,6 +417,7 @@ export function launcherPromptSubmitted(prompt: SubmittedPrompt): void {
  */
 export async function launcherTool($: EngineInterface, input: Record<string, unknown>): Promise<string> {
   if (!wiring) return TOOL_UNAVAILABLE;
+  if (!toolEnabled) return TOOL_OFF;
   const code = confirmCodeFrom(input);
   return code === undefined ? proposeTask($, wiring, input) : confirmTask($, wiring, code);
 }

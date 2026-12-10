@@ -8,6 +8,7 @@ import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
 import { LAUNCHER_COMMAND, parseLauncherCommand } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
+import { isPersonReply } from "./launcher-tool.ts";
 import {
   LAUNCHER_TOOL_ID,
   PICKER_PANE_ID,
@@ -280,7 +281,9 @@ export function register(on: On, options: PluginOptions): void {
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.
     launcherPromptSubmitted(e);
     // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
-    const taken = e.command ? null : await launcherSubmit($, e.text);
+    // Only the person's own message can become a task's description: a prompt from a notification, a
+    // peer or a plugin is not them describing the task.
+    const taken = isPersonReply(e) ? await launcherSubmit($, e.text) : null;
     if (taken) return taken;
     // Words that ask for Mission Control nudge Claude to its tool, once it is registered.
     const intent = dispatchIntentFor(e.text);

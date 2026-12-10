@@ -8,6 +8,7 @@ import {
   chipOwnsKeys,
   initialState,
   decideKey,
+  hasImageChip,
   openPickerPane,
   type PickerPaneActions,
   step,
@@ -280,4 +281,27 @@ test("a pane the engine rejects is the same failure, with the cause for the debu
   });
   assert.equal(await openPickerPane(actions), false);
   assert.deepEqual(calls, ["park", "open", "log:no room for a pane", "unpark", "fail"]);
+});
+
+test("arrow keys move the highlight and keep the choices Esc left on the menu", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }, { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
+  const back = run(chip, { type: "cancel" }).state;
+  const moved = run(back, { type: "arrow", delta: 1, rowCount: 6 }, { type: "arrow", delta: -1, rowCount: 6 }).state;
+  assert.deepEqual(moved, back, "down then up lands where it started, with the kept task");
+  const down = run(back, { type: "arrow", delta: 1, rowCount: 6 }).state;
+  assert.equal(down.phase === "menu" && down.highlight, 2);
+  assert.deepEqual(down.phase === "menu" && down.kept, { kind: "bugfix", repo: "/a/web", afterWork: null, when: "backlog" });
+});
+
+test("a slash command in the box is never a description, so Enter goes on to the engine's command handling", () => {
+  assert.equal(takesPromptText("/mission-dispatch bugfix flaky"), false);
+  assert.equal(takesPromptText("  /clear"), false);
+  assert.equal(takesPromptText("the / key is stuck"), true);
+  assert.equal(takesPromptText("fix the retry test"), true);
+});
+
+test("an attached image is refused as a description, and is not a plain-text draft", () => {
+  assert.equal(hasImageChip("see [Image #1] for the failure"), true);
+  assert.equal(hasImageChip("no attachment here"), false);
+  assert.equal(canParkPrompt("see [Image #1]"), false);
 });

@@ -161,7 +161,8 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     case "arrow": {
       if (state.phase !== "menu" || event.rowCount <= 0) return stay(state);
       const highlight = (state.highlight + event.delta + event.rowCount) % event.rowCount;
-      return stay({ phase: "menu", highlight });
+      // Only the highlight moves: the choices a chip left on the menu stay.
+      return stay({ phase: "menu", highlight, ...(state.kept === undefined ? {} : { kept: state.kept }) });
     }
 
     case "pick": {
@@ -284,11 +285,21 @@ const COLLAPSED_PASTE = /\[Pasted text #\d+/u;
  * expanded on the way to `prompt.submit`, so that submission goes on to the hook there instead.
  */
 export function takesPromptText(text: string): boolean {
-  return !COLLAPSED_PASTE.test(text);
+  return !COLLAPSED_PASTE.test(text) && !isSlashCommand(text);
+}
+
+/** A line the engine runs as a slash command, which is never a task's description. */
+export function isSlashCommand(text: string): boolean {
+  return /^\s*\/\S/u.test(text);
 }
 
 /** How the prompt box shows an attached image: a reference only the engine can turn back into it. */
 const IMAGE_CHIP = /\[Image #\d+\]/u;
+
+/** Whether the box holds an attached image, which a task description (text only) cannot carry. */
+export function hasImageChip(text: string): boolean {
+  return IMAGE_CHIP.test(text);
+}
 
 /**
  * Whether the draft can be lifted out of the prompt box while Task details is open and written back

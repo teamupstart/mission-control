@@ -161,7 +161,7 @@ const receipts = (lines: string[]) => lines.filter((line) => /^(Started|Saved)/.
 /** The person's description sent from the prompt, as the engine submits it. */
 async function send($, prompt: { text: string }, text: string) {
   prompt.text = text;
-  return $.prompt.submit({ text });
+  return $.prompt.submit({ text, origin: { kind: "composer" } });
 }
 
 test("a task row opens its chip, and the prompt becomes its description and files it", async ($, on) => {
@@ -369,7 +369,7 @@ test("/mission-dispatch with a kind and words opens that chip with the words in 
   expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
   expect(seen.fills).toContain("the retry test flakes on CI");
 
-  await $.prompt.submit({ text: "the retry test flakes on CI" });
+  await $.prompt.submit({ text: "the retry test flakes on CI", origin: { kind: "composer" } });
   await clock.settle();
   expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI" });
   expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
@@ -403,5 +403,20 @@ test("/mission-dispatch over an open chip leaves it and says how to finish it", 
   const answer = await $.command.run(DISPATCH("ship something else"));
   expect(answer.text).toMatch(/already open above the prompt/);
   expect(await ui.find({ type: "Text", text: /Make a plan · mission-control/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("a prompt a notification delivers is never taken as the open chip's description", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  on("prompt.submit", (_, e) => ({ text: e.text }));
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await $.prompt.submit({ text: "a build finished", origin: { kind: "task-notification" } });
+  await clock.settle();
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
   await ui.unmount();
 });

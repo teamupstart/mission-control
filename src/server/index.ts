@@ -101,6 +101,7 @@ import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
 import { startRetroWorthinessPoller } from "./retro-worthiness.ts";
 import { setLiveRetroCorrections } from "./outcome-ledger/evidence.ts";
 import { pruneSessionRetroCorrections } from "./outcome-ledger/store.ts";
+import { startLessonPublication } from "./outcome-ledger/publish.ts";
 import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
@@ -285,6 +286,10 @@ if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) {
     console.error("[outcome-ledger] could not prune retro corrections:", error);
   }
 }
+// Lessons reach `published` when the pull request carrying them merges: on each merge stamp, and
+// in a sweep now and every ten minutes, which also publishes merges recorded while the daemon was
+// down. Each evaluation checks the flag itself.
+const stopLessonPublication = startLessonPublication();
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
@@ -1370,6 +1375,7 @@ async function shutdown(): Promise<void> {
   const stoppingLoopWatchdog = loopWatchdog?.stop();
   const stoppingHandoffs = stopTerminalEnvironmentHandoffs();
   stopFeatureFlags();
+  stopLessonPublication();
   stopAutomatedDeliveries();
   stopPersonDeliveries();
   stopShapingConfig();

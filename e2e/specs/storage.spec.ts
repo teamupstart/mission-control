@@ -1738,7 +1738,10 @@ for (const retained of [false, true]) {
     const health = async () => (await (await api.get(url + "/api/storage")).json() as StorageView).health;
     const bytes = async (id: string) => (await health()).usage.categories.find(cat => cat.id === id)?.bytes ?? 0;
     const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles.length;
-    if (retained) expect(withDaemonDb(daemon, db => db.prepare("SELECT COUNT(*) AS n FROM storage_retained_walk").get()?.n)).toBe(1);
+    // The walk measured with the ledger off is saved once the ledger's store exists, which the flag
+    // change sets up after the PUT has already answered: wait for that save instead of reading the
+    // table once and racing it.
+    if (retained) await expect.poll(() => withDaemonDb(daemon, db => db.prepare("SELECT COUNT(*) AS n FROM storage_retained_walk").get()?.n)).toBe(1);
     const walks = await history();
     const backups = await bytes("backups");
     const other = await bytes("other");

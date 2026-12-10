@@ -589,6 +589,8 @@ export type PrMatch = {
   episodeId: string | null;
   createdAt: number | null;
   mergedAt: number | null;
+  /** The merge commit `gh` reported for a merged pull request; stored beside its merge stamp. */
+  mergeCommitSha?: string | null;
   headSha: string | null;
   worktreeHeadSha: string | null;
 };
@@ -5646,6 +5648,7 @@ export class Registry extends EventEmitter {
     > & { prUrl: string },
     mergedAt: number,
     taskIds = new Set<string>(),
+    mergeCommitSha: string | null = null,
   ): boolean {
     const current = sessionWorkEpisodeFor(target.sessionId);
     const isCurrent = Boolean(
@@ -5720,7 +5723,7 @@ export class Registry extends EventEmitter {
       }
     }
 
-    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt);
+    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt, mergeCommitSha);
     const rolloverAt = promptAt ?? latestPromptAt;
     let rolledOver = false;
     if (rolloverAt !== null && current && isCurrent) {
@@ -6554,7 +6557,7 @@ export class Registry extends EventEmitter {
         this.refreshInspections();
       }
       if (match.state === "merged" && match.mergedAt !== null) {
-        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt);
+        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       }
     }
     for (const taskId of touchedTasks) this.refreshTaskRepoPrs(taskId);
@@ -6891,6 +6894,8 @@ export class Registry extends EventEmitter {
           this.reconcileWorkEpisodeMerge(
             { ...acceptedEpisode, prUrl: match.url },
             match.mergedAt,
+            undefined,
+            match.mergeCommitSha ?? null,
           )
         ) {
           match = null;
@@ -7117,7 +7122,7 @@ export class Registry extends EventEmitter {
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);
     if (match.state === "merged" && match.mergedAt !== null) {
       // TaskManager applies the task's full merge quorum before releasing its edges.
-      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt);
+      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       this.emit("pr_merges_recorded");
     }
   }
@@ -7249,7 +7254,11 @@ export class Registry extends EventEmitter {
    * `task_pr_merged` - so running a dependency pass and a task-completion pass separately
    * would put the same episode through it twice in one tick.
    */
-  reconcilePrMerges(mergedUrls: Map<string, number>): void {
+  reconcilePrMerges(
+    mergedUrls: Map<string, number>,
+    /** The merge commit `gh` reported for each merged URL that had one. */
+    mergeCommits: ReadonlyMap<string, string> = new Map(),
+  ): void {
     if (mergedUrls.size === 0) return;
     const bindings = new Map<string, TaskWorkEpisodeBinding | null>();
     const targets = new Map<string, {
@@ -7380,6 +7389,7 @@ export class Registry extends EventEmitter {
         target.episode,
         mergedUrls.get(target.episode.prUrl)!,
         target.taskIds,
+        mergeCommits.get(target.episode.prUrl) ?? null,
       );
       for (const binding of target.historical) {
         // This cleanup ran unconditionally before durable completion. Now the same
@@ -7409,7 +7419,7 @@ export class Registry extends EventEmitter {
         if (repoPr.mergedAt !== null) continue;
         const mergedAt = mergedUrls.get(repoPr.prUrl);
         if (mergedAt === undefined) continue;
-        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt)) {
+        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommits.get(repoPr.prUrl) ?? null)) {
           repoMerges += 1;
           stamped = true;
         }

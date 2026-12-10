@@ -54,17 +54,29 @@ function HeldRow({ line, roster, holding, playing, busy, play }: {
 export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSummary; roster: readonly SpokenName[]; mode?: VoiceMode }) {
   const [list, setList] = useState<CallHoldList | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  /**
+   * What the last action reported. A refusal is tied to the list revision it answered and retires
+   * once the list moves on, so a newer recovery (another window's Play) or the daemon's own
+   * `playError` takes its place. A transport failure has no revision and stays until the next action.
+   */
+  const [error, setError] = useState<{ message: string; revision: number | null } | null>(null);
   const shown = !!summary && (summary.active || summary.total > 0);
   const revision = summary?.revision;
+  // Responses can land out of order: never let an older list replace a newer one.
+  const accept = (next: CallHoldList) =>
+    setList(current => current && current.summary.revision > next.summary.revision ? current : next);
   useEffect(() => {
     if (!shown) return;
     const controller = new AbortController();
     void fetchHeldReplies(AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])).then(read => {
-      if (!controller.signal.aborted && read) setList(read);
+      if (controller.signal.aborted) return;
+      setReadFailed(!read);
+      if (read) accept(read);
     });
     return () => controller.abort();
-  }, [shown, revision]);
+  }, [shown, revision, retry]);
   if (!shown || !summary) return null;
 
   const lines = list?.lines ?? [];
@@ -87,10 +99,12 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
     setError(null);
     const result = await request();
     setBusy(false);
-    if (result.lines && result.summary) setList({ lines: result.lines, summary: result.summary });
-    if (!result.ok) setError(result.reason ?? result.error ?? "The held replies could not be updated.");
+    if (result.lines && result.summary) accept({ lines: result.lines, summary: result.summary });
+    if (!result.ok) setError({ message: result.reason ?? result.error ?? "The held replies could not be updated.",
+      revision: result.summary?.revision ?? null });
   }
-  const message = error ?? summary.playError;
+  const current = error && (error.revision === null || error.revision >= summary.revision) ? error.message : null;
+  const message = current ?? summary.playError;
 
   return <section aria-label="Held replies" className={`held-pop is-${state}`}>
     <header className="held-head">
@@ -103,7 +117,11 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
       {summary.dropped === 1 ? "1 older reply was" : `${summary.dropped} older replies were`} dropped to keep the newest 50.</p>}
     {lines.length > 0 ? <ul>{lines.map(line => <HeldRow key={line.id} line={line} roster={roster} holding={holding}
       playing={playing === line.id} busy={busy} play={() => void act(() => api.playHeldReplies([line.id]))} />)}</ul>
-      : <p className="held-empty">{list ? "Nothing held yet." : "Loading…"}</p>}
+      : list ? <p className="held-empty">Nothing held yet.</p>
+        : readFailed ? <p className="held-empty" role="alert">Could not read the held replies.{" "}
+          <Tooltip label="Read the held replies again"><button type="button" className="btn rh-btn-sm"
+            onClick={() => setRetry(count => count + 1)}>Retry</button></Tooltip></p>
+          : <p className="held-empty">Loading…</p>}
     {message && <p role="alert" className="held-error">{message}</p>}
     <footer className="held-foot">
       {holding ? <>

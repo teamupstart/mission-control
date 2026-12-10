@@ -28,10 +28,10 @@ Object.assign(process.env, fixtureSupervisorEnv);
 
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
 
-function rig(t: TestContext, store = memoryCallHoldStore()) {
+function rig(t: TestContext, store = memoryCallHoldStore(), speakerMuted?: (sourceKey: string) => boolean) {
   const synthesized: Array<{ text: string; voice: string }> = [];
   const voice = new VoiceStateStore({
-    now: () => performance.now(), enabled: featureEnabled, config: getVoiceConfig, announcementClaims, callHolds: store,
+    now: () => performance.now(), enabled: featureEnabled, config: getVoiceConfig, announcementClaims, callHolds: store, speakerMuted,
     speechDirectory: join(home, "call-hold-" + randomUUID(), "voice"),
     speechBackend: {
       model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
@@ -85,7 +85,9 @@ function rig(t: TestContext, store = memoryCallHoldStore()) {
     },
   };
   const call = (active: boolean) => voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: active }));
-  return { voice, synthesized, player, held, call, store };
+  /** Send `body` exactly as given, so a malformed request reaches the route as malformed bytes. */
+  const raw = (path: string, body: string) => server.request(path, { method: "POST", headers, body });
+  return { voice, synthesized, player, held, raw, call, store };
 }
 
 function enable(on: boolean) {
@@ -186,7 +188,7 @@ test("after the call, Play all speaks each held line oldest first in its speaker
 
 test("Mark read and Stop: a stopped Play all keeps the rest unread, and a call starting mid-replay stops it unread", async t => {
   settle(t);
-  const { voice, player, held, call } = rig(t);
+  const { voice, player, held, raw, call } = rig(t);
   await player.start();
   call(true);
   const session = registry.getSession("sdk:Steve")!;
@@ -219,9 +221,12 @@ test("Mark read and Stop: a stopped Play all keeps the rest unread, and a call s
   const during = await held();
   assert.deepEqual([during.body.summary.unread, during.body.summary.total], [3, 3], "the replay is not held a second time");
 
+  for (const path of ["/api/voice/held/read", "/api/voice/held/play"]) {
+    assert.equal((await raw(path, "{not json")).status, 400, `a garbled body is not a request to ${path} everything`);
+  }
+  assert.equal((await held()).body.summary.unread, 3, "the garbled requests changed nothing");
   const read = await held("/api/voice/held/read", {});
   assert.deepEqual([read.body.summary.unread, read.body.summary.total], [0, 3]);
-  assert.equal((await held("/api/voice/held/read", "not json")).status, 400, "a garbled body is not Mark all read");
 });
 
 test("held lines survive a restart, and a call that ends with nothing held leaves the list empty", async t => {
@@ -277,6 +282,69 @@ test("while the operator muted Voice a call holds nothing, since nothing would h
   await flush();
   assert.equal((await held()).body.summary.total, 0);
   assert.equal(synthesized.length, 0);
+});
+
+test("a saved Voice mute holds nothing even with no listener, when the mode reads unavailable", async t => {
+  settle(t);
+  t.after(() => setVoiceConfig({ muted: false }));
+  const { voice, held, call } = rig(t);
+  setVoiceConfig({ muted: true });
+  call(true);
+  assert.equal(voice.state().mode, "unavailable", "no listener said hello");
+  reviews.create("sdk:Will", "input", "Muted without a listener", "Held while muted?");
+  await flush();
+  assert.equal((await held()).body.summary.total, 0);
+});
+
+test("a source muted before or during playback is not played, and its line stays unread", async t => {
+  settle(t);
+  const muted = new Set<string>();
+  const { voice, player, held, call } = rig(t, memoryCallHoldStore(), key => muted.has(key));
+  await player.start();
+  call(true);
+  reviews.create("sdk:Steve", "input", "Muted source", "Play while muted?");
+  await flush();
+  call(false);
+  const [line] = (await held()).body.lines;
+  muted.add(line!.speaker);
+  const refused = await held("/api/voice/held/play", {});
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.reason ?? "", /is muted\. Unmute it to play its replies\.$/u);
+
+  muted.delete(line!.speaker);
+  assert.equal((await held("/api/voice/held/play", {})).status, 200);
+  await flush();
+  const playing = await player.poll();
+  assert.equal(playing.speak.kind, "audio");
+  await player.event(playing.speak.id, "started");
+  muted.add(line!.speaker);
+  voice.speech.revalidate();
+  assert.deepEqual((await player.poll()).speak, { id: playing.speak.id, stop: true }, "a mute stops the replay");
+  await player.event(playing.speak.id, "ended");
+  await flush();
+  assert.equal((await held()).body.summary.unread, 1, "a stopped replay stays unread");
+});
+
+test("Clear all that cannot delete the stored words keeps the list and says so", async t => {
+  settle(t);
+  t.mock.method(console, "warn", () => {});
+  const store = memoryCallHoldStore();
+  let failDelete = true;
+  const clear = store.clear;
+  store.clear = () => { if (failDelete) throw new Error("disk"); clear(); };
+  const { player, held, call } = rig(t, store);
+  await player.start();
+  call(true);
+  reviews.create("sdk:Bill", "input", "Undeletable", "Kept when the delete fails?");
+  await flush();
+  const failed = await held("/api/voice/held", undefined, "DELETE");
+  assert.equal(failed.status, 500);
+  assert.equal(failed.body.reason, "The held replies could not be deleted. Try again.");
+  assert.equal(failed.body.summary.total, 1, "nothing is reported cleared while its words remain stored");
+  assert.equal(store.snapshot().lines.length, 1);
+  failDelete = false;
+  const cleared = await held("/api/voice/held", undefined, "DELETE");
+  assert.deepEqual([cleared.status, cleared.body.summary.total, store.snapshot().lines.length], [200, 0, 0]);
 });
 
 test("turning the preview off deletes held words, and so does a restart with it off", async t => {

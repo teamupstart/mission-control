@@ -4,6 +4,7 @@ import { askAloudPossible, focusLinePossible, resolveSpeechVoice, type VoiceSpee
 import { boundedSpokenLine, speakerCallSign, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from "./speech.ts";
 import { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore, type CallHoldStore, type HeldLinePlayer } from "./call-holds.ts";
+import { speakerStore } from "./speakers.ts";
 import { TranscriptPreview } from "./transcript.ts";
 import { CaptureGrants } from "./capture-grants.ts";
 import { voiceProcessBirth } from "./process-birth.ts";
@@ -66,6 +67,8 @@ export interface VoiceStateDeps {
   announcementClaims?: AnnouncementClaims;
   /** Where lines held during a call are kept. Absent, they are kept in memory only. */
   callHolds?: CallHoldStore;
+  /** Whether the operator muted a speaker (`session:<id>` or `resident:<id>`). Absent, none is. */
+  speakerMuted?(sourceKey: string): boolean;
   enabled(id: FeatureFlagId): boolean;
   config(): VoiceConfig;
   saveHotkey?(chord: string): void;
@@ -310,7 +313,9 @@ export class VoiceStateStore {
    */
   private holdLine(announcement: AnnouncementJob, alreadyDelivered = false): boolean {
     if (announcement.heldLineId) return true;
-    if (this.state().mode === "muted") return false;
+    // Read the saved mute itself: without a live listener the mode reads unavailable, not muted.
+    const config = this.deps.config();
+    if (config.listeningMode !== "push-to-talk" && config.muted) return false;
     announcement.refreshPolicy?.();
     if (!announcement.valid(alreadyDelivered)) return false;
     const text = boundedSpokenLine(announcement.render());
@@ -328,13 +333,16 @@ export class VoiceStateStore {
   private readonly heldPlayer: HeldLinePlayer = {
     play: (line, done) => {
       if (this.callActive()) return "Wait for the call to end.";
+      if (this.deps.speakerMuted?.(line.speaker)) return `${line.name} is muted. Unmute it to play its replies.`;
       const reason = this.speakerUnavailable(line.voiceId);
       if (reason) return reason;
       let ended = false;
       const job = this.speech.open("announcement", "", null, {
         eventKey: "held:" + line.id + ":" + randomUUID(), priority: "interactive", heldLineId: line.id,
         voice: { engine: "neural", id: line.voiceId }, speaker: line.speaker, speakerName: line.name, kind: line.kind,
-        valid: () => this.deps.enabled(VOICE_FLAG) && this.deps.config().speech.playback && !this.callActive() &&
+        // Rechecked at every publication: a call, a source mute or the preview turning off stops it.
+        valid: () => this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
+          this.deps.config().speech.playback && !this.callActive() && !this.deps.speakerMuted?.(line.speaker) &&
           this.callHolds.has(line.id),
         render: () => line.text,
         settled: outcome => {
@@ -1301,6 +1309,7 @@ export const voiceStateStore = new VoiceStateStore({
   model: () => voiceModelManager.state(),
   announcementClaims,
   callHolds: databaseCallHoldStore(),
+  speakerMuted: sourceKey => speakerStore.muted(sourceKey),
   speechBackend: {
     model: () => speechModelManager.state(),
     neural: () => VOICE_SPEECH_NEURAL_VOICES.map(({ id, name, detail }) => ({ id, name, detail })),

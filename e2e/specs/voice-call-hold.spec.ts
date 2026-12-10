@@ -66,15 +66,18 @@ function callDetector(daemon: DaemonHandle) {
       body: JSON.stringify({ callActive, reportedAtHostUs: voiceHostTimeUs() }) });
     expect(response.ok, await response.text()).toBe(true);
   };
+  // A renewal runs outside any awaited step, so its first failure is kept and thrown from `end`.
+  let renewalFailure: unknown;
   return {
     async start() {
       await report(true);
-      renew = setInterval(() => void report(true).catch(() => {}), 4000);
+      renew = setInterval(() => void report(true).catch(error => { renewalFailure ??= error; }), 4000);
     },
     async end() {
       clearInterval(renew);
       renew = undefined;
       await report(false);
+      if (renewalFailure) throw renewalFailure;
     },
     stop() { clearInterval(renew); },
   };
@@ -186,11 +189,21 @@ test("Mark read empties the count without playing, and the next call drops what 
   const call = callDetector(daemon);
   try {
     const steve = await runningAgent(page, daemon, "Steve");
+    // The panel's first read of the list fails: it says so and offers Retry instead of loading forever.
+    let failRead = true;
+    await page.route(url => url.pathname === "/api/voice/held", async route => {
+      if (failRead && route.request().method() === "GET") return route.fulfill({ status: 503, json: { error: "unavailable" } });
+      return route.continue();
+    });
     await openVoiceTab(page, "Recently heard", daemon.baseURL);
     const held = page.getByRole("region", { name: "Held replies" });
     await call.start();
     await fileQuestion(page, daemon, steve, "Ship today?");
+    await expect(held).toContainText("Could not read the held replies.");
+    failRead = false;
+    await held.getByRole("button", { name: "Retry" }).click();
     await expect(held.getByRole("listitem")).toHaveCount(1);
+    await expect(held).not.toContainText("Could not read the held replies.");
     await call.end();
     await held.getByRole("button", { name: "Mark read" }).click();
     await expect(held).toContainText("Every held reply was played or marked read.");

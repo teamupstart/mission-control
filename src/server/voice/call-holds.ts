@@ -209,18 +209,28 @@ export class CallHoldQueue {
   discardIfAny(): void {
     this.ensureLoaded();
     if (!this.lines.length && !this.dropped) return;
+    // A failed delete is retried at the next publication.
     this.clear();
   }
 
-  /** Empty the list, stopping any line it is playing. */
-  clear(): void {
+  /**
+   * Empty the list, stopping any line it is playing. The stored words go first: when they cannot
+   * be deleted the list is kept, so a restart cannot bring back words reported cleared, and the
+   * caller says so. Returns whether the list was emptied.
+   */
+  clear(): boolean {
     this.ensureLoaded();
+    try { this.deps.store.clear(); }
+    catch (error) {
+      console.warn("[voice] held replies could not be deleted:", error instanceof Error ? error.message : error);
+      return false;
+    }
     this.stopPlayback();
     this.lines = [];
     this.dropped = 0;
     this.playError = null;
-    this.persist(store => store.clear());
     this.bump();
+    return true;
   }
 
   /**

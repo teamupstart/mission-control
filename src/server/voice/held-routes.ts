@@ -49,7 +49,9 @@ export function registerCallHoldRoutes(app: Hono, store: VoiceStateStore = voice
   });
 
   app.delete("/api/voice/held", voice, replies, c => {
-    store.callHolds.clear();
+    if (!store.callHolds.clear()) {
+      return c.json({ error: "clear_failed", reason: "The held replies could not be deleted. Try again.", ...store.callHolds.list() }, 500);
+    }
     return c.json(store.callHolds.list());
   });
 }

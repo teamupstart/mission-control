@@ -1807,12 +1807,13 @@ next line and never stops a line that is already prepared or playing.
 
 ### Holding spoken replies during a call (preview)
 
-While a call is detected, no session, resident or Mission Control voice speaks. **Hold spoken
-replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits under **During a call**
-in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements** preview is on.
-With it on, every line that would have played is kept in a list to play after the call. With it
-off, those lines are dropped, as they were before the list existed. Either way nothing speaks
-during the call.
+**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits under
+**During a call** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+preview is on. With it on, nothing speaks while a call is detected: no session, resident or
+Mission Control voice. Every line a session or resident would have said is kept in a list to play
+after the call. With it off, a call behaves as it did before the list existed: session and
+resident lines and focus confirmations are dropped, a routing question stays silent only while
+**Auto-mute on calls** is on, and **Play sample** still plays.
 
 The call is the one the desktop shell already detects for **Auto-mute on calls**: another app
 holding the microphone. Mission Control does not tell one calling app from another, so the panel

@@ -424,9 +424,11 @@ let db: DatabaseSync | undefined;
 //      written only while the `outcome-ledger` flag is on.
 // 123: a nullable `merge_commit_sha` beside `merged_at` in every table `markWorkEpisodeMerged`
 //      stamps, and the lesson rows recorded before approval keys marked as such.
-// 124: spoken replies held during a call (`voice_call_holds`, `voice_call_hold_state`), two new
+// 124: `worktree_slots.prepared_layer`, the paths a slot keeps between leases while the
+//      `lease-owned-slot-state` flag is on. Null, "unknown", on every existing slot.
+// 125: spoken replies held during a call (`voice_call_holds`, `voice_call_hold_state`), two new
 //      empty tables: the words of a line kept to play after the call, until cleared.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 124;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 125;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4671,6 +4673,10 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
   // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
   addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
+  // The prepared layer: a sorted JSON array of repository-relative paths the slot keeps between
+  // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
+  // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
+  addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline
@@ -6474,7 +6480,7 @@ function migrate(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_outcome ON retro_outcome_reports(outcome_id);
   `);
 
-  // Spoken replies held during a call (schema 124, `src/server/voice/call-holds.ts`, the one
+  // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
   // kept until the operator clears it, until it is dropped past the newest 50, until the next
   // call starts once it was played or marked read, or until Voice or its preview is off. Unlike every other spoken line, the words are

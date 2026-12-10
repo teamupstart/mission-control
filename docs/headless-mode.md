@@ -83,7 +83,7 @@ mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
 
 ## The v2 mod foundation (alpha)
 
-The v2 mod is a second Claude Code plugin, `mission-controller`, built from `src/modv2` beside the v1 mod in `src/mod`. This is its foundation: the banner above the prompt, the poller that feeds it and the notices it toasts. The inbox pane, the launcher and the keyboard shortcuts are added to it later. **Nothing installs it yet.** `mctl setup` and the packaged app's staged marketplace still carry the v1 mod only, so v1 stays the mod that ships. v2 is built, tested and packed so it can be loaded by hand.
+The v2 mod is a second Claude Code plugin, `mission-controller`, built from `src/modv2` beside the v1 mod in `src/mod`. This is its foundation: the banner above the prompt, the poller that feeds it and the notices it toasts. The launcher is described below; the inbox pane and the keyboard shortcuts are added to it later. **Nothing installs it yet.** `mctl setup` and the packaged app's staged marketplace still carry the v1 mod only, so v1 stays the mod that ships. v2 is built, tested and packed so it can be loaded by hand.
 
 | Command | What it does |
 | --- | --- |
@@ -101,6 +101,52 @@ To try it, start Mission Control with the `headless-mode` flag on, then run `cla
 Packaging: electron-builder drops every TypeScript declaration file from the app, and `claude plugin validate` refuses a plugin whose manifest names a missing `types` file. `scripts/packaged-mod-files.mjs` runs as the `afterPack` hook (and from `scripts/package-distribution.mjs` for signed builds). It copies each `types` file the built `dist/modv2` manifests name back into the app before signing, and fails packaging if one is missing. `npm run smoke` checks the built v2 plugin and that the staged marketplace lists v1 only.
 
 `src/modv2/types/claude-code.d.ts` is the Claude Code mod API, vendored and generated. Do not edit or reformat it; replace it whole when the engine's API changes. `src/modv2/types/index.d.ts` is the `$.state` contract that the plugin's manifest names.
+
+## The v2 mod's launcher (preview)
+
+The `modv2-launcher` preview flag gives the v2 mod one way to start Mission Control work that needs no command and no task vocabulary. It needs Headless mode as well. With the flag off the mod draws no menu, registers no tool, and `/mission-dispatch` says the preview is off instead of opening the launcher.
+
+**The first menu.** A brand-new interactive session (never a resume, a `/clear` or a reload) shows one menu under the banner once the daemon answers its registration:
+
+| Row | Description |
+| --- | --- |
+| Ship a change | Build it and open a PR · ship |
+| Fix a bug | Reviewed fix, then a PR · bugfix |
+| Make a plan | A reviewed plan · plan |
+| Scout it out | Investigate and report · scout |
+| Update the docs | Reviewed docs, then a PR · document |
+| Just chat | Work here in this session |
+
+The task rows are the kinds a home session can dispatch, in their usual order, and the wording lives in `src/shared/launcher-menu.ts`. Just chat is the last row, set apart from the tasks by a rule, and its digit is its row number (6 with today's five kinds). The highlight starts on the first task. The prompt keeps the keyboard. On an empty prompt, each row's digit picks it and ↑ ↓ and Enter move and pick; Just chat, Esc and the first character typed all put the menu away and continue in this session. The menu has no inbox row. The menu waits 1.5 seconds for the daemon: a slower, absent or refusing daemon gives plain chat, while the banner still fills in when the daemon answers.
+
+**The task chip.** Picking a task row replaces the menu with a chip (`● Fix a bug · mission-control · then Bug Fix Review`) and the prompt becomes the task's description; the chip says what to describe (`Describe the bug below`). Enter creates the draft and confirms it in one pass without a model turn. The mod takes Enter at the prompt key and reads the description from the box, so no prompt is submitted and none is dropped, and the prompt empties at once, as a sent prompt does. Until the daemon answers, the chip shows the description sent and a progress line behind Claude Code's working glyph (still `✻` where the surface cannot animate it): `Sending to Mission Control…` while the draft is created, then `Starting Fix a bug in mission-control…` (or `Saving … to the backlog…`) while it is confirmed. The task is named by kind and repository, or by Claude's title, never by a task id. Once the daemon has the task, the receipt stays in the conversation as a dim line that Claude never reads, and a toast repeats it. A refusal ends the progress line: the chip shows the daemon's sentence and the description goes back in the prompt. A description holding a collapsed paste (`[Pasted text #1 …]`) is expanded only when it is submitted, so that Enter goes on to the submission. The chip takes the description there, and Claude Code prints `Prompt dropped by a hook: taken as the Mission Control task's description.` The progress and the receipt are the same. The task's later states (running, ready) belong to the banner and its notices. Esc on a chip picked from the menu goes back to the menu on that row, keeping the choices made (the hint reads `esc back`); a chip opened by `/mission-dispatch {kind}` leaves on Esc, back to plain chat. Outside a repository, Task details also offers a typed repo (`Repo`, or `Other repo` beside the daemon's list). A refusal about the repository keeps the draft and says to press Tab; the next Enter updates that draft in place with the new repository instead of creating another. Task details takes the keyboard even with a description typed: the engine gives a pane focus only over an empty prompt, so opening it lifts the description out of the box, the chip quotes it while the pane is open, and closing the pane puts it back with anything typed meanwhile after it. A description holding an attached image stays in the box, because only the engine can turn its `[Image #1]` reference back into the image. Outside a repository, Repo starts on `Choose a repo` rather than on the first repository listed, so a repository is never filed without being chosen. A Task details pane the engine will not place is a failure, not a dismissal: the chip shows `The Task details pane could not open. Press Tab to try again.` and the cause goes to the debug log. Tab opens **Task details**, a focused pane (seated above the prompt, or docked beside the conversation in fullscreen) with a choice for the kind, the repository (outside a repository), After work (when the kind has more than one choice) and **When** (Start now or Save to backlog). The chip's key hint follows When. Option+Enter stays the newline it always is.
+
+**Asking Claude.** With the flag on, the mod registers `start_dispatch`. Claude calls it only when you ask for Mission Control work in your own words, and it takes two calls with your reply between them. The first call creates nothing: it answers Claude with what the task would be, which Claude tells you in a line or two before asking whether to go ahead or change anything:
+
+```text
+Kind: Ship a change (ship)
+Repo: mission-control
+After work: No Mistakes Review (the default for ship); other choices: None
+When: start now
+```
+
+After work names the kind's default and the other choices the daemon offers, so a change is one reply away. Any change you ask for (a kind, a repository, After work, start now or save to the backlog) is a fresh first call, and Claude tells you the new summary. When you approve, Claude makes the second call with the confirmation code the first one gave, and the mod files the task at once: the chip shows Claude's title, your words and the filing's progress (there is nothing to press), and Claude is told the receipt, which a toast repeats. The worker receives your words and Claude's context as separate parts.
+
+The mod refuses a confirmation unless it names the latest proposal and you sent a message after it, typed at the terminal or through Remote Control. A slash command, a notification or another session's message does not count, so Claude cannot approve its own proposal. Neither call waits on you. Claude Code ends a `tool.run` hook that holds a call past its 10-second budget, and Claude then reads `no hook answered this call`, which is why the tool no longer holds the call open behind a chip. A refusal of either call tells Claude what to ask you, and the tool's description tells Claude never to create the task another way. A prompt that asks for Mission Control also carries the existing one-line nudge to the tool. You confirm in the conversation because you asked for the task and are at the terminal; this is not a session-initiated request for an absent operator, which belongs in the attention inbox.
+
+**Dispatching at any time.** `/mission-dispatch` opens the same launcher at any point in the session, including a resume or after `/clear`, where the first menu never shows by itself. It keeps v1's name and arguments but draws v2's menu and chip instead of v1's dialogs:
+
+| Arguments | Does |
+| --- | --- |
+| none | Opens the menu |
+| `{kind}` | Opens that kind's chip; the prompt is the description |
+| `{kind} {text}` | Opens that kind's chip with the text in the prompt, for you to send with Enter |
+| any other text | Opens the chip for the kind the text suggests, with the text in the prompt |
+| `inbox`, `check`, `pane` | Reserved for the inbox pane, which the v2 mod does not have yet; the command says so |
+
+An inbox word counts only when it is the whole argument, so `check the flaky logs` is a brief. Nothing is filed until you press Enter on the chip. The menu and the chip belong to the `modv2-launcher` flag, so before drawing anything the command registers the session again and reads the flag from the daemon's answer, as it stands now. With the flag off it draws nothing and answers `The Mission Control launcher is a preview that is turned off. Turn on Claude Code launcher in Mission Control under Settings > Feature flags, then try again.` A daemon that is down, has Headless mode off or refuses the token is told in v1's words. While a chip or a filing is open the command leaves it alone and says to press Enter or Esc first. The command is terminal only. Unlike v1, it does not open a task by its id, and `check` does not choose a tab. The parsing and its lines are in `src/modv2/hooks/launcher-command.ts`, covered by `test/modv2-launcher-command.test.ts`.
+
+The daemon decides whether to offer the menu (`offerLauncher`) with the same rule as v1's launcher, plus the flag for a client that sends `launcherMenu: true`, and answers `launcherMenu` with the flag's state so the mod knows whether to register the tool. The state machine is `src/modv2/hooks/launcher-model.ts`. `test/modv2-launcher-model.test.ts`, `test/modv2-launcher-draw.test.ts` and `test/modv2-launcher-tool.test.ts` cover it, the trees and the tool, and `src/modv2/engine-tests/launcher.test.ts` runs the menu, the chip, the tool path (the first call answering at once, a confirm refused before your reply and filed after it) and `/mission-dispatch` (mid-session, with a kind and words, with the flag off, and over an open chip) in the engine.
 
 ## The packaged app
 

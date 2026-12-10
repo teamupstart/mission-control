@@ -546,6 +546,9 @@ test("a plan launch carries the contract into turn one and requires the tools it
   // And the launch reached our MCP server, which it only does because the kind declared a
   // requirement: nothing in this dispatch's options asked for one.
   assert.ok(start.mcp, "a plan launch carries the Mission MCP descriptor");
+  // The skills turn one names reach the supervisor, which refuses the start when its session
+  // skill folder failed open and no global link delivers one of them.
+  assert.deepEqual(start.requiredSkills, ["html-plans", "phased-plan"]);
 });
 
 test("a plan launch is refused when the built bundle cannot publish the review tool", async () => {
@@ -639,6 +642,7 @@ test("a grill-first launch delivers the resolved Grill action ahead of its contr
   assert.ok(contract > grill, "the Grill block comes before the ship contract, which still follows");
   assert.ok(required.includes("request_plan_decisions"), `the launch requires the decisions tool: ${required.join(", ")}`);
   assert.ok(supervisor.starts[0]!.mcp, "and carries the Mission MCP server that publishes it");
+  assert.deepEqual(supervisor.starts[0]!.requiredSkills, ["grill"], "the Grill skill is required of the launch");
 });
 
 test("a build with no supervisor refuses the runtime rather than silently using the other", async () => {

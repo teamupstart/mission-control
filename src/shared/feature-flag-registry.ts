@@ -45,6 +45,13 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+/**
+ * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
+ * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
+ * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
+ */
+export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 
 /**
  * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
@@ -90,7 +97,23 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
  */
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 
+/**
+ * The one owner of the Session-scoped skills preview's id. While it is on, a Claude session
+ * Mission Control launches or resumes receives the enabled skills from its own private folder
+ * (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links, which stay as
+ * they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ */
+export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: SESSION_SCOPED_SKILLS_FLAG_ID,
+    label: "Session-scoped skills",
+    description: "Give each Claude session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change how skills reach sessions.",
+    keywords: ["skills", "session", "claude", "add-dir", "global", "private folder"],
+  },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
     label: "Inbox in the title bar",
@@ -173,6 +196,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Moves files from pool slots unattended.",
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
+  },
+  {
+    id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
+    label: "Lease-owned slot state",
+    description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
+    stage: "preview",
+    sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
+    keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
   },
   {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,

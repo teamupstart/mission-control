@@ -4,7 +4,7 @@ import {
 } from "@shared/voice-call-holds.ts";
 import { openDb } from "../db.ts";
 
-// The one owner of spoken replies held during a call (schema 124, `voice_call_holds` and
+// The one owner of spoken replies held during a call (schema 125, `voice_call_holds` and
 // `voice_call_hold_state`). The voice state decides when a line is held and plays a line back
 // through the speech manager; this module keeps the list, its bound and its read marks, and
 // sequences Play all. Unlike every other spoken line, a held line's words are stored, because

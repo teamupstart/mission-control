@@ -1,4 +1,5 @@
 import { DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
+import { SESSION_AWAITING_LIMITS } from "@shared/types.ts";
 import { PLAN_DECISIONS_TOOL } from "./plans/tools.ts";
 
 // Keep this module independent of state and configuration so harness drivers can import it
@@ -14,6 +15,8 @@ function askChannelToolName(serverName: string, tool: string): string {
 export function operatorInputGuidance(toolName: (tool: string) => string = (tool) => tool): string {
   const [ask, plan] = OPERATOR_INPUT_TOOLS.map(toolName);
   const blocker = toolName("report_blocker");
+  const awaiting = toolName("report_awaiting");
+  const clearAwaiting = toolName("clear_awaiting");
   return `## Requesting operator input
 
 Whenever you need an answer, clarification, or decision from the operator, use Mission Control's \`${ask}\` MCP tool. For selectable decisions on a plan or approval of a plan, use \`${plan}\` so the operator can review the plan and its choices together.
@@ -24,7 +27,18 @@ Send requests through the attention inbox. Never ask as ordinary prose or throug
 
 If \`${ask}\` returns a receipt, the answer will arrive later as a message. Continue work that does not depend on the answer. If nothing else remains, say what is waiting and end your turn. If \`${plan}\` returns a receipt, do only read-only preparation, then end your turn and wait for the answer before acting on the plan. A receipt or dismissal grants no approval.
 
-Outside routine local command waits, use \`${blocker}\` when waiting on someone or something other than the operator. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
+Use \`${blocker}\` when you are waiting on someone other than the operator, or on something that will not wake you when it is done. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
+
+## Declaring waits on background work
+
+Always call \`${awaiting}\` before you wait on background work, so the operator sees that you are waiting, what for, and when you expect it to finish. Without it your card reads as idle or stuck. This applies whenever you would end a turn, or pause inside one, for more than about two minutes while something else runs:
+
+- a test suite, build or other command you started in the background;
+- CI checks on a pull request you pushed;
+- a monitor or watcher you started;
+- a sleep, timer or scheduled wakeup you set for yourself.
+
+Give a one-line \`what\`, the \`wakeSource\` that will resume you (\`command\`, \`monitor\`, \`wakeup\` or \`other\`), and a realistic \`expectedBy\` estimate as an ISO 8601 time with a time zone, at most ${SESSION_AWAITING_LIMITS.maxMinutes} minutes ahead. Read the current time with \`date -u +%Y-%m-%dT%H:%M:%SZ\`. Call it after the work has started and before you end the turn or start the sleep. When you wake and the work is still running, call it again with a new estimate. If the wait ends inside the same turn, or you stop waiting because you cancelled the work, call \`${clearAwaiting}\`. Never use it to wait on a person.
 
 ## Waiting for local commands
 

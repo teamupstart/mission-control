@@ -45,7 +45,7 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 /**
  * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
  * routes, `mctl`'s intent door and the intent notice. The change log records either way. See
- * `docs/sessions.md#intent`.
+ * `docs/sessions.md#the-intent-tab-preview`.
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;

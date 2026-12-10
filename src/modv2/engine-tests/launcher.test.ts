@@ -407,7 +407,7 @@ test("/mission-dispatch over an open chip leaves it and says how to finish it", 
 });
 
 test("a prompt a notification delivers is never taken as the open chip's description", async ($, on) => {
-  const { clock, seen, prompt } = world(on);
+  const { clock, seen } = world(on);
   on("prompt.submit", (_, e) => ({ text: e.text }));
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();

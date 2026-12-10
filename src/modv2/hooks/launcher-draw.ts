@@ -43,6 +43,8 @@ export const CHIP_BUSY = "Mission Control is still taking the last task. Try aga
 export const WORKING_STILL = "✻";
 export const PICKER_TITLE = "Task details";
 /** Shown on the chip when the engine would not place the Task details pane; the cause goes to the debug log. */
+/** Shown on the chip when Tab is pressed over a pasted block or an attached image, which Task details cannot lift out of the box. */
+export const PICKER_BLOCKED = "Task details cannot open while the box holds a pasted block or an image. Press Enter to file it as it is, or clear the box and press Tab again.";
 export const PICKER_FAILED = "The Task details pane could not open. Press Tab to try again.";
 export const REPO_ENTRY_PLACEHOLDER = "a repository name or path, then Enter";
 export const PICKER_HINT = "↑↓ change · Tab next field · Esc done";

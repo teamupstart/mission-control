@@ -500,3 +500,18 @@ test("turning the preview off refuses a pending confirm, and turning it back on 
   expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1" }))).toMatch(/not the latest proposal/);
   expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
 });
+
+test("turning the preview off closes the first menu", async ($, on) => {
+  const registration = { ...REGISTRATION };
+  const { clock } = world(on, registration);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
+  registration.launcherMenu = false;
+  registration.offerLauncher = false;
+  await $.command.run(DISPATCH(""));
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+  await ui.unmount();
+});

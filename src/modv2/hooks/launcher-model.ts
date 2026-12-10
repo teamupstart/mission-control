@@ -310,6 +310,14 @@ export function canParkPrompt(text: string): boolean {
   return text !== "" && takesPromptText(text) && !IMAGE_CHIP.test(text);
 }
 
+/**
+ * Whether the box holds something Task details cannot take the keyboard over: the engine focuses a pane
+ * only above an empty box, and a collapsed paste or an attached image cannot be lifted out and put back.
+ */
+export function pickerBlockedByDraft(text: string): boolean {
+  return text !== "" && !canParkPrompt(text);
+}
+
 /** One character typed: a letter, a digit, a mark or a space. */
 const PRINTABLE = /^.$/u;
 

@@ -10,6 +10,7 @@ import {
   decideKey,
   hasImageChip,
   openPickerPane,
+  pickerBlockedByDraft,
   type PickerPaneActions,
   step,
   takesPromptText,
@@ -304,4 +305,11 @@ test("an attached image is refused as a description, and is not a plain-text dra
   assert.equal(hasImageChip("see [Image #1] for the failure"), true);
   assert.equal(hasImageChip("no attachment here"), false);
   assert.equal(canParkPrompt("see [Image #1]"), false);
+});
+
+test("Task details cannot take the keyboard over a pasted block or an attached image, only over nothing or plain text", () => {
+  assert.equal(pickerBlockedByDraft(""), false);
+  assert.equal(pickerBlockedByDraft("the retry test flakes"), false);
+  assert.equal(pickerBlockedByDraft("[Pasted text #1 +40 lines]"), true);
+  assert.equal(pickerBlockedByDraft("see [Image #1]"), true);
 });

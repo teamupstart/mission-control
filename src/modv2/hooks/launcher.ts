@@ -7,8 +7,8 @@ import type { DaemonResult } from "../../mod/client.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_BUSY, CHIP_TAKEN, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, openPickerPane, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
+import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, openPickerPane, pickerBlockedByDraft, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
 import {
   LAUNCHER_TOOL,
@@ -125,6 +125,10 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   outsideRepo = !answer.repoRoot;
   toolEnabled = answer.launcherMenu === true;
+  // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
+  // description stays in the box (a chip's draft is dropped, the words are the person's to keep); a
+  // filing already under way finishes.
+  if (!toolEnabled && (state.phase === "menu" || state.phase === "chip")) await launcherEvent($, { type: "ended" });
   // The preview was turned off: a proposal Claude made while it was on can no longer be confirmed.
   if (!toolEnabled) pending = null;
   if (answer.launcherMenu === true && !toolRegistered) {
@@ -240,6 +244,13 @@ function ensureFacts($: EngineInterface): void {
 async function syncPicker($: EngineInterface): Promise<void> {
   const want = state.phase === "chip" && state.picker;
   if (want && !pickerOpen) {
+    // The engine focuses a pane only over an empty box, and a paste or an image cannot be lifted out
+    // and put back: the chip stays as it is and says so, instead of opening a pane that cannot work.
+    const draft = (await $.prompt.read().catch(() => null))?.text ?? "";
+    if (pickerBlockedByDraft(draft)) {
+      await launcherEvent($, { type: "pickerFailed", line: PICKER_BLOCKED });
+      return;
+    }
     pickerOpen = true;
     // A refused pane is a failure, not a dismissal (v1's launcher-failed): the chip says so.
     const placed = await openPickerPane({

@@ -9,12 +9,14 @@ import {
   backlogFacetCount,
   backlogFilterActive,
   searchHighlights,
+  taskTextExcerpt,
   toggleFacet,
   type BacklogAutopilotFacet,
   type BacklogDepFacet,
   type BacklogFacetCounts,
   type BacklogFilter,
 } from "../lib/backlog-filter.ts";
+import type { Task } from "@shared/types.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -382,5 +384,28 @@ export function HighlightedTitle({ text, query }: { text: string; query: string 
     <>
       {runs.map((run, i) => (run.hit ? <mark key={i} className="bl-hit">{run.text}</mark> : run.text))}
     </>
+  );
+}
+
+/**
+ * Where a search matched a card whose title does not show it: the task text around the
+ * match, with the search words marked. Nothing when the title already shows every word, so
+ * a card says why the search kept it and no card says it twice.
+ */
+export function TaskTextExcerpt({
+  task,
+  query,
+  className,
+}: {
+  task: Pick<Task, "title" | "intent">;
+  query: string;
+  className: string;
+}): React.JSX.Element | null {
+  const excerpt = taskTextExcerpt(task, query);
+  if (excerpt === null) return null;
+  return (
+    <span className={className}>
+      <span className="bl-excerpt-where">Task text</span> <HighlightedTitle text={excerpt} query={query} />
+    </span>
   );
 }

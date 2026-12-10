@@ -8,11 +8,15 @@ import {
   matchesBacklogFilter,
   matchesBacklogSearch,
   searchHighlights,
+  taskTextExcerpt,
   toggleFacet,
   DEP_FACETS,
   type BacklogFilter,
   type BacklogFilterSubject,
 } from "../src/web/lib/backlog-filter.ts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TaskTextExcerpt } from "../src/web/components/BacklogFilterControls.tsx";
 import { mkTask } from "./helpers/session-fixture.ts";
 
 const subject = (title: string, over: Partial<ReturnType<typeof mkTask>> = {}, blocked = false): BacklogFilterSubject => ({
@@ -124,4 +128,49 @@ test("search highlights mark every occurrence of every word, case-insensitively"
     { text: "auth", hit: true },
   ]);
   assert.deepEqual(searchHighlights("Plain", ""), [{ text: "Plain", hit: false }]);
+});
+
+// What is at stake: the search reaches a task's text, which a card only shows in a tooltip.
+// A search for "content" kept ten cards and marked the word on one title, so the other nine
+// looked like matches nobody could explain. The excerpt is how each kept card says why.
+const INTENT =
+  "Engine 11 has a stated hand-off and waits on the S3-backed content delivery work it is superseded by, " +
+  "so do not dispatch it as written until that lands and the bucket layout is final.";
+
+test("a card kept for a word its title lacks shows the task text around that word", () => {
+  const task = mkTask({ title: "Publish guidance zips", intent: INTENT });
+  const excerpt = taskTextExcerpt(task, "content");
+  assert.ok(excerpt, "the title lacks the word, so the card must say where it matched");
+  assert.match(excerpt, /S3-backed content delivery/);
+  assert.ok(excerpt.startsWith("…") && excerpt.endsWith("…"), `cut on both sides: ${excerpt}`);
+  // Cut at word boundaries, never through a word.
+  assert.match(excerpt, /^… ?[A-Za-z0-9-]+ /);
+  assert.match(excerpt, / [A-Za-z0-9-,]+…$/);
+});
+
+test("no excerpt when the title already shows every word or the task text holds none", () => {
+  const titled = mkTask({ title: "Seed the first curated content", intent: INTENT });
+  assert.equal(taskTextExcerpt(titled, "CONTENT"), null, "the title already marks the match");
+  assert.equal(taskTextExcerpt(titled, ""), null, "no search, no excerpt");
+  const labelled = mkTask({ title: "Tidy changelog", intent: "Short.", labels: ["content"] });
+  assert.equal(taskTextExcerpt(labelled, "content"), null, "matched on a label, not the task text");
+});
+
+test("a multi-word search excerpts around the word the title is missing, and short text is whole", () => {
+  const task = mkTask({ title: "Seed the content", intent: "Use the   S3\nbucket." });
+  assert.equal(taskTextExcerpt(task, "content s3"), "Use the S3 bucket.");
+});
+
+test("the excerpt renders the matched words marked, under a Task text label", () => {
+  const task = mkTask({ title: "Publish guidance zips", intent: INTENT });
+  const html = renderToStaticMarkup(
+    createElement(TaskTextExcerpt, { task, query: "content", className: "bl-excerpt" }),
+  );
+  assert.match(html, /class="bl-excerpt"/);
+  assert.match(html, /Task text/);
+  assert.match(html, /<mark class="bl-hit">content<\/mark>/);
+  const none = renderToStaticMarkup(
+    createElement(TaskTextExcerpt, { task, query: "guidance", className: "bl-excerpt" }),
+  );
+  assert.equal(none, "");
 });

@@ -338,3 +338,75 @@ test("the filter menu stays inside a window too short to open it below its butto
   await clear.click();
   await expect(filter).toHaveAccessibleName("Filter the backlog");
 });
+
+/**
+ * The search reaches each task's text, which a card shows only in its tooltip. A card the
+ * search keeps for a word its title lacks shows that text around the match, so every kept
+ * card says why it was kept - a search for "content" once kept ten cards and marked one.
+ */
+async function seedTaskText(daemon: DaemonHandle): Promise<void> {
+  await file(daemon, "Seed the first curated content");
+  await file(daemon, "Publish guidance zips", {
+    intent:
+      "Engine 11 has a stated hand-off and waits on the S3-backed content delivery work it is superseded by, so do not dispatch it as written until that lands.",
+  });
+  await file(daemon, "Rotate Codex auth token");
+}
+
+test("a card kept for a word only its task text holds shows that text, on the Board and the Line", async ({
+  dashboard,
+  daemon,
+}) => {
+  await seedTaskText(daemon);
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await dashboard.reload();
+
+  const column = dashboard.locator("section.board-backlog");
+  await expect(column.locator(".bl-card")).toHaveCount(3);
+  await column.getByRole("button", { name: "Search the backlog" }).click();
+  await column.getByRole("textbox", { name: "Search backlog tasks" }).fill("content");
+  await expect.poll(() => titles(column, ".bl-title")).toEqual(["Seed the first curated content", "Publish guidance zips"]);
+
+  // The title that shows the word is marked and carries no excerpt; the one that does not
+  // shows the task text with the word marked in it.
+  const titled = column.locator(".bl-card", { hasText: "Seed the first curated content" });
+  await expect(titled.locator(".bl-title mark.bl-hit")).toHaveText("content");
+  await expect(titled.locator(".bl-excerpt")).toHaveCount(0);
+  const hidden = column.locator(".bl-card", { hasText: "Publish guidance zips" });
+  const excerpt = hidden.locator(".bl-excerpt");
+  await expect(excerpt).toBeVisible();
+  await expect(excerpt).toContainText("Task text");
+  await expect(excerpt).toContainText("S3-backed content delivery");
+  await expect(excerpt.locator("mark.bl-hit")).toHaveText("content");
+  // Kept inside the card rather than spilling past its border.
+  const card = (await hidden.boundingBox())!;
+  const text = (await excerpt.boundingBox())!;
+  expect(text.x + text.width).toBeLessThanOrEqual(card.x + card.width);
+  await hidden.scrollIntoViewIfNeeded();
+  await shoot(hidden, "board-task-text-excerpt");
+
+  // Clearing the search takes the excerpt away with it.
+  await column.getByRole("button", { name: "Clear the backlog search" }).click();
+  await expect(column.locator(".bl-card")).toHaveCount(3);
+  await expect(column.locator(".bl-excerpt")).toHaveCount(0);
+
+  // The Line's drawer row is one fixed height, so the excerpt takes the meta line's place.
+  await api(daemon, "/api/ui/config", { layout: "console" }, "PUT");
+  await dashboard.reload();
+  await dashboard
+    .getByRole("navigation", { name: "The Line" })
+    .getByRole("button", { name: /^Backlog,/ })
+    .click();
+  const drawer = dashboard.getByRole("region", { name: "Backlog drawer" });
+  await expect(drawer.locator(".line-bl-title")).toHaveCount(3);
+  const row = drawer.locator(".line-bl-row", { hasText: "Publish guidance zips" });
+  const rowHeight = (await row.boundingBox())!.height;
+  await drawer.getByRole("button", { name: "Search the backlog" }).click();
+  await drawer.getByRole("textbox", { name: "Search backlog tasks" }).fill("content");
+  await expect.poll(() => titles(drawer, ".line-bl-title")).toEqual(["Seed the first curated content", "Publish guidance zips"]);
+  await expect(row.locator(".line-bl-excerpt")).toContainText("S3-backed content delivery");
+  await expect(row.locator(".line-bl-excerpt mark.bl-hit")).toHaveText("content");
+  expect((await row.boundingBox())!.height).toBe(rowHeight);
+  await expect(drawer.locator(".line-bl-row", { hasText: "Seed the first curated content" }).locator(".line-bl-excerpt")).toHaveCount(0);
+  await shoot(drawer, "line-drawer-task-text-excerpt");
+});

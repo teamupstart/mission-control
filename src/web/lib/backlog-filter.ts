@@ -159,6 +159,53 @@ export function toggleFacet<T extends string>(
 export const DEP_FACETS: readonly BacklogDepFacet[] = ["ready", "blocked"];
 export const AUTOPILOT_FACETS: readonly BacklogAutopilotFacet[] = ["on", "off"];
 
+/** Characters of task text kept before and after the matched word in `taskTextExcerpt`. */
+const EXCERPT_BEFORE = 32;
+const EXCERPT_AFTER = 72;
+
+/**
+ * The piece of a task's text (its intent) that explains why the search kept a card whose
+ * title does not show the match, or null when the title already shows every word or the
+ * task text does not hold one.
+ *
+ * The search reaches the task text, which the card only puts in a tooltip, so without this
+ * a search for "content" kept ten cards and marked a word on one of them. The excerpt is
+ * taken around the earliest query word the title is missing, collapsed to one line and cut
+ * at word boundaries, with an ellipsis on each side that was cut.
+ */
+export function taskTextExcerpt(task: Pick<Task, "title" | "intent">, query: string): string | null {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+  const title = task.title.toLowerCase();
+  const missing = words.filter((word) => !title.includes(word));
+  if (missing.length === 0) return null;
+  const text = (task.intent ?? "").replace(/\s+/g, " ").trim();
+  const lower = text.toLowerCase();
+  let at = -1;
+  let word = "";
+  for (const candidate of missing) {
+    const found = lower.indexOf(candidate);
+    if (found !== -1 && (at === -1 || found < at)) {
+      at = found;
+      word = candidate;
+    }
+  }
+  if (at === -1) return null;
+  let start = Math.max(0, at - EXCERPT_BEFORE);
+  let end = Math.min(text.length, at + word.length + EXCERPT_AFTER);
+  // Cut at a space where one falls inside the window, so the excerpt never opens or closes
+  // on half a word. The matched word itself is never cut.
+  if (start > 0) {
+    const space = text.indexOf(" ", start);
+    if (space !== -1 && space < at) start = space + 1;
+  }
+  if (end < text.length) {
+    const space = text.lastIndexOf(" ", end);
+    if (space > at + word.length) end = space;
+  }
+  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
+
 /**
  * Split text into runs that do and do not match a search word, for drawing the match.
  * Case-insensitive, and every word in the query is marked wherever it occurs.

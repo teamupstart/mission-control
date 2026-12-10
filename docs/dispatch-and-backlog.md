@@ -979,6 +979,9 @@ The Board's Backlog column and the Line's **Backlog** drawer both carry a search
 
 - **Search** opens a field that matches every word you type against a task's title, task text,
   labels, and repository name, ignoring case. Matching words are highlighted in each title.
+  A task whose title lacks a word the search found in its task text shows that text around the
+  match, under **Task text**, so every task the search keeps shows why. In the Line's drawer it
+  takes the place of the kind, agent and age line.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and

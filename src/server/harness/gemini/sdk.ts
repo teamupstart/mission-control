@@ -37,7 +37,7 @@ import {
   type AcpToolCall,
   type AcpToolKind,
 } from "./acp-protocol.ts";
-import { classifyGeminiFailure, geminiLaunchError, GEMINI_SIGN_IN_REMEDY, type GeminiFailure } from "./auth-diagnosis.ts";
+import { classifyGeminiFailure, geminiFailureRemedy, geminiLaunchError, type GeminiFailure } from "./auth-diagnosis.ts";
 import { defaultGeminiSdkDeps, geminiAcpEnv, type GeminiSdkDeps } from "./sdk-deps.ts";
 import { GEMINI_TRUST_WORKSPACE_ENV, prepareGeminiAcpLaunch } from "./acp-launch.ts";
 import { prepareGeminiHomeOverlay } from "./home-overlay.ts";
@@ -1252,7 +1252,8 @@ async function withinStartup<T>(work: Promise<T>, ms: number): Promise<T> {
 /** The card's sentence for a failure, with the remedy when there is one. */
 function failureSentence(failure: GeminiFailure): string {
   const base = `Gemini CLI: ${failure.message.replace(/[.\s]+$/, "")}`;
-  return failure.kind === "authentication" ? `${base}. ${GEMINI_SIGN_IN_REMEDY}.` : base;
+  const remedy = geminiFailureRemedy(failure.kind);
+  return remedy ? `${base}. ${remedy}.` : base;
 }
 
 /**
@@ -1351,6 +1352,11 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         );
         // Pumped BEFORE the handshake, because the handshake's own response arrives on it.
         const pumping = client.pump();
+        // A stream that fails during the handshake (an interactive login prompt, a refused
+        // exec) rejects `pumping` before anything awaits it. The handshake's own waiter carries
+        // that failure to the launch, and every later `await pumping` still sees it; this only
+        // keeps the daemon from reporting it as an unhandled rejection in between.
+        pumping.catch(() => {});
         try {
           const params: AcpInitializeParams = {
             protocolVersion: ACP_PROTOCOL_VERSION,

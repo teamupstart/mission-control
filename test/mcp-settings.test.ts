@@ -759,7 +759,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.equal((await write({ ...patch, retentionConfirmation: { mode: workflowHistoryMode(), current: latest, proposed: before } })).status, 200);
     assert.deepEqual(getWorkflowPolicy().retention, before);
     for (const [key, destination] of [
-      ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"],
+      ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"], ["workflows.autoTrustRepos", "Workflows"],
       ["reports.muted", "Reports"], ["settings.restore", "Restore"], ["telemetry.user", "Telemetry"],
     ]) {
       await call(claude, { ...get, key }, "protected", `Manage this setting in Settings > ${destination}.`);
@@ -1012,7 +1012,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   await t.test("launcher prompt and startup tours persist through their owners", async t => {
     const offer = () => shouldOfferLauncher({
       registration: { source: "startup", entrypoint: "cli", interactive: true, beforeFirstPrompt: true, launcherDisabled: false },
-      alreadyOffered: false, promptSetting: launcherPromptSetting(), registeredHomeSession: true,
+      alreadyOffered: false, promptSetting: launcherPromptSetting(), registeredHomeSession: true, menuEnabled: false,
     });
     assert.equal(offer(), true);
     await setPreference("dispatch.launcher.prompt", false);

@@ -7,7 +7,7 @@ import {
   HomeDispatchResidentsSchema, HomeSessionRegistrationAnswerSchema, HomeDispatchTranscriptQuerySchema,
   HomeDispatchStreamQuerySchema, HomeDispatchReadinessQuerySchema, HomeDispatchConfirmResultSchema,
   HomeDispatchSendResultSchema, HOME_DISPATCH_SEND_MAX_CHARS, HomeDispatchAnswerRequestSchema,
-  HomeDispatchInboxSchema, HomeDispatchSendRequestSchema, HomeDispatchTranscriptSchema,
+  HomeDispatchInboxItemSchema, HomeDispatchInboxSchema, HomeDispatchSendRequestSchema, HomeDispatchTranscriptSchema,
   HomeSessionRegistrationSchema, INBOX_STATES, type CodexReadiness,
 } from "../src/shared/home-dispatch.ts";
 
@@ -37,6 +37,16 @@ test("an inbox item carries both subagent counts and the reviewer rows", () => {
   assert.equal(HomeDispatchInboxSchema.safeParse(inbox).success, true);
   assert.equal(HomeDispatchInboxSchema.safeParse({ ...inbox, counts: { waiting: 0 } }).success, false, "every state is counted");
   assert.equal(HomeDispatchInboxSchema.safeParse({ ...inbox, items: [{ ...item, subagents: { running: 1 } }] }).success, false);
+});
+
+test("an inbox item may name its model and its run's stages, and an older daemon's item without them still parses", () => {
+  const run = { workflowId: "w", slug: "ship", version: 1, status: "running", phase: null, step: 2, of: 3, checks: [], blockedReason: null, reviewers: [] };
+  const item = { taskId: "t1", title: "Fix it", kind: "bugfix", state: "running", origin: "home-session", changedAt: 1, canMessage: true, agent: "claude", runtime: "sdk" };
+  const stages = [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }, { name: "Ship", tone: "waiting" }];
+  assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, model: "Opus 4.8", run: { ...run, stages, stageIndex: 1 } }).success, true);
+  assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run: { ...run, stages, stageIndex: null } }).success, true, "every stage settled");
+  assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run }).success, true, "no stage list");
+  assert.equal(HomeDispatchInboxItemSchema.safeParse({ ...item, run: { ...run, stages: [{ name: "Review", tone: "blocked" }] } }).success, false, "a tone the meter does not draw");
 });
 
 test("answers name the action's own fields, and an approval cannot omit its revision", () => {

@@ -36,17 +36,23 @@ const draftSummary = {
 };
 
 /** [schema name, a payload it accepts, a payload it refuses]. */
+const launchSection = {
+  id: "task-skill", label: "Task skill", token: "bugfix skill", state: "absent", detail: "none", bytes: null, text: null, format: "markdown", note: null,
+};
 const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchCallerSchema", { sessionId: "s1" }, {}],
   ["HomeSessionRegistrationSchema", registration, { ...registration, harness: "codex" }],
   ["HomeSessionRegistrationAnswerSchema",
     { sessionId: "s1", repoRoot: null, created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "1", minModApi: 1, dashboardUrl: "" },
     { sessionId: "s1" }],
+  ["HomeSessionTrustSchema", { repoTrusted: true, autoTrusted: false, liveEnabled: true }, { repoTrusted: true }],
   ["InboxStateSchema", "waiting", "asleep"],
   ["ReviewerFailureClassSchema", "signed-out", "broken"],
   ["HomeDispatchReviewerSchema", reviewer, { ...reviewer, state: "done" }],
   ["HomeDispatchSubagentCountsSchema", { running: 0, finished: 0 }, { running: 1 }],
+  ["HomeDispatchStageSchema", { name: "Review", tone: "running" }, { name: "Review", tone: "blocked" }],
   ["HomeDispatchInboxItemSchema", item, { ...item, state: "asleep" }],
+  ["HomeDispatchForemanSchema", { enabled: true, running: false }, { enabled: true }],
   ["HomeDispatchInboxSchema", { items: [item], needsYou: [], counts, slots: { used: 0, ceiling: 2 }, dashboardOnly: 0 }, { items: [] }],
   ["HomeDispatchGlobalSchema", { running: 3, waiting: 1, blocked: 0, queued: 0, ready: 0, slots: { used: 4, ceiling: 20 } }, { running: 3 }],
   ["HomeDispatchInboxQuerySchema", { repo: "*", session: "s1" }, { repo: 1 }],
@@ -71,6 +77,8 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchTranscriptSchema",
     { sessionId: "s1", messages: [message], next: 1, canMessage: true, state: "running", elapsedMs: 1, costUsd: null, subagents: [subagentLine] },
     { sessionId: "s1", messages: [{}], next: 1, canMessage: true, state: "running", elapsedMs: 1, costUsd: null, subagents: [] }],
+  ["HomeDispatchLaunchContextSectionSchema", launchSection, { ...launchSection, state: "lost" }],
+  ["HomeDispatchLaunchContextSchema", { sessionId: "s1", bytes: 0, sections: [launchSection] }, { sessionId: "s1", bytes: 0 }],
   ["HomeDispatchSendRequestSchema", { sessionId: "s1", text: "hello" }, { sessionId: "s1", text: "" }],
   ["HomeDispatchSendResultSchema", { ok: true, at: 1 }, { ok: true }],
   ["CodexReadinessSchema", readiness, { ...readiness, accountVerified: undefined }],

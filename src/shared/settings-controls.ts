@@ -1273,6 +1273,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("workflow-policy"),
   },
   {
+    id: "workflow-auto-trust",
+    label: "Trust repositories Claude Code starts in",
+    description: "Add the repository a Claude Code session starts in to the Workflows allowlist.",
+    category: "workflows",
+    anchor: "workflows/allowlist",
+    keywords: ["trust", "auto", "automatic", "repository", "allowlist", "claude code", "headless", "terminal"],
+    kind: "jump",
+    backup: backupDomains("workflow-policy"),
+  },
+  {
     id: "workflow-allowlist",
     label: "Workflow allowed repositories",
     // Still a `workflows` row, and it still lands on `workflows/allowlist`, because that is

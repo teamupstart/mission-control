@@ -30,7 +30,7 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  assert.equal(dispatch.length, 14);
+  assert.equal(dispatch.length, 15);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -96,6 +96,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Repository Index and Task Sources views carry config revisions for conditional writes.
   // A Task Sources replacement without a revision now answers 400.
   // PATCH /api/pipelines/config accepts only the Engineer runtime.
+  // GET and PUT /api/workflows/config report `autoTrustRepos: true`, the auto-trust setting's default.
   // Shaper sign-in adds POST /api/shaping/sign-in, POST /api/shaping/sign-out and
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
   // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
@@ -148,7 +149,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 537);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "2fea09938f821e138fd9c201b5367d8b9bfb1b36932ab67748462c1253873a03");
+    "9570c0f945f0cc6723cc0a8b4c060fac5e4693e1d6db4b7e689ed8e4fa46b583");
 });
 
 function sourceFiles(dir: string): string[] {

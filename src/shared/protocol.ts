@@ -8391,6 +8391,7 @@ export const WorkflowPolicySchema = z.object({
       .default(DEFAULT_WORKFLOW_POLICY.retention.maxCompletedRuns),
   }).prefault(DEFAULT_WORKFLOW_POLICY.retention),
   checksEnabled: z.boolean().default(DEFAULT_WORKFLOW_POLICY.checksEnabled),
+  autoTrustRepos: z.boolean().default(DEFAULT_WORKFLOW_POLICY.autoTrustRepos),
 });
 export type WorkflowPolicyInput = z.input<typeof WorkflowPolicySchema>;
 

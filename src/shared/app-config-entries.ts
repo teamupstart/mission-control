@@ -230,6 +230,7 @@ const workflowFields = {
   retention: "setting",
   checksEnabled: "setting",
   skipPassedJudges: "setting",
+  autoTrustRepos: "setting",
 } satisfies Record<keyof WorkflowPolicy, AppConfigValueClass>;
 
 const taskSourcesFields = {

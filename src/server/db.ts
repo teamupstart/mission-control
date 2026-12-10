@@ -560,6 +560,13 @@ function createAppConfig(d: DatabaseSync): void {
   d.exec(CREATE_APP_CONFIG);
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+  // A fresh install has no allowlist anyone curated, so it starts with auto-trust on and says so
+  // in the row. An existing database has no such row until its operator saves a Workflows policy,
+  // and reads auto-trust as off (`keepPreFieldCommandConsent`): this write is the only thing that
+  // tells the two apart. `checksEnabled` is written at its shipped default so the row does not
+  // read as a policy that predates that switch.
+  d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+    .run(APP_CONFIG_ENTRIES.workflows.key, JSON.stringify({ checksEnabled: true, autoTrustRepos: true }));
 }
 
 /**

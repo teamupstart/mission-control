@@ -37,13 +37,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Cancel superseded runs on the same ref so a fresh push doesn't queue behind stale work.
-# The event is part of the group so a manual dispatch never cancels, or is cancelled by, the
-# push run on the same ref: a cancelled push run on `main` or a `v*` tag means no binary is
-# signed for that commit.
+# Pull request and dispatch runs cancel superseded work on their ref. Each push commit gets its own
+# group and is never cancelled, because distribution signs only a commit whose own push run succeeded.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read

@@ -201,7 +201,7 @@ test('stable distribution is gated by exactly the CI jobs that also gate main', 
     assert.equal(job['runs-on'], 'ubuntu-latest', `${id} runs on every push, so it must not wait on a retiring macOS image`);
   }
   assert.match(ci.concurrency.group, /github\.event_name/, 'a dispatch on a tag must not cancel that tag\'s push run');
-  assert.match(ci.concurrency.group, /github\.ref/);
+  assert.match(ci.concurrency.group, /github\.ref \}\}\$\{\{ github\.event_name == 'push' && format\('-\{0\}', github\.sha\)/);
 });
 
 test('both macOS package jobs select Xcode with Swift 6.2 support for the voice listener', () => {

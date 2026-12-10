@@ -59,10 +59,12 @@ export class VoiceListener {
 
   reconnect() { this.supervisor?.reconnect(); }
 
-  holdEdge(edge: HoldEdge) {
+  /** Write a hold edge to the listener. False when no running listener can read it. */
+  holdEdge(edge: HoldEdge): boolean {
     const pipe = this.child?.stdin;
-    if (this.closed || this.stopping || !pipe?.writable) return;
+    if (this.closed || this.stopping || !pipe?.writable) return false;
     pipe.write(JSON.stringify(edge) + "\n");
+    return true;
   }
 
   get pid() { return this.child?.pid ?? -1; }

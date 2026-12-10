@@ -8,6 +8,8 @@ import { getTask, inTransaction, loadReview, retroFollowupForTask, taskWorkEpiso
 import { withinRoot } from "../util/repo-doc.ts";
 import { REPORT_SETTLEMENT } from "./classify.ts";
 import { readMemoryCommits, type MemoryCheckout } from "./git.ts";
+import { lessonPrUrlOf, queueLessonPublication } from "./publish.ts";
+import { checkLessonReceipts } from "./receipt.ts";
 import {
   episodeKeyOf,
   insertReportLessons,
@@ -26,8 +28,9 @@ import {
 // The one place a retro report is checked: `POST /mcp/retros/outcome` (the `report_retro_outcome`
 // MCP tool) calls it after attributing the caller's session. The agent names only a result, its
 // review and, for a commit, the shas. The daemon decides which completion the report belongs to,
-// checks the review, and reads what the commits changed itself. See
-// `docs/outcome-ledger.md#retro-reports`.
+// checks the review, reads what the commits changed itself, and checks each lesson's receipt: the
+// human's answer for it, and the `approval:` key in the committed file (`receipt.ts`). See
+// `docs/outcome-ledger.md#retro-reports` and `docs/outcome-ledger.md#the-receipt`.
 
 export interface RetroReportClaims {
   /** The attributed calling session (`Registry.findSessionByEnv`). */
@@ -88,11 +91,16 @@ export async function reportRetroOutcome(claims: RetroReportClaims): Promise<Ret
   if (claims.result === "committed") {
     const read = await readMemoryCommits(checkoutsOf(reporter, claims.cwd), claims.commits);
     if (!read.ok) return { ok: false, status: 409, error: read.error };
+    // `checkReview` has already loaded and accepted this review.
+    const review = loadReview(claims.reviewId!)!;
+    // The reporting task's episode now is the one whose pull request carries these commits.
+    const receipts = checkLessonReceipts(review, read.lessons, taskWorkEpisodeForTask(reporter.id)?.episodeId ?? null);
+    if (!receipts.ok) return { ok: false, status: 409, error: receipts.error };
     commits = read.commits;
-    lessons = read.lessons;
+    lessons = receipts.lessons;
   }
 
-  return inTransaction((): RetroReportOutcome => {
+  const outcome = inTransaction((): RetroReportOutcome => {
     // Read again under the write lock: the task may have completed, or another report landed,
     // while git ran. Completion takes the same lock, so neither can move until this commits.
     const current = { ...target, task: getTask(target.task.id) ?? target.task };
@@ -130,9 +138,14 @@ export async function reportRetroOutcome(claims: RetroReportClaims): Promise<Ret
     })) {
       throw new Error(`outcome row ${rowId} could not be settled`);
     }
-    insertReportLessons(rowId, report, now);
+    insertReportLessons(rowId, report, now, lessonPrUrlOf(report, current.task.repoRoot));
     return { ok: true, replayed: false, outcomeId: rowId, targetTaskId: current.task.id, lessons: lessons.length };
   });
+  // A report filed after its pull request merged (a follow-up's report, say) publishes now.
+  if (outcome.ok && outcome.outcomeId !== null && !outcome.replayed && outcome.lessons > 0) {
+    queueLessonPublication({ outcomeIds: [outcome.outcomeId] });
+  }
+  return outcome;
 }
 
 /**

@@ -21,6 +21,8 @@ export function resumeContext(
   const managed = managedLaunch || session.runtime === "sdk" || task !== null || evidence || ensembleMember;
   const resident = task?.kind === "resident";
   return { managed, resolveNamedEnvironment: managed ? (launchHome) => terminalLaunchEnvironment(launchHome, resident) : undefined,
+    // `launchAgentEnvironment` forwards nothing for a resident, so neither does this.
+    forwardsAgentEnvironment: managed && !resident,
     requiredTools: [...tools], extraDirs: [...new Set(extraDirs)],
     // A resume is a start, so it decides again, here and once: the agent it opens carries the
     // task's work unit when the preview is on now, whatever the previous process carried.

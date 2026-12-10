@@ -30,6 +30,7 @@ import type {
 import { emptyWorkflowCommandView } from "../src/shared/workflow.ts";
 import { gitIn, seedGitHistory } from "./helpers/git-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-check-run-budget-");
@@ -1203,6 +1204,8 @@ test("typecheck, lint and test really execute in a lease of the snapshot and see
   // commit and runs each configured argv as a real process. Each command reports what its tree
   // holds and FAILS when the task's work is absent - which is exactly what the base commit
   // the gates used to be pinned to looks like.
+  // The git hand-back deletes through the native addon, which a single-file run does not build.
+  ensureNativeStateLockAddon();
   const previousWorktrees = getWorktreesConfig().enabled;
   setWorktreesConfig({ enabled: false });
   const root = realpathSync(mkdtempSync(join(home, "commands-real-")));
@@ -1259,15 +1262,23 @@ test("typecheck, lint and test really execute in a lease of the snapshot and see
   db.prepare("UPDATE workflow_bindings SET session_cwd = ?, session_repo_root = ? WHERE id = ?").run(root, root, `binding-${id}`);
   store.updateSubmissionCapture(`submission-${id}`, { context: workflowJson(captured), evidence: workflowJson(captured.evidence), fingerprint: id, status: "running" }, Date.now());
   const runtime = new CheckRuntime(new CheckLeaseManager(db, { verifyBase: verifyPinnedBase }), { leaseStore: new CheckLeaseStore(db), timeoutMs: 60_000 });
-  const manager = new WorkflowManager(new Registry(), store, { engine: {
-    workflowPolicy: () => ({ ...checkPolicy(), repoAllowlist: [root] }),
-    workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot), overrides: [{ repoRoot: root, command: [process.execPath, "check.mjs", slot] }] }),
-    runnerFor: scriptedRunner(() => "pass"), resolveExecution: passingExecution,
+  // Composed as the daemon composes it: no check node is retried while its earlier lease is unresolved.
+  const manager = new WorkflowManager(new Registry(), store, {
+    engine: {
+      workflowPolicy: () => ({ ...checkPolicy(), repoAllowlist: [root] }),
+      workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot), overrides: [{ repoRoot: root, command: [process.execPath, "check.mjs", slot] }] }),
+      runnerFor: scriptedRunner(() => "pass"), resolveExecution: passingExecution,
+    },
     checkDeps: (attempt) => ({ execute: runtime.executorFor(attempt) }),
-  } });
+    unresolvedCheckLease: (submissionId, nodeId) => runtime.unresolvedLeaseForNode(submissionId, nodeId),
+    checkCleanupAttention: (submissionId, nodeId) => runtime.cleanupAttentionForNode(submissionId, nodeId),
+  });
   manager.engine.start(); manager.engine.activateSubmission(`submission-${id}`);
   try {
     await waitFor(() => ["completed", "blocked", "failed", "waiting_for_session"].includes(store.getRun(`run-${id}`)?.status ?? ""), 60_000);
+    const run = store.getRun(`run-${id}`);
+    const errors = store.listAttempts(`submission-${id}`).filter((attempt) => attempt.error).map((attempt) => `${attempt.nodeId}: ${attempt.error}`);
+    assert.equal(run?.status, "completed", `run ${run?.status} in ${run?.currentPhase}; attempt errors: ${JSON.stringify(errors)}`);
     for (const slot of slots) {
       const outcome = gateOutcome(store, `submission-${id}`, `gate-${slot}`);
       // Printed so the focused run's retained output shows what each real command saw.
@@ -1276,7 +1287,6 @@ test("typecheck, lint and test really execute in a lease of the snapshot and see
       assert.equal(outcome.exitCode, 0);
       assert.match(String(outcome.output), new RegExp(`${slot}: HEAD=${snapshot} tasks\\.go="package app // task list read" task_list\\.go="package app // new, untracked"`));
     }
-    assert.equal(store.getRun(`run-${id}`)?.status, "completed");
     assert.equal(git("rev-parse", "HEAD"), base, "the leases never touched the task's checkout");
     assert.deepEqual(db.prepare("SELECT attempt_id FROM workflow_check_leases WHERE cleanup_state IN ('held', 'returning')").all(), []);
   } finally { await manager.stop(); setWorktreesConfig({ enabled: previousWorktrees }); }

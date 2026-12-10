@@ -415,6 +415,7 @@ import { pruneDelegatedTurns } from "./delegated-turns.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
 import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
+import { bindSessionBundleSighting } from "./skills/session-bundle.ts";
 import { takeTerminalLaunchWorkUnit, type TerminalLaunchWorkUnit } from "./terminal-launch-work-units.ts";
 import { claimReviewDeliveryEcho, expireReviewDeliveryEchoes, pruneReviewDeliveries } from "./review-deliveries.ts";
 
@@ -589,6 +590,8 @@ export type PrMatch = {
   episodeId: string | null;
   createdAt: number | null;
   mergedAt: number | null;
+  /** The merge commit `gh` reported for a merged pull request; stored beside its merge stamp. */
+  mergeCommitSha?: string | null;
   headSha: string | null;
   worktreeHeadSha: string | null;
 };
@@ -3011,8 +3014,12 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "schedule_upsert", schedule });
   }
 
+  // Emitted even when the mission was not live: deleting an ARCHIVED mission removes nothing
+  // from this catalog, but every open Missions panel still has to hear it to drop the row
+  // from its Archived list and count. A client drops an unknown id as a no-op.
   removeSchedule(id: string): void {
-    if (this.schedules.delete(id)) this.emitEvent({ type: "schedule_remove", id });
+    this.schedules.delete(id);
+    this.emitEvent({ type: "schedule_remove", id });
   }
 
   // ---- resident profiles (live catalog) ----
@@ -3755,6 +3762,16 @@ export class Registry extends EventEmitter {
     if (!prev && boundBeforeSight && boundBeforeSight !== noteKeyFor(base)
       && !this.noteKeyHeldElsewhere(boundBeforeSight, d.syntheticId, batch)) {
       this.moveLaunchWorkUnitKey(boundBeforeSight, noteKeyFor(base));
+    }
+    // The same launch home names this agent's private skill folder, if its launch made one:
+    // tie them so the required-skill gate can read what this session holds. Repeated on every
+    // daemon's first sight, so the tie needs no persistence; never able to stop the sighting.
+    if (!prev && d.missionLaunchHome) {
+      try {
+        bindSessionBundleSighting(d.missionLaunchHome, d.syntheticId);
+      } catch (err) {
+        console.error("[skills] could not tie a session to its skill folder:", err);
+      }
     }
     if (!prev) {
       takeTerminalLaunchWorkUnit(d.missionLaunchHome, (launched) => {
@@ -5642,6 +5659,7 @@ export class Registry extends EventEmitter {
     > & { prUrl: string },
     mergedAt: number,
     taskIds = new Set<string>(),
+    mergeCommitSha: string | null = null,
   ): boolean {
     const current = sessionWorkEpisodeFor(target.sessionId);
     const isCurrent = Boolean(
@@ -5716,7 +5734,7 @@ export class Registry extends EventEmitter {
       }
     }
 
-    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt);
+    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt, mergeCommitSha);
     const rolloverAt = promptAt ?? latestPromptAt;
     let rolledOver = false;
     if (rolloverAt !== null && current && isCurrent) {
@@ -6550,7 +6568,7 @@ export class Registry extends EventEmitter {
         this.refreshInspections();
       }
       if (match.state === "merged" && match.mergedAt !== null) {
-        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt);
+        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       }
     }
     for (const taskId of touchedTasks) this.refreshTaskRepoPrs(taskId);
@@ -6887,6 +6905,8 @@ export class Registry extends EventEmitter {
           this.reconcileWorkEpisodeMerge(
             { ...acceptedEpisode, prUrl: match.url },
             match.mergedAt,
+            undefined,
+            match.mergeCommitSha ?? null,
           )
         ) {
           match = null;
@@ -7113,7 +7133,7 @@ export class Registry extends EventEmitter {
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);
     if (match.state === "merged" && match.mergedAt !== null) {
       // TaskManager applies the task's full merge quorum before releasing its edges.
-      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt);
+      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       this.emit("pr_merges_recorded");
     }
   }
@@ -7245,7 +7265,11 @@ export class Registry extends EventEmitter {
    * `task_pr_merged` - so running a dependency pass and a task-completion pass separately
    * would put the same episode through it twice in one tick.
    */
-  reconcilePrMerges(mergedUrls: Map<string, number>): void {
+  reconcilePrMerges(
+    mergedUrls: Map<string, number>,
+    /** The merge commit `gh` reported for each merged URL that had one. */
+    mergeCommits: ReadonlyMap<string, string> = new Map(),
+  ): void {
     if (mergedUrls.size === 0) return;
     const bindings = new Map<string, TaskWorkEpisodeBinding | null>();
     const targets = new Map<string, {
@@ -7376,6 +7400,7 @@ export class Registry extends EventEmitter {
         target.episode,
         mergedUrls.get(target.episode.prUrl)!,
         target.taskIds,
+        mergeCommits.get(target.episode.prUrl) ?? null,
       );
       for (const binding of target.historical) {
         // This cleanup ran unconditionally before durable completion. Now the same
@@ -7405,7 +7430,7 @@ export class Registry extends EventEmitter {
         if (repoPr.mergedAt !== null) continue;
         const mergedAt = mergedUrls.get(repoPr.prUrl);
         if (mergedAt === undefined) continue;
-        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt)) {
+        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommits.get(repoPr.prUrl) ?? null)) {
           repoMerges += 1;
           stamped = true;
         }

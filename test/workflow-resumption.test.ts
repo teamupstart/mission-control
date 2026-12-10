@@ -2013,6 +2013,72 @@ test("a grant leaves a run blocked when the parked phase was never recorded", as
   await h.manager.stop();
 });
 
+/**
+ * A run parked after `unchanged_evidence_exhausted` records that phase as its parked phase.
+ * The lifecycle table only persists it as `blocked`, so restoring it to `waiting_for_session`
+ * threw inside the grant transaction and the route answered 500.
+ */
+test("a grant on a run parked after unchanged_evidence_exhausted succeeds and stays blocked", async () => {
+  const h = await spentPersonaRun("grant-unchanged", "v-grant-unchanged", "auto");
+  const spent = h.store.getRun(h.runId)!;
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "round_limit");
+
+  const granted = h.manager.grantRepairRounds(h.runId, { requestId: "grant-unchanged-1", rounds: 2 });
+  assert.equal(granted.ok, true, "the grant was refused or threw");
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.maxRepairRounds, spent.maxRepairRounds + 2);
+  assert.equal(run.status, "blocked", "an unrecoverable restore must leave the run blocked");
+  await h.manager.stop();
+});
+
+/**
+ * The original 500, reproduced through the real store.
+ *
+ * `parkedRestoreForGrant` now declines to restore a phase the lifecycle table only allows as
+ * `blocked`, so the defective restore is injected here exactly as the old build issued it:
+ * `waiting_for_session` with the parked phase `unchanged_evidence_exhausted`. The real
+ * `grantRunRepairRounds` transaction runs, the real `assertRunLifecycle` throws, and the
+ * manager must turn that into a conflict refusal with the whole transaction rolled back
+ * (the budget raise included) instead of letting the route answer 500.
+ */
+test("a grant whose restore the lifecycle table rejects is refused with a conflict and rolled back", async () => {
+  const h = await spentPersonaRun("grant-throws", "v-grant-throws", "auto");
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  const before = h.store.getRun(h.runId)!;
+  const eventsBefore = h.store.listEvents(h.runId).length;
+
+  const manager = h.manager as unknown as { parkedRestoreForGrant: () => unknown };
+  const real = manager.parkedRestoreForGrant;
+  manager.parkedRestoreForGrant = () => ({
+    status: "waiting_for_session", phase: "unchanged_evidence_exhausted", gateState: null,
+  });
+  let refused;
+  try {
+    refused = h.manager.grantRepairRounds(h.runId, { requestId: "grant-throws-1", rounds: 2 });
+  } finally {
+    manager.parkedRestoreForGrant = real;
+  }
+  assert.equal(refused.ok, false, "the lifecycle rejection escaped as a success");
+  assert.equal(refused.ok === false ? refused.reason : "", "conflict");
+  assert.match(
+    refused.ok === false ? refused.message : "",
+    /unchanged_evidence_exhausted is persisted as blocked, not waiting_for_session/,
+  );
+  const after = h.store.getRun(h.runId)!;
+  assert.equal(after.status, before.status);
+  assert.equal(after.currentPhase, before.currentPhase);
+  assert.equal(after.maxRepairRounds, before.maxRepairRounds, "the rolled-back budget raise leaked");
+  assert.equal(h.store.listEvents(h.runId).length, eventsBefore, "a grant event leaked");
+  await h.manager.stop();
+});
+
 // ---------------------------------------------------------------------------
 // Saying why a parked round is standing still.
 // ---------------------------------------------------------------------------

@@ -4049,17 +4049,28 @@ export class WorkflowManager {
       ? { status: "waiting_for_new_head" as const, phase: "inspector_findings" as const,
           gateState: inspectorGate as unknown as WorkflowJson }
       : this.parkedRestoreForGrant(run);
-    const updated = this.store.grantRunRepairRounds(run.id, granted, restore, latest.round + 1, {
-      kind: "repair_rounds_granted",
-      payload: {
-        requestId: input.requestId,
-        from: run.maxRepairRounds,
-        to: granted,
-        round: latest.round,
-        resumed: restore?.status ?? null,
-        ...(restore?.status === "waiting_for_new_head" ? { currentObservationRequired: true } : {}),
-      },
-    }, now);
+    let updated: WorkflowRun | null;
+    try {
+      updated = this.store.grantRunRepairRounds(run.id, granted, restore, latest.round + 1, {
+        kind: "repair_rounds_granted",
+        payload: {
+          requestId: input.requestId,
+          from: run.maxRepairRounds,
+          to: granted,
+          round: latest.round,
+          resumed: restore?.status ?? null,
+          ...(restore?.status === "waiting_for_new_head" ? { currentObservationRequired: true } : {}),
+        },
+      }, now);
+    } catch (error) {
+      // The transaction rolled back, so the run is untouched. A restore the lifecycle table
+      // refuses is a refusal the operator can read, never a 500 from the route.
+      return {
+        ok: false,
+        reason: "conflict",
+        message: `The run cannot be restored after this grant: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
     if (!updated) {
       return { ok: false, reason: "conflict", message: "The run finished before the grant landed" };
     }

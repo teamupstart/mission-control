@@ -35,8 +35,8 @@ Detection, copy at grant, focused tests, an e2e assertion and docs.
 - When the operator works in a linked worktree, it is still the primary checkout.
 - Nothing in `src/server` copies `.env` files today.
 - In `acquireCandidate` (`src/server/worktrees/manager.ts`), the pool and identity are in scope,
-  and setup runs after the reset. Phase 1 inserts `deleteLeaseOutput` and the `before` listing
-  between them.
+  and setup runs after the reset. Phase 1 inserts `deleteLeaseOutput`, the layer heal and the
+  `before` listing between them, in that order.
 
 ## Contract
 
@@ -63,7 +63,7 @@ module `src/server/worktrees/lease-env.ts`. It works as follows:
 
 1. Create `src/server/worktrees/lease-env.ts` with the contract above.
 2. In `acquireCandidate`, when the flag is on, call it right after Phase 1's `deleteLeaseOutput`
-   and before the `before` listing. Do the same for a new slot, after `git worktree add`. Pass
+   and layer heal, and before the `before` listing. Do the same for a new slot, after `git worktree add`. Pass
    `pool.mainCheckoutRoot`.
 3. Log `"env_provisioned"` with the relative paths through `logSlot`.
 4. Document the behavior in the preview section of `docs/worktrees-and-checks.md`: what is copied,

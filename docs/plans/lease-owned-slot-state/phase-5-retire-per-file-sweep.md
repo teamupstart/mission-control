@@ -22,6 +22,14 @@ dependency package can ever again require an allowlist or marker entry.
   `src/shared/feature-flag-registry.ts`.
 - **Remove flag-off branches** in `src/server/worktrees/manager.ts`, `git.ts`,
   `native-lease-return.ts` and `operations.ts`.
+- **Remove the web gates.** In `src/web/components/WorktreeSettingsPanel.tsx`, drop the
+  `useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID)` gate so `SlotCard` always shows the layer and
+  **Rebuild layer**. Remove any gate Phase 2 put around the `PoolRow` rebuild notice or the
+  archive-held slot text, and around the check row note.
+- **Update the e2e specs.** Remove the flag toggles (`PUT /api/feature-flags`) that Phases 1 to 3
+  added to `e2e/specs/settings-worktrees.spec.ts` and any other spec. Delete Phase 1's assertion
+  that **Rebuild layer** is absent with the flag off, and keep the assertions that it is present
+  and works.
 - **Delete files:**
   - `src/server/worktrees/check-inputs.ts`;
   - `src/server/worktrees/pooled-check-walk-worker.mjs` and its build or package entries;
@@ -88,3 +96,6 @@ None. This is the last phase.
 - Checked against Phases 1 to 3: their contracts (`lease-output.ts`, `lease-env.ts`,
   `preparedLayer`, `held_reason`, proved check runs) survive retirement unchanged. Only the flag
   checks around them are removed.
+- Review round 1 (PR #2112): the scope omitted the web-side gate and the e2e flag toggles, so
+  the verification search for `LEASE_OWNED_SLOT_STATE_FLAG_ID` could not pass. Both are now in
+  scope.

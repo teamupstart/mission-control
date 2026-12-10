@@ -88,11 +88,11 @@ shipped.
 | --- | --- | --- |
 | `LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state"`, read live with `featureEnabled` | 1 | 2, 3, 4, 5 |
 | `prepared_layer` column and `WorktreeSlotRow.preparedLayer` | 1 | 2, 5 |
-| Layer = surviving previous layer ∪ (after − before) ∪ preserved paths, where `before` precedes setup and the claim | 1 | 3 |
-| `src/server/worktrees/lease-output.ts`: `listIgnoredTopLevel`, `deleteLeaseOutput` | 1 | 2, 3, 5 |
+| Layer = surviving previous layer ∪ (after − before) ∪ preserved paths. Order per lease: delete lease output, heal the layer, copy env files, `before`, setup and claim, `after` | 1 | 3 |
+| `src/server/worktrees/lease-output.ts`: `listIgnoredTopLevel`, `deleteLeaseOutput` (descends only along layer paths nested in a collapsed entry) | 1 | 2, 3, 5 |
 | Rebuildable-slot rule, `held_reason`, quarantined rows excluded from capacity | 2 | 4, 5 |
 | A proved check run is never withheld; `handBack` on the result | 2 | 4, 5 |
-| `src/server/worktrees/lease-env.ts`: `provisionEnvFiles`, called after `deleteLeaseOutput` and before the `before` listing | 3 | 4, 5 |
+| `src/server/worktrees/lease-env.ts`: `provisionEnvFiles`, called after `deleteLeaseOutput` and the layer heal, and before the `before` listing | 3 | 4, 5 |
 
 ## Requirement ownership
 
@@ -119,3 +119,7 @@ flag state. After Phase 5, the full suite passes with no flag involved.
 - Every source requirement and submitted choice has exactly one owning phase.
 - Phases 2 and 3 share only Phase 1's contracts, so they merge in either order.
 - One reconciliation was made: Phase 1 no longer forces `ignoredSweepMode()` off.
+- Review round 1 on PR #2112 made three changes:
+  - Phase 1 keeps preserved paths nested inside a collapsed ignored entry.
+  - Phase 1 heals the layer before the `before` listing, so a reinstall is recorded.
+  - Phase 5 removes the web flag gate and the e2e flag toggles.

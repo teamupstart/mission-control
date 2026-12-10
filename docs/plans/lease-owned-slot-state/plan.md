@@ -84,10 +84,12 @@ flowchart LR
 A slot has exactly two kinds of ignored content:
 
 1. **The prepared layer.** What the pool's setup command and dependency claim produced, recorded
-   by top-level path when the claim finishes, plus any saved **Preserved dependency paths**. It
+   by top-level path when the claim finishes, plus any saved **Preserved dependency paths**, which
+   may sit inside a top-level entry (`.next/cache` inside `.next`). It
    is owned by the pool, reused while the claim fingerprint matches, and never inventoried.
 2. **Lease output.** Every other ignored entry. It belongs to the lease that made it and is
    deleted, as whole top-level entries, when that lease returns, whatever kind of lease it was.
+   Only a top-level entry that contains a layer path is opened, and only along that path.
    There is no per-file walk and no classification. `removeTree` runs `rm -rf`, which never
    follows a symbolic link, so the escaping-link and changed-parent checks the per-file walk
    exists for are not needed.

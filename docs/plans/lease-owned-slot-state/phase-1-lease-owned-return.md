@@ -78,15 +78,30 @@ Later phases rely on these and must not change them.
    cached across operations. When it is on, it takes precedence over `pooled-ignored-sweep`: the
    sweep, its evidence batches, its report-only mode and the Go scan do not run on native slots.
 2. **Layer record.** A nullable slot column `prepared_layer` (TEXT, JSON array of
-   repository-relative top-level paths, sorted, no trailing slash), exposed as
-   `WorktreeSlotRow.preparedLayer: string[] | null`. `null` means "unknown": the next lease runs
-   its claim and records a fresh layer.
-3. **How the layer is computed.** Immediately before setup and the claim run in a lease, list the
-   slot's ignored entries (`before`). Immediately after both succeed, list them again
-   (`after`). The new layer is `(previous layer that still exists) ∪ (after − before) ∪
-   (entries matching saved Preserved dependency paths)`. A claim that is skipped leaves the layer
-   unchanged. Anything placed in the slot before the `before` listing, such as the env files
-   Phase 3 copies, is never part of the layer.
+   repository-relative paths, sorted, no trailing slash), exposed as
+   `WorktreeSlotRow.preparedLayer: string[] | null`.
+   - A layer path is usually one of Git's collapsed entries, such as `node_modules`. It can also
+     sit deeper inside one, such as `.next/cache` inside an ignored `.next`, when it comes from
+     a saved Preserved dependency path.
+   - `null` means "unknown". Every ignored entry is then lease output, and the next lease runs its
+     claim and records a fresh layer. The first lease after the flag is turned on therefore
+     installs cold once per slot.
+3. **How the layer is computed.** The steps run in this order in every lease:
+   1. lease output is deleted;
+   2. the layer is checked and, if needed, healed (step 6);
+   3. Phase 3's env files are copied;
+   4. the slot's ignored entries are listed (`before`);
+   5. setup and the claim run;
+   6. once both succeed, the ignored entries are listed again (`after`).
+
+   Any layer path that the heal removes is therefore already gone from `before`. The new layer
+   is `(previous layer that still exists) ∪ (after − before) ∪ (paths matching saved Preserved
+   dependency paths)`, where the previous layer is the record as it stood after the heal.
+   - Preserved globs are matched against the disk one segment at a time, reading only the
+     directories each pattern names, and never walk any other subtree.
+   - A claim that is skipped leaves the layer unchanged, apart from adding preserved paths.
+   - Anything placed in the slot before the `before` listing, such as the env files Phase 3
+     copies, is never part of the layer.
 4. **Listing ignored entries.** One helper,
    `listIgnoredTopLevel(path): Promise<string[]>` in a new module
    `src/server/worktrees/lease-output.ts`, runs
@@ -95,12 +110,22 @@ Later phases rely on these and must not change them.
    means as Git collapses them; nested ignored directories such as `packages/a/node_modules`
    appear as their own entries.
 5. **Deleting lease output.** `deleteLeaseOutput(path, layer): Promise<LeaseOutputResult>` in the
-   same module. An entry is lease output when it is neither a layer path nor inside one. For each
-   entry it checks `lstat(entry).dev` equals the slot's device (a different device is a `state`
-   failure and nothing is deleted), then calls `removeTree`. It lists again afterwards and fails
-   with `observation` if any lease output remains. Result:
+   same module. Each listed entry is handled in one of three ways:
+   - **Kept** when it is a layer path or inside one.
+   - **Descended into** when it is a proper ancestor of a layer path, such as `.next` when
+     `.next/cache` is in the layer. Deletion then goes one directory level at a time along that
+     path only: at each level, children that are neither on a layer path nor inside one are
+     deleted, and the child on the path is descended into or kept. Nothing off a layer path is
+     ever read.
+   - **Deleted whole** otherwise, as lease output.
+
+   Every entry or child about to be deleted is first checked with `lstat`. A different device
+   from the slot's is a `state` failure and nothing is deleted. Otherwise it calls `removeTree`,
+   and a symbolic link is removed as a link and never followed. A path being descended into must
+   be a real directory, not a symbolic link; otherwise it is a `state` failure.
+
+   Afterwards it lists again and fails with `observation` if any lease output remains. Result:
    `{ ok: true, deleted: number } | { ok: false, category: "state" | "observation", reason }`.
-   It never descends into an entry. A symbolic link is removed as a link.
 
 ## Implementation steps
 
@@ -125,17 +150,24 @@ Later phases rely on these and must not change them.
    `quarantine(...)`. Apply the same step in `resumeReturning`.
 5. **Acquire.** In `acquireCandidate`, for a reused slot with the flag on:
    - skip the pre-reset sweep and the check-input scan;
-   - after `git.reset`, run `deleteLeaseOutput` with the recorded layer, then take the `before`
-     listing;
+   - after `git.reset`, run `deleteLeaseOutput` with the recorded layer (an empty array when it
+     is `null`);
+   - run the layer check and heal of step 6;
+   - leave the point where Phase 3 copies env files;
+   - take the `before` listing;
    - run setup and the claim as today;
    - after both succeed, take the `after` listing and record the layer;
-   - for a new slot, `before` is taken right after `git worktree add`.
-6. **Claim skip and self-healing.** In `claimDependencies` with the flag on, skip the claim only
-   when the fingerprint matches, `preparedLayer` is not `null` and every layer path still
-   exists (`lstat` per top-level path; no walk). Otherwise, and whenever the claim fails,
-   remove every recorded layer path with `removeTree`, clear the record, and let this lease's
-   claim run (on failure the lease is granted with today's claim warning). A failed claim
-   never quarantines the slot.
+   - for a new slot, the same order starts right after `git worktree add`.
+6. **Layer check, claim skip and self-healing.** With the flag on, the check runs before the
+   `before` listing (contract 3), not inside the claim:
+   - A layer with any recorded path missing (`lstat` per path, no walk) is healed. Every
+     recorded layer path is removed with `removeTree` and the record is cleared, so `before` no
+     longer contains them and the reinstall's output is recorded as new layer.
+   - `claimDependencies` then skips the claim only when the fingerprint matches and
+     `preparedLayer` is not `null`.
+   - When the claim fails, the same removal and clearing run after it. The lease is granted with
+     today's claim warning and the next lease installs from scratch.
+   - A failed claim never quarantines the slot.
 7. **Archive.** With the flag on, a native slot's task completion archive covers tracked and
    untracked work as today and never ignored files. `retainedArchiveDependencies`
    (`native-lease-return.ts`) and `manager.retentionReturnTarget` exempt untracked dependency
@@ -145,7 +177,7 @@ Later phases rely on these and must not change them.
    existing preview/execute flow in `src/server/worktrees/operations.ts`. Under the slot lock it
    checks occupancy, removes the layer paths and clears the record. Show a **Rebuild layer**
    button on `SlotCard` in `src/web/components/WorktreeSettingsPanel.tsx` only while
-   `useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID)` is true. Include the layer's top-level paths
+   `useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID)` is true. Include the layer's paths
    in `NativeWorktreeSlotView` (`src/shared/worktrees.ts`) so the card can list them.
 9. **Docs.** Document the flag and the new return behavior. Leave the existing sweep sections
    in place, marked as the behavior when the flag is off.
@@ -155,14 +187,20 @@ Later phases rely on these and must not change them.
 - New `test/worktree-lease-output.test.ts` using real Git fixtures from `tempDir`. It should prove:
   - an ignored `.yarn`, `dist` and a nested `pkg/node_modules` are deleted;
   - layer paths and their contents survive;
+  - with `.next/cache` in the layer while Git lists the whole `.next`, `.next/cache` and its
+    contents survive and `.next/server` is deleted;
   - a symlink entry pointing outside the slot is removed as a link and its target survives;
+  - a symbolic link standing where a layer path's ancestor directory should be is a `state`
+    failure with nothing deleted;
   - a mount on another device is a `state` failure with nothing deleted;
   - a 150,000-file ignored tree is deleted without an observation error.
 - Extend `test/worktree-manager.test.ts` or `test/workflow-check-claims.test.ts`:
   - with the flag on, a check lease whose command creates a large `node_modules` plus `.yarn`
     returns available twice in a row with no quarantine;
   - a matching fingerprint skips the claim;
-  - a deleted layer path forces a reinstall;
+  - a deleted layer path forces a reinstall, and after the heal the recorded layer again
+    contains the reinstalled `node_modules` and every other path the claim produced;
+  - a `null` record deletes every ignored entry, runs the claim and records a fresh layer;
   - a failing claim clears the layer and does not quarantine;
   - with the flag off, existing sweep tests still pass unchanged.
 - `test/feature-flags.test.ts` passes with the new definition.
@@ -183,9 +221,10 @@ Later phases rely on these and must not change them.
 
 - Phase 2 calls `deleteLeaseOutput` and reads `preparedLayer`, and turns this phase's quarantines
   into rebuilds. It must not change how the layer is computed.
-- Phase 3 copies env files after `deleteLeaseOutput` and before the `before` listing, so they
-  are never recorded as layer.
-- Phase 5 deletes the sweep path that this phase leaves in place for flag-off operation.
+- Phase 3 copies env files after `deleteLeaseOutput` and the layer heal, and before the `before`
+  listing, so they are never recorded as layer.
+- Phase 5 deletes the sweep path that this phase leaves in place for flag-off operation, and the
+  web gate and flag-off e2e assertion around **Rebuild layer**.
 
 ## Cross-phase audit record
 
@@ -196,3 +235,12 @@ Later phases rely on these and must not change them.
   `WorktreeManager.sweepPolicy()`, the check-input scan and the native archive exemptions.
 - Checked against Phase 2: Phase 2 turns this phase's quarantines into rebuilds and never
   recomputes the layer.
+- Review round 1 (PR #2112, two findings):
+  - **Preserved paths inside collapsed entries.** A preserved path inside an entry Git collapses,
+    such as `.next/cache` inside `.next`, was deleted with that entry. Contract 2 now allows
+    deeper layer paths, and contract 5 descends along them.
+  - **Heal order.** A heal ran after the `before` listing, which dropped reinstalled paths from
+    the recorded layer. Contract 3 now fixes the order: delete, heal, env files, `before`, setup
+    and claim, `after`.
+  - Phase 3's insertion point is unchanged: after `deleteLeaseOutput` and the heal, before
+    `before`.

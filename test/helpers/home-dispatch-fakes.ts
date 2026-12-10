@@ -282,7 +282,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
   "GET /dispatch/tasks/:taskId/intent": json({ goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [] }),
-  "POST /dispatch/tasks/:taskId/intent": json({ goal: CANNED_INTENT_GOAL, change: CANNED_INTENT_CHANGE }),
+  "POST /dispatch/tasks/:taskId/intent": json({ goal: CANNED_INTENT_GOAL, change: CANNED_INTENT_CHANGE, notice: "sent" }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */

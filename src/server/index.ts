@@ -158,6 +158,7 @@ import { nativeWorktreeOwnerReferenced } from "./worktrees/owners.ts";
 import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderModelCatalog } from "./harness/model-catalog-service.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
+import { ReplyManager } from "./voice-replies.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -420,9 +421,17 @@ const inboxAnnouncer = new InboxAnnouncer({
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
+// Voice replies in the inbox, behind their preview: the one owner of `voice_replies` and
+// `reply_mutes`. Constructed before the scan that confirms finals, because it files them. Its
+// constructor files any reply a previous daemon left waiting for its line's outcome, then deletes
+// what passed the retention cap, before anything can read either table.
+const replies = new ReplyManager(registry, {
+  speech: () => voiceStateStore.speech,
+  speakerUnavailable: voiceId => voiceStateStore.speakerUnavailable(voiceId, undefined, true),
+});
 const directAnswerScan = setInterval(() => {
   try {
-    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => admitWrittenAnswer(registry, sessionId, requestId, evidence, final));
+    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => admitWrittenAnswer(registry, sessionId, requestId, evidence, final, replies));
   } catch (error) {
     console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
   }
@@ -1033,7 +1042,7 @@ fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId))
 // Agent reports. The one owner of the `reports` table; it hands every report still waiting to be
 // read to the registry now, so the first snapshot after a restart carries them. It reads session
 // events only to stamp how a new report is announced; a session leaving never clears a report.
-const reports = new ReportManager(registry, { announcements: inboxAnnouncer });
+const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 onArchivesPruned = (keys) => {
   void reports.reconcilePublishedArchives((key) => archives.archivePresent(key), keys).catch((error: unknown) => {
     console.warn("[mission-control] could not reconcile reports for pruned archives:", error);
@@ -1094,6 +1103,7 @@ const app = buildApp({
   fileComments,
   fileCommentWalkthrough,
   reports,
+  replies,
   settingsBackups,
   databaseBackups,
   storageHealth,
@@ -1451,6 +1461,7 @@ async function shutdown(): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
   await pauses.stop();

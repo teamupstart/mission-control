@@ -90,18 +90,29 @@ export const SPOKEN_REPLY_TOOL = "spoken_reply" as const;
  * conversation records which request each turn is, and for a direct-answer candidate the
  * instruction to give a structured reply. The operator's own words are never changed.
  */
-export function requestLine(requestId: string, candidate: { explicit: boolean } | null): string {
+export function requestLine(requestId: string, candidate: RequestCandidate | null): string {
   if (!candidate) return `[mission-control:request id=${requestId}] Before writing your final answer, call ${SPOKEN_REPLY_TOOL} with this request id and follow its receipt instruction.`;
   const asked = candidate.explicit ? "The operator asked to hear your answer aloud." : "Mission Control may speak your answer aloud.";
   return `[mission-control:spoken-reply request=${requestId}] ${asked} Before your final reply, call ${SPOKEN_REPLY_TOOL} ` +
     "with this request id, what kind of message this is, and a takeaway of at most two short sentences and 25 words. " +
-    "Write your full reply as usual.";
+    (candidate.covers ? COVERS_GUIDANCE : "") + "Write your full reply as usual.";
 }
+
+/**
+ * A direct-answer candidate's request line. `covers` (while `voice-inbox-replies` is on) also asks
+ * the agent to attest when its spoken version carries the whole reply, which decides whether the
+ * written reply is filed in the inbox (decision O1).
+ */
+export interface RequestCandidate { explicit: boolean; covers?: boolean }
+
+const COVERS_GUIDANCE = "Set covers to true only if your spoken version carries the whole reply. ";
+const REQUEST_CANDIDATES: readonly (RequestCandidate | null)[] = [null,
+  { explicit: true }, { explicit: false }, { explicit: true, covers: true }, { explicit: false, covers: true }];
 
 const WORK_START_GUIDANCE = " When you take a work request for processing, first call spoken_reply with this request id, kind work and final false.";
 
 /** The operator's message as delivered: their words, a blank line, then the request line. */
-export function withRequestLine(text: string, requestId: string, candidate: { explicit: boolean } | null, workStarted = false): string {
+export function withRequestLine(text: string, requestId: string, candidate: RequestCandidate | null, workStarted = false): string {
   return RequestIdSchema.safeParse(requestId).success ? `${text}\n\n${requestLine(requestId, candidate)}${workStarted ? WORK_START_GUIDANCE : ""}` : text;
 }
 
@@ -115,7 +126,7 @@ export function parseRequestLine(text: string): { requestId: string; words: stri
   const requestId = match[1]!;
   const marked = match[0].trim();
   const line = marked.endsWith(WORK_START_GUIDANCE) ? marked.slice(0, -WORK_START_GUIDANCE.length) : marked;
-  if (![null, { explicit: true }, { explicit: false }].some(candidate => line === requestLine(requestId, candidate))) return null;
+  if (!REQUEST_CANDIDATES.some(candidate => line === requestLine(requestId, candidate))) return null;
   const suffix = match[0].replace(/^\n/u, "");
   return { requestId, words: text.slice(0, match.index).replace(/\n$/u, ""), suffix };
 }
@@ -153,6 +164,7 @@ export const SpokenReplyInputSchema = z.object({
   /** Whether this is the agent's final reply to the request, rather than an interim note. */
   final: z.boolean().default(true),
   takeaway: z.string().optional(),
+  covers: z.boolean().optional().describe("Set true only when your spoken takeaway carries the whole reply, so nothing more needs reading. Leave it out otherwise."),
 }).strict();
 export type SpokenReplyInput = z.infer<typeof SpokenReplyInputSchema>;
 

@@ -13,6 +13,9 @@ import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
 import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import type { InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
@@ -416,6 +419,8 @@ export function App(): React.JSX.Element {
     reviews,
     reports,
     reportMutes,
+    voiceReplies,
+    replyMutes,
     tasks,
     personas,
     sessionActions,
@@ -466,6 +471,9 @@ export function App(): React.JSX.Element {
   const { route: requestedRoute, navigate, replace, pendingRoute, confirmPending, cancelPending } =
     useWorkflowRoute(workflowDirty);
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
+  // Voice replies in the inbox: effective only with Voice addressing and spoken announcements on.
+  const repliesOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags)
+    && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
   // Voice practice rides the same flag: it exists only while voice does.
   const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
@@ -506,6 +514,12 @@ export function App(): React.JSX.Element {
   const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || route.page === "voice-practice"));
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
+  // Muted Reply speakers: left out of the Replies section and the to read figure, never read.
+  const mutedReplySpeakers = useMemo(() => new Set(replyMutes.map((mute) => mute.sourceKey)), [replyMutes]);
+  const inboxReplies = useMemo(
+    () => (repliesOn ? { voiceReplies, mutedReplySpeakers } : {}),
+    [repliesOn, voiceReplies, mutedReplySpeakers],
+  );
   const alertScope = useMemo(
     () => ({
       sessions, tasks, reviews, stalls: reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns,
@@ -700,6 +714,26 @@ export function App(): React.JSX.Element {
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
+  // The Replies section's controls. Which Reply is playing is the daemon's speech job, so every
+  // window draws Stop on the same card; Play's disabled reason is asked again as voice state moves.
+  const playingReplyJob = voice?.speech.job?.purpose === "reply" ? voice.speech.job : null;
+  const replyControls = useMemo<InboxReplyControls>(() => {
+    const result = (outcome: { ok: boolean; error?: string; reason?: string }, fallback: string) =>
+      outcome.ok ? null : outcome.reason ?? outcome.error ?? fallback;
+    return {
+      onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
+      onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
+        ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
+        : result(await api.playVoiceReply(reply.id), "Could not play this reply"),
+      onMute: async (reply: VoiceReplyItem) => result(await api.muteVoiceReplies(reply.author.key), "Could not mute these replies"),
+      playing: (reply: VoiceReplyItem) => (playingReplyJob?.cardId === reply.id ? playingReplyJob : null),
+      voiceRevision: voice,
+      playUnavailable: async (reply: VoiceReplyItem) => {
+        const read = await api.voiceReplyPlayback(reply.id);
+        return read.ok ? read.unavailable : null;
+      },
+    };
+  }, [playingReplyJob, voice]);
   const reportControls = useMemo<InboxReportControls>(() => ({
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
@@ -3480,6 +3514,7 @@ export function App(): React.JSX.Element {
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
+            ...inboxReplies,
           },
     [
       sessions,
@@ -3499,6 +3534,7 @@ export function App(): React.JSX.Element {
       inboxCategories,
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
+      inboxReplies,
     ],
   );
   const attention = useMemo(
@@ -3512,16 +3548,17 @@ export function App(): React.JSX.Element {
             categories: inboxCategories,
             inboxRules: true,
             ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
+            ...inboxReplies,
           })
           : foldWhileDismissalsUnknown(
             alertSettings.reportsInInbox ? reports : undefined,
             sessions,
             mutedReportAuthors,
-            inboxLaunchFailures ? { launchFailureTasks: tasks } : undefined,
+            { ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}), ...inboxReplies },
           )
         : foldAttention(attentionInput),
     [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
-      inboxLaunchFailures, tasks],
+      inboxLaunchFailures, tasks, inboxReplies],
   );
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
@@ -5793,6 +5830,7 @@ export function App(): React.JSX.Element {
               shapingSettings={shapingSettings}
               shapingSignIns={shapingSignIns}
               reportMutes={reportMutes}
+              replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
               sessions={sessions}
               residentProfiles={residentProfiles}
@@ -6190,6 +6228,7 @@ export function App(): React.JSX.Element {
                   onComplete={setCompleteSessionId}
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}
+                  replies={repliesOn ? replyControls : undefined}
                   held={attentionHeld}
                   pinned={pinnedBand}
                   files={files}

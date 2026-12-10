@@ -1596,31 +1596,39 @@ export class VoiceRouter {
       const command = namedInboxCommand(body);
       // routeUtterance already classified interrupts. A remaining "stop" is message text.
       if (command?.action === "stop") return false;
-      const offering = candidates.filter(c => (c.kind === "report" || c.kind === "stuck") &&
+      const offering = candidates.filter(c => (c.kind === "report" || c.kind === "stuck" || c.kind === "reply") &&
         (command ? c.actions?.includes(command.action) : spokenInboxAction(c.actions ?? [], body, false)));
       const selected = focusedVoiceCard(offering);
       if (command?.action === "mark-read") {
-        if (!selected && candidates.some(c => c.kind === "report")) return notice("Open the report first.", "question-notice");
-        const id = inbox.markReadTarget(target, selected?.id ?? null);
-        if (!id) return notice("Open the report first.", "question-notice");
-        actionCard = candidates.find(c => c.kind === "report" && c.id === id);
+        // Reports and Replies share the rule: the open card first, else the agent's only unread one.
+        const readable = (c: (typeof candidates)[number]) => c.kind === "report" || c.kind === "reply";
+        // Named for what the operator would open: a drawn report, else a drawn Reply, else what the agent has.
+        const drawnKind = candidates.some(c => c.kind === "report") ? "report" : candidates.some(c => c.kind === "reply") ? "reply" : undefined;
+        const openFirst = (drawnKind ?? (target && inbox.unreadKind(target)) ?? "report") === "reply"
+          ? "Open the reply first." : "Open the report first.";
+        if (!selected && candidates.some(readable)) return notice(openFirst, "question-notice");
+        const open = selected && readable(selected) ? { kind: selected.kind as "report" | "reply", id: selected.id } : null;
+        const read = inbox.markReadTarget(target, open);
+        if (!read) return notice(openFirst, "question-notice");
+        actionCard = candidates.find(c => c.kind === read.kind && c.id === read.id);
         if (!actionCard) {
-          // A sole unread report can be addressed even without a dashboard. Recheck the
+          // A sole unread report or Reply can be addressed even without a dashboard. Recheck the
           // target before running the button's operator action after the cancel window.
           item.inboxAction = async () => {
-            const invoked = inbox.markReadTarget(target, null) === id && await inbox.markUndrawnReportRead(id);
+            const again = inbox.markReadTarget(target, null);
+            const invoked = again?.kind === read.kind && again.id === read.id && await inbox.markUndrawnRead(read);
             return invoked ? "invoked" : "unavailable";
           };
         }
       } else if (command && !offering.length) {
         return notice(inboxActionDetails.unavailable, "inbox-action");
-      } else if (offering.length && (command || !card || card.kind === "report" || card.kind === "stuck")) {
+      } else if (offering.length && (command || !card || card.kind === "report" || card.kind === "stuck" || card.kind === "reply")) {
         actionCard = selected;
         if (!actionCard && command) return notice("Focus the card you want and say it again.", "question-notice");
       }
     }
     if (!item.inboxAction) {
-      if (!actionCard || !windowId || (actionCard.kind !== "report" && actionCard.kind !== "stuck")) return false;
+      if (!actionCard || !windowId || (actionCard.kind !== "report" && actionCard.kind !== "stuck" && actionCard.kind !== "reply")) return false;
       if (!eligibleCapture(this.questionTime(time))) return notice("The open card changed. Say it again.", "question-notice");
       const action = spokenInboxAction(actionCard.actions ?? [], body, !!reply);
       if (!action || action.action === "stop") return false;

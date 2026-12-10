@@ -425,7 +425,10 @@ let db: DatabaseSync | undefined;
 //      stamps, and the lesson rows recorded before approval keys marked as such.
 // 124: `worktree_slots.prepared_layer`, the paths a slot keeps between leases while the
 //      `lease-owned-slot-state` flag is on. Null, "unknown", on every existing slot.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 124;
+// 125: voice replies in the inbox (`voice_replies`, `reply_mutes`), two new empty tables written only
+//      while the `voice-inbox-replies` flag is on, and the nullable `reports.request_id` a report
+//      binds to the one open operator request it answers. No backfill: nothing was filed before.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 125;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2864,6 +2867,48 @@ function createSchemaObjects(d: DatabaseSync): void {
       handed_at  INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_announcements_claimed ON voice_announcements(claimed_at);
+
+    -- Voice replies in the inbox (schema 125, src/server/voice-replies.ts, the one writer). One row
+    -- per delivered operator request (request_id, unique in operator_request_deliveries), from
+    -- the agent's spoken versions at staging through filing and handling. It holds the written final
+    -- (at most 64 KiB) and the spoken versions, never audio. Every row is hard-deleted once its filing
+    -- time, or its staging time for a row never filed, is older than the retention setting, handled
+    -- or not; the sweep runs at startup, hourly and after a retention write, with the flag on or off.
+    -- reply_mutes holds the speakers whose Replies are hidden, by source key, deleted on Unmute.
+    -- New tables, so they are created here beside their upgrade path.
+    CREATE TABLE IF NOT EXISTS voice_replies (
+      request_id                 TEXT PRIMARY KEY NOT NULL,
+      session_id                 TEXT NOT NULL,
+      caller_identity            TEXT,
+      speaker_key                TEXT,
+      voice_id                   TEXT,
+      author_name                TEXT,
+      author_spoken_name         TEXT,
+      author_is_reference_name   INTEGER NOT NULL DEFAULT 0,
+      author_resident_profile_id TEXT,
+      task_id                    TEXT,
+      repository                 TEXT,
+      channel                    TEXT,
+      written_text               TEXT,
+      truncated                  INTEGER NOT NULL DEFAULT 0,
+      takeaway                   TEXT,
+      spoken_answer              TEXT,
+      spoken_level               TEXT,
+      covers                     INTEGER NOT NULL DEFAULT 0,
+      state                      TEXT NOT NULL CHECK (state IN ('staged', 'awaiting-outcome', 'filed', 'handled')),
+      staged_at                  INTEGER,
+      confirmed_at               INTEGER,
+      outcome_deadline           INTEGER,
+      filed_at                   INTEGER,
+      handled_at                 INTEGER,
+      handled_by                 TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
+    CREATE TABLE IF NOT EXISTS reply_mutes (
+      source_key  TEXT PRIMARY KEY NOT NULL,
+      author_name TEXT NOT NULL,
+      muted_at    INTEGER NOT NULL
+    ) WITHOUT ROWID;
 
     -- The Inspector's PROVENANCE ledger: one row per ISSUE per PR, not per comment.
     --
@@ -6534,6 +6579,19 @@ function migrate(d: DatabaseSync): void {
 
   addColumn(d, "reports", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "report_mutes", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 125: the operator request a report answers, when its session had exactly one open
+  // request as it posted (`ReportManager.post`). A bound report stands in for that request's Reply.
+  // Nullable, no backfill: a report posted before this binds nothing and never replaces a Reply.
+  // One transaction, so a fresh database pays one commit for the column and its index.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "reports", "request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
   // Recover the source using the profile revision at post time. A profile rename alone
   // can also make the stored spoken and pinned fallback names differ.
   if (databaseSchemaVersion(d) < 65) {

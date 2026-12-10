@@ -32,7 +32,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
     directory: join(home, "voice"), now: Date.now, changed() {},
     ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold, callSign: options.callSign,
     dictation: options.dictation,
-    target: (purpose, voice) => purpose === "announcement"
+    target: (purpose, voice) => purpose === "announcement" || purpose === "reply"
       ? voice && ready.has(voice.id) ? { instance, voice } : null
       : { instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } },
     synthesizer: { warm() {}, stop() {}, synthesize: (text, voice) => new Promise((resolve, reject) => {
@@ -689,4 +689,37 @@ test("synthesis failure, eviction under queue pressure and disposal settle their
   assert.deepEqual(outcomes.map(([key, outcome]) => key + ":" + outcome).sort(),
     ["active:stopped", "waiting-1:dropped", "waiting-2:dropped", "waiting-3:dropped", "waiting-4:dropped"],
     "disposing a handed-off line is a stop; lines never handed off are drops");
+});
+
+// ---- voice replies in the inbox (`voice-inbox-replies`) ----
+
+test("a tail is said after the budget-checked line and the call sign before it, never counted against the line", async t => {
+  const { manager, synthesized, finishSynthesis } = harness(t, { callSign: () => "Finch" });
+  const words = Array.from({ length: 25 }, (_, i) => "word" + i).join(" ") + ".";
+  const opened = manager.open("announcement", "", null, job("final:session:s-1:tail", SPEAKER_VOICE_IDS[0]!, {
+    text: words, tail: () => "More is in your inbox." }));
+  assert.ok(opened);
+  await finishSynthesis();
+  assert.equal(synthesized.at(-1)?.text, "Finch: " + words + " More is in your inbox.");
+  assert.equal(opened.state, "ready", "a line at the budget still speaks with its tail");
+});
+
+test("Play's reply purpose speaks in the Reply's own voice, takes no announcement claim, and plays again", async t => {
+  const { manager, instance, synthesized, finishSynthesis, claims } = harness(t);
+  const voiceId = SPEAKER_VOICE_IDS[3]!;
+  const reply = () => job("reply:req-1", voiceId, { priority: "interactive", text: "CI passed on the branch." });
+  for (let round = 0; round < 2; round++) {
+    const opened = manager.open("reply", "", "req-1", reply());
+    assert.ok(opened, "repeatable: round " + round);
+    assert.equal(manager.open("reply", "", "req-1", reply()), null, "one press cannot queue the same Reply twice");
+    await finishSynthesis();
+    assert.equal(opened.cardId, "req-1");
+    assert.deepEqual(opened.voice, { engine: "neural", id: voiceId });
+    assert.equal(opened.state, "ready");
+    manager.event(opened.id, instance, "started");
+    manager.event(opened.id, instance, "ended", "finished");
+  }
+  assert.equal(synthesized.filter(entry => entry.text === "CI passed on the branch.").length, 2);
+  assert.equal(claims.admitted.size, 0, "no claim admitted");
+  assert.deepEqual(claims.handed, [], "no handoff recorded in the claims ledger");
 });

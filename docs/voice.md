@@ -1766,6 +1766,95 @@ spoken-line budget to every producer's rendered line before synthesis and again 
 dropping a line over it rather than cropping it. The review and report owners are each handed
 their announcer when they are constructed.
 
+### Replies in the inbox (preview)
+
+With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by default) on, along
+with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
+filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
+works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
+reply is in your inbox." and a row appears under **Replies** with Finch's name, the age and the
+written reply.
+
+**When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
+`covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
+only while this preview is on. The daemon then vetoes that attestation when the written final holds
+a link (with or without a scheme), a path, inline code, a fenced block, a Markdown table or an
+image. A reply is fully spoken only when `covers` was attested, the line that played was that
+takeaway rather than the generic cue, nothing was vetoed, and the line played to its end. One
+function decides this from the written text alone (`replyComplete` in
+`src/shared/voice-replies.ts`), so a restarted daemon decides the same way.
+
+| Request outcome (in scope) | Filed? |
+| --- | --- |
+| Takeaway played to the end, fully spoken | No with **Only when not fully spoken**; yes with **Every reply** |
+| Takeaway played to the end, not fully spoken | Yes |
+| Generic cue, or a filtered, expired or over-budget takeaway | Yes |
+| Stop, a talk-key press, mute, a call, a source mute or a setting change mid-line | Yes |
+| Playback off, Voice muted, a missing voice, no listener, a stale line, a refused admission | Yes |
+| Daemon restart while the line's outcome was pending | Yes, at startup |
+| The agent posted a report bound to this request | No; the report stands in |
+| Request cancelled or never confirmed | No |
+
+An unstaged agent (one that never called `spoken_reply`) files its final only when its native turn
+held just this request; that Reply has no spoken version.
+
+**What the line says.** With the preview on, the generic cue says where the reply is: "My reply
+is in your inbox." when it will file and the agent's Replies are not muted, otherwise "My reply is
+in the conversation." A takeaway that is not fully spoken keeps its words, and the speech manager
+adds "More is in your inbox." after the budget check, the way it adds the call sign before the
+line. With the preview off every line is unchanged.
+
+**Settings.** **Settings > Voice > Spoken replies > Replies in the inbox** holds three settings.
+`mission_settings` can find and read them, and only the dashboard changes them, because they
+decide what operator reply text is stored and for how long.
+
+| Setting | Key | Values | Default |
+| --- | --- | --- | --- |
+| When to file | `voice.spokenReplies.replyFiling` | **Only when not fully spoken** (`unspoken`), **Every reply** (`always`) | `unspoken` |
+| Which requests | `voice.spokenReplies.replyScope` | **Spoken requests** (`voice`), **Spoken requests and typed ones that got a spoken cue** (`voice-and-cued`), **All operator requests** (`all`) | `voice-and-cued` |
+| Keep replies for (days) | `voice.spokenReplies.replyRetentionDays` | whole days, 1 to 30 | 7 |
+
+A typed request is cued when its start or final line was handed to a listener. **All operator
+requests** includes a dispatch's first prompt. The group also lists **Muted replies** with
+**Unmute** for each agent.
+
+**On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
+through the speech manager's `reply` purpose: interactive, repeatable, and with no announcement
+claim, so it never stops a later Play. **Speak replies aloud**, Voice mute, a call, the speaker's
+mute and the voice's availability apply, and a disabled Play says why ("No spoken version was
+written." when there is none). Press it again to stop. Play never marks a Reply read. **Mark read**
+(Cmd+Enter) removes it. "Finch, mark read" works the way it does for reports: the open card first,
+else that agent's only unread report or Reply, else "Open the report first." or "Open the reply
+first.". **Mute Finch's replies** hides that agent's Replies from the section and the **to read**
+figure without marking them read; filing continues. Report mutes never hide Replies. A Reply opens
+and plays after its session exits. Replies raise no notification: the spoken line already named
+the inbox.
+
+**Report replacement.** When a session posts a report while it has exactly one open operator
+request from the last day, the report is bound to that request. A bound request files no Reply,
+and a Reply already filed for it leaves the inbox. With two or more open requests nothing binds and
+both stand.
+
+**Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
+one keeps its start and says the rest is in the conversation) and the agent's takeaway in
+`voice_replies`, owned by `src/server/voice-replies.ts`. Every row is hard-deleted once its filing
+time, or its staging time for a row never filed, is older than **Keep replies for**, read or not.
+The sweep runs when the daemon starts, every hour and right after the retention changes, with the
+preview on or off, so turning it off never stretches retention. Lowering the setting deletes at
+once; raising it extends only the rows still present. Deletes use SQLite secure delete. Deleted
+text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
+
+| Content | Stored | Passes through | Never reaches |
+| --- | --- | --- | --- |
+| Written reply | `voice_replies`, until the cap | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
+| Spoken version | `voice_replies`, until the cap | synthesis on a final line or Play | the dashboard, logs, telemetry, `voice_announcements` |
+| Audio | nowhere | the listener | disk, logs |
+
+With the preview off nothing is staged or filed, the section is hidden, and the routes under
+`/api/voice/replies` answer 404. Rows already stored stay hidden and are deleted at their cap.
+Turning it on again lists the unexpired Replies and files nothing retroactively. After a restart,
+every reply still waiting for its line's outcome files before the inbox is served.
+
 ### Saying the call sign (preview)
 
 **Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits above
@@ -1800,7 +1889,8 @@ as a whole word in any case, is not prefixed again. The name is spoken in the sp
 voice, as part of the same line. Only the audio and the spoken line the speech manager prepares
 change: the written final answer, its receipt and digest verification, and the dashboard's copy
 of the reply stay exactly as the agent wrote them. Like the rest of the line, the spoken words
-are never stored or logged.
+are never logged. They are stored only while [Replies in the inbox](#replies-in-the-inbox-preview)
+is on, and only the takeaway, in `voice_replies` until its retention cap.
 
 The choice is made when a line's audio is prepared. Turning the switch on or off applies from the
 next line and never stops a line that is already prepared or playing.

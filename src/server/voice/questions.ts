@@ -6,12 +6,22 @@ import type { VoiceDecider } from "./decide.ts";
 
 export type VoiceFocusSessionEvent = Extract<ServerEvent, { type: "voice_focus_session" }>;
 
+/** An inbox item "{name}, mark read" can read: a report, or a voice Reply (`voice-inbox-replies`). */
+export interface ReadTarget { kind: "report" | "reply"; id: string }
+
 export interface VoiceQuestions {
   inbox?: {
     forms(): ReviewItem[];
     formsEnabled(): boolean;
-    markReadTarget(target: SpokenName, openId: string | null): string | undefined;
-    markUndrawnReportRead(id: string): Promise<boolean>;
+    /**
+     * What "{name}, mark read" reads: the open report or Reply when it is that agent's, else the
+     * agent's only unread report or Reply, else nothing.
+     */
+    markReadTarget(target: SpokenName, open: ReadTarget | null): ReadTarget | undefined;
+    /** Which kind of unread item the agent has, reports first, for "Open the report first." */
+    unreadKind(target: SpokenName): ReadTarget["kind"] | undefined;
+    /** Mark a report or Reply read that no dashboard draws. */
+    markUndrawnRead(target: ReadTarget): Promise<boolean>;
     emit(event: import("@shared/voice-answers.ts").VoiceInboxEvent): void;
   };
   pending(): ReviewItem[];

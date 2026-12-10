@@ -246,7 +246,7 @@ export class VoiceStateStore {
       target: (purpose, voice) => {
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;
-        if (purpose === "announcement") {
+        if (purpose === "announcement" || purpose === "reply") {
           return instance && voice?.engine === "neural" && this.speakerUnavailable(voice.id, state) === null ? { instance, voice } : null;
         }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
@@ -1089,6 +1089,7 @@ export class VoiceStateStore {
     // listener's stop handshake. Holding the talk key silences a confirmation too.
     if (enabled && this.callActive()) {
       this.manager?.stopAll("announcement");
+      this.manager?.stopAll("reply");
       this.manager?.stopAll("confirmation");
     } else if (enabled && this.state().mode === "push-to-talk") {
       this.manager?.stopAll("confirmation");

@@ -8173,6 +8173,14 @@ a.btn {
   font-size: 11px;
   color: var(--muted);
 }
+/* Settings > Voice: the muted Reply speakers, read at the row's own size. */
+.voice-replies-muted {
+  width: 100%;
+  font-size: 13px;
+}
+.voice-reply-play-reason {
+  margin-top: 4px;
+}
 .agent-report-body {
   margin-top: 6px;
   font-size: 13px;

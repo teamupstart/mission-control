@@ -31,6 +31,7 @@ import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
 import { SnoozedInboxRow, SnoozedStuckInboxRow } from "./ReviewSnooze.tsx";
 import { ReportCard } from "./ReportCard.tsx";
+import { ReplyCard, type InboxReplyControls } from "./ReplyCard.tsx";
 import { reportAuthorLabel, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
@@ -95,6 +96,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalizations",
   launch_failure: "Did not start",
+  voice_replies: "Replies",
   agent_reports: "Reports",
 };
 
@@ -163,6 +165,7 @@ export function AttentionInbox({
   onOpenPipelineCommission = () => undefined,
   onShowLaunchFailure,
   reports,
+  replies,
   held = false,
   onOpenRun = (runId) => {
     window.location.hash = `#/runs/${encodeURIComponent(runId)}`;
@@ -212,6 +215,11 @@ export function AttentionInbox({
    * Reports row whose toggle and Mark read did nothing would look like a working inbox.
    */
   reports: InboxReportControls;
+  /**
+   * The Replies section's actions (`voice-inbox-replies`). Absent while the feature is off, when
+   * the fold holds no Replies either.
+   */
+  replies?: InboxReplyControls;
   /**
    * The operator's dismissals are not known yet (still loading, or unreadable), so every row
    * that can be dismissed is held back. Reports and control requests remain available. The heading then says the
@@ -372,6 +380,7 @@ export function AttentionInbox({
         initialQuestionId={initialQuestionId}
         questionTitleRef={questionTitle}
         reports={reports}
+        replies={replies}
         onMarkRead={markRead}
         onMute={mute}
         readRefused={readRefused}
@@ -441,7 +450,9 @@ export function AttentionInbox({
               lists four kinds of obligation over a panel holding five reads as a panel showing
               you less than it has. */}
           <span className="dim">
-            {" · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
+            {replies
+              ? " · answers, decisions, halts, stuck sessions, stuck finalizations, replies and reports"
+              : " · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
@@ -509,7 +520,7 @@ function splitHeading(entry: InboxSplitEntry): string {
     case "snoozed":
       return "Snoozed";
     case "read":
-      return SECTION_TITLES.agent_reports;
+      return entry.type === "item" && entry.item.kind === "voice_replies" ? SECTION_TITLES.voice_replies : SECTION_TITLES.agent_reports;
     case "notice":
       return SECTION_TITLES.launch_failure;
     case "answer":
@@ -619,6 +630,7 @@ function inboxSubject(item: AttentionItem): string {
     case "pipeline_halt":
       return item.run.slug;
     case "agent_reports":
+    case "voice_replies":
       return item.authorName;
     case "launch_failure": {
       const latest = latestLaunchFailure(item.group);
@@ -670,6 +682,7 @@ function InboxItem({
   initialQuestionId,
   questionTitleRef,
   reports,
+  replies,
   onMarkRead,
   onMute,
   readRefused,
@@ -692,6 +705,7 @@ function InboxItem({
   initialQuestionId?: string;
   questionTitleRef: Ref<HTMLHeadingElement>;
   reports: InboxReportControls;
+  replies?: InboxReplyControls;
   onMarkRead: (report: ReportItem) => void;
   onMute: (report: ReportItem) => void;
   readRefused: ReadonlyMap<string, string>;
@@ -947,6 +961,20 @@ function InboxItem({
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
       // the failure itself and the board and `did not start` clear with it.
       return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} onLeave={onLeave} />;
+    case "voice_replies":
+      // No Dismiss: Mark read is a Reply's dismissal. Listed only while `replies` is wired.
+      return (
+        <section className="inbox-item inbox-reports inbox-replies" aria-label={`Replies from ${item.authorName}`}>
+          <div className="inbox-head">
+            <span className="inbox-glyph" aria-hidden>
+              ↩
+            </span>
+            {subject}
+            <span className="dim"> · {item.replies.length} to read</span>
+          </div>
+          {replies && item.replies.map((reply) => <ReplyCard key={reply.id} reply={reply} controls={replies} />)}
+        </section>
+      );
     case "agent_reports":
       // No Dismiss: Mark read is a report's dismissal, and a report waits to be read rather
       // than to be answered.

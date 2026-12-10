@@ -196,6 +196,49 @@ test("a call detected mid-line stops the announcement and drops the waiting one,
   assert.equal(synthesized.length, 1);
 });
 
+test("a call detected mid-Play stops a playing Reply in its recorded voice, and Play is refused while the call lasts", async t => {
+  enable(true);
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
+  const { openDb } = await import("../src/server/db.ts");
+  const { ReplyManager } = await import("../src/server/voice-replies.ts");
+  t.after(() => {
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+    enable(false);
+    setVoiceConfig({ autoMuteDuringCalls: true });
+    openDb().exec("DELETE FROM voice_replies");
+  });
+  setVoiceConfig({ muted: false, autoMuteDuringCalls: false, speech: { playback: true } });
+  const { synthesized, player, store } = rig(t);
+  await player.start();
+  const voiceId = SPEAKER_VOICE_IDS[2]!;
+  openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, speaker_key, voice_id, author_name, channel, written_text,
+    takeaway, state, staged_at, confirmed_at, filed_at) VALUES ('call-reply', 'sdk:Steve', 'session:sdk:Steve', ?, 'Steve', 'voice',
+    'CI passed on the branch.', 'CI passed on the branch.', 'filed', 1, 1, ?)`).run(voiceId, Date.now());
+  const replies = new ReplyManager(registry, { speech: () => store.speech,
+    speakerUnavailable: id => store.speakerUnavailable(id, undefined, true) });
+  // Its job's own validity check also reads "A call is in progress.": this manager ignores calls, so
+  // only the store stopping every `reply` job on the call can end the line below.
+  const ignoringCalls = new ReplyManager(registry, { speech: () => store.speech, speakerUnavailable: () => null });
+  t.after(() => { replies.stop(); ignoringCalls.stop(); });
+
+  const played = ignoringCalls.play("call-reply");
+  assert.equal(played.ok, true, JSON.stringify(played));
+  await flush();
+  const directive = await player.poll();
+  assert.equal(directive.speak.kind, "audio");
+  assert.deepEqual(synthesized.at(-1), { text: "CI passed on the branch.", voice: voiceId }, "spoken in the Reply's recorded voice");
+  assert.equal(store.speech.live?.purpose, "reply");
+  assert.equal((await player.event(directive.speak.id, "started")).status, 200);
+
+  store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true }));
+  assert.deepEqual((await player.poll()).speak, { id: directive.speak.id, stop: true }, "the playing Reply is told to stop");
+  assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
+  await flush();
+  assert.equal(store.speech.live, null);
+  assert.deepEqual(replies.play("call-reply"), { ok: false, status: 409, reason: "A call is in progress." });
+  assert.equal(replies.get("call-reply")?.id, "call-reply", "a stopped Play never clears the Reply");
+});
+
 test("turning a category off mid-line stops only that line, the other category still plays, and nothing replays", async t => {
   enable(true);
   t.after(() => { enable(false); setVoiceConfig({ spokenReplies: { inboxQuestions: true, reports: true } }); });

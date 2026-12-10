@@ -272,7 +272,7 @@ export function InboxSplitView({
             <div key={group.heading} role="group" aria-label={group.heading}>
               <div className="inbox-split-heading">
                 <span aria-hidden>{group.heading}</span>
-                {group.entries[0]?.group === "read"
+                {group.entries[0]?.group === "read" && entryReport(group.entries[0]) !== null
                   ? reportsHeadAction
                   : <span className="inbox-split-count" aria-hidden>{group.entries.length}</span>}
               </div>
@@ -343,7 +343,7 @@ export function InboxSplitView({
 const TAB_TIPS: Record<InboxSplitTab, string> = {
   all: "List everything in the inbox",
   answer: "List what is waiting on an answer, including rows settled on another page",
-  read: "List the reports to read",
+  read: "List the replies and reports to read",
   snoozed: "List what you chose Remind me later on",
 };
 

@@ -133,7 +133,8 @@ async function harness(t: TestContext, id: string, logins: Login[], rejected: (t
   const latest = store.latestAttemptForNode(submissionId, "inspect")!;
   const recorded = JSON.stringify({ attempts: detail.attempts, events: detail.events, calls, logged });
   for (const secret of [FIRST, SECOND, REFRESH]) assert.ok(!recorded.includes(secret), "no token text is recorded or logged");
-  return { reads, tokens, deadlines, calls, latest, detail, logged };
+  // The Command allowance: spent only once a provider returns, so a refused launch spends nothing.
+  return { reads, tokens, deadlines, calls, latest, detail, logged, spent: store.checkRunsSpent(runId, "inspector", null) };
 }
 
 test("a revoked copy is retried once with a fresh read of the login, and the review completes", async t => {
@@ -149,6 +150,7 @@ test("a revoked copy is retried once with a fresh read of the login, and the rev
   assert.match(JSON.stringify(note.payload), /read the login again and completed/);
   assert.equal(h.detail.run.status === "blocked", false, "no operator card for a recovered review");
   assert.ok(h.logged.some(line => line.includes("event=local_inspector_login_refreshed")));
+  assert.equal(h.spent, 1, "the recovered review spends the allowance once");
 });
 
 test("a fresh read that returns the same rejected login fails without relaunching and says so", async t => {
@@ -161,6 +163,7 @@ test("a fresh read that returns the same rejected login fails without relaunchin
   assert.match(h.latest.error ?? "", /OAuth token revoked/);
   assert.deepEqual(h.calls.map(call => call.errorCode), ["provider_authentication_required", "provider_authentication_required"]);
   assert.equal(h.detail.summary.recovery?.primary, null, "the operator must repair the login before retrying");
+  assert.equal(h.spent, 0, "a refused launch never returned, so it spends nothing");
 });
 
 test("a fresh copy that is also refused fails after one retry and names both refusals", async t => {
@@ -170,6 +173,7 @@ test("a fresh copy that is also refused fails after one retry and names both ref
   assert.deepEqual(h.tokens, [FIRST, SECOND], "exactly one retry");
   assert.match(h.latest.error ?? "", /also rejected a fresh copy of its credential/);
   assert.match(h.latest.error ?? "", /Sign in to Claude/);
+  assert.equal(h.spent, 0, "neither refused launch returned, so the allowance is untouched");
 });
 
 for (const [label, second] of [["expired", { token: SECOND, expiresAt: Date.now() + 30_000 }], ["missing", null]] as const) {
@@ -179,6 +183,7 @@ for (const [label, second] of [["expired", { token: SECOND, expiresAt: Date.now(
     assert.equal(h.reads, 2);
     assert.deepEqual(h.tokens, [FIRST]);
     assert.match(h.latest.error ?? "", /Sign in to Claude or configure CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY/);
+    assert.equal(h.spent, 0);
   });
 }
 
@@ -188,6 +193,7 @@ test("a login missing before the first launch is not retried", async t => {
   assert.equal(h.reads, 1);
   assert.deepEqual(h.tokens, []);
   assert.equal(h.calls.length, 1);
+  assert.equal(h.spent, 0);
 });
 
 test("a refusal that arrives as the attempt deadline passes is not retried", async t => {

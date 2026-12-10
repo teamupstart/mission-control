@@ -1082,7 +1082,8 @@ export class Dispatcher {
         // exactly as long as the agent (`skills/session-bundle.ts`). Nothing at all unless the
         // `session-scoped-skills` preview is on and the harness declares `sessionSkills`.
         const sessionSkills = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome }, {
-          trustTarget: await sessionSkillsTrustTarget(task.agent, "terminal"),
+          // The same forwarding decision `terminalLaunchEnvironment` makes for this launch.
+          trustTarget: await sessionSkillsTrustTarget(task.agent, "terminal", { forwardsAgentEnvironment: !resident }),
         });
         const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
         if (undeliveredSkills) throw new Error(undeliveredSkills);

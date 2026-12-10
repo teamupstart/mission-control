@@ -81,13 +81,22 @@ export type FolderTrustTarget = { configPath: string } | { problem: string };
 export async function sessionSkillsTrustTarget(
   agent: AgentType,
   runtime: SessionRuntime,
-  deps: DeliveryDeps = defaultDeliveryDeps,
+  options: {
+    /**
+     * Whether this launch hands the agent the saved agent environment, the same decision its
+     * environment is built from (`terminalLaunchEnvironment`). A launch that does not forward
+     * it runs with the pane's own environment, so a forwarded config location is not the one
+     * its agent reads.
+     */
+    forwardsAgentEnvironment: boolean;
+    deps?: DeliveryDeps;
+  },
 ): Promise<FolderTrustTarget | null> {
-  if (!sessionDelivery(agent, deps)) return null;
+  if (!sessionDelivery(agent, options.deps ?? defaultDeliveryDeps)) return null;
   const delivery = HARNESS_CAPABILITIES[agent].sessionSkills?.delivery[runtime];
   if (!delivery || delivery.kind !== "launch-args" || delivery.folderTrust === null) return null;
   // One mechanism today. A second one becomes a case here, named by its harness's capability.
-  return claudeLaunchConfigPath();
+  return claudeLaunchConfigPath(options.forwardsAgentEnvironment ? undefined : async () => ({ saved: false }));
 }
 
 function runFolderTrust(delivery: SessionSkillsDelivery, target: FolderTrustTarget | null | undefined): string | null {

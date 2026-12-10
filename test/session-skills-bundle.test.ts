@@ -442,8 +442,8 @@ test("trust is recorded in the config the launched Claude reads, even when the a
   saveAgentEnvironment(["CLAUDE_CONFIG_DIR"]);
   t.after(() => saveAgentEnvironment([]));
   flag(true);
-  assert.deepEqual(await delivery.sessionSkillsTrustTarget("claude", "terminal"), { configPath: daemonPath });
-  assert.equal(await delivery.sessionSkillsTrustTarget("claude", "sdk"), null, "the SDK needs no record");
+  assert.deepEqual(await delivery.sessionSkillsTrustTarget("claude", "terminal", { forwardsAgentEnvironment: true }), { configPath: daemonPath });
+  assert.equal(await delivery.sessionSkillsTrustTarget("claude", "sdk", { forwardsAgentEnvironment: true }), null, "the SDK needs no record");
 
   // The launch records trust where the target says, and nowhere else.
   mkdirSync(forwarded, { recursive: true });
@@ -459,6 +459,37 @@ test("trust is recorded in the config the launched Claude reads, even when the a
   const unknown = delivery.prepareSessionSkills("claude", "terminal", { kind: "launch-home", path: launchHome() },
     { trustTarget: { problem: "unknown config" } });
   assert.deepEqual([unknown.args, unknown.problems], [[], ["unknown config; this launch starts without its session skill folder"]]);
+});
+
+test("a launch that does not forward the agent environment trusts the default config, whatever the selection says", async (t) => {
+  const { saveAgentEnvironment } = await import("../src/server/agent-environment.ts");
+  const { resumeContext } = await import("../src/server/resume-context.ts");
+  const { homedir } = await import("node:os");
+  // The selection forwards CLAUDE_CONFIG_DIR, the daemon does not have it, and the login shell
+  // cannot be read, so a forwarding launch cannot know its agent's config.
+  const saved = { config: process.env.CLAUDE_CONFIG_DIR, shell: process.env.SHELL };
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const failing = join(home, "failing-shell");
+  writeFileSync(failing, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  process.env.SHELL = failing;
+  saveAgentEnvironment(["CLAUDE_CONFIG_DIR"]);
+  t.after(() => {
+    saveAgentEnvironment([]);
+    process.env.CLAUDE_CONFIG_DIR = saved.config;
+    if (saved.shell === undefined) delete process.env.SHELL; else process.env.SHELL = saved.shell;
+  });
+  t.mock.method(console, "warn", () => {});
+  flag(true);
+  const forwarded = await delivery.sessionSkillsTrustTarget("claude", "terminal", { forwardsAgentEnvironment: true });
+  assert.ok(forwarded && "problem" in forwarded && /login shell could not be read/.test(forwarded.problem));
+  // Not forwarded (an unmanaged or resident launch): the pane's default location.
+  assert.deepEqual(await delivery.sessionSkillsTrustTarget("claude", "terminal", { forwardsAgentEnvironment: false }),
+    { configPath: join(homedir(), ".claude.json") });
+
+  // The resume context makes the same decision its environment resolver does.
+  const source = { id: "terminal-source", agentSessionId: "native", agent: "claude", cwd: home, runtime: "terminal", permissionMode: null } as const;
+  assert.equal(resumeContext(source, null, false, false).forwardsAgentEnvironment, false, "unmanaged: nothing forwarded");
+  assert.equal(resumeContext(source, null, false, false, true).forwardsAgentEnvironment, true, "managed: forwarded");
 });
 
 test("the trust writer: missing config, already trusted, unreadable config, memo, and the test-runner refusal", () => {

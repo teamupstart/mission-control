@@ -318,10 +318,18 @@ export async function checkModCallsAt(claude: ClaudeCli | null, deps: SetupDeps,
   return { name: "mod-calls", status: "ok", message: paths.length > 0 ? `the staged mod calls only these daemon paths, all allowed: ${paths.join(", ")}` : "the staged mod names no daemon paths" };
 }
 
-/** Whether a built hooks module exports `register`, the name Claude Code calls: `export { x as register }` counts, `export { register as x }` does not. */
+/**
+ * Whether a built hooks module exports `register`, the name Claude Code calls: `export { x as register }`
+ * counts, `export { register as x }` does not, and an export that only appears in a comment does not.
+ * This reads the text rather than parsing it: the CLI bundle carries no JavaScript parser, and the
+ * module is the output of `build:modv2`, so the check is for a missing or stale build, not hostile source.
+ */
 export function exportsRegister(source: string): boolean {
-  if (/\bexport\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+register\b/.test(source)) return true;
-  for (const [, list] of source.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+  // Block comments, and line comments that start a line or follow whitespace or a statement end (a
+  // `//` inside a URL string follows a colon, so a minified bundle's code is never cut off).
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[\s;{}])\/\/.*$/gm, "$1");
+  if (/\bexport\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+register\b/.test(code)) return true;
+  for (const [, list] of code.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
     for (const specifier of list!.split(",")) {
       if (specifier.trim().split(/\s+as\s+/).pop() === "register") return true;
     }

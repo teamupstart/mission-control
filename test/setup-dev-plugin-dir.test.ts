@@ -44,14 +44,22 @@ test("a built plugin folder passes mod-dev, and each way it can be broken fails 
 test("a hooks module that does not export register fails mod-dev, because Claude requires it", async () => {
   const root = tempDir("dev-plugin-register-");
   writePlugin(root, ["./register.js"]);
-  for (const source of ["", "const register = 1;\n", "export { register as other };\n", "export default function register() {}\n"]) {
+  const commented = [
+    "// export function register() {}\n",
+    "/* export { register }; */\n",
+    "const a = 1; // export const register = () => {};\n",
+    "/*\n export function register() {}\n*/ export { other };\n",
+  ];
+  for (const source of ["", "const register = 1;\n", "export { register as other };\n", "export default function register() {}\n", ...commented]) {
     writeFileSync(join(root, "hooks", "register.js"), source);
     const bad = await checkDevPlugin(root);
     assert.equal(bad.status, "fail", JSON.stringify(source));
     assert.match(bad.message, /does not export register/);
   }
   // What the bundler writes, and the other spellings of a named export.
-  for (const source of ["function a(){}export{a as register}", "var register=()=>{};export{register}", "export async function register() {}", "export const register = () => {};"]) {
+  for (const source of ["function a(){}export{a as register}", "var register=()=>{};export{register}", "export async function register() {}", "export const register = () => {};",
+    // A URL's // is not a comment, so the export after it on the same line still counts.
+    'var u="http://x";export{u as other,register}', "/* c */ export function register() {} // done\n"]) {
     writeFileSync(join(root, "hooks", "register.js"), source);
     assert.equal((await checkDevPlugin(root)).status, "ok", source);
   }

@@ -36,3 +36,6 @@ export function assertScratchInCheckout(repoRoot: string, stateHome: string): vo
 export function nestedLaunchError(env: NodeJS.ProcessEnv, launcher: Pick<Launcher, "label" | "refusesEnv">): string | null;
 export function acquireRunLock(lockDir: string, isAlive?: (pid: number) => boolean): () => void;
 export function waitForModBuild(logFile: string, timeoutMs?: number): Promise<boolean>;
+export function launcherUnavailableError(env: NodeJS.ProcessEnv, paths: DevPaths, launcher: Launcher, check?: (command: string, args: string[], options: object) => { error?: Error }): string | null;
+export function processGroupOf(pid: number): number | null;
+export function daemonBelongsToRun(daemonPid: unknown, serverGroup: number | undefined, groupOf?: (pid: number) => number | null): boolean;

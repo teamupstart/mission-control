@@ -22,6 +22,15 @@ const HEALTH_TIMEOUT_MS = 90_000;
 const FOREMAN_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 5_000;
 const MOD_BUILD_TIMEOUT_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+const STALE_GUARD_MS = 30_000;
+/** Every file under the state home that this run writes through, so none may be a symlink. */
+const SCRATCH_WRITE_PATHS = [
+  "logs",
+  "token",
+  "claude-settings.json",
+  ...["build-native", "build-modv2", "server", "modv2", "foreman"].map((name) => join("logs", `${name}.log`)),
+];
 
 /**
  * The agents the stack can open, keyed by the flag that selects one (`--claude`). Each entry names
@@ -180,6 +189,42 @@ export function assertScratchInCheckout(repoRoot, stateHome) {
   if (actual !== expected) {
     throw new Error(`refusing to use ${stateHome}: it resolves to ${actual}, not ${expected}. Remove it and run again.`);
   }
+  // A real state directory can still hold a symlink at a path the run writes to, and opening a log
+  // for writing follows it and truncates whatever it names. Refuse any such destination.
+  for (const name of SCRATCH_WRITE_PATHS) {
+    const target = join(stateHome, name);
+    let stat;
+    try {
+      stat = lstatSync(target);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink()) throw new Error(`refusing to use ${target}: it is a symlink. Remove it and run again.`);
+  }
+}
+
+/** Why the launcher cannot start, or null: checked before anything builds, as the agent's own start would fail only after. */
+export function launcherUnavailableError(env, paths, launcher, check = spawnSync) {
+  const { command } = launcher.command(env, paths, []);
+  const result = check(command, ["--version"], { stdio: "ignore", timeout: 15_000 });
+  if (!result.error) return null;
+  return `${launcher.label} could not be started as ${command}: ${result.error.message}. Put it on PATH, or set MISSION_CLAUDE_BIN to its path.`;
+}
+
+/** The process group of `pid` as `ps` reports it, or null. */
+export function processGroupOf(pid) {
+  const result = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" });
+  const group = Number.parseInt(result.stdout ?? "", 10);
+  return Number.isInteger(group) ? group : null;
+}
+
+/**
+ * Whether the daemon that answered is this run's: it must sit in the process group of the server
+ * child this script started, which leads its own group. Two checkouts can both pass the port probe,
+ * and the loser would otherwise take the winner's daemon for its own and send it setup and settings.
+ */
+export function daemonBelongsToRun(daemonPid, serverGroup, groupOf = processGroupOf) {
+  return Number.isInteger(daemonPid) && groupOf(daemonPid) === serverGroup;
 }
 
 /**
@@ -207,7 +252,7 @@ function pidAlive(pid) {
  * Returns the function that releases it.
  */
 export function acquireRunLock(lockDir, isAlive = pidAlive) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       mkdirSync(lockDir);
       writeFileSync(join(lockDir, "pid"), String(process.pid));
@@ -215,18 +260,53 @@ export function acquireRunLock(lockDir, isAlive = pidAlive) {
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
     }
-    let holder = Number.NaN;
-    try {
-      holder = Number.parseInt(readFileSync(join(lockDir, "pid"), "utf8"), 10);
-    } catch { /* the holder is between mkdir and writing its pid */ }
+    const holder = readLockPid(lockDir);
     // An unreadable pid is a holder still starting, never a stale lock.
-    if (!Number.isInteger(holder) || isAlive(holder)) {
-      const who = Number.isInteger(holder) ? ` (pid ${holder})` : "";
-      throw new Error(`another dev:headless-mode is running in this checkout${who}. Stop it first; if none is, remove ${lockDir}.`);
-    }
-    rmSync(lockDir, { recursive: true, force: true });
+    if (!Number.isInteger(holder) || isAlive(holder)) throw busy(lockDir, holder);
+    removeStaleLock(lockDir, holder, isAlive);
   }
   throw new Error(`could not take the run lock at ${lockDir}; another dev:headless-mode just started`);
+}
+
+function readLockPid(lockDir) {
+  try {
+    return Number.parseInt(readFileSync(join(lockDir, "pid"), "utf8"), 10);
+  } catch {
+    return Number.NaN; // the holder is between mkdir and writing its pid
+  }
+}
+
+function busy(lockDir, holder) {
+  const who = Number.isInteger(holder) ? ` (pid ${holder})` : "";
+  return new Error(`another dev:headless-mode is running in this checkout${who}. Stop it first; if none is, remove ${lockDir}.`);
+}
+
+/**
+ * Removes a lock whose holder died. Two launches can both have read the same dead pid, and the one
+ * that is slower would then delete the lock the faster one has just taken. So removal happens under
+ * a guard only one launch can hold, and re-reads the holder under it: a lock now held by someone
+ * else, dead or alive, is left alone.
+ */
+function removeStaleLock(lockDir, holder, isAlive) {
+  const guard = `${lockDir}.recover`;
+  try {
+    mkdirSync(guard);
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    // A guard left by a launch that died mid-recovery is replaced once it is old enough to be dead.
+    let age = 0;
+    try { age = Date.now() - lstatSync(guard).mtimeMs; } catch { /* released meanwhile */ }
+    if (age < STALE_GUARD_MS) throw new Error(`another dev:headless-mode is starting in this checkout. Run it again in a moment, or remove ${guard}.`);
+    rmSync(guard, { recursive: true, force: true });
+    return;
+  }
+  try {
+    const now = readLockPid(lockDir);
+    if (now === holder && !isAlive(holder)) rmSync(lockDir, { recursive: true, force: true });
+    else if (Number.isInteger(now) || existsSync(lockDir)) throw busy(lockDir, now);
+  } finally {
+    rmSync(guard, { recursive: true, force: true });
+  }
 }
 
 // ---- process work -------------------------------------------------------------------------
@@ -255,6 +335,8 @@ function startChild(name, command, args, opts) {
   const fd = openSync(join(opts.logsDir, `${name}.log`), "w");
   const child = spawn(command, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", fd, fd], detached: true });
   closeSync(fd);
+  // A command that cannot start emits `error` and never `exit`, so it has to be reported here.
+  child.once("error", (error) => opts.onError?.(name, error));
   return { name, child };
 }
 
@@ -265,8 +347,9 @@ function signalGroup(child, signal) {
 
 async function stopAll(children) {
   for (const { child } of children) signalGroup(child, "SIGTERM");
+  // A child that never started has no pid and will never emit `exit`; waiting on it would hang the stop.
   const exited = children.map(({ child }) =>
-    child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise((done) => child.once("exit", done)));
+    child.pid === undefined || child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise((done) => child.once("exit", done)));
   const timer = setTimeout(() => { for (const { child } of children) signalGroup(child, "SIGKILL"); }, STOP_GRACE_MS);
   await Promise.all(exited);
   clearTimeout(timer);
@@ -277,7 +360,7 @@ async function waitForHealth(port, logFile) {
   while (Date.now() < deadline) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2_000) });
-      if (res.ok) return;
+      if (res.ok) return await res.json();
     } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -318,12 +401,20 @@ export async function waitForModBuild(logFile, timeoutMs = MOD_BUILD_TIMEOUT_MS)
 }
 
 async function putJson(port, token, path, body) {
-  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method: "PUT",
-    headers: { "x-harness-token": token, "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`PUT ${path} answered ${res.status}: ${await res.text()}`);
+  // One deadline covers the request and reading an error body, so a stalled daemon cannot hold startup.
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "PUT",
+      headers: { "x-harness-token": token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) throw new Error(`PUT ${path} answered ${res.status}: ${await res.text()}`);
+  } catch (error) {
+    if (signal.aborted) throw new Error(`PUT ${path} did not finish within ${REQUEST_TIMEOUT_MS / 1000}s`);
+    throw error;
+  }
 }
 
 async function main() {
@@ -338,6 +429,8 @@ async function main() {
 
   const nested = nestedLaunchError(process.env, LAUNCHERS[agent]);
   if (nested) throw new Error(nested);
+  const unavailable = launcherUnavailableError(process.env, paths, LAUNCHERS[agent]);
+  if (unavailable) throw new Error(unavailable);
   // Held until this process exits, which every stop path reaches, so a second run cannot share the
   // first one's daemon, token or scratch state while it builds.
   const releaseLock = acquireRunLock(paths.lockDir);
@@ -370,12 +463,21 @@ async function main() {
   process.on("SIGTERM", onStartupSignal);
   process.on("SIGHUP", onStartupSignal);
 
-  const childOpts = { cwd: repoRoot, env, logsDir: paths.logsDir };
-  children.push(startChild("server", tsx, ["watch", "src/server/index.ts"], childOpts));
+  // A child that cannot start never emits `exit`, so it is reported and the stack stopped here, not left to the exit hook.
+  const onError = (name, error) => {
+    say(`${name} could not start: ${error.message}`);
+    void stop().then(() => process.exit(1));
+  };
+  const childOpts = { cwd: repoRoot, env, logsDir: paths.logsDir, onError };
+  const server = startChild("server", tsx, ["watch", "src/server/index.ts"], childOpts);
+  children.push(server);
   children.push(startChild("modv2", process.execPath, ["--import", "tsx", "scripts/build-modv2.ts", "--watch"], childOpts));
 
   say(`waiting for the daemon on port ${port}`);
-  await waitForHealth(port, join(paths.logsDir, "server.log"));
+  const health = await waitForHealth(port, join(paths.logsDir, "server.log"));
+  if (!daemonBelongsToRun(health?.pid, server.child.pid)) {
+    throw new Error(`the daemon answering on port ${port} (pid ${health?.pid}) is not this run's. Another Mission Control took the port first; stop it and run again.`);
+  }
   const token = readFileSync(paths.tokenFile, "utf8").trim();
   // The same steps as a person's `mctl setup`: the flag, trust for the repository the agent opens in,
   // the mod (checked in place, never installed) and doctor. Run where the agent will open, because the

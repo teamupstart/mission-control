@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
+import { knownClaudePlaces } from "./claude-places.mjs";
+
+export { knownClaudePlaces };
 
 /**
  * Finding the `claude` CLI (spec 7.14). One detection function, so `mctl setup`, `mctl doctor`
@@ -60,13 +63,6 @@ function isExecutable(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** The places Claude Code puts itself that are often missing from a GUI-launched `PATH`. */
-export function knownClaudePlaces(home: string | undefined): string[] {
-  const places = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
-  if (home) places.unshift(join(home, ".claude", "local", "claude"), join(home, ".local", "bin", "claude"), join(home, ".npm-global", "bin", "claude"));
-  return places;
 }
 
 async function probe(path: string, exec: Exec): Promise<{ ok: true; version: string } | { ok: false; reason: string }> {

@@ -31,6 +31,7 @@ import { manifestSchema } from "../src/server/workflows/repository-artifact/form
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
 import { captureStableWorkflowContext } from "../src/server/workflows/context.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { holdInheritedLock } from "./helpers/inherited-lock.ts";
 import {
   nativeAddon,
   interceptRemovalIO,
@@ -1327,6 +1328,32 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     assert.equal(f.service.status().bytes, base);
   });
 }
+
+test("a background disposal waits out a removal slot lock that a spawned child briefly inherited", async t => {
+  const f = fixture(t);
+  assert.ok(f.activate(await f.service.promote(await f.prepare(), f.submission())));
+  // A first same-digest disposal creates the removal namespace this test then holds.
+  await f.service.promote(await f.prepare(), f.submission());
+  const charge = await f.settledBytes();
+  const removals = f.db.prepare("SELECT count(*) AS n FROM workflow_repository_digest_removals");
+  assert.equal(removals.get()!.n, 0);
+  const finalize = DetachedDigestDirectory.finalize, entered = deferred();
+  t.mock.method(DetachedDigestDirectory, "finalize", (...args: Parameters<typeof finalize>) => {
+    entered.resolve();
+    return finalize.apply(DetachedDigestDirectory, args);
+  });
+  const release = await holdInheritedLock(join(f.root, "removals"));
+  try {
+    await f.service.promote(await f.prepare(), f.submission());
+    await entered.promise;
+    // Long enough for finalize to try the held lock; far inside its one-second wait.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(removals.get()!.n, 1);
+    await release();
+  } finally { await release(); }
+  assert.equal(await f.settledBytes(), charge);
+  assert.equal(removals.get()!.n, 0);
+});
 
 test("recapture before inspection keeps a missing legacy publication charged without an inode or removal receipt", async t => {
   const f = fixture(t);

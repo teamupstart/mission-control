@@ -874,7 +874,9 @@ export class VoiceStateStore {
         phase: this.preview.phase, text: transcriptTail(this.preview.text, config.transcriptWords) } }),
       ...(holdLimitMs !== undefined && { holdLimitMs }),
       ...(dedicated && captureHello?.backend === "fluidaudio" && captureHello.version === "4.3" && this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG) &&
-        { localHoldPolicy: { autoMuteDuringCalls: config.autoMuteDuringCalls } }),
+        // Always false: an older desktop withholds the pipe press during a call when this is true,
+        // while this daemon authorizes that hold, so the indicator would claim a capture it never made.
+        { localHoldPolicy: { autoMuteDuringCalls: false } }),
       ...(this.pushToTalkSession && { pushToTalkSession: this.pushToTalkSession }),
       ...(mode === "push-to-talk" && this.pushToTalkSession && this.holdBlock?.press === this.report?.keyChangedHostUs &&
         { pushToTalkBlocked: this.holdBlock!.reason }),

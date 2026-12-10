@@ -2105,8 +2105,9 @@ revoked or never covered this press), `speaker` (a spoken reply still holds the 
 (no listener is ready to take a directed hold, no listener has polled a directive yet, or the desktop
 could not hand this press to the listener) or `microphone` (no microphone access). It clears when
 capture resumes for the same press and at key-up. The indicators read it; nothing else does.
-`localHoldPolicy` is still published in dedicated Push-to-talk, with `autoMuteDuringCalls`, because
-an older desktop requires that field. A current desktop and daemon never read its value.
+`localHoldPolicy` is still published in dedicated Push-to-talk, with `autoMuteDuringCalls` always
+`false` whatever is saved, because an older desktop requires that field and withholds a hold during a
+call when it is true. A current desktop and daemon never read its value.
 Every window receives the saved chord and current shell registration together when either changes.
 The dashboard shows a shortcut only when the shell confirms the exact configured chord,
 reports the hotkey capability and has no registration error. Until then the indicator shows its

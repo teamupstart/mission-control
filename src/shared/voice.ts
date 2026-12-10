@@ -529,8 +529,8 @@ export interface VoiceState {
   holdLimitMs?: number;
   /**
    * Present while dedicated Push-to-talk can capture over the desktop's private pipe. An older
-   * desktop requires `autoMuteDuringCalls` and withholds a hold during a call when it is on; this
-   * build still publishes it for that desktop and never reads it.
+   * desktop requires `autoMuteDuringCalls` and withholds a hold during a call when it is on, so
+   * this build publishes it as `false` whatever is saved, and never reads it.
    */
   localHoldPolicy?: { autoMuteDuringCalls: boolean };
   /** Present only in dedicated push-to-talk. The desktop echoes this generation on each edge. */

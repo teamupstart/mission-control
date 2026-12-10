@@ -1420,6 +1420,26 @@ test("the daemon never reports a hold it authorized through key-up", t => {
   assert.deepEqual(notSent, [], "a captured hold is the listener's to report");
 });
 
+// An older desktop still gates its pipe press on the published value, as main's call gate did. Were it
+// the saved setting (true by default), that desktop would withhold a call hold this daemon authorizes.
+test("the published local hold policy never tells an older desktop to withhold a hold during a call", t => {
+  const h = shellHoldFixture(t);
+  const olderDesktopForwards = (callActive: boolean) => {
+    const state = h.store.state();
+    return !!state.localHoldPolicy && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
+      (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
+  };
+  for (const autoMuteDuringCalls of [true, false]) {
+    h.setConfig({ autoMuteDuringCalls });
+    assert.deepEqual(h.store.state().localHoldPolicy, { autoMuteDuringCalls: false });
+    assert.equal(olderDesktopForwards(true), true, `saved ${autoMuteDuringCalls}: a call hold is still forwarded`);
+  }
+  const press = h.nextTimestamp();
+  h.reportPress(press, { callActive: true });
+  assert.equal(h.store.directive().capture, true);
+  assert.equal(olderDesktopForwards(true), true, "and the press is forwarded while it is held");
+});
+
 /** A dedicated hold the daemon revoked mid-hold, so its key-up is due a not-sent notice. */
 function revokedHold(t: TestContext) {
   const h = shellHoldFixture(t);

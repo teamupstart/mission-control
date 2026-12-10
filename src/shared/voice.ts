@@ -36,6 +36,13 @@ export const VOICE_FIRST_PREVIEW_HOLD_FLAG = "voice-first-preview-hold" as const
 export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
 
 /**
+ * The preview flag for filling the focused card without a call sign. With a question or plan
+ * card focused in the dashboard, unnamed speech that no agent's name claims answers that card,
+ * as "reply, ..." does. Speech that starts with a call sign is unchanged.
+ */
+export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
+
+/**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
  * `VOICE_FIRST_PREVIEW_HOLD_FLAG` is on. 300 ms is the knee the phantom-filler scout measured:
  * most of the false previews gone, for no measured median latency to the first correct preview.

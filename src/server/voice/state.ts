@@ -19,7 +19,7 @@ import {
   VOICE_FLAG,
   VOICE_FIRST_PREVIEW_HOLD_FLAG,
   VOICE_LOCAL_HOLDS_FLAG,
-  VOICE_PREFIX_RECOVERY_FLAG,
+  VOICE_CARD_FILL_FLAG, VOICE_PREFIX_RECOVERY_FLAG,
   VOICE_FIRST_PREVIEW_VOICED_MS,
   VOICE_MODEL_STATE_NONE,
   VOICE_HELLO_LAPSE_MS,
@@ -1012,6 +1012,7 @@ export class VoiceStateStore {
     const captureSeconds = longCapture ? (holdLimitMs !== undefined ? config.captureSeconds : 60) : undefined;
     return { mode, roster, backend, holdLimitMs, captureSeconds, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
       separatorWord: config.separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG),
+      cardFill: this.deps.enabled(VOICE_CARD_FILL_FLAG),
       focusBringsForward: config.focusBringsForward };
   }
 

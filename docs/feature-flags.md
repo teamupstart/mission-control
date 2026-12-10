@@ -8,6 +8,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
+[Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
 [Achievements](achievements.md) (`achievements`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and

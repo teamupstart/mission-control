@@ -1,5 +1,5 @@
 import type { HomeDispatchForeman, HomeDispatchInbox, InboxState } from "@shared/home-dispatch.ts";
-import type { TaskKind } from "@shared/types.ts";
+import { TASK_KINDS, type TaskKind } from "@shared/types.ts";
 
 /**
  * What the mod knows about the daemon right now, in the words the banner shows. Every component
@@ -41,9 +41,9 @@ export interface MissionCounts {
   backlog: number;
 }
 
-/** The task kinds the banner counts, in the order it draws them. Chat is a conversation, not work on the go, so it is not counted. */
-export const COUNTED_KINDS = ["ship", "scout", "plan", "bugfix", "document", "resident", "pipeline"] as const satisfies readonly TaskKind[];
-export type CountedKind = (typeof COUNTED_KINDS)[number];
+/** The task kinds the banner counts, from the shared registry. Chat is a conversation, not work on the go, so it is not counted. The banner's own `ROW_ORDER` says how they are drawn. */
+export type CountedKind = Exclude<TaskKind, "chat">;
+export const COUNTED_KINDS: readonly CountedKind[] = TASK_KINDS.filter((kind): kind is CountedKind => kind !== "chat");
 
 /** Open tasks of each counted kind. */
 export type KindCounts = Record<CountedKind, number>;

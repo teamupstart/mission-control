@@ -142,11 +142,22 @@ const STAT_STYLE: Record<StatGroup, { label: string; color: string }> = {
 
 const stat = (group: StatGroup, count: number): Stat => ({ group, count, ...STAT_STYLE[group] });
 
-/** The second row, left to right. The backlog takes the place `document` held, which now shows only while it has work. */
-const ROW_ORDER: readonly RowKind[] = ["ship", "scout", "plan", "bugfix", "backlog", "document", "resident", "pipeline"];
-
-/** Entries drawn even at zero, so the row keeps its shape; any other appears only while it has work. */
-const ALWAYS_SHOWN: ReadonlySet<RowKind> = new Set<RowKind>(["ship", "scout", "plan", "bugfix", "backlog", "resident"]);
+/**
+ * The second row, left to right, and whether each entry is drawn even at zero (so the row keeps its
+ * shape) or only while it has work. The backlog takes the place `document` held. A record, so a kind
+ * the registry adds fails to compile here until it is placed.
+ */
+const ROW_SHOWN: Record<RowKind, "always" | "when open"> = {
+  ship: "always",
+  scout: "always",
+  plan: "always",
+  bugfix: "always",
+  backlog: "always",
+  document: "when open",
+  resident: "always",
+  pipeline: "when open",
+};
+const ROW_ORDER = Object.keys(ROW_SHOWN) as RowKind[];
 
 interface RowLook {
   label: string;
@@ -198,7 +209,7 @@ function totalsOf(status: MissionStatus, room: number): Totals | null {
 function kindStats(kinds: KindCounts, backlog: number): KindStat[] {
   const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : kinds[kind]);
   return ROW_ORDER
-    .filter((kind) => ALWAYS_SHOWN.has(kind) || countOf(kind) > 0)
+    .filter((kind) => ROW_SHOWN[kind] === "always" || countOf(kind) > 0)
     .map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind) }));
 }
 

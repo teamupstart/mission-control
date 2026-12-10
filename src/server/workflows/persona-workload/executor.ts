@@ -1,4 +1,4 @@
-import { repositoryCredentialKeys } from "./credentials.ts";
+import { repositoryCredentialKeys, type ReviewCredentialRequest } from "./credentials.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 import { openRepositoryAuditJournal } from "./audit-journal.ts";
@@ -20,7 +20,6 @@ import {
 import type {
   PersonaWorkloadExecutor,
   PersonaWorkloadSinks,
-  ReviewCredentials,
   RepositoryArtifactMaterializer,
   RepositoryViewLease,
 } from "./contracts.ts";
@@ -51,7 +50,7 @@ export interface LocalPersonaWorkloadExecutorOptions {
   ownWorkspace?: (workloadId: string, path: string) => void;
   /** Explicit provider authentication only. Never pass the daemon environment or Mission credentials. */
   providerEnvironment: (
-    provider: "claude" | "codex", privateHome: string, memory?: ReviewCredentials,
+    provider: "claude" | "codex", privateHome: string, review?: ReviewCredentialRequest,
   ) => Promise<Record<string, string>>;
   providers?: Record<"claude" | "codex", RepositoryProvider>;
 }
@@ -202,7 +201,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       await mkdir(privateHome, { mode: 0o700 });
       result = { status: "failed", code: "provider_unavailable" };
       const auth = await this.options.providerEnvironment(
-        request.execution.provider, privateHome, job.sinks?.credentials,
+        request.execution.provider, privateHome, { credentials: job.sinks?.credentials, deadline: request.deadline },
       );
       const allowed = new Set(repositoryCredentialKeys(request.execution.provider));
       if (Object.keys(auth).some((k) => !allowed.has(k)))

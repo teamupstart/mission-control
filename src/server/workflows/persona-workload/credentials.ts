@@ -37,6 +37,13 @@ function rejectedCredentialRepair(provider: Provider, source: CredentialSource):
     + (provider === "claude" ? "Open Claude Code and sign in again with /login, then retry." : "Run codex login, then retry.");
 }
 
+/** The login is valid but lapses before the review can finish; its own CLI refreshes it when it next runs. */
+export function expiringLoginRepair(provider: Provider): string {
+  return provider === "claude"
+    ? "The Claude login has expired or expires before this review's deadline, so the review did not start. Open Claude Code so it refreshes the login, or sign in again with /login, then retry."
+    : "The Codex login has expired or expires before this review's deadline, so the review did not start. Open Codex so it refreshes the login, or run codex login, then retry.";
+}
+
 /** The provider refused both the copy this review started with and a fresh copy read after it. */
 export function credentialRejectedTwiceRepair(provider: Provider): string {
   return `${providerName[provider]} also rejected a fresh copy of its credential, read after the first copy was rejected. ${credentialRepair(provider)}`;
@@ -90,9 +97,6 @@ export class ReviewCredentialMemory implements ReviewCredentials {
   }
 }
 
-/** A login that expires within this margin is treated as expired: a review cannot finish on it. */
-export const LOGIN_EXPIRY_MARGIN_MS = 2 * 60_000;
-
 async function readClaudeLogin() {
   const account = userInfo();
   if (process.platform !== "darwin" || homedir() !== account.homedir ||
@@ -112,40 +116,55 @@ const DEFAULT_SOURCES = {
   readCodexLogin: () => readFile(join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json"), "utf8"),
 };
 
+/** What one review workload asks of the credential read: its ledger and the deadline it must last until. */
+export interface ReviewCredentialRequest {
+  credentials?: ReviewCredentials;
+  deadline?: number;
+}
+
 /**
  * Read the credential fresh for each review workload. Only the access token is copied: the
  * original login, with its refresh token, remains owned and refreshed by its CLI.
  */
 export async function repositoryProviderEnvironment(
-  provider: Provider, privateHome: string, memory?: ReviewCredentials, options = DEFAULT_SOURCES,
+  provider: Provider, privateHome: string, review: ReviewCredentialRequest = {}, options = DEFAULT_SOURCES,
 ): Promise<Record<string, string>> {
+  const { credentials } = review;
   const env: Record<string, string> = {};
   for (const key of repositoryCredentialKeys(provider)) if (options.env[key]?.trim()) env[key] = options.env[key]!;
   if (Object.keys(env).length) {
-    memory?.copy(JSON.stringify(env), Object.keys(env), provider);
+    credentials?.copy(JSON.stringify(env), Object.keys(env), provider);
     return env;
   }
-  const usable = (expiresAtMs: number | undefined) => expiresAtMs === undefined || expiresAtMs > Date.now() + LOGIN_EXPIRY_MARGIN_MS;
+  // A copy cannot be refreshed, so it must outlast the review rather than lapse partway through.
+  const lastsUntil = Math.max(review.deadline ?? 0, Date.now());
+  let expiring = false;
+  const requireUsable = (expiresAtMs: number | undefined) => {
+    if (expiresAtMs !== undefined && expiresAtMs <= lastsUntil) {
+      expiring = true;
+      throw Error();
+    }
+  };
   let accessToken: string;
   let tokens: z.infer<typeof codexLogin>["tokens"] | undefined;
   try {
     if (provider === "claude") {
       const raw = await options.readClaudeLogin();
       const { claudeAiOauth } = claudeLogin.parse(JSON.parse(raw ?? "null"));
-      if (!usable(claudeAiOauth.expiresAt)) throw Error();
+      requireUsable(claudeAiOauth.expiresAt);
       accessToken = claudeAiOauth.accessToken;
     } else {
       tokens = codexLogin.parse(JSON.parse(await options.readCodexLogin())).tokens;
       const payload = tokens.access_token.split(".")[1];
       const claims = payload ? JSON.parse(Buffer.from(payload, "base64url").toString()) : {};
-      if (!usable(typeof claims.exp === "number" ? claims.exp * 1000 : undefined)) throw Error();
+      requireUsable(typeof claims.exp === "number" ? claims.exp * 1000 : undefined);
       accessToken = tokens.access_token;
     }
   } catch {
-    // Lookup failures can contain the entire token bundle. Only this fixed diagnostic escapes.
-    throw new ProviderFailure(credentialRepair(provider), null, "authentication");
+    // Lookup failures can contain the entire token bundle. Only these fixed diagnostics escape.
+    throw new ProviderFailure(expiring ? expiringLoginRepair(provider) : credentialRepair(provider), null, "authentication");
   }
-  memory?.copy(accessToken, "login", provider);
+  credentials?.copy(accessToken, "login", provider);
   if (!tokens) return { CLAUDE_CODE_OAUTH_TOKEN: accessToken };
   await writeFile(join(privateHome, "auth.json"), JSON.stringify({
     auth_mode: "chatgpt",

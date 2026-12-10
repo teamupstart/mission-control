@@ -86,7 +86,7 @@ async function harness(t: TestContext, id: string, logins: Login[], rejected: (t
     materializer: WorkflowRepositoryArtifactService.forRoot(store),
     repositoryMcpBundle: "/fixture/repository-mcp.mjs", nodeBinary: process.execPath, gitBinary: "/usr/bin/git",
     providerBinary: async () => "/fixture/claude",
-    providerEnvironment: (provider, privateHome, memory) => repositoryProviderEnvironment(provider, privateHome, memory, {
+    providerEnvironment: (provider, privateHome, review) => repositoryProviderEnvironment(provider, privateHome, review, {
       env: {}, readClaudeLogin, readCodexLogin: async () => assert.fail("Codex login read"),
     }),
     providers: { claude, codex: async () => assert.fail("Codex launched") },
@@ -176,7 +176,30 @@ test("a fresh copy that is also refused fails after one retry and names both ref
   assert.equal(h.spent, 0, "neither refused launch returned, so the allowance is untouched");
 });
 
-for (const [label, second] of [["expired", { token: SECOND, expiresAt: Date.now() + 30_000 }], ["missing", null]] as const) {
+test("a login that lapses before the 20-minute review deadline is not copied, and the message says it expired", async t => {
+  // 8 minutes left: enough to start, not enough to outlast the review, so the provider never runs.
+  const h = await harness(t, "expires-before-deadline", [{ token: FIRST, expiresAt: Date.now() + 8 * 60_000 }], () => false);
+  assert.equal(h.latest.state, "error");
+  assert.equal(h.reads, 1);
+  assert.deepEqual(h.tokens, [], "a soon-to-expire copy is never launched");
+  assert.match(h.latest.error ?? "", /The Claude login has expired or expires before this review's deadline/);
+  assert.match(h.latest.error ?? "", /Open Claude Code so it refreshes the login/);
+  assert.doesNotMatch(h.latest.error ?? "", /Sign in to Claude or configure/);
+  assert.equal(h.spent, 0);
+});
+
+test("a revoked copy whose fresh read finds a login lapsing before the deadline says the login expired", async t => {
+  const h = await harness(t, "revoked-then-expiring", [{ token: FIRST }, { token: SECOND, expiresAt: Date.now() + 8 * 60_000 }],
+    token => token === FIRST);
+  assert.equal(h.latest.state, "error");
+  assert.equal(h.reads, 2);
+  assert.deepEqual(h.tokens, [FIRST]);
+  assert.match(h.latest.error ?? "", /The Claude login has expired or expires before this review's deadline/);
+  assert.doesNotMatch(h.latest.error ?? "", /Sign in to Claude or configure/);
+  assert.equal(h.spent, 0);
+});
+
+for (const [label, second] of [["missing", null]] as const) {
   test(`a fresh read that finds the login ${label} asks the operator to sign in`, async t => {
     const h = await harness(t, `revoked-then-${label}`, [{ token: FIRST }, second], token => token === FIRST);
     assert.equal(h.latest.state, "error");

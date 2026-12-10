@@ -7,7 +7,7 @@ import { spokenNameLabel } from "@shared/voice-names.ts";
 import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
-import { VoiceUtteranceSchema, type VoiceCard } from "@shared/voice-routing.ts";
+import { TYPED_CAPTURE_PREFIX, VoiceUtteranceSchema, type VoiceCard } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
@@ -676,11 +676,13 @@ export function registerVoiceUtteranceRoutes(
     if (!roster.length) return c.json({ accepted: false, error: "No practice agent is running. Start voice practice again." }, 409);
     if (state.mode === "off") return c.json({ accepted: false, error: "Voice is off. Turn it on in Settings > Voice." }, 409);
     const text = parsed.data.text;
-    const accepted = await router.acceptTyped({ id: `typed-${randomUUID()}`, text, words: [], capturedAt: Date.now(),
+    const result = await router.acceptTyped({ id: `${TYPED_CAPTURE_PREFIX}${randomUUID()}`, text, words: [], capturedAt: Date.now(),
       backend: state.backend ?? "sherpa-onnx" }, roster);
-    // The one refusal past the mode: a typed cancel aimed at a message for a real agent.
-    if (!accepted) return c.json({ accepted: false, error: "A typed cancel only reaches the practice agents' own messages." }, 409);
-    return c.json({ accepted });
+    if (result === "accepted") return c.json({ accepted: true });
+    const error = result === "off" ? "Voice is off. Turn it on in Settings > Voice."
+      : result === "capacity" ? "Too many voice messages are waiting. Send or cancel some, then type the line again."
+      : "A typed cancel only reaches the practice agents' own messages.";
+    return c.json({ accepted: false, error }, 409);
   });
   app.post("/voice/utterances", gate, limitBody, async (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);

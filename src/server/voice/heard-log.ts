@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { HeardEntry } from "@shared/voice-routing.ts";
+import { isTypedCaptureId, type HeardEntry } from "@shared/voice-routing.ts";
 import type { SpokenNameIdentity } from "@shared/voice-names.ts";
 import {
   closestRosterName,
@@ -76,6 +76,8 @@ function fromRow(row: Row): HeardLogEntry {
   const suggested = row.suggested_json ? JSON.parse(row.suggested_json) as string[] : undefined;
   return {
     id: row.id, time: row.heard_at, mode: row.mode, text: row.text, outcome: row.outcome, rule: row.rule,
+    // A typed practice line stores no mode; its ID is what says it was typed.
+    ...(isTypedCaptureId(row.id) ? { typed: true as const } : {}),
     matchedName: row.matched_name, ...(row.matched_reference_name ? { matchedReferenceName: true as const } : {}),
     ...(row.prefix !== null && { prefix: row.prefix }), ...(suggested && { suggested }),
     pauseMs: row.pause_ms, detail: row.detail,

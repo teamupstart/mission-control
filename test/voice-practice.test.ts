@@ -14,7 +14,7 @@ import {
 } from "../src/server/voice-practice/agent-script.ts";
 import { tourRecipeFor, SERVER_TOURS, VOICE_PRACTICE_RECIPES } from "../src/server/tours.ts";
 import {
-  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, readPracticeProgress, settlePracticeStep,
+  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, practiceReplies, readPracticeProgress, settlePracticeStep,
   VOICE_PRACTICE_PROGRESS_KEY, writePracticeProgress, type PracticeObservation,
 } from "../src/web/lib/voice-practice.ts";
 import { VOICE_PRACTICE_STEPS } from "../src/web/tour/tours/voice-practice.ts";
@@ -167,7 +167,7 @@ function heard(over: Partial<HeardEntry>): HeardEntry {
 }
 const toEcho = (over: Partial<HeardEntry> = {}) => heard({ matchedKey: `task:${AGENT}`, matchedName: "Echo", rule: "exact", outcome: "sent", ...over });
 const observe = (entries: HeardEntry[], over: Partial<PracticeObservation> = {}): PracticeObservation => ({
-  since: 50, heard: entries, agentTaskId: AGENT, absentTaskId: ABSENT, focusedAt: null, draftSentAt: null, repliedAt: null, ...over,
+  since: 50, heard: entries, agentTaskId: AGENT, absentTaskId: ABSENT, focusedAt: null, draftSentAt: null, replies: [], ...over,
 });
 
 test("address passes once a message to the practice agent is delivered, not while it counts down", () => {
@@ -200,8 +200,28 @@ test("focus passes when the practice box took a voice focus and a draft was sent
 
 test("reply waits for the agent's written answer to the delivered question", () => {
   const asked = toEcho({ time: 100 });
-  assert.equal(checkPracticeStep("reply", observe([asked], { repliedAt: 90 })).passed, false);
-  assert.equal(checkPracticeStep("reply", observe([asked], { repliedAt: 120 })).passed, true);
+  assert.equal(checkPracticeStep("reply", observe([asked], { replies: [{ at: 90, answering: 80 }] })).passed, false);
+  assert.equal(checkPracticeStep("reply", observe([asked], { replies: [{ at: 120, answering: 105 }] })).passed, true);
+  // The focus step's draft answered late, after the question was asked: not this step's answer.
+  assert.equal(checkPracticeStep("reply", observe([asked], { replies: [{ at: 130, answering: 70 }] })).passed, false);
+});
+
+test("each written reply is tied to the user turn just before it", () => {
+  // The question is captured at 125 while the draft's turn still runs; it is delivered (135) only
+  // once that turn has ended, so the late answer to the draft answers the draft.
+  const messages = [
+    { role: "assistant" as const, ts: 105, text: "Hello." },
+    { role: "user" as const, ts: 110, text: "a short draft" },
+    { role: "assistant" as const, ts: 130, text: "Thanks for the draft." },
+    { role: "assistant" as const, ts: 131, text: "" },
+    { role: "user" as const, ts: 135, text: "what time is it on the moon? Answer aloud." },
+    { role: "assistant" as const, ts: 140, text: "Noon, more or less." },
+  ];
+  const replies = practiceReplies(messages, (m) => m.role === "assistant" && m.text !== "");
+  assert.deepEqual(replies, [{ at: 105, answering: null }, { at: 130, answering: 110 }, { at: 140, answering: 135 }]);
+  const asked = toEcho({ time: 125 });
+  assert.equal(checkPracticeStep("reply", observe([asked], { replies: replies.slice(0, 2) })).passed, false);
+  assert.equal(checkPracticeStep("reply", observe([asked], { replies })).passed, true);
 });
 
 test("resend passes on a delivered resend to the agent after the absent agent missed it", () => {

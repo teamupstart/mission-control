@@ -423,6 +423,7 @@ import {
   VOICE_PRACTICE_TOUR_ID,
   voicePracticeIntent,
   VoicePracticeStartSchema,
+  VoicePracticeStopSchema,
   type VoicePracticeAgent,
   type VoicePracticeLeftover,
 } from "@shared/voice-practice.ts";
@@ -10880,16 +10881,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // practises resending to the second, which stops as soon as it has said hello. Practice agents
   // an earlier run left open are closed first, so their call signs are free again, and each new
   // agent takes the first practice call sign no real agent answers to.
+  /** How long practice cleanup waits for an accepted stop to end the session. */
+  const PRACTICE_STOP_WAIT_MS = 10_000;
+  /** How soon Nova's stop is tried again after a refusal. */
+  const PRACTICE_STOP_RETRY_MS = 2_000;
+
   /**
-   * Close every voice practice agent still open: the page's Finish, Exit and leave, and a start
-   * that finds what an earlier run left behind. `closed` counts only the agents this call closed;
-   * an agent already gone counts in neither. `failed` names each one still open, with why.
+   * Close the voice practice agents still open: every one for a start, which sweeps up what an
+   * earlier run left behind, or only `only` for the page that launched them, so a page closing in
+   * one window never closes the run another window started since. `closed` counts the agents this
+   * call saw end; an agent already gone counts in neither list. `failed` names each one still open.
    */
-  async function closeVoicePractice(): Promise<{ closed: number; failed: VoicePracticeLeftover[] }> {
+  async function closeVoicePractice(only?: ReadonlySet<string>): Promise<{ closed: number; failed: VoicePracticeLeftover[] }> {
     const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
     let closed = 0;
     const failed: VoicePracticeLeftover[] = [];
     for (const task of registry.listTasks()) {
+      if (only && !only.has(task.id)) continue;
       const recipe = tourRecipeFor(tour, task);
       if (!recipe) continue;
       let error: string | null;
@@ -10900,13 +10908,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error = result.status === 200 ? null : String(result.body.error ?? "the session could not be closed");
       } else {
         // Closing records the outcome before it stops the session, so an earlier close whose stop
-        // failed left a done task with its session still running. Stop that session again; one
-        // already stopping is on its way out.
+        // failed left a done task with its session still running. Stop that session again.
         const session = task.sessionId ? registry.getSession(task.sessionId) : null;
-        if (!session || session.state === "exited" || session.state === "stopping") continue;
-        const stopped = await closeTourSession(session);
+        if (!session || session.state === "exited") continue;
+        const stopped = session.state === "stopping" ? { ok: true } : await closeTourSession(session);
         error = stopped.ok ? null : stopped.error ?? "the session could not be closed";
       }
+      // An accepted stop is not yet an ended session: a drain that fails restores it.
+      if (error === null) error = await practiceSessionEnded(registry.getTask(task.id)?.sessionId ?? task.sessionId);
       if (error === null) closed += 1;
       else failed.push({ taskId: task.id, callSign: task.callSign ?? null, error });
     }
@@ -10914,32 +10923,69 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
 
   /**
+   * Wait for a practice agent's accepted stop to finish, joining the supervisor's drain. Null once
+   * the session has ended, or why it has not: the drain failed (and the supervisor restored the
+   * session) or it did not finish in time. The scripted player exits as soon as its input closes.
+   */
+  async function practiceSessionEnded(sessionId: string | null): Promise<string | null> {
+    const session = sessionId ? registry.getSession(sessionId) : null;
+    if (!session || session.state === "exited" || session.runtime !== "sdk" || !sdkSessions) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve("the session is still stopping"), PRACTICE_STOP_WAIT_MS);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([sdkSessions.stop(session.id).then(() => null), late]);
+    } catch (error) {
+      return `the session could not be stopped: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Nova says hello, then stops, so the roster lists a name that is not running. The daemon stops
    * it rather than the scripted player leaving on its own: an exit before the dispatcher records
    * the launch is a failed launch, with no session, and the roster would not list Nova at all.
    * This waits for the launch to bind and the greeting turn to end, then stops the session the
-   * way the operator's Stop does. A launch that never binds is given up after a minute.
+   * way the operator's Stop does. A refused stop is logged and tried again; a launch that never
+   * binds, or a stop still refused, is given up after a minute, and the page then says it is
+   * waiting for Nova to stop.
    */
   function stopWhenGreeted(taskId: string): void {
     let finished = false;
+    let stopping = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       if (finished) return;
       finished = true;
       clearTimeout(deadline);
+      clearTimeout(retry);
       unsubscribe();
     };
     const check = () => {
-      if (finished) return;
+      if (finished || stopping) return;
       const task = registry.getTask(taskId);
       if (!task || isTerminalTask(task.status)) return finish();
       const session = task.status === "running" && task.sessionId ? registry.getSession(task.sessionId) : null;
       if (!session || session.state !== "idle") return;
-      finish();
-      void requestSessionStop(session, sdkSessions, undefined, pauses).catch((error: unknown) => {
-        console.warn(`[voice-practice] could not stop ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
-      });
+      stopping = true;
+      void requestSessionStop(session, sdkSessions, undefined, pauses)
+        .catch((error: unknown): ActionResult => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+        .then((result) => {
+          stopping = false;
+          if (result.ok) return finish();
+          console.warn(`[voice-practice] could not stop ${task.callSign ?? taskId}, trying again: ${result.error ?? "refused"}`);
+          clearTimeout(retry);
+          retry = setTimeout(check, PRACTICE_STOP_RETRY_MS);
+          retry.unref?.();
+        });
     };
-    const deadline = setTimeout(finish, 60_000);
+    const deadline = setTimeout(() => {
+      if (!finished) console.warn(`[voice-practice] gave up stopping ${taskId} after a minute`);
+      finish();
+    }, 60_000);
     deadline.unref();
     const unsubscribe = registry.subscribe(check);
     check();
@@ -10998,11 +11044,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, agents });
   });
 
-  // Finish, Exit and leaving the practice page all end here. Bodiless, so a page that is closing
-  // can still send it with `keepalive`. Not gated on the voice flag: turning voice off must not
-  // strand agents a practice run already launched.
+  // Finish, Exit and leaving the practice page all end here, naming the agents that page launched
+  // (`taskIds`), so a page closing in one window leaves alone a run another window started since.
+  // Without a body it closes every practice agent. A page that is closing sends it with
+  // `keepalive`. Not gated on the voice flag: turning voice off must not strand agents a practice
+  // run already launched.
   app.post(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, async (c) => {
-    const { closed, failed } = await closeVoicePractice();
+    const parsed = await parseBody(c, VoicePracticeStopSchema);
+    if (!parsed.ok) return parsed.res;
+    const { closed, failed } = await closeVoicePractice(parsed.data.taskIds && new Set(parsed.data.taskIds));
     if (failed.length === 0) return c.json({ ok: true, closed });
     // The page sends this as it closes and cannot show an answer, so the log is what keeps it.
     for (const agent of failed) {

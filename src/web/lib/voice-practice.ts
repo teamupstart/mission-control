@@ -97,8 +97,32 @@ export interface PracticeObservation {
   focusedAt: number | null;
   /** When a draft was last sent from the practice box, or null. */
   draftSentAt: number | null;
-  /** When the practice agent last wrote a reply, or null. */
-  repliedAt: number | null;
+  /** The practice agent's written replies, each with the turn it answers (`practiceReplies`). */
+  replies: readonly PracticeReply[];
+}
+
+/** One written reply: when it was written, and when the user turn it answers was, or null. */
+export interface PracticeReply {
+  at: number;
+  answering: number | null;
+}
+
+/**
+ * The agent's written replies from its transcript, each tied to the user turn just before it, so
+ * a late answer to an earlier turn (the focus step's draft) is not taken for the answer to this
+ * step's question. `written` says which assistant records are replies the page shows.
+ */
+export function practiceReplies<M extends { role: "user" | "assistant"; ts: number }>(
+  messages: readonly M[],
+  written: (message: M) => boolean,
+): PracticeReply[] {
+  const replies: PracticeReply[] = [];
+  let answering: number | null = null;
+  for (const message of messages) {
+    if (message.role === "user") answering = message.ts;
+    else if (written(message)) replies.push({ at: message.ts, answering });
+  }
+  return replies;
 }
 
 export type PracticeCheck =
@@ -168,7 +192,8 @@ export function checkPracticeStep(step: VoicePracticeStepId, observation: Practi
     }
     case "reply": {
       const asked = entries.find(delivered);
-      if (asked && observation.repliedAt !== null && observation.repliedAt >= asked.time) return { passed: true };
+      // The reply must answer a turn delivered after the question was asked, not an earlier one.
+      if (asked && observation.replies.some(reply => reply.answering !== null && reply.answering >= asked.time)) return { passed: true };
       return short(asked ? "Delivered. Waiting for the answer." : null);
     }
     case "resend": {

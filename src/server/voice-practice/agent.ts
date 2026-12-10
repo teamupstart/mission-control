@@ -83,6 +83,9 @@ function missionDescriptor(): { command: string; args?: string[]; env?: Record<s
   }
 }
 
+/** How long the MCP server has to answer `initialize`. */
+const MCP_INITIALIZE_MS = 10_000;
+
 async function missionTools(): Promise<typeof mcp> {
   if (mcp) return mcp;
   const descriptor = missionDescriptor();
@@ -114,10 +117,23 @@ async function missionTools(): Promise<typeof mcp> {
     pending.set(id, resolve);
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   });
-  const opened = await request("initialize", {
-    protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "voice-practice-agent", version: "1" },
-  });
-  if (opened.error) return null;
+  // Starting the server is bounded, unlike a tool call: a server that never answers would otherwise
+  // hold every later turn behind this one.
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const opened = await Promise.race([
+    request("initialize", {
+      protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "voice-practice-agent", version: "1" },
+    }),
+    new Promise<McpResult>(resolve => {
+      late = setTimeout(() => resolve({ error: { message: "Mission Control's MCP server did not start in time" } }), MCP_INITIALIZE_MS);
+      late.unref();
+    }),
+  ]);
+  clearTimeout(late);
+  if (opened.error) {
+    child.kill();
+    return null;
+  }
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   mcp = {
     child,

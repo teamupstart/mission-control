@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { act, app, cards, home, name, queued, readHeard, registry, roster, say } from "./helpers/voice-http.ts";
+import { answers, question } from "./helpers/voice-question.ts";
 import { mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
 import { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } from "../src/shared/voice-practice.ts";
@@ -75,6 +76,61 @@ test("a typed cancel cancels a practice message, never a real agent's", async (t
   assert.equal(cards.findLast((card) => card.id === practice.id)?.state, "cancelled");
   const cancel = await newestTyped("cancel");
   assert.deepEqual([cancel.rule, cancel.outcome], ["cancel", "control"]);
+});
+
+test("a typed split line that opens with cancel leaves a real agent's pending message alone", async (t) => {
+  roster.push(echo);
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+  await say("Steve, check the build", "real-split");
+  assert.equal((await typeLine("cancel, bagel, Echo, second message")).status, 200);
+  assert.equal(cards.findLast((card) => card.id === "real-split")?.state, "pending", "the real message still counts down");
+  const second = await newestTyped("Echo, second message");
+  assert.equal(cards.findLast((card) => card.id === second.id)?.state, "pending");
+  await act(second.id, "cancel");
+  await act("real-split", "cancel");
+});
+
+test("a typed name never picks the recipient of a real agent's unsure message", async (t) => {
+  roster.push(echo);
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+  await say("Steven ask Will about the build", "real-picker");
+  await registry.voiceRouter!.resolution("real-picker");
+  const picker = cards.findLast((card) => card.id === "real-picker");
+  assert.equal(picker?.state, "unsure");
+  assert.ok(picker.candidates.some((candidate) => candidate.title === "Will"), "the picker offers Will");
+  const before = [queued("Steve").length, queued("Will").length];
+  assert.equal((await typeLine("Will")).status, 200);
+  assert.equal(cards.findLast((card) => card.id === "real-picker")?.state, "unsure", "the real picker still waits");
+  assert.deepEqual([queued("Steve").length, queued("Will").length], before);
+  await act("real-picker", "cancel");
+});
+
+test("a typed correction never changes a real agent's answer", async (t) => {
+  roster.push(echo);
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+  question();
+  await say("Steve, option B", "real-answer");
+  assert.equal(answers()[0]?.text, "Postgres");
+  assert.equal((await typeLine("no, A")).status, 200);
+  assert.equal(answers()[0]?.text, "Postgres", "the real answer keeps its choice");
+  await act("real-answer", "cancel");
+  assert.deepEqual(answers(), []);
+});
+
+test("a typed separator on its own is marked typed", async (t) => {
+  roster.push(echo);
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+  await typeLine("bagel");
+  assert.equal((await newestTyped("bagel")).rule, "separator-only");
+});
+
+test("voice practice owns its agents' tasks: an edit is refused", async () => {
+  const edit = await app.request(`/api/tasks/${practiceTask.id}/update`, {
+    method: "POST", headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ labels: [] }),
+  });
+  assert.equal(edit.status, 409);
+  assert.match((await edit.json()).error, /Voice practice manages this task/);
+  assert.deepEqual(registry.getTask(practiceTask.id)?.labels, [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL]);
 });
 
 test("a typed line split at the separator word sends two practice messages", async (t) => {

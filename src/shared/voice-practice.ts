@@ -101,6 +101,14 @@ export const VoicePracticeUtteranceSchema = z.object({
 /** `POST /api/tours/voice-practice/start`: the repository the practice agents open in. */
 export const VoicePracticeStartSchema = z.object({ repoRoot: z.string().min(1) }).strict();
 
+/**
+ * `POST /api/tours/voice-practice/stop`: the practice agents the closing page launched. Absent
+ * (an empty body), every practice agent is closed.
+ */
+export const VoicePracticeStopSchema = z.object({
+  taskIds: z.array(z.string().min(1).max(128)).min(1).max(VOICE_PRACTICE_ROLES.length * 4).optional(),
+}).strict();
+
 /** One practice agent as the start route reports it. */
 export interface VoicePracticeAgent {
   role: VoicePracticeRole;

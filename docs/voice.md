@@ -1076,10 +1076,15 @@ passed nor skipped.
 
 **Type instead**, and the typing box that is always shown while voice cannot hear, sends a line
 to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
-but against a roster of the practice agents only, so a typed line never reaches a real agent, and
-a typed cancel reaches only a practice agent's card. Recently heard marks those entries **typed**.
-The route answers 409 when voice is off, when no practice agent is running, or for a typed cancel
-with nothing of the practice's own to cancel.
+but against a roster of the practice agents only, so a typed line never reaches a real agent.
+Every rule that acts on an existing card or question is scoped the same way: a typed cancel, a
+recipient or question pick, a "no, ..." correction and an unaddressed "reply" touch only a card
+whose agents are all practice agents. Recently heard marks those entries **typed**, and a typed
+line's capture ID (`typed:<uuid>`, which no listener capture can carry) keeps the mark on the
+stored row. The route answers 409 when voice is off, when no practice agent is running, when the
+voice cards are full, or for a typed cancel with a real agent's message pending and nothing of the
+practice's own to cancel. Speech on the practice page is routed as it is anywhere: a spoken real
+name reaches that real agent, so the preview promises no tokens only for the practice agents.
 
 "focus Echo" on the practice page keeps the page and puts the caret in its box instead of opening
 the fleet.

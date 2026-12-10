@@ -300,8 +300,9 @@ const VOICE_PRACTICE_ENTRY: TourEntry = {
   title: VOICE_PRACTICE_TITLE,
   preview: {
     summary:
-      "Talk to a practice agent and learn voice by doing it. The page tells you what to say, "
-      + "checks what voice heard, and nothing you say reaches a real agent or costs tokens.",
+      "Talk to a practice agent and learn voice by doing it. The page tells you what to say "
+      + "and checks what voice heard. The practice agents run no model, so talking to them costs no tokens. "
+      + "Speech is routed as usual, so name only the practice agents.",
     outcomes: [
       "Address, cancel and focus an agent by voice",
       "Hear an answer aloud and rescue a lost message",

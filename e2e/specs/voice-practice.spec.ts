@@ -3,10 +3,11 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { Task } from "../../src/shared/types.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { setupCards } from "../fixtures/voice-cards.ts";
+import { holdToTalk, setupCards } from "../fixtures/voice-cards.ts";
 import { beListener, enableVoice, sayAccepted, startSpeech } from "../fixtures/voice.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -197,14 +198,68 @@ test("with no listener the lines are typed, routed the same way, and progress re
   });
 });
 
+/** Start the page at `step` by saving every earlier step as passed, as a returning operator would have. */
+async function resumeAt(page: Page, step: string): Promise<void> {
+  const steps = ["address", "cancel", "focus", "reply", "resend", "heard", "separator", "question", "settings"];
+  const passed = steps.slice(0, steps.indexOf(step));
+  await page.evaluate((progress) => localStorage.setItem("mission-control.voice-practice.progress", progress),
+    JSON.stringify({ passed, skipped: [], finished: false }));
+}
+
+test("a step this voice setup cannot do offers Skip, and a Finish that cannot close the agents says so", async ({ dashboard: page, daemon }) => {
+  // Push-to-talk with a listener and its shortcut: voice can hear, so only the separator step's
+  // mode makes Skip appear.
+  const pushToTalk = await holdToTalk(page, daemon);
+  try {
+    await test.step("the separator step offers Skip in Push-to-talk, where it cannot be done", async () => {
+      await resumeAt(page, "separator");
+      await openFromPalette(page);
+      await expect(heading(page, "Two messages in one breath")).toBeVisible();
+      await practiceReady(page, daemon);
+      await expect(page.getByText(/You are in Push-to-talk/)).toBeVisible();
+      await expect(page.getByText(/cannot hear you right now/)).toBeHidden();
+      await evidence(page, "6-separator-push-to-talk");
+      await page.getByRole("button", { name: "Skip", exact: true }).click();
+      await expect(heading(page, "Answer a question")).toBeVisible();
+      await expect(page.getByRole("listitem", { name: /Two messages in one breath: skipped/ })).toBeVisible();
+    });
+
+    await test.step("a Finish whose cleanup fails says so and offers to close them again", async () => {
+      await resumeAt(page, "settings");
+      await page.reload();
+      await expect(heading(page, "Make it yours")).toBeVisible();
+      await practiceReady(page, daemon);
+      const stop = `**/api/tours/voice-practice/stop`;
+      await page.route(stop, (route) => route.fulfill({ status: 500, contentType: "application/json",
+        body: JSON.stringify({ ok: false, closed: 0, failed: [], error: "Could not close Echo." }) }));
+      await page.getByRole("button", { name: "Finish", exact: true }).click();
+      await expect(heading(page, "You finished voice practice")).toBeVisible();
+      await expect(page.getByRole("alert")).toContainText("The practice agents could not all be closed: Could not close Echo.");
+      await expect(page.getByText("The practice agents are closed.")).toBeHidden();
+      await evidence(page, "6-finish-cleanup-failed");
+      await page.unroute(stop);
+      await page.getByRole("button", { name: "Close them again" }).click();
+      await expect(page.getByRole("status").filter({ hasText: "The practice agents are closed." })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("button", { name: "Close them again" })).toBeHidden();
+      await expect.poll(async () => (await practiceTasks(daemon)).every((task) => ["done", "cancelled"].includes(task.status)),
+        { timeout: 30_000 }).toBe(true);
+    });
+  } finally {
+    pushToTalk.stop();
+  }
+});
+
 test("the login picker advertises voice practice to a profile that predates it, and Start opens the page", async ({ page, daemon }) => {
   await enableVoice(daemon);
   // A record an older build wrote: it saw the residents announcement and opted out of the picker.
-  const pinned = await fetch(`${daemon.baseURL}/api/ui/config`, {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ showToursOnStartup: false, announcedTours: ["residents"] }),
+  // Written to the database, as that build left it: through the API, a list that names tours is
+  // added to the stored one, which a fresh profile already fills with every tour.
+  withDaemonDb(daemon, (db) => {
+    db.prepare(
+      `INSERT INTO app_config (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, announcedTours: ["residents"] }));
   });
-  expect(pinned.ok).toBe(true);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   const picker = page.getByRole("dialog", { name: "Explore Mission Control" });
   await expect(picker).toBeVisible();

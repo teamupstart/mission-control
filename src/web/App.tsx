@@ -2223,9 +2223,8 @@ export function App(): React.JSX.Element {
     residentsTourOpenedDrawer.current = false;
     // Dismissed midway: the tour is owed its announcement again, so the next window's picker
     // features it once more. The debt lives in this browser only, and the daemon is never asked
-    // to take the tour back off `announcedTours`: that list is written whole, so a late re-arm
-    // could land after another window had already announced the tour and quietly owe it a
-    // second time. A picker opening's own record write, or a run seen through, settles it.
+    // to take the tour back off `announcedTours`: that list only grows, and a late re-arm could
+    // land after another window had already announced the tour and quietly owe it a second time. A picker opening's own record write, or a run seen through, settles it.
     if (residentsTourReachedEnd.current) settleOwedAnnouncements(["residents"]);
     else oweAnnouncement("residents");
     residentsTourReachedEnd.current = false;

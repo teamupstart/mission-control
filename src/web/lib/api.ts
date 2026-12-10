@@ -2427,8 +2427,9 @@ export const api = {
    */
   startVoicePractice: (repoRoot: string) =>
     post<ActionResult & { agents?: VoicePracticeAgent[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, { repoRoot }),
-  /** Close every voice practice agent still open. */
-  stopVoicePractice: () => post<ActionResult & { closed?: number; failed?: VoicePracticeLeftover[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`),
+  /** Close the practice agents a page launched (`taskIds`), or every one still open. */
+  stopVoicePractice: (taskIds?: readonly string[]) => post<ActionResult & { closed?: number; failed?: VoicePracticeLeftover[] }>(
+    `/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, taskIds?.length ? { taskIds } : undefined),
   /**
    * The practice page's typed fallback: route one typed line the way a heard one is routed, among
    * the practice agents only. `accepted` is false when voice is off.

@@ -1,6 +1,6 @@
 # Claude-session control (preview)
 
-From a built checkout, start Mission Control and run `node dist/cli/mctl.mjs setup`. Setup enables the `headless-mode` preview flag, the Claude Code launcher (`modv2-launcher`) and its keyboard shortcuts (`modv2-keys`), so every new Claude Code session opens on the launcher menu. It stages the built mod in the Mission Control state directory, and installs it for the current Claude Code user. It detects Claude through `MISSION_CLAUDE_BIN`, PATH, or supported local installation paths. An explicit binary override is authoritative.
+From a built checkout, start Mission Control and run `node dist/cli/mctl.mjs setup`. Setup enables the `headless-mode` preview flag, the Claude Code launcher (`modv2-launcher`) and its keyboard shortcuts (`modv2-keys`), so every new Claude Code session opens on the launcher menu. It also turns on task shaping (`task-shaping`), and `--shapers <path>` registers shaper manifests; see [Set up from mctl](task-shaping.md#set-up-from-mctl). It stages the built mod in the Mission Control state directory, and installs it for the current Claude Code user. It detects Claude through `MISSION_CLAUDE_BIN`, PATH, or supported local installation paths. An explicit binary override is authoritative.
 
 Run `node dist/cli/mctl.mjs doctor` to check the daemon, flag, token, Claude, installed mod, staged version, and allowed daemon calls. The token check sends the token the mod would send to a route that checks it, so a `MISSION_HOME` or `MISSION_API_TOKEN` that names another state directory fails here instead of in Claude Code. Doctor reports enabled plugins with load errors as failures. It does not change settings or spend model tokens. Every command answers `mctl <command> --help` with its usage.
 
@@ -27,7 +27,7 @@ mctl trust revoke [path]   # remove that repository's own entry; Live delivery s
 
 `revoke` says so when a broader entry, such as a parent directory, still covers the repository. While auto-trust is on, it also warns that the next Claude Code session in the repository trusts it again; status reports auto-trust beside Live delivery. These commands use the operator's daemon token, so an agent session cannot make a grant: `mission_settings` keeps `workflows.liveEnabled` and `workflows.repoAllowlist` with the operator.
 
-Run `node dist/cli/mctl.mjs setup --off` to turn off the preview and the launcher without uninstalling the plugin. To remove the plugin, run `claude plugin uninstall mission-controller@mission-control --scope user`. Service installation and the Codex setup step are not available in this build.
+Run `node dist/cli/mctl.mjs setup --off` to turn off the preview, the launcher, the keyboard shortcuts and task shaping without uninstalling the plugin. To remove the plugin, run `claude plugin uninstall mission-controller@mission-control --scope user`. Service installation and the Codex setup step are not available in this build.
 
 ## The Mission Control pane
 

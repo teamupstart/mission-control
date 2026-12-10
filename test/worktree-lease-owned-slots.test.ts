@@ -6,6 +6,7 @@ import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-regis
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import { openDb } from "../src/server/db.ts";
 import { buildClaimEnvironment } from "../src/server/worktrees/claim.ts";
+import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import {
   WorktreeManager,
   type WorktreeAcquireResult,
@@ -297,4 +298,96 @@ test("with the flag off, nothing records a layer and the sweep keeps its own rul
   assert.equal((await m.release(first)).outcome, "released");
   assert.equal(onlySlot(m).preparedLayer, null);
   await assert.rejects(m.rebuildLayer(onlySlot(m).id, onlySlot(m).version), /Lease-owned slot state is off/);
+});
+
+/**
+ * Occupancy that, once armed, turns occupied as soon as the slot's reset has run: the reset can
+ * take a while, and a process that enters meanwhile must stop the deletion that follows it.
+ */
+function occupiedAfterReset() {
+  let armed = false;
+  let entered = false;
+  class EnteredDuringReset extends NativeWorktreeGit {
+    override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
+      const reset = await super.reset(...args);
+      if (armed) entered = true;
+      return reset;
+    }
+  }
+  return {
+    git: new EnteredDuringReset(),
+    arm: () => { armed = true; },
+    occupancy: (paths: readonly string[]): Promise<Map<string, WorktreeOccupancy>> => Promise.resolve(new Map(paths.map((path) => [path, {
+      status: "known" as const,
+      occupants: entered ? [{ pid: 91, ppid: 1, startRaw: "now", startMs: 1, command: "node", cwd: path, knownOwner: null }] : [],
+    }]))),
+  };
+}
+
+test("a process that enters a returning slot during its reset stops the deletion: nothing is deleted", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-return-occupied-");
+  const occupied = occupiedAfterReset();
+  const m = manager({}, { git: occupied.git, occupancy: occupied.occupancy });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/out.js"), "built");
+
+  occupied.arm();
+  const released = await m.release(lease);
+  assert.equal(released.outcome, "refused", JSON.stringify(released));
+  if (released.outcome === "refused") assert.match(released.reason, /occupy the worktree/);
+  assert.equal(readFileSync(join(lease.path, "dist/out.js"), "utf8"), "built", "nothing is deleted beside a live process");
+  assert.equal(onlySlot(m).state, "returning", "the slot is never made available while its output remains");
+});
+
+test("a process that enters a reused slot during its reset cancels the reservation: nothing is deleted", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-acquire-occupied-");
+  const occupied = occupiedAfterReset();
+  const m = manager({}, { git: occupied.git, occupancy: occupied.occupancy });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  // Ignored output in an idle slot, from whoever was in it last: the next lease deletes it.
+  mkdirSync(join(first.path, "dist"), { recursive: true });
+  writeFileSync(join(first.path, "dist/out.js"), "left behind");
+
+  occupied.arm();
+  const second = await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2");
+  assert.notEqual(second.outcome, "acquired", JSON.stringify(second));
+  assert.match(JSON.stringify(second), /occupy the worktree/);
+  assert.equal(readFileSync(join(first.path, "dist/out.js"), "utf8"), "left behind", "nothing is deleted beside a live process");
+  const slot = onlySlot(m);
+  assert.equal(slot.state, "available", "the cancelled reservation leaves the slot available");
+  assert.equal(slot.activeLeaseId, null);
+});
+
+test("a resume whose exclusive access lapsed only observes: lease output that appeared since is kept", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-resume-observe-");
+  const m = manager();
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/first.js"), "deleted at return");
+  // The return resets and deletes its output, then stops short of publishing availability.
+  const held = await m.release(lease, { beforePublish: async () => "publication held" });
+  assert.notEqual(held.outcome, "released", JSON.stringify(held));
+  assert.equal(onlySlot(m).state, "returning");
+  assert.equal(existsSync(join(lease.path, "dist")), false, "the first attempt deleted the lease output");
+  // The resuming caller holds the same lease at the returning row's version.
+  const resumed = { ...lease, slotVersion: onlySlot(m).version };
+
+  // Exclusive access lapsed: something wrote into the slot before the return is resumed.
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/late.js"), "written after the reset");
+  const observed = await m.release(resumed, { accountingOnly: true });
+  assert.equal(observed.outcome, "refused", JSON.stringify(observed));
+  if (observed.outcome === "refused") assert.match(observed.reason, /Ignored files appeared in the slot after its interrupted reset/);
+  assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset", "an observing resume deletes nothing");
+  assert.equal(onlySlot(m).state, "returning", "the slot stays unavailable");
+
+  // A resume that holds exclusive access again deletes it and publishes the slot.
+  assert.equal((await m.release({ ...lease, slotVersion: onlySlot(m).version })).outcome, "released");
+  assert.equal(existsSync(join(lease.path, "dist")), false);
+  assert.equal(onlySlot(m).state, "available");
 });

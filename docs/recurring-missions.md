@@ -17,10 +17,14 @@ The overlay has three screens:
 - **Missions** - a rail to search and filter (All / Healthy / Paused / Attention) the live
   list, and beside it one mission's detail: what it does (its name, its cadence as a
   sentence, and the task every run files), its **spine**, and a Configuration disclosure
-  holding the exact stored cron, time zone, policies and task defaults. Its actions are
-  Pause/Resume, Edit, Archive, and **Run now** (requests a manual occurrence, paused or not;
-  it files a backlog task only when the schedule's policies and safety checks allow, and it
-  never runs an agent).
+  holding the exact stored cron, time zone, policies and task defaults. The detail header
+  carries Pause/Resume, Edit, **Archive** and **Delete** in every state, paused, needing
+  attention or unreadable included; the foot carries **Run now** (requests a manual
+  occurrence, paused or not; it files a backlog task only when the schedule's policies and
+  safety checks allow, and it never runs an agent). Each rail row also has its own Archive
+  action, shown on hover, on keyboard focus and on the selected row. The **Archived** button
+  at the foot of the rail lists archived missions, with a count; see
+  [Archive, unarchive and delete](#archive-unarchive-and-delete).
 - **Create / edit** - a configuration form (not a compose surface) in five groups: the task
   template, the cadence and time zone, laptop availability, the overlap, missed-run and
   completion guardrails, and preview-and-enable. The template's **After work** names the
@@ -38,19 +42,26 @@ The overlay has three screens:
   enable** re-previews the exact definition before enabling it, so a stale preview can never
   enable changed data.
 - **Run history** - the spine on its own, for a generated task's deep link into a mission the
-  live catalog no longer lists because it was archived. History survives archive.
+  live catalog no longer lists because it was archived. History survives archive. When the
+  mission was **deleted**, the link opens a plain "This mission was deleted." state instead.
 
 ### Creating missions from a session through MCP
 
 Ask a session, for example: "Create a recurring mission to audit dependencies every
 Monday at 8am America/New_York in this repository."
 
-The MCP server exposes three tools:
+The MCP server exposes six tools:
 
 - `preview_schedule`: validate the definition and show future instants without saving.
 - `create_schedule`: save the mission, enabled by default; `enabled: false` saves paused.
 - `list_schedules`: read the live catalog, including paused missions, templates, health and
   next run times. Check this before retrying a create whose response was lost.
+- `set_schedule_enabled`: pause (`enabled: false`) or resume (`enabled: true`) one live
+  mission by `scheduleId`. Resuming starts from now and owes nothing for the pause.
+- `archive_schedule`: archive one mission by `scheduleId`, keeping its history.
+- `delete_schedule`: permanently delete one mission by `scheduleId`, live or archived. It
+  requires `confirm: true` and is meant only for an explicit operator request; prefer
+  `archive_schedule` when the history should be kept.
 
 For example, preview and then create with this definition:
 
@@ -77,9 +88,39 @@ The default policies are `skip-active`, `coalesce-latest` and `manual` completio
 Creation returns the saved schedule id, canonical definition and `nextRunAt`. It does not
 launch an agent. Due runs enter the backlog and remain subject to Foreman's usual launch
 controls. The existing one-hour minimum interval, five-field cron, time-zone validation,
-catch-up and overlap rules all apply. Edit, pause, resume or archive in **Missions**.
+catch-up and overlap rules all apply. Edit and unarchive in **Missions**; pause, resume,
+archive and delete there or through the tools above.
 An older daemon requires an update or restart before
 these tools work.
+
+### Archive, unarchive and delete
+
+There are two ways to retire a mission, and both are confirmed in the same dialog whether you
+started from the rail or from the detail header:
+
+- **Archive** stops the clock and moves the mission to **Archived**. Nothing is removed: its
+  revisions and run history stay, and its generated tasks still deep-link to that history.
+  An archived mission cannot be edited or run.
+- **Unarchive**, from an archived mission's detail, returns it to the live list **paused**.
+  Archive cleared whatever state it had, and a mission coming back must not start filing work
+  until you press Resume, which starts the clock from the resume instant.
+- **Delete** is permanent and works on a live or an archived mission. It removes the mission,
+  its revisions and its run history, and the clock stops. The tasks it already filed are not
+  touched: they keep their status, their worktrees and their provenance chip, and their deep
+  link into the mission opens a "This mission was deleted." state.
+
+One part of the ledger outlives a delete. A run whose task is still open (not `done`,
+`cancelled` or `failed`) keeps its occurrence row and the revision it was filed under, because
+the [completion policy](#when-a-run-finishes-but-its-task-does-not) that task was filed with
+is read through exactly that pair. Removing them would silently turn an
+`auto-on-conclusion` run into a manual one. Those rows are unreachable once the mission is
+gone: history and the catalog both start from the mission itself.
+
+A delete is safe against a run being filed at the same moment. It takes the same per-mission
+lock the scheduler and Run now hold while they decide, claim and file a task, so a run already
+in progress finishes first and its task survives the delete as an ordinary filed task. A tick
+that read the mission as due re-reads it after the delete and files nothing, and the claim
+transaction itself refuses a mission that no longer exists.
 
 ### The spine
 
@@ -131,16 +172,22 @@ POST /api/schedules/:id/update             apply an edit as a new revision
 POST /api/schedules/:id/set-enabled        pause or resume
 POST /api/schedules/:id/run-now            request a manual occurrence, paused or not
 POST /api/schedules/:id/archive            retire it, keeping its history
-GET  /api/schedules/:id/occurrences        paginated run history (includes archived schedules)
+GET  /api/schedules/archived               archived missions, newest archive first (on demand)
+POST /api/schedules/:id/unarchive          return an archived mission to the catalog, paused
+POST /api/schedules/:id/delete             delete permanently; body must be {"confirm": true}
+GET  /api/schedules/:id/occurrences        paginated run history (includes archived schedules;
+                                           404 once the mission is deleted)
 ```
 
 Every mutation is validated by a shared zod schema and preview accepts the exact save
 definition, so the browser cannot preview a cadence the save route would refuse. The catalog
 is **live over the existing SSE stream** - a top-level `schedules` collection in the
 snapshot, plus `schedule_upsert` / `schedule_remove` events - so it never polls; occurrence
-history is the one page-oriented read, fetched on demand. Archiving emits a removal from the
-live catalog *after* the durable write, and the archived schedule stays reachable through its
-history route so a generated task can still deep-link to it. The plan is
+history is the one page-oriented read, fetched on demand. Archiving and deleting both emit a
+removal from the live catalog *after* the durable write, and the archived schedule stays
+reachable through its history route so a generated task can still deep-link to it. The
+archived list is the other on-demand read. The MCP aliases under `/mcp/schedules/:id/`
+(`set-enabled`, `archive`, `delete`) share these handlers and require the MCP token. The plan is
 [`docs/plans/recurring-missions/plan.md`](plans/recurring-missions/plan.md); a
 sleep/wake dogfood checklist is in
 [`docs/runbooks/recurring-missions-standby.md`](runbooks/recurring-missions-standby.md).

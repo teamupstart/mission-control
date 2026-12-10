@@ -3,7 +3,13 @@ import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
 } from "@shared/settings-mcp.ts";
-import { McpCreateScheduleSchema, McpSchedulePreviewSchema } from "@shared/protocol.ts";
+import {
+  McpArchiveScheduleSchema,
+  McpCreateScheduleSchema,
+  McpDeleteScheduleSchema,
+  McpSchedulePreviewSchema,
+  McpSetScheduleEnabledSchema,
+} from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
@@ -863,11 +869,11 @@ const scheduleToolGuidance =
   "A due run files a backlog task, not an immediate agent launch. Foreman's existing gates govern execution. " +
   "Mission Control must be running; missed runs follow missedPolicy on wake or restart. ";
 
-async function scheduleRequest(path: string, method: string, body?: unknown) {
+async function scheduleRequest(path: string, method: string, body?: unknown, unchanged = "no schedule was created") {
   try {
     const res = await http(path, method, body, false, AbortSignal.timeout(30_000));
     if (res.status === 404 && !res.headers.get("content-type")?.includes("application/json")) {
-      return textResult("This daemon does not support recurring missions through MCP. Update or restart Mission Control; no schedule was created.", true);
+      return textResult(`This daemon does not support this recurring-mission operation through MCP. Update or restart Mission Control; ${unchanged}.`, true);
     }
     if (!res.ok) return textResult(`Schedule request failed (${res.status}): ${await res.text()}`, true);
     return textResult(JSON.stringify(await res.json(), null, 2));
@@ -883,7 +889,8 @@ server.registerTool("create_schedule", {
     "Enabled by default; enabled:false saves paused. Defaults: skip active work, coalesce missed runs to the latest, " +
     "manual completion, inherited kind agent and no after-work workflow. Choose auto-on-conclusion for runs " +
     "Foreman may complete without a merged PR. Returns the durable schedule, canonical repository and nextRunAt. " +
-    "Use list_schedules to inspect saved missions and the Missions dashboard to edit, pause or archive them.",
+    "Use list_schedules to inspect saved missions, set_schedule_enabled to pause or resume one, archive_schedule or " +
+    "delete_schedule to retire one, and the Missions dashboard to edit them.",
   inputSchema: McpCreateScheduleSchema,
 }, async (input) => scheduleRequest("/mcp/schedules", "POST", {
   ...input, template: { ...input.template, repoRoot: resolve(input.template.repoRoot) },
@@ -906,6 +913,35 @@ server.registerTool("list_schedules", {
     "Use this to check whether a mission already exists before creating one or retrying an uncertain create.",
   inputSchema: {},
 }, async () => scheduleRequest("/mcp/schedules", "GET"));
+
+const scheduleIdPath = (id: string, action: string) => `/mcp/schedules/${encodeURIComponent(id)}/${action}`;
+
+server.registerTool("set_schedule_enabled", {
+  title: "Pause or resume a recurring mission",
+  description: "Pause (enabled:false) or resume (enabled:true) one live recurring mission by scheduleId from list_schedules. " +
+    "A paused mission files nothing; resuming starts from now and owes no runs for the pause. Tasks already filed are unaffected. " +
+    "Returns the updated schedule.",
+  inputSchema: McpSetScheduleEnabledSchema,
+}, async ({ scheduleId, enabled }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "set-enabled"), "POST", { enabled }, "the mission was not changed"));
+
+server.registerTool("archive_schedule", {
+  title: "Archive a recurring mission",
+  description: "Archive one recurring mission by scheduleId: its clock stops and it leaves list_schedules, but its run history " +
+    "is kept and the operator can unarchive or delete it from the Missions dashboard. Tasks already filed are unaffected. " +
+    "Prefer this over delete_schedule unless the operator asked for permanent deletion. Returns the archived schedule.",
+  inputSchema: McpArchiveScheduleSchema,
+}, async ({ scheduleId }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "archive"), "POST", {}, "the mission was not changed"));
+
+server.registerTool("delete_schedule", {
+  title: "Delete a recurring mission",
+  description: "Permanently delete one recurring mission by scheduleId, live or archived, only on the operator's explicit request. " +
+    "Removes the mission, its revisions and its run history; it cannot be undone. Tasks it already filed keep working " +
+    "and finish under the policy they were filed with. Requires confirm:true. Use archive_schedule to keep the history.",
+  inputSchema: McpDeleteScheduleSchema,
+}, async ({ scheduleId }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "delete"), "POST", { confirm: true }, "the mission was not deleted"));
 
 /** Saved task facts only: never resolve another session's private state. */
 function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {

@@ -27,9 +27,14 @@ import { Tooltip } from "../Tooltip.tsx";
  * picks one mission out of a list. Execution mode is not per-row information at all in V1 -
  * every mission has the same one - so it appears only when it is UNREADABLE, which is the
  * case a row genuinely has to flag.
+ *
+ * Archived missions are a second list. They are out of the SSE catalog, so the panel fetches
+ * them on demand and hands them in as `schedules` while the Archived view is open; the rail
+ * shows them under the same search, with their own empty state. Each live row also carries
+ * an Archive action, so retiring a mission never depends on finding it in the detail.
  */
 
-const FILTERS: { id: ScheduleCatalogFilter; label: string }[] = [
+const FILTERS: { id: Exclude<ScheduleCatalogFilter, "archived">; label: string }[] = [
   { id: "all", label: "All" },
   { id: "healthy", label: "Healthy" },
   { id: "paused", label: "Paused" },
@@ -42,26 +47,38 @@ export function ScheduleCatalog({
   onSelect,
   connected,
   hasSnapshot,
+  filter,
+  onFilterChange,
+  archivedCount,
+  archivedLoading = false,
+  onRequestArchive,
 }: {
+  /** The live catalog, or the archived list while `filter` is `archived`. */
   schedules: MissionSchedule[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   connected: boolean;
   hasSnapshot: boolean;
+  filter: ScheduleCatalogFilter;
+  onFilterChange: (filter: ScheduleCatalogFilter) => void;
+  /** How many missions are archived, when known. Labels the Archived toggle. */
+  archivedCount: number | null;
+  /** The archived list is being fetched. */
+  archivedLoading?: boolean;
+  /** Ask the panel to confirm and archive one live mission. */
+  onRequestArchive: (schedule: MissionSchedule) => void;
 }): React.JSX.Element {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ScheduleCatalogFilter>("all");
+  const archivedView = filter === "archived";
 
-  const visible = useMemo(
-    () =>
-      sortSchedulesForCatalog(
-        schedules.filter(
-          (schedule) =>
-            scheduleMatchesFilter(schedule, filter) && scheduleMatchesQuery(schedule, query),
-        ),
-      ),
-    [schedules, filter, query],
-  );
+  const visible = useMemo(() => {
+    const matching = schedules.filter(
+      (schedule) => scheduleMatchesFilter(schedule, filter) && scheduleMatchesQuery(schedule, query),
+    );
+    // Archived missions keep the daemon's order, most recently archived first: health is
+    // meaningless for a mission that no longer runs.
+    return archivedView ? matching : sortSchedulesForCatalog(matching);
+  }, [schedules, filter, query, archivedView]);
 
   return (
     <div className="rm-catalog">
@@ -82,7 +99,7 @@ export function ScheduleCatalog({
                 role="tab"
                 aria-selected={filter === entry.id}
                 className={filter === entry.id ? "is-active" : ""}
-                onClick={() => setFilter(entry.id)}
+                onClick={() => onFilterChange(entry.id)}
               >
                 {entry.label}
               </button>
@@ -97,7 +114,17 @@ export function ScheduleCatalog({
         </p>
       )}
 
-      {!hasSnapshot && schedules.length === 0 ? (
+      {archivedView && (
+        <p className="rm-archived-cap">
+          Archived missions do not run. Open one to unarchive it or delete it.
+        </p>
+      )}
+
+      {archivedView && archivedLoading && schedules.length === 0 ? (
+        <p className="rm-empty">Loading archived missions…</p>
+      ) : archivedView && schedules.length === 0 ? (
+        <p className="rm-empty">No archived missions.</p>
+      ) : !hasSnapshot && schedules.length === 0 ? (
         <p className="rm-empty">Loading catalog…</p>
       ) : schedules.length === 0 ? (
         <p className="rm-empty">
@@ -112,16 +139,51 @@ export function ScheduleCatalog({
            activated. The semantics now come from the elements themselves. */
         <ul className="rm-catalog-rows">
           {visible.map((schedule) => (
-            <li key={schedule.id}>
+            <li key={schedule.id} className="rm-row-item">
               <ScheduleRow
                 schedule={schedule}
                 selected={schedule.id === selectedId}
                 onSelect={() => onSelect(schedule.id)}
               />
+              {/* A sibling of the row button, never inside it: a button nested in a button
+                  is invalid and unreachable by keyboard. Shown on hover, on focus and on the
+                  selected row, so it neither crowds the rail nor hides from a keyboard. */}
+              {!archivedView && (
+                <Tooltip label={`Archive ${schedule.name}`}>
+                  <button
+                    className="rm-row-action"
+                    aria-label={`Archive ${schedule.name}`}
+                    onClick={() => onRequestArchive(schedule)}
+                  >
+                    Archive
+                  </button>
+                </Tooltip>
+              )}
             </li>
           ))}
         </ul>
       )}
+
+      <div className="rm-catalog-foot">
+        <Tooltip
+          label={
+            archivedView
+              ? "Back to the live missions"
+              : "Show archived missions, where they can be unarchived or deleted"
+          }
+        >
+          <button
+            className={`rm-archived-toggle${archivedView ? " is-active" : ""}`}
+            aria-pressed={archivedView}
+            onClick={() => onFilterChange(archivedView ? "all" : "archived")}
+          >
+            {archivedView ? "← Live missions" : "Archived"}
+            {!archivedView && archivedCount !== null && (
+              <span className="rm-archived-count">{archivedCount}</span>
+            )}
+          </button>
+        </Tooltip>
+      </div>
     </div>
   );
 }

@@ -255,6 +255,15 @@ export interface ScheduleService {
   setEnabled(id: string, enabled: boolean): Promise<ScheduleSaveResult>;
   runNow(id: string): Promise<ScheduleRunNowResult>;
   archive(id: string): Promise<MissionSchedule | null>;
+  /** Archived schedules, newest archive first. Read on demand; the live catalog excludes them. */
+  listArchived(): MissionSchedule[];
+  /** Return an archived schedule to the live catalog, paused. Null when there is no such row. */
+  unarchive(id: string): Promise<MissionSchedule | null>;
+  /**
+   * Permanently remove a schedule, live or archived. Null when there is no such row.
+   * Serialized with the scheduler so a due run cannot be filed against it mid-delete.
+   */
+  delete(id: string): Promise<store.DeleteScheduleResult | null>;
 }
 
 export class ScheduleManager implements ScheduleService {
@@ -514,6 +523,52 @@ export class ScheduleManager implements ScheduleService {
     return schedule;
   }
 
+  listArchived(): MissionSchedule[] {
+    return store.listArchivedSchedules(this.now());
+  }
+
+  /**
+   * Bring an archived schedule back to the live catalog, paused. It returns paused on
+   * purpose: archive cleared whatever state it had, and a mission coming back must not
+   * start filing work until somebody presses Resume, which anchors at the resume instant.
+   */
+  async unarchive(id: string): Promise<MissionSchedule | null> {
+    const schedule = store.unarchiveSchedule(id, this.now());
+    if (!schedule) return null;
+    this.notifySchedule(schedule);
+    this.log("unarchived", { schedule: id });
+    return schedule;
+  }
+
+  /**
+   * Permanently delete a schedule, live or archived.
+   *
+   * Taken under the same per-schedule lock the tick, Run now and recovery hold while they
+   * decide, claim and file a task. So a due run that is being filed at this moment finishes
+   * first - its task exists and its ledger row is closed - and the delete then sees it as an
+   * ordinary filed task. A tick that read this schedule as due and is still queued behind the
+   * lock re-reads it, finds nothing, and files nothing; `claimOccurrence` also refuses a
+   * missing schedule inside its own transaction, so there is no window in which a run can be
+   * reserved against a row that is gone.
+   *
+   * The live catalog hears about it only AFTER the durable delete, through the same
+   * `remove` the archive path uses, so `schedule_remove` never announces a delete that
+   * could still roll back.
+   */
+  async delete(id: string): Promise<store.DeleteScheduleResult | null> {
+    return this.withScheduleLock(id, async () => {
+      const result = store.deleteSchedule(id);
+      if (!result) return null;
+      this.notifier.remove(id);
+      this.log("deleted", {
+        schedule: id,
+        removedOccurrences: result.removedOccurrences,
+        retainedOccurrences: result.retainedOccurrences,
+      });
+      return result;
+    });
+  }
+
   /**
    * Validate an edit and canonicalize both halves of it.
    *
@@ -710,9 +765,14 @@ export class ScheduleManager implements ScheduleService {
     for (const schedule of store.dueSchedules(now)) {
       summary.schedules++;
       try {
-        await this.withScheduleLock(schedule.id, () =>
-          this.tickSchedule(schedule, now, summary),
-        );
+        await this.withScheduleLock(schedule.id, async () => {
+          // Re-read inside the lock: a delete or archive may have committed while this
+          // tick waited for it, and the snapshot above would otherwise go on to look up
+          // revisions for a schedule that no longer runs.
+          const current = store.getSchedule(schedule.id, now);
+          if (!current || current.archivedAt !== null) return;
+          await this.tickSchedule(schedule, now, summary);
+        });
       } catch (err) {
         // Contained per schedule: one mission with an unreadable template must not stop
         // the rest of the catalog from running.

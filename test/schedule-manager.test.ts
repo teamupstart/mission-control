@@ -1398,3 +1398,189 @@ test("a template's Workflow reaches the task, and none of them inherits the disp
   assert.equal(filedB.length, 1);
   assert.equal(filedB[0]!.workflowId, "wf-review", "the template's choice, verbatim");
 });
+
+// ---- unarchive and delete ----
+
+/** Move a task to a status directly, the way its own lifecycle would have left it. */
+function setTaskStatus(taskId: string, status: TaskStatus): void {
+  db.openDb().prepare(`UPDATE tasks SET status = ? WHERE id = ?`).run(status, taskId);
+}
+
+function ledgerRowsFor(scheduleId: string): { occurrences: number; revisions: number } {
+  const d = db.openDb();
+  const o = d
+    .prepare(`SELECT COUNT(*) AS n FROM mission_schedule_occurrences WHERE schedule_id = ?`)
+    .get(scheduleId) as { n: number };
+  const r = d
+    .prepare(`SELECT COUNT(*) AS n FROM mission_schedule_revisions WHERE schedule_id = ?`)
+    .get(scheduleId) as { n: number };
+  return { occurrences: o.n, revisions: r.n };
+}
+
+test("unarchive returns a mission to the live catalog paused, owing nothing", async () => {
+  const h = harness("unarchive");
+  const created = ok(await h.manager.create(definition())).schedule;
+  await h.manager.archive(created.id);
+  assert.ok(h.manager.listArchived().some((s) => s.id === created.id));
+
+  // A week archived. Coming back must not file the seven instants it slept through.
+  h.clock.now = NINE + 7 * DAY;
+  const restored = await h.manager.unarchive(created.id);
+  assert.ok(restored);
+  assert.equal(restored.archivedAt, null);
+  assert.equal(restored.enabled, false, "back paused - nobody re-enabled it");
+  assert.equal(restored.nextRunAt, null);
+  assert.equal(h.notified.at(-1)?.id, created.id, "announced as a live upsert");
+  assert.ok(!h.manager.listArchived().some((s) => s.id === created.id));
+
+  const summary = await h.manager.tick();
+  assert.equal(summary.created, 0);
+  assert.equal(tasksFor(created.id).length, 0);
+  assert.equal(await h.manager.unarchive("no-such-schedule"), null);
+});
+
+test("delete removes the mission and its history, but keeps the ledger an open run needs", async () => {
+  const h = harness("delete-history");
+  const created = ok(
+    await h.manager.create(definition({ completionPolicy: "auto-on-conclusion", overlapPolicy: "allow" })),
+  ).schedule;
+  // Two runs: the first finishes, the second is still open in the backlog.
+  const finished = ok(await h.manager.runNow(created.id)).occurrence;
+  h.clock.now = T0 + 60_000;
+  const open = ok(await h.manager.runNow(created.id)).occurrence;
+  setTaskStatus(finished.taskId!, "done");
+  // An edit mints a second revision that no open run was filed under.
+  ok(await h.manager.update(created.id, definition({ name: "Renamed sweep", overlapPolicy: "allow" })));
+  assert.deepEqual(ledgerRowsFor(created.id), { occurrences: 2, revisions: 2 });
+
+  const result = await h.manager.delete(created.id);
+  assert.ok(result);
+  assert.equal(result.removedOccurrences, 1);
+  assert.equal(result.retainedOccurrences, 1);
+  assert.equal(result.removedRevisions, 1);
+  assert.equal(h.removed.at(-1), created.id, "the live catalog hears schedule_remove");
+
+  // The mission is gone from every read.
+  assert.equal(store.getSchedule(created.id), null);
+  assert.equal(store.historyPage(created.id, { before: null, limit: 10 }), null);
+  assert.ok(!h.manager.list().some((s) => s.id === created.id));
+  assert.ok(!h.manager.listArchived().some((s) => s.id === created.id));
+
+  // Both tasks it filed still exist with their provenance, and the OPEN one still finishes
+  // under the completion policy it was filed with - the reason its ledger row was kept.
+  const filed = tasksFor(created.id);
+  assert.equal(filed.length, 2);
+  assert.equal(store.completionPolicyForOccurrence(open.id), "auto-on-conclusion");
+  assert.equal(store.completionPolicyForOccurrence(finished.id), null, "finished history is gone");
+  assert.deepEqual(ledgerRowsFor(created.id), { occurrences: 1, revisions: 1 });
+
+  assert.equal(await h.manager.delete(created.id), null, "a second delete finds nothing");
+});
+
+test("an archived mission can be deleted", async () => {
+  const h = harness("delete-archived");
+  const created = ok(await h.manager.create(definition())).schedule;
+  await h.manager.archive(created.id);
+  assert.ok(await h.manager.delete(created.id));
+  assert.equal(store.getSchedule(created.id), null);
+  assert.ok(!h.manager.listArchived().some((s) => s.id === created.id));
+});
+
+test("delete waits for a due run being filed, then files nothing more", async () => {
+  let blockFire = false;
+  let releaseFire!: () => void;
+  let fireStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    fireStarted = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    releaseFire = resolve;
+  });
+  const h = harness("delete-race", {
+    resolveRepoRoot: async (path) => {
+      if (blockFire) {
+        fireStarted();
+        await held;
+      }
+      return { ok: true, repoRoot: path };
+    },
+  });
+  const created = ok(await h.manager.create(definition())).schedule;
+
+  // The 09:00 run has been claimed and is awaiting its repository check when Delete lands.
+  blockFire = true;
+  h.clock.now = NINE + 5_000;
+  const tick = h.manager.tick();
+  await started;
+  let deleted = false;
+  const deleting = h.manager.delete(created.id).then((result) => {
+    deleted = true;
+    return result;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(deleted, false, "delete waits for the in-flight run");
+  assert.ok(store.getSchedule(created.id), "nothing is removed while the run is being filed");
+
+  releaseFire();
+  assert.equal((await tick).created, 1, "the run that was already reserved is filed once");
+  const result = await deleting;
+  assert.ok(result);
+  assert.equal(result.retainedOccurrences, 1, "its ledger row is kept for the open task");
+  assert.equal(store.getSchedule(created.id), null);
+
+  // The filed task is untouched and nothing else is ever filed for this mission.
+  const [task] = tasksFor(created.id);
+  assert.equal(task?.status, "backlog");
+  h.clock.now = NINE + 3 * DAY;
+  const later = await h.manager.tick();
+  assert.equal(later.created, 0);
+  assert.equal(tasksFor(created.id).length, 1);
+  assert.equal((await h.manager.runNow(created.id)).ok, false);
+});
+
+test("a tick queued behind a delete re-reads the schedule and files nothing", async () => {
+  let blockFire = false;
+  let releaseFire!: () => void;
+  let fireStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    fireStarted = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    releaseFire = resolve;
+  });
+  const events: string[] = [];
+  const h = harness("delete-queued-tick", {
+    resolveRepoRoot: async (path) => {
+      if (blockFire) {
+        fireStarted();
+        await held;
+      }
+      return { ok: true, repoRoot: path };
+    },
+    log: (event) => events.push(event),
+  });
+  const created = ok(await h.manager.create(definition())).schedule;
+
+  // A Run now holds the schedule's lock. Delete queues behind it, and THEN a tick reads the
+  // schedule as due (it still exists) and queues behind the delete.
+  // The clock is moved first so the Run now's own reservation is fresh, not a stale claim
+  // that recovery would queue for ahead of the tick's due-list read.
+  h.clock.now = NINE + 5_000;
+  blockFire = true;
+  const manual = h.manager.runNow(created.id);
+  await started;
+  blockFire = false;
+  const deleting = h.manager.delete(created.id);
+  assert.ok(store.dueSchedules(h.clock.now).some((s) => s.id === created.id));
+  const tick = h.manager.tick();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  releaseFire();
+  assert.equal(ok(await manual).occurrence.status, "created");
+  assert.ok(await deleting);
+  const summary = await tick;
+  assert.equal(summary.created, 0);
+  assert.equal(summary.failed, 0);
+  assert.ok(!events.includes("unreadable-revision"), "the stale snapshot is not acted on");
+  assert.equal(tasksFor(created.id).length, 1, "only the Run now that was in flight");
+});

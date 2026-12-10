@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../db.ts";
 import { AGENT_TYPES, TASK_KINDS, THINKING_LEVELS } from "@shared/types.ts";
 import { TASK_PRIORITIES, normalizeLabels, taskKindAllowsSchedule } from "@shared/task.ts";
+import { TERMINAL_TASK_STATUSES } from "@shared/task-status.ts";
 import {
   SCHEDULE_COMPLETION_POLICIES,
   SCHEDULE_DECISION_KINDS,
@@ -832,6 +833,99 @@ export function archiveSchedule(id: string, at: number): MissionSchedule | null 
       WHERE id = ? AND archived_at IS NULL`,
   ).run(at, at, id);
   return getSchedule(id, at);
+}
+
+/** Archived schedules, most recently archived first. Read on demand, never in the SSE snapshot. */
+export function listArchivedSchedules(now = Date.now()): MissionSchedule[] {
+  const d = openDb();
+  const rows = d
+    .prepare(
+      `${SCHEDULE_JOIN_SELECT} WHERE s.archived_at IS NOT NULL
+        ORDER BY s.archived_at DESC, s.created_at DESC`,
+    )
+    .all() as unknown as ScheduleJoinRow[];
+  return hydrate(d, rows, now);
+}
+
+/**
+ * Unarchive: return an archived schedule to the live catalog, PAUSED.
+ *
+ * Paused rather than restored to whatever it was before, because archive clears that state
+ * and a mission coming back must not start filing work nobody re-enabled. Resume from the
+ * catalog then starts the clock from the resume instant, so the archived months owe nothing.
+ * Idempotent on a schedule that is already live.
+ */
+export function unarchiveSchedule(id: string, at: number): MissionSchedule | null {
+  const d = openDb();
+  d.prepare(
+    `UPDATE mission_schedules
+        SET archived_at = NULL, enabled = 0, next_run_at = NULL, updated_at = ?
+      WHERE id = ? AND archived_at IS NOT NULL`,
+  ).run(at, id);
+  return getSchedule(id, at);
+}
+
+export interface DeleteScheduleResult {
+  /** Occurrence rows kept because a task they filed is still open. */
+  retainedOccurrences: number;
+  removedOccurrences: number;
+  removedRevisions: number;
+}
+
+/**
+ * Delete: remove the schedule, its revisions and its run history, in one transaction.
+ *
+ * The one exception is the ledger a still-open task needs. A task filed by this mission and
+ * not yet terminal keeps its occurrence row and the revision that row names, because
+ * `completionPolicyForOccurrence` reads the completion policy the task was FILED under
+ * through exactly that pair - delete them and an auto-on-conclusion run would silently fall
+ * back to manual and never close itself. Nothing else reads those rows once the schedule is
+ * gone: history and the catalog both start from `mission_schedules`, so they are invisible.
+ *
+ * A reservation that never produced its task (`claimed`, no task row) is deleted with the
+ * rest: the schedule is gone, so recovery would only have cancelled it.
+ *
+ * Tasks are never touched. Their `schedule_id` provenance stays as written, and a deep link
+ * from one finds no schedule and says the mission was deleted.
+ *
+ * Returns null when there is no such schedule.
+ */
+export function deleteSchedule(id: string): DeleteScheduleResult | null {
+  const d = openDb();
+  const terminal = TERMINAL_TASK_STATUSES.map((s) => `'${s}'`).join(",");
+  return inTransaction(d, () => {
+    const exists = d.prepare(`SELECT 1 FROM mission_schedules WHERE id = ?`).get(id);
+    if (!exists) return null;
+    const occurrences = d
+      .prepare(
+        `DELETE FROM mission_schedule_occurrences
+          WHERE schedule_id = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM tasks t
+               WHERE t.id = mission_schedule_occurrences.task_id
+                 AND t.status NOT IN (${terminal})
+            )`,
+      )
+      .run(id);
+    const revisions = d
+      .prepare(
+        `DELETE FROM mission_schedule_revisions
+          WHERE schedule_id = ?
+            AND revision NOT IN (
+              SELECT schedule_revision FROM mission_schedule_occurrences WHERE schedule_id = ?
+            )`,
+      )
+      .run(id, id);
+    const retained = d
+      .prepare(`SELECT COUNT(*) AS n FROM mission_schedule_occurrences WHERE schedule_id = ?`)
+      .get(id) as { n: number };
+    d.prepare(`DELETE FROM mission_schedules WHERE id = ?`).run(id);
+    return {
+      retainedOccurrences: retained.n,
+      removedOccurrences: Number(occurrences.changes),
+      removedRevisions: Number(revisions.changes),
+    };
+  });
 }
 
 // ---- the claim ----

@@ -29,7 +29,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-schedule-http-");
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { openDb, getTask } = await import("../src/server/db.ts");
 const store = await import("../src/server/schedules/store.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -337,4 +337,88 @@ test("the SSE snapshot includes the live schedule collection", async () => {
   assert.equal(snapshot.type, "snapshot");
   if (snapshot.type !== "snapshot") return;
   assert.ok(snapshot.schedules.some((s) => s.id === created.id));
+});
+
+test("GET /api/schedules/archived lists archived missions; unarchive returns one paused", async () => {
+  resetCatalog();
+  const schedule = await createSchedule({ name: "Retire me" });
+  assert.equal((await post(`/api/schedules/${schedule.id}/archive`, {})).status, 200);
+
+  const listed = (await (await get("/api/schedules/archived")).json()) as MissionSchedule[];
+  assert.ok(listed.some((s) => s.id === schedule.id && s.archivedAt !== null));
+  assert.ok(listed.every((s) => s.archivedAt !== null), "only archived missions are listed");
+
+  const events: ServerEvent[] = [];
+  const unsub = registry.subscribe((e) => events.push(e));
+  assert.equal((await post(`/api/schedules/${schedule.id}/unarchive`, { enabled: true })).status, 400);
+  const res = await post(`/api/schedules/${schedule.id}/unarchive`, {});
+  unsub();
+  assert.equal(res.status, 200);
+  const restored = (await res.json()) as MissionSchedule;
+  assert.equal(restored.archivedAt, null);
+  assert.equal(restored.enabled, false);
+  assert.ok(events.some((e) => e.type === "schedule_upsert" && e.schedule.id === schedule.id));
+  assert.ok(registry.snapshot().schedules.some((s) => s.id === schedule.id));
+  assert.equal((await post(`/api/schedules/no-such/unarchive`, {})).status, 404);
+});
+
+test("delete requires confirm:true and is 404 for a missing schedule", async () => {
+  resetCatalog();
+  const schedule = await createSchedule();
+  assert.equal((await post(`/api/schedules/${schedule.id}/delete`, {})).status, 400);
+  assert.equal((await post(`/api/schedules/${schedule.id}/delete`, { confirm: false })).status, 400);
+  assert.equal((await post(`/api/schedules/${schedule.id}/delete`, { confirm: true, hard: 1 })).status, 400);
+  assert.ok(store.getSchedule(schedule.id), "a refused delete removes nothing");
+  assert.equal((await post(`/api/schedules/no-such/delete`, { confirm: true })).status, 404);
+});
+
+test("delete emits schedule_remove after the durable delete; filed tasks keep working", async () => {
+  resetCatalog();
+  const schedule = await createSchedule({ enabled: false });
+  const run = await post(`/api/schedules/${schedule.id}/run-now`, {});
+  const { occurrence } = (await run.json()) as { occurrence: ScheduleOccurrence };
+  assert.ok(occurrence.taskId);
+
+  // The event is checked against the database at the moment it is emitted: a removal
+  // announced before the write committed would be visible here as a still-present row.
+  const seen: { type: string; durable: boolean }[] = [];
+  const unsub = registry.subscribe((e) => {
+    if (e.type === "schedule_remove" && e.id === schedule.id) {
+      seen.push({ type: e.type, durable: store.getSchedule(schedule.id) === null });
+    }
+  });
+  const res = await post(`/api/schedules/${schedule.id}/delete`, { confirm: true });
+  unsub();
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { id: string; deleted: boolean; retainedOccurrences: number };
+  assert.equal(body.deleted, true);
+  assert.equal(body.retainedOccurrences, 1, "the open run's ledger row is kept");
+  assert.deepEqual(seen, [{ type: "schedule_remove", durable: true }]);
+  assert.ok(!registry.snapshot().schedules.some((s) => s.id === schedule.id));
+
+  // Gone from every route: the live catalog, the archived list, and its history - which is
+  // a 404, the "this mission was deleted" state a generated task's deep link renders.
+  assert.ok(!((await (await get("/api/schedules")).json()) as MissionSchedule[]).some((s) => s.id === schedule.id));
+  assert.ok(!((await (await get("/api/schedules/archived")).json()) as MissionSchedule[]).some((s) => s.id === schedule.id));
+  assert.equal((await get(`/api/schedules/${schedule.id}/occurrences`)).status, 404);
+  for (const action of ["update", "set-enabled", "run-now", "archive", "unarchive"]) {
+    const payload = action === "update" ? definition() : action === "set-enabled" ? { enabled: true } : {};
+    assert.equal((await post(`/api/schedules/${schedule.id}/${action}`, payload)).status, 404, action);
+  }
+
+  // The task it filed still exists, keeps its provenance and still opens.
+  const filed = getTask(occurrence.taskId);
+  assert.ok(filed);
+  assert.equal(filed.scheduleId, schedule.id);
+  assert.equal(filed.scheduleOccurrenceId, occurrence.id);
+  assert.equal(filed.status, "backlog");
+});
+
+test("an archived mission can be deleted from the archived list", async () => {
+  resetCatalog();
+  const schedule = await createSchedule();
+  await post(`/api/schedules/${schedule.id}/archive`, {});
+  assert.equal((await post(`/api/schedules/${schedule.id}/delete`, { confirm: true })).status, 200);
+  const listed = (await (await get("/api/schedules/archived")).json()) as MissionSchedule[];
+  assert.ok(!listed.some((s) => s.id === schedule.id));
 });

@@ -9749,6 +9749,19 @@ const McpScheduleFields = {
   overlapPolicy: ScheduleDefinitionSchema.shape.overlapPolicy.default("skip-active"),
   missedPolicy: ScheduleDefinitionSchema.shape.missedPolicy.default("coalesce-latest"),
 };
+const McpScheduleIdField = z.string().trim().min(1).describe("The schedule id list_schedules returns");
+/** Pause or resume one live mission. */
+export const McpSetScheduleEnabledSchema = z.object({
+  scheduleId: McpScheduleIdField,
+  enabled: z.boolean().describe("false pauses the mission; true resumes it from now, owing nothing for the pause"),
+}).strict();
+/** Archive one live mission: its clock stops and its history is kept. */
+export const McpArchiveScheduleSchema = z.object({ scheduleId: McpScheduleIdField }).strict();
+/** Permanently delete one mission. `confirm: true` is required, as on the HTTP route. */
+export const McpDeleteScheduleSchema = z.object({
+  scheduleId: McpScheduleIdField,
+  confirm: z.literal(true).describe("Must be true: deletion is permanent and removes the mission's run history"),
+}).strict();
 export const McpCreateScheduleSchema = CreateScheduleSchema.extend(McpScheduleFields);
 export const McpSchedulePreviewSchema = z.object({ ...SchedulePreviewSchema.shape, ...McpScheduleFields });
 
@@ -9763,6 +9776,15 @@ export type SetScheduleEnabledBody = z.infer<typeof SetScheduleEnabledSchema>;
  */
 export const RunScheduleNowSchema = z.object({}).strict();
 export const ArchiveScheduleSchema = z.object({}).strict();
+/** Unarchive carries no body either; it always returns the mission paused. */
+export const UnarchiveScheduleSchema = z.object({}).strict();
+/**
+ * Delete is permanent, so the caller must say so: `confirm: true` is required, and a bare
+ * POST (or one from a client that thinks it is archiving) is refused before anything is
+ * removed.
+ */
+export const DeleteScheduleSchema = z.object({ confirm: z.literal(true) }).strict();
+export type DeleteScheduleBody = z.infer<typeof DeleteScheduleSchema>;
 
 /**
  * The occurrence-history query. `before` is the opaque cursor a prior page returned - a

@@ -1519,6 +1519,32 @@ export const setScheduleEnabled = (id: string, enabled: boolean) =>
 export const archiveSchedule = (id: string) =>
   scheduleMutation(`/api/schedules/${encodeURIComponent(id)}/archive`, {});
 
+/** Return an archived mission to the live catalog, paused. */
+export const unarchiveSchedule = (id: string) =>
+  scheduleMutation(`/api/schedules/${encodeURIComponent(id)}/unarchive`, {});
+
+/**
+ * Archived missions, newest archive first. On demand only: the live catalog is SSE-owned and
+ * excludes them, and this list is read when the operator opens the rail's Archived filter.
+ */
+export const fetchArchivedSchedules = () => fetchJson<MissionSchedule[]>("/api/schedules/archived");
+
+/** Permanently delete a mission, live or archived. The route requires `confirm: true`. */
+export async function deleteSchedule(id: string): Promise<ActionResult> {
+  try {
+    const res = await actionFetch(`/api/schedules/${encodeURIComponent(id)}/delete`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    if (res.ok) return { ok: true, status: res.status };
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** File this mission's work now, paused or not, without touching the cron cursor. */
 export async function runScheduleNow(id: string): Promise<RunScheduleNowResult> {
   try {
@@ -1545,17 +1571,36 @@ export async function runScheduleNow(id: string): Promise<RunScheduleNowResult> 
  * global collection - and it carries the schedule (including an archived one) so a
  * generated task can deep-link here after the schedule leaves the catalog.
  */
-export function fetchScheduleHistory(
+export async function fetchScheduleHistory(
   id: string,
   cursor: { before?: number | null; limit?: number } = {},
 ): Promise<ScheduleHistoryPage | null> {
+  const result = await fetchScheduleHistoryPage(id, cursor);
+  return result.ok ? result.page : null;
+}
+
+/**
+ * The same read, saying WHY it failed. `missing` is the daemon answering 404: there is no
+ * schedule under this id any more, which for a generated task's deep link means the mission
+ * was deleted - a state to show plainly, not a load error to retry.
+ */
+export async function fetchScheduleHistoryPage(
+  id: string,
+  cursor: { before?: number | null; limit?: number } = {},
+): Promise<{ ok: true; page: ScheduleHistoryPage } | { ok: false; missing: boolean }> {
   const params = new URLSearchParams();
   if (cursor.before != null) params.set("before", String(cursor.before));
   if (cursor.limit != null) params.set("limit", String(cursor.limit));
   const query = params.toString();
-  return fetchJson<ScheduleHistoryPage>(
-    `/api/schedules/${encodeURIComponent(id)}/occurrences${query ? `?${query}` : ""}`,
-  );
+  try {
+    const res = await actionFetch(
+      `/api/schedules/${encodeURIComponent(id)}/occurrences${query ? `?${query}` : ""}`,
+    );
+    if (!res.ok) return { ok: false, missing: res.status === 404 };
+    return { ok: true, page: (await res.json()) as ScheduleHistoryPage };
+  } catch {
+    return { ok: false, missing: false };
+  }
 }
 
 /**

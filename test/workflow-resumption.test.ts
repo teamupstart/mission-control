@@ -2013,6 +2013,89 @@ test("a grant leaves a run blocked when the parked phase was never recorded", as
   await h.manager.stop();
 });
 
+/**
+ * A run parked after `unchanged_evidence_exhausted` records that phase as its parked phase.
+ * The lifecycle table only persists it as `blocked`, so restoring it to `waiting_for_session`
+ * threw inside the grant transaction and the route answered 500.
+ */
+test("a grant on a run parked after unchanged_evidence_exhausted succeeds and stays blocked", async () => {
+  const h = await spentPersonaRun("grant-unchanged", "v-grant-unchanged", "auto");
+  const spent = h.store.getRun(h.runId)!;
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "round_limit");
+
+  const granted = h.manager.grantRepairRounds(h.runId, { requestId: "grant-unchanged-1", rounds: 2 });
+  assert.equal(granted.ok, true, "the grant was refused or threw");
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.maxRepairRounds, spent.maxRepairRounds + 2);
+  assert.equal(run.status, "blocked", "an unrecoverable restore must leave the run blocked");
+  await h.manager.stop();
+});
+
+/**
+ * The original 500, reproduced through the real store.
+ *
+ * The defective restore is injected at the store's `grantRunRepairRounds` boundary exactly as
+ * the old build issued it: `waiting_for_session` with the parked phase
+ * `unchanged_evidence_exhausted`. The call delegates to the real method, so the real
+ * `assertRunLifecycle` throws inside the real transaction. The manager must turn that typed
+ * rejection into a conflict with a public message, with the whole transaction rolled back
+ * (the budget raise included), instead of letting the route answer 500.
+ */
+async function parkedAfterUnchangedEvidence(sessionId: string, versionId: string) {
+  const h = await spentPersonaRun(sessionId, versionId, "auto");
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  return h;
+}
+
+test("a grant whose restore the lifecycle table rejects is refused with a conflict and rolled back", async () => {
+  const h = await parkedAfterUnchangedEvidence("grant-throws", "v-grant-throws");
+  const before = h.store.getRun(h.runId)!;
+  const eventsBefore = h.store.listEvents(h.runId).length;
+
+  const real = h.store.grantRunRepairRounds.bind(h.store);
+  h.store.grantRunRepairRounds = (id, max, _restore, epoch, event, now) => real(id, max, {
+    status: "waiting_for_session", phase: "unchanged_evidence_exhausted", gateState: null,
+  }, epoch, event, now);
+  let refused;
+  try {
+    refused = h.manager.grantRepairRounds(h.runId, { requestId: "grant-throws-1", rounds: 2 });
+  } finally {
+    h.store.grantRunRepairRounds = real;
+  }
+  assert.equal(refused.ok, false, "the lifecycle rejection escaped as a success");
+  assert.equal(refused.ok === false ? refused.reason : "", "conflict");
+  const message = refused.ok === false ? refused.message : "";
+  assert.doesNotMatch(message, /persisted as|waiting_for_session|Workflow run /, "internal text leaked");
+  const after = h.store.getRun(h.runId)!;
+  assert.equal(after.status, before.status);
+  assert.equal(after.currentPhase, before.currentPhase);
+  assert.equal(after.maxRepairRounds, before.maxRepairRounds, "the rolled-back budget raise leaked");
+  assert.equal(h.store.listEvents(h.runId).length, eventsBefore, "a grant event leaked");
+  await h.manager.stop();
+});
+
+test("a store failure during a grant is not reported as a lifecycle conflict", async () => {
+  const h = await parkedAfterUnchangedEvidence("grant-store-fault", "v-grant-store-fault");
+  const real = h.store.grantRunRepairRounds.bind(h.store);
+  h.store.grantRunRepairRounds = () => { throw new Error("database or disk is full"); };
+  try {
+    assert.throws(
+      () => h.manager.grantRepairRounds(h.runId, { requestId: "grant-fault-1", rounds: 2 }),
+      /database or disk is full/,
+    );
+  } finally {
+    h.store.grantRunRepairRounds = real;
+  }
+  await h.manager.stop();
+});
+
 // ---------------------------------------------------------------------------
 // Saying why a parked round is standing still.
 // ---------------------------------------------------------------------------

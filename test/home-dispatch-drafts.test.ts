@@ -143,9 +143,10 @@ test("dispatch-options answers a registered home session with pages, and refuses
 
   const withKind = await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command", kind: "ship" });
   const pages = shared.HomeDispatchOptionsResponseSchema.parse(await withKind.json()).questions;
-  assert.ok(pages.every((q) => q.id === "after-work"));
-  assert.equal(pages[0]!.options[0]!.value, "builtin-workflow:no-mistakes-review", "the kind's default leads");
-  assert.equal(pages[0]!.options[1]!.value, "none");
+  assert.deepEqual([...new Set(pages.map((q) => q.id))], ["after-work", "agent", "model"]);
+  const afterWork = pages.filter((q) => q.id === "after-work");
+  assert.equal(afterWork[0]!.options[0]!.value, "builtin-workflow:no-mistakes-review", "the kind's default leads");
+  assert.equal(afterWork[0]!.options[1]!.value, "none");
 });
 
 test("dispatch-options is 404 with the flag off", async () => {
@@ -273,7 +274,7 @@ test("a draft expires 24 hours after its last change", async () => {
 
 function taskRow(taskId: string) {
   return openDb()
-    .prepare("SELECT status, enabled, intent, kind, agent, repo_root, origin_surface, origin_repo, origin_session_id, workflow_id FROM tasks WHERE id = ?")
+    .prepare("SELECT status, enabled, intent, kind, agent, model, repo_root, origin_surface, origin_repo, origin_session_id, workflow_id FROM tasks WHERE id = ?")
     .get(taskId) as Record<string, unknown>;
 }
 
@@ -633,4 +634,121 @@ test("the draft summary names only published workflows, as the options page does
   assert.equal((await createDraft({ kind: "ship", words: "x" })).body.afterWork, "Unavailable workflow", "archived");
   mock.method(workflows, "list", () => [{ ...live, currentVersionId: null }] as never);
   assert.equal((await createDraft({ kind: "ship", words: "x" })).body.afterWork, "Unavailable workflow", "unpublished");
+});
+
+/* ------------------------------------------------------- agent and model (launcher) */
+
+const flatOptions = (questions: Array<{ id: string; options: Array<{ value: string; label: string }> }>, id: string) =>
+  questions.filter((q) => q.id === id).flatMap((q) => q.options).filter((o) => o.value !== "more");
+const optionsFor = async (body: Record<string, unknown>) =>
+  shared.HomeDispatchOptionsResponseSchema.parse(await (await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command", ...body })).json()).questions;
+
+test("dispatch-options offers Claude and Codex, and the models of the agent asked for", async () => {
+  await register("s1", repo);
+  const claude = await optionsFor({ kind: "ship" });
+  assert.deepEqual(flatOptions(claude, "agent").map((o) => o.value), ["claude", "codex"], "the kind's configured agent leads");
+  const claudeModels = flatOptions(claude, "model");
+  assert.equal(claudeModels[0]!.value, shared.HOME_DISPATCH_DEFAULT_MODEL);
+  assert.ok(claudeModels.slice(1).every((o) => o.value.startsWith("claude-")), "with no agent asked for, the kind's default agent's models");
+
+  const codexModels = flatOptions(await optionsFor({ kind: "ship", agent: "codex" }), "model").slice(1);
+  assert.ok(codexModels.length > 0);
+  assert.ok(codexModels.every((o) => !o.value.startsWith("claude-")), "Codex lists its own models");
+
+  const refused = await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command", kind: "ship", agent: "pi" });
+  assert.equal(refused.status, 400, "the launcher offers only Claude and Codex");
+});
+
+test("a draft's agent and model are filed on the task", async () => {
+  await register("s1", repo);
+  const draft = (await createDraft({ kind: "ship", words: "add retries", workflowId: "none", agent: "codex", model: "gpt-6.2-astra" })).body;
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(draft.draftId, "backlog")).json());
+  const row = taskRow(result.taskId!);
+  assert.equal(row.agent, "codex");
+  assert.equal(row.model, "gpt-6.2-astra");
+});
+
+test("a draft with no agent or model follows the kind's agent and leaves the model to dispatch", async () => {
+  await register("s1", repo);
+  const draft = (await createDraft({ kind: "ship", words: "add retries", workflowId: "none" })).body;
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(draft.draftId, "backlog")).json());
+  const row = taskRow(result.taskId!);
+  assert.equal(row.agent, "claude");
+  assert.equal(row.model, null, "null resolves the configured default at dispatch time");
+});
+
+test("changing a draft's agent without a model drops the old agent's model", async () => {
+  await register("s1", repo);
+  const draft = (await createDraft({ kind: "ship", words: "add retries", workflowId: "none", agent: "claude", model: "claude-sonnet-5-5" })).body;
+  const updated = await post("/dispatch/drafts/" + draft.draftId, { sessionId: "s1", agent: "codex" });
+  assert.equal(updated.status, 200);
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(draft.draftId, "backlog")).json());
+  const row = taskRow(result.taskId!);
+  assert.equal(row.agent, "codex");
+  assert.equal(row.model, null, "a Claude model is never handed to Codex");
+});
+
+test("a draft refuses an agent the launcher does not offer", async () => {
+  await register("s1", repo);
+  const { res } = await createDraft({ kind: "ship", words: "x", agent: "gemini" });
+  assert.equal(res.status, 400);
+});
+
+test("an update with a null model returns the draft to the agent's default", async () => {
+  await register("s1", repo);
+  const draft = (await createDraft({ kind: "ship", words: "add retries", workflowId: "none", agent: "codex", model: "gpt-6.2-astra" })).body;
+  assert.equal((await post("/dispatch/drafts/" + draft.draftId, { sessionId: "s1", model: null })).status, 200);
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(draft.draftId, "backlog")).json());
+  const row = taskRow(result.taskId!);
+  assert.equal(row.agent, "codex", "the agent stays");
+  assert.equal(row.model, null);
+});
+
+test("a model with no agent pins the kind's agent at that moment, so a later config change cannot mismatch them", async () => {
+  const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
+  await register("s1", repo);
+  try {
+    const draft = (await createDraft({ kind: "ship", words: "add retries", workflowId: "none", model: "claude-sonnet-5-5" })).body;
+    setHarnessesConfig({ kindDefaults: { ship: { agent: "codex" } } });
+    const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(draft.draftId, "backlog")).json());
+    const row = taskRow(result.taskId!);
+    assert.equal(row.agent, "claude", "the agent the model was picked for");
+    assert.equal(row.model, "claude-sonnet-5-5");
+  } finally {
+    setHarnessesConfig({ kindDefaults: { ship: { agent: null, model: null, effort: null } } });
+  }
+});
+
+test("dispatch-options probes only the listed agent's catalog, and none without a kind", async () => {
+  const { HarnessModelCatalogService } = await import("../src/server/harness/model-catalog-service.ts");
+  const { MODEL_CATALOG } = await import("../src/shared/model.ts");
+  const probed: string[] = [];
+  const counting = (agent: "claude" | "codex" | "pi" | "gemini") => ({
+    shipped: MODEL_CATALOG[agent],
+    discover: async () => {
+      probed.push(agent);
+      return { ok: false as const, problem: "unavailable" as const };
+    },
+  });
+  const catalogApp = buildApp({
+    registry,
+    reviews: new ReviewManager(registry),
+    tasks,
+    queues: new QueueManager(registry),
+    workflows,
+    focusTerminals,
+    modelCatalogs: new HarnessModelCatalogService({
+      specs: { claude: counting("claude"), codex: counting("codex"), pi: counting("pi"), gemini: counting("gemini") },
+    }),
+  });
+  const ask = (body: Record<string, unknown>) =>
+    catalogApp.request("/dispatch/dispatch-options", { method: "POST", headers, body: JSON.stringify({ sessionId: "s1", cwd: repo, entry: "command", ...body }) });
+  await register("s1", repo);
+
+  assert.equal((await ask({ kind: "ship", agent: "codex" })).status, 200);
+  assert.deepEqual(probed, ["codex"]);
+  assert.equal((await ask({ kind: "ship" })).status, 200);
+  assert.deepEqual(probed, ["codex", "claude"], "the kind's own agent, alone");
+  assert.equal((await ask({})).status, 200);
+  assert.deepEqual(probed, ["codex", "claude"], "the kind page needs no models");
 });

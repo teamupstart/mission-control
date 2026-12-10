@@ -41,7 +41,11 @@ const DRAFT = {
   afterWorkApplies: true, words: "", context: null, needs: [], brief: "", text: "",
 };
 const OPTIONS = {
-  questions: [{ id: "after-work", header: "After work", question: "What runs after the work?", options: [{ value: "wf-bug", label: "Bug Fix Review", description: "Default for bugfix" }, { value: "none", label: "None" }] }],
+  questions: [
+    { id: "after-work", header: "After work", question: "What runs after the work?", options: [{ value: "wf-bug", label: "Bug Fix Review", description: "Default for bugfix" }, { value: "none", label: "None" }] },
+    { id: "agent", header: "Agent", question: "Which agent runs it?", options: [{ value: "claude", label: "Claude Code", description: "Default for bugfix" }, { value: "codex", label: "Codex" }] },
+    { id: "model", header: "Model", question: "Which model?", options: [{ value: "default", label: "Default (Opus 5.5)" }, { value: "claude-sonnet-5-5", label: "Sonnet 5.5" }] },
+  ],
 };
 
 const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 24, bodyColumns: 100, scroll: { offset: 0, bodyRows: 24 }, view: {} } } as const;
@@ -185,6 +189,24 @@ test("a task row opens its chip, and the prompt becomes its description and file
   expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
   expect(seen.logs).toContain("Started: Fix a bug in mission-control.");
   expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("the chip names the agent and model the daemon offers, and an unchanged default pins neither", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review · Claude Code · Default \(Opus 5\.5\)/ })).toBeDefined();
+  expect(seen.posts.find((post) => post.path === "/dispatch/dispatch-options")?.body).toMatchObject({ kind: "bugfix", entry: "command" });
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  const draft = seen.posts.find((post) => post.path === "/dispatch/drafts")?.body as Record<string, unknown>;
+  expect(draft).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI" });
+  expect("agent" in draft).toBe(false);
+  expect("model" in draft).toBe(false);
   await ui.unmount();
 });
 

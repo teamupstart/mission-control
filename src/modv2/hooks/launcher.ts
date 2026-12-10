@@ -7,7 +7,7 @@ import type { DaemonResult } from "../../mod/client.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_BUSY, CHIP_TAKEN, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
+import { CHIP_BUSY, CHIP_TAKEN, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, modelChange, offeredAgent, pickerFields, pickerRows, repoEntryFor, type LauncherElements, type PickerField, type RepoEntry } from "./launcher-draw.ts";
 import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, initialState, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, loadChipFacts, type ChipFacts, type Filed } from "./launcher-routes.ts";
 import {
@@ -58,7 +58,8 @@ let repoName: string | null = null;
 /** The daemon answered that the session is outside any repository, so the picker offers a typed one. */
 let outsideRepo = false;
 let facts: ChipFacts = NO_FACTS;
-let factsKind: string | null = null;
+/** The kind and agent `facts` were asked for, as `kind:agent` (empty agent: the kind's own). */
+let factsKey: string | null = null;
 /** The menu's rows: fixed for the life of the mod, since they are the offered kinds and Just chat. */
 const rows = launcherMenuRows();
 let toolRegistered = false;
@@ -105,7 +106,7 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   repoName = null;
   outsideRepo = false;
   facts = NO_FACTS;
-  factsKind = null;
+  factsKey = null;
   pending = null;
   await syncPicker($);
 }
@@ -183,16 +184,22 @@ async function clearPromptIf($: EngineInterface, text: string): Promise<void> {
   if (box && box.text.trim() === text.trim()) await $.prompt.fill({ text: "", mode: "replace" }).catch(() => undefined);
 }
 
-/** Loads what the chip and the picker offer for the chip's kind, once per kind. */
+/**
+ * Loads what the chip and the picker offer for the chip's kind and agent, once per pair. A new agent
+ * keeps the kind's choices meanwhile and drops only the models, which were the old agent's, so the
+ * Agent field the person is on stays where it is.
+ */
 function ensureFacts($: EngineInterface): void {
   if ((state.phase !== "chip" && state.phase !== "filing") || !wiring) return;
-  const kind = state.task.kind;
-  if (factsKind === kind) return;
-  factsKind = kind;
-  facts = NO_FACTS;
+  const { kind, agent } = state.task;
+  const key = `${kind}:${agent ?? ""}`;
+  if (factsKey === key) return;
+  const sameKind = factsKey?.startsWith(`${kind}:`) === true;
+  factsKey = key;
+  facts = sameKind ? { ...facts, models: [] } : NO_FACTS;
   const mine = generation;
-  void loadChipFacts(wiring.fetcher, wiring.session, kind).then(async (loaded) => {
-    if (mine !== generation || factsKind !== kind) return;
+  void loadChipFacts(wiring.fetcher, wiring.session, kind, agent).then(async (loaded) => {
+    if (mine !== generation || factsKey !== key) return;
     facts = loaded;
     await redraw($);
   }, () => undefined);
@@ -200,11 +207,13 @@ function ensureFacts($: EngineInterface): void {
 
 /** Opens or closes the picker pane to match the state. */
 async function syncPicker($: EngineInterface): Promise<void> {
-  const want = state.phase === "chip" && state.picker;
-  if (want && !pickerOpen) {
+  const chip = state.phase === "chip" && state.picker ? state : null;
+  const want = chip !== null;
+  if (chip && !pickerOpen) {
     pickerOpen = true;
     await parkPrompt($);
-    const opened = await $.ui.open({ id: PICKER_PANE_ID, title: PICKER_TITLE, focus: true, closeOnEscape: true, rows: 9 }).catch((error: unknown) => {
+    const { fields, typed } = pickerFor(chip.task);
+    const opened = await $.ui.open({ id: PICKER_PANE_ID, title: PICKER_TITLE, focus: true, closeOnEscape: true, rows: pickerRows(fields, typed) }).catch((error: unknown) => {
       $.ui.log(`mission-controller: could not open ${PICKER_PANE_ID}: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
       return { isPlaced: false };
     });
@@ -260,13 +269,17 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
   return null;
 }
 
+/** The picker's fields and typed repo for `task`, as the pane draws them and as it is sized to open. */
+function pickerFor(task: TaskProposal): { fields: PickerField[]; typed: RepoEntry | null } {
+  const kinds = rows.flatMap((row) => (row.id === "kind" ? [{ value: row.kind, label: row.label }] : []));
+  return { fields: pickerFields(task, facts, kinds), typed: repoEntryFor(task, facts, outsideRepo) };
+}
+
 /** The picker pane's tree, or `null` when the picker is not up. */
 export async function renderLauncherPicker($: EngineInterface, ui: LauncherElements): Promise<RenderElement | null> {
   await read($, launcherAtom);
   if (state.phase !== "chip" || !state.picker) return null;
-  const kinds = rows.flatMap((row) => (row.id === "kind" ? [{ value: row.kind, label: row.label }] : []));
-  const fields = pickerFields(state.task, facts, kinds);
-  const typed = repoEntryFor(state.task, facts, outsideRepo);
+  const { fields, typed } = pickerFor(state.task);
   return drawPicker(ui, fields, (field, value) => void launcherEdit($, field, value), typed) as RenderElement;
 }
 
@@ -283,6 +296,13 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
       return launcherEvent($, { type: "edit", change: { repo: value === "" ? null : value } });
     case "afterWork":
       return launcherEvent($, { type: "edit", change: { afterWork: value } });
+    case "agent": {
+      const agent = offeredAgent(facts, value);
+      if (agent !== undefined) await launcherEvent($, { type: "edit", change: { agent } });
+      return;
+    }
+    case "model":
+      return launcherEvent($, { type: "edit", change: modelChange(state.task, facts, value) });
     case "when":
       return launcherEvent($, { type: "edit", change: { when: value === "backlog" ? "backlog" : "now" } });
   }

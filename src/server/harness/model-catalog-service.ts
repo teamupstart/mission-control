@@ -62,6 +62,15 @@ export class HarnessModelCatalogService {
     return Object.fromEntries(entries) as HarnessModelCatalogs;
   }
 
+  /**
+   * One harness's catalog, probing that harness alone. For a caller that needs a single agent's
+   * models (the headless launcher's Model page), which `getCatalogs` would make wait on every
+   * harness's discovery. Shares the cache and the in-flight probe with `getCatalogs`.
+   */
+  async getCatalog(agent: AgentType, options: { refresh?: boolean } = {}): Promise<HarnessModelCatalog> {
+    return this.readOne(agent, options.refresh === true);
+  }
+
   /** Abort and drain every daemon-owned discovery child before process shutdown. */
   async stop(): Promise<void> {
     this.stopped = true;

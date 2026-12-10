@@ -1,6 +1,6 @@
 import type { HomeDispatchDraftSummary, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
+import type { AgentType, TaskKind } from "@shared/types.ts";
 import { filedButNotStarted, isNoSuchDraft, isRepoSelectorRefusal, unreachableLine } from "../../mod/flows/dispatch.ts";
 import { confirmDraft, createDraft, fetchOptions, updateDraft, type FlowSession, type Outcome } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
@@ -23,30 +23,34 @@ export interface ChipFacts {
   afterWork: PickOption[];
   /** Repositories to choose from; empty when the session is inside one (the daemon resolves it). */
   repos: PickOption[];
+  /** The agents that can run the task, the kind's own first; empty until the daemon says. */
+  agents: PickOption[];
+  /** The listed agent's models, Default (no pin) first; empty until the daemon says. */
+  models: PickOption[];
 }
 
-export const NO_FACTS: ChipFacts = { afterWork: [], repos: [] };
+export const NO_FACTS: ChipFacts = { afterWork: [], repos: [], agents: [], models: [] };
 
 /** The options for every field after a question's pages, flattened by id in the daemon's order. */
 export function chipFactsFrom(response: HomeDispatchOptionsResponse): ChipFacts {
-  const optionsOf = (id: "after-work" | "repo"): PickOption[] =>
+  const optionsOf = (id: "after-work" | "repo" | "agent" | "model"): PickOption[] =>
     response.questions
       .filter((question) => question.id === id)
       .flatMap((question) => question.options)
       .filter((option) => option.value !== "more" && option.value !== "other")
       .map((option) => ({ value: option.value, label: option.label }));
-  return { afterWork: optionsOf("after-work"), repos: optionsOf("repo") };
+  return { afterWork: optionsOf("after-work"), repos: optionsOf("repo"), agents: optionsOf("agent"), models: optionsOf("model") };
 }
 
-/** What the daemon offers for a kind, or `null` when it could not say. */
-export async function fetchChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind): Promise<ChipFacts | null> {
-  const answer = await fetchOptions(fetcher, session, { entry: "command", kind });
+/** What the daemon offers for a kind, with `agent`'s models (the kind's own agent's without one), or `null` when it could not say. */
+export async function fetchChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind, agent?: AgentType): Promise<ChipFacts | null> {
+  const answer = await fetchOptions(fetcher, session, { entry: "command", kind, ...(agent === undefined ? {} : { agent }) });
   return answer.ok ? chipFactsFrom(answer.value) : null;
 }
 
 /** The chip's facts: none while the daemon cannot say, so the chip shows what it knows. */
-export async function loadChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind): Promise<ChipFacts> {
-  return (await fetchChipFacts(fetcher, session, kind)) ?? NO_FACTS;
+export async function loadChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind, agent?: AgentType): Promise<ChipFacts> {
+  return (await fetchChipFacts(fetcher, session, kind, agent)) ?? NO_FACTS;
 }
 
 /**
@@ -114,12 +118,14 @@ async function draftFor(fetcher: DaemonFetcher, session: FlowSession, task: Task
     ...(task.context === undefined ? {} : { context: task.context }),
     ...(task.repo === null ? {} : { repo: task.repo }),
     ...(task.afterWork === null ? {} : { workflowId: task.afterWork }),
+    ...(task.agent === undefined ? {} : { agent: task.agent }),
   };
   if (draftId !== undefined) {
-    const updated = await updateDraft(fetcher, session, draftId, fields);
+    // The kept draft may hold a model the person has since set back to Default, so the update says so.
+    const updated = await updateDraft(fetcher, session, draftId, { ...fields, model: task.model ?? null });
     if (updated.ok || !isNoSuchDraft(updated)) return updated.ok ? updated : { ...updated, kept: draftId };
   }
-  return createDraft(fetcher, session, { ...fields, intent: task.when });
+  return createDraft(fetcher, session, { ...fields, intent: task.when, ...(task.model === undefined ? {} : { model: task.model }) });
 }
 
 /**

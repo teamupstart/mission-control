@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
-import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
+import { ModelIdSchema } from "./model-id.ts";
+import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
 import type { PipelineStatusTone } from "./workflow-stage-status.ts";
@@ -364,17 +365,33 @@ export type HomeDispatchReceipt = z.infer<typeof HomeDispatchReceiptSchema>;
 
 export const HOME_DISPATCH_ENTRIES = ["command", "first-message", "conversation"] as const;
 
+/**
+ * The agents a home session may choose to hand a task to, in the order the launcher lists them. The
+ * kind's configured agent is offered too, first, whatever it is, so the default the launcher shows is
+ * the one a task with no pin runs on; the daemon refuses any other (`offeredAgents`).
+ */
+export const HOME_DISPATCH_AGENTS = ["claude", "codex"] as const satisfies readonly AgentType[];
+const HomeDispatchAgentSchema = z.enum(AGENT_TYPES);
+
+/**
+ * The Model page's first option: no pin, so the task launches on whatever its agent's default is at
+ * dispatch time (`resolveLaunchModel`). A sentinel on the page only; a draft carries no model for it.
+ */
+export const HOME_DISPATCH_DEFAULT_MODEL = "default";
+
 export const HomeDispatchOptionsRequestSchema = z.object({
   ...AnswerCaller,
   cwd: Text,
   kind: z.enum(TASK_KINDS).optional(),
+  /** The agent whose models the Model page lists; absent lists the kind's own agent's. Additive. */
+  agent: HomeDispatchAgentSchema.optional(),
   brief: z.string().optional(),
   entry: z.enum(HOME_DISPATCH_ENTRIES),
 });
 export type HomeDispatchOptionsRequest = z.infer<typeof HomeDispatchOptionsRequestSchema>;
 
 export const HomeDispatchQuestionSchema = z.object({
-  id: z.enum(["start", "kind", "after-work", "repo"]),
+  id: z.enum(["start", "kind", "after-work", "agent", "model", "repo"]),
   header: z.string(),
   question: z.string(),
   options: z.array(z.object({ value: Text, label: z.string(), description: z.string().optional() })),
@@ -390,6 +407,10 @@ export const HomeDispatchDraftCreateSchema = z.object({
   words: z.string().optional(),
   context: z.string().optional(),
   intent: z.enum(["now", "backlog"]).optional(),
+  /** The agent to run the task on; absent follows the kind's configured agent. Additive. */
+  agent: HomeDispatchAgentSchema.optional(),
+  /** The model to pin; absent leaves it to the agent's default at dispatch time. Additive. */
+  model: ModelIdSchema.optional(),
 });
 export type HomeDispatchDraftCreate = z.infer<typeof HomeDispatchDraftCreateSchema>;
 
@@ -400,6 +421,10 @@ export const HomeDispatchDraftUpdateSchema = z.object({
   repo: z.string().optional(),
   words: z.string().optional(),
   context: z.string().optional(),
+  /** A different agent without `model` drops the draft's model, which belonged to the old one. */
+  agent: HomeDispatchAgentSchema.optional(),
+  /** A model pins it; null returns the draft to the agent's default; absent keeps what it has. */
+  model: ModelIdSchema.nullable().optional(),
 });
 export type HomeDispatchDraftUpdate = z.infer<typeof HomeDispatchDraftUpdateSchema>;
 

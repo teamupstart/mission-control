@@ -1,5 +1,7 @@
+import { AGENT_IDENTITY } from "./agent.ts";
 import { afterWorkFor, kindAfterWork } from "./after-work.ts";
-import type { HomeDispatchOptionsRequest } from "./home-dispatch.ts";
+import { HOME_DISPATCH_DEFAULT_MODEL, type HomeDispatchOptionsRequest } from "./home-dispatch.ts";
+import { modelLabel } from "./model.ts";
 import {
   HARNESS_LAUNCHED_TASK_KINDS,
   TASK_KIND_INFO,
@@ -7,7 +9,7 @@ import {
   type HarnessLaunchedTaskKind,
   type KindWorkflowDefaults,
 } from "./task.ts";
-import { DEFAULT_TASK_KIND, type TaskKind } from "./types.ts";
+import { DEFAULT_TASK_KIND, type AgentType, type TaskKind } from "./types.ts";
 
 /**
  * Dispatch dialog content for headless mode (spec 7.5, 7.6): the kinds a home session offers,
@@ -109,7 +111,7 @@ export function pageOptions<T extends DispatchOption>(options: readonly T[]): Ar
 
 /** One question of the dialog, as `POST /dispatch/dispatch-options` returns it (7.5). */
 export interface DispatchQuestion {
-  id: "start" | "kind" | "after-work" | "repo";
+  id: "start" | "kind" | "after-work" | "agent" | "model" | "repo";
   header: string;
   question: string;
   options: DispatchOption[];
@@ -130,6 +132,22 @@ export interface DispatchQuestionFacts {
   configured: KindWorkflowDefaults;
   /** Where a new plan is stored, for the plan kind's default. */
   planStorage: "repository" | "local";
+  /** What the Agent and Model pages offer once a kind is known; absent asks neither. */
+  harness?: DispatchHarnessFacts;
+}
+
+/** The daemon's answers the Agent and Model pages depend on. */
+export interface DispatchHarnessFacts {
+  /** The agents that can run the task now (`offeredAgents`). */
+  agents: readonly AgentType[];
+  /** The agent the kind is configured to run on, listed first. */
+  defaultAgent: AgentType;
+  /** The agent whose models are listed: the one the caller asked for, else `defaultAgent`. */
+  agent: AgentType;
+  /** That agent's model catalog. */
+  models: ReadonlyArray<{ id: string; label: string }>;
+  /** The model a launch with no pin resolves to for `agent` and the kind, or null when the CLI decides. */
+  defaultModel: string | null;
 }
 
 /**
@@ -209,6 +227,12 @@ export function buildDispatchQuestions(facts: DispatchQuestionFacts): DispatchQu
     }
   }
 
+  if (facts.kind && facts.harness) {
+    const agents = agentOptions(facts.kind, facts.harness);
+    if (agents.length > 1) questions.push(...pagesFor("agent", "Agent", "Which agent runs it?", agents));
+    questions.push(...pagesFor("model", "Model", "Which model?", modelOptions(facts.harness)));
+  }
+
   if (!facts.inRepository && facts.workspaceRepos.length > 0) {
     questions.push(...pagesFor("repo", "Repo", "Which repo is this for?", [
       ...facts.workspaceRepos.map((path) => ({
@@ -221,6 +245,31 @@ export function buildDispatchQuestions(facts: DispatchQuestionFacts): DispatchQu
   }
 
   return questions;
+}
+
+/** The kind's configured agent first, then the other available ones. */
+function agentOptions(kind: TaskKind, harness: DispatchHarnessFacts): DispatchOption[] {
+  const ordered = harness.agents.includes(harness.defaultAgent)
+    ? [harness.defaultAgent, ...harness.agents.filter((agent) => agent !== harness.defaultAgent)]
+    : [...harness.agents];
+  return ordered.map((agent) => ({
+    value: agent,
+    label: AGENT_IDENTITY[agent].label,
+    ...(agent === harness.defaultAgent ? { description: `Default for ${TASK_KIND_INFO[kind].label}` } : {}),
+  }));
+}
+
+/**
+ * Default first, named by the model a launch would resolve to now, then the agent's catalog. The
+ * default's name comes from the catalog when it lists it, so the two read alike.
+ */
+function modelOptions(harness: DispatchHarnessFacts): DispatchOption[] {
+  const resolved = harness.defaultModel;
+  const named = resolved === null ? null : (harness.models.find((model) => model.id === resolved)?.label ?? modelLabel(resolved) ?? resolved);
+  return [
+    { value: HOME_DISPATCH_DEFAULT_MODEL, label: named === null ? "Default" : `Default (${named})` },
+    ...harness.models.map((model) => ({ value: model.id, label: model.label })),
+  ];
 }
 
 /** The kind's default first, then None, then every other active published Workflow. */

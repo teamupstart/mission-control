@@ -92,10 +92,11 @@ async function send<T>(
 export function fetchOptions(
   host: Fetcher,
   session: FlowSession,
-  query: Pick<HomeDispatchOptionsRequest, "entry" | "kind" | "brief">,
+  query: Pick<HomeDispatchOptionsRequest, "entry" | "kind" | "brief" | "agent">,
 ): Promise<Outcome<HomeDispatchOptionsResponse>> {
   const body: HomeDispatchOptionsRequest = { sessionId: session.sessionId, cwd: session.cwd, entry: query.entry };
   if (query.kind !== undefined) body.kind = query.kind;
+  if (query.agent !== undefined) body.agent = query.agent;
   if (query.brief !== undefined) body.brief = query.brief;
   return send(host, session, "/dispatch/dispatch-options", body, HomeDispatchOptionsResponseSchema, "Mission Control sent dialog pages this build cannot read.");
 }
@@ -114,6 +115,9 @@ export interface DraftChange {
   repo?: string;
   words?: string;
   context?: string;
+  agent?: HomeDispatchDraftCreate["agent"];
+  /** null returns the draft to the agent's default model. */
+  model?: string | null;
 }
 
 export function updateDraft(

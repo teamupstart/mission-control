@@ -23,6 +23,8 @@ const SHIP_FACTS: ChipFacts = {
     { value: "none", label: "None" },
   ],
   repos: [],
+  agents: [],
+  models: [],
 };
 const SHIP: TaskProposal = { kind: "ship", repo: null, afterWork: null, when: "now", words: "add a hello banner", title: "Hello banner" };
 
@@ -74,7 +76,7 @@ test("a named After work is matched by name or id, and an unknown one is refused
   assert.deepEqual(resolveAfterWork("Deep Review", "ship", SHIP_FACTS), {
     refusal: "\"Deep Review\" is not an After work choice for Ship a change. The choices are: No Mistakes Review, Light Review, None. Nothing was created.",
   });
-  assert.deepEqual(resolveAfterWork("x", "scout", { afterWork: [], repos: [] }), { refusal: "\"x\" is not an After work choice for Scout it out, which has none to choose. Nothing was created." });
+  assert.deepEqual(resolveAfterWork("x", "scout", { afterWork: [], repos: [], agents: [], models: [] }), { refusal: "\"x\" is not an After work choice for Scout it out, which has none to choose. Nothing was created." });
 });
 
 test("the first call's summary names the kind, the repo, the default After work and its alternatives, and the code", () => {
@@ -93,7 +95,7 @@ test("the summary says when After work is a change from the default, and when no
   const changed = confirmationText({ ...SHIP, afterWork: "none", when: "backlog" }, SHIP_FACTS, "mission-control", "mc-2");
   assert.match(changed, /^After work: None; other choices: No Mistakes Review, Light Review$/m);
   assert.match(changed, /^When: save to the backlog$/m);
-  const scout = confirmationText({ ...SHIP, kind: "scout", title: undefined }, { afterWork: [], repos: [] }, "web", "mc-3");
+  const scout = confirmationText({ ...SHIP, kind: "scout", title: undefined }, { afterWork: [], repos: [], agents: [], models: [] }, "web", "mc-3");
   assert.match(scout, /^After work: none for this kind$/m);
   assert.doesNotMatch(scout, /Title:/);
 });

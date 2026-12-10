@@ -167,6 +167,26 @@ test("the picker edits fields; a new kind resets After work; Esc closes the pick
   assert.deepEqual(run(closed, { type: "cancel" }).state, HIDDEN);
 });
 
+test("the picker pins an agent and a model; a new agent drops the old agent's model", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix") }, { type: "openPicker" }).state;
+  assert.equal(chip.phase === "chip" && chip.task.agent, undefined, "no pin until the person picks one: the kind's agent");
+  const pinned = run(chip, { type: "edit", change: { agent: "codex" } }, { type: "edit", change: { model: "gpt-6.2-astra" } }).state;
+  assert.equal(pinned.phase === "chip" && pinned.task.agent, "codex");
+  assert.equal(pinned.phase === "chip" && pinned.task.model, "gpt-6.2-astra");
+  const switched = run(pinned, { type: "edit", change: { agent: "claude" } }).state;
+  assert.equal(switched.phase === "chip" && switched.task.agent, "claude");
+  assert.ok(switched.phase === "chip" && !("model" in switched.task), "a Codex model is never kept for Claude");
+  const same = run(pinned, { type: "edit", change: { agent: "codex" } }).state;
+  assert.equal(same.phase === "chip" && same.task.model, "gpt-6.2-astra", "the same agent keeps its model");
+  const both = run(pinned, { type: "edit", change: { agent: "claude", model: "claude-sonnet-5-5" } }).state;
+  assert.equal(both.phase === "chip" && both.task.model, "claude-sonnet-5-5", "a model given with the agent stands");
+  const defaulted = run(pinned, { type: "edit", change: { model: undefined } }).state;
+  assert.ok(defaulted.phase === "chip" && !("model" in defaulted.task), "Default clears the pin");
+  const rekinded = run(pinned, { type: "edit", change: { kind: "ship" } }).state;
+  assert.equal(rekinded.phase === "chip" && rekinded.task.agent, "codex", "the agent and model are the person's, not the kind's");
+  assert.equal(rekinded.phase === "chip" && rekinded.task.model, "gpt-6.2-astra");
+});
+
 test("arrows and Enter belong to the menu only on an empty prompt; typing is Just chat", () => {
   assert.deepEqual(decideKey(MENU, { key: "down" }, ROWS), { event: { type: "arrow", delta: 1, rowCount: ROWS.length }, take: true, whenPromptEmpty: true });
   assert.deepEqual(decideKey({ phase: "menu", highlight: 2 }, { key: "return", action: "chat:submit" }, ROWS), { event: { type: "pick", row: ROWS[2]!, index: 2 }, take: true, whenPromptEmpty: true });

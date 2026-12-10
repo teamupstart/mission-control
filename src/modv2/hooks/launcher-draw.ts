@@ -1,5 +1,6 @@
+import { HOME_DISPATCH_DEFAULT_MODEL } from "@shared/home-dispatch.ts";
 import { launcherKindLabel, type LauncherMenuRow } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
+import { AGENT_TYPES, type AgentType, type TaskKind } from "@shared/types.ts";
 import type { LauncherState, TaskProposal } from "./launcher-model.ts";
 import type { ChipFacts, PickOption } from "./launcher-routes.ts";
 
@@ -93,11 +94,48 @@ export function afterWorkLabel(task: TaskProposal, facts: ChipFacts): string | n
   return chosen && chosen.value !== "none" ? chosen.label : null;
 }
 
-/** The chip's first line: kind, repo, After work, and the backlog when it is chosen. */
+/** The option a field shows: the pinned one, else the daemon's first (its default). */
+function shown(options: readonly PickOption[], pinned: string | undefined): PickOption | undefined {
+  if (pinned === undefined) return options[0];
+  return options.find((option) => option.value === pinned) ?? { value: pinned, label: pinned };
+}
+
+/** The value the Model field holds while no model is pinned: the daemon's Default option. */
+export const MODEL_DEFAULT_VALUE = HOME_DISPATCH_DEFAULT_MODEL;
+
+/**
+ * The change a Model pick makes. A model id is one agent's, so a pick pins the agent the picker shows
+ * with it: a later kind change, whose configured agent may differ, then cannot hand the model to an
+ * agent that cannot run it. Default clears only the model.
+ */
+export function modelChange(task: TaskProposal, facts: ChipFacts, value: string): Pick<TaskProposal, "agent" | "model"> {
+  if (value === MODEL_DEFAULT_VALUE) return { model: undefined };
+  const agent = offeredAgent(facts, task.agent ?? facts.agents[0]?.value);
+  return agent === undefined ? { model: value } : { agent, model: value };
+}
+
+/** `value` as an agent, if it is one the daemon offered here; the daemon refuses any other at filing. */
+export function offeredAgent(facts: ChipFacts, value: string | undefined): AgentType | undefined {
+  if (!facts.agents.some((option) => option.value === value)) return undefined;
+  return AGENT_TYPES.find((agent) => agent === value);
+}
+
+/**
+ * The chip's first line: kind, repo, After work, then the agent and the model the task will run on,
+ * each named only once the daemon has said what they are.
+ */
 export function chipSummary(task: TaskProposal, facts: ChipFacts, repoName: string | null): string {
   const repo = task.repo === null ? repoName : (facts.repos.find((option) => option.value === task.repo)?.label ?? task.repo);
   const then = afterWorkLabel(task, facts);
-  return [launcherKindLabel(task.kind), repo ?? "choose a repo", ...(then ? [`then ${then}`] : [])].join(" · ");
+  const agent = shown(facts.agents, task.agent);
+  const model = agent ? shown(facts.models, task.model) : undefined;
+  return [
+    launcherKindLabel(task.kind),
+    repo ?? "choose a repo",
+    ...(then ? [`then ${then}`] : []),
+    ...(agent ? [agent.label] : []),
+    ...(model ? [model.label] : []),
+  ].join(" · ");
 }
 
 export function drawChip(
@@ -149,7 +187,7 @@ function drawProgress(ui: LauncherElements, text: string): unknown {
 
 /** A field of the picker: what it is called, its choices, and which one stands. */
 export interface PickerField {
-  key: "kind" | "repo" | "afterWork" | "when";
+  key: "kind" | "repo" | "afterWork" | "agent" | "model" | "when";
   label: string;
   options: PickOption[];
   value: string;
@@ -173,6 +211,8 @@ export function pickerFields(task: TaskProposal, facts: ChipFacts, kinds: readon
     fields.push({ key: "repo", label: "Repo", options, value: task.repo ?? REPO_UNCHOSEN.value });
   }
   if (facts.afterWork.length > 1) fields.push({ key: "afterWork", label: "After work", options: facts.afterWork, value: task.afterWork ?? facts.afterWork[0]!.value });
+  if (facts.agents.length > 1) fields.push({ key: "agent", label: "Agent", options: facts.agents, value: task.agent ?? facts.agents[0]!.value });
+  if (facts.models.length > 1) fields.push({ key: "model", label: "Model", options: facts.models, value: task.model ?? MODEL_DEFAULT_VALUE });
   fields.push({ key: "when", label: "When", options: WHEN_OPTIONS, value: task.when });
   return fields;
 }
@@ -191,6 +231,24 @@ export function repoEntryFor(task: TaskProposal, facts: ChipFacts, outsideRepo: 
   if (!outsideRepo) return null;
   const listed = task.repo !== null && facts.repos.some((option) => option.value === task.repo);
   return { label: facts.repos.length === 0 ? "Repo" : "Other repo", value: task.repo === null || listed ? "" : task.repo };
+}
+
+/** The rows Task details asked for before it sized itself, and still the least it asks for. */
+export const PICKER_MIN_ROWS = 11;
+/** How many options Claude Code draws under an open `Select` before it adds an `… n more` row. */
+export const SELECT_OPEN_OPTIONS = 8;
+
+/**
+ * The rows Task details asks for when it opens: every field, the typed repo, the hint, and the longest
+ * list drawn open beneath its field. The engine gives a Select no height limit, so a pane sized for its
+ * closed fields cut the other fields off whenever a long list (Model) opened, with no sign they were
+ * there. The engine grants at most what the layout spares, so this is a request, never a squeeze.
+ */
+export function pickerRows(fields: readonly PickerField[], repoEntry: RepoEntry | null): number {
+  const longest = Math.max(0, ...fields.map((field) => field.options.length));
+  const openList = Math.min(longest, SELECT_OPEN_OPTIONS) + (longest > SELECT_OPEN_OPTIONS ? 1 : 0);
+  const closed = fields.length + (repoEntry ? 1 : 0) + 1;
+  return Math.max(PICKER_MIN_ROWS, closed + openList);
 }
 
 export function drawPicker(

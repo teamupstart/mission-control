@@ -13,7 +13,10 @@ import {
   describePrompt,
   drawChip,
   drawMenu,
+  PICKER_MIN_ROWS,
   drawPicker,
+  modelChange,
+  pickerRows,
   pickerFields,
   repoEntryFor,
   type LauncherElements,
@@ -39,6 +42,8 @@ const texts = (node: unknown): string[] => walk(node).flatMap((el) => (el.type =
 const FACTS: ChipFacts = {
   afterWork: [{ value: "wf-bug", label: "Bug Fix Review" }, { value: "none", label: "None" }, { value: "wf-x", label: "Extra" }],
   repos: [],
+  agents: [],
+  models: [],
 };
 const TASK: TaskProposal = { kind: "bugfix", repo: null, afterWork: null, when: "now" };
 
@@ -112,7 +117,7 @@ test("the picker lists only fields with a choice, and When always", () => {
   assert.deepEqual(inRepo.map((f) => f.key), ["kind", "afterWork", "when"]);
   assert.equal(inRepo.find((f) => f.key === "afterWork")?.value, "wf-bug", "the default stands until changed");
   assert.deepEqual(inRepo.at(-1)?.options, WHEN_OPTIONS);
-  const outside = pickerFields(TASK, { afterWork: [{ value: "none", label: "None" }], repos: [{ value: "/a/web", label: "web" }] }, kinds);
+  const outside = pickerFields(TASK, { ...FACTS, afterWork: [{ value: "none", label: "None" }], repos: [{ value: "/a/web", label: "web" }] }, kinds);
   assert.deepEqual(outside.map((f) => f.key), ["kind", "repo", "when"], "one After work choice is no choice");
   const tree = drawPicker(UI, inRepo, () => undefined);
   const selects = walk(tree).filter((el) => el.type === "Select");
@@ -135,7 +140,49 @@ test("the daemon's question pages flatten into one list per field, without More 
       { id: "repo", header: "Repo", question: "?", options: [{ value: "/x/web", label: "web" }, { value: "other", label: "Other" }] },
     ],
   });
-  assert.deepEqual(facts, { afterWork: [{ value: "a", label: "A" }, { value: "b", label: "B" }], repos: [{ value: "/x/web", label: "web" }] });
+  assert.deepEqual(facts, { afterWork: [{ value: "a", label: "A" }, { value: "b", label: "B" }], repos: [{ value: "/x/web", label: "web" }], agents: [], models: [] });
+});
+
+const HARNESS_FACTS: ChipFacts = {
+  ...FACTS,
+  agents: [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }],
+  models: [{ value: "default", label: "Default (Opus 5.5)" }, { value: "claude-sonnet-5-5", label: "Sonnet 5.5" }],
+};
+
+test("the agent and model choices are flattened from their pages like the rest", () => {
+  const facts = chipFactsFrom({
+    questions: [
+      { id: "agent", header: "Agent", question: "?", options: [{ value: "codex", label: "Codex", description: "Default for Fix a bug" }, { value: "claude", label: "Claude Code" }] },
+      { id: "model", header: "Model", question: "?", options: [{ value: "default", label: "Default" }, { value: "gpt-6.2-astra", label: "GPT-6.2 Astra" }, { value: "more", label: "More..." }] },
+      { id: "model", header: "Model", question: "?", options: [{ value: "gpt-6.1", label: "GPT-6.1" }] },
+    ],
+  });
+  assert.deepEqual(facts.agents, [{ value: "codex", label: "Codex" }, { value: "claude", label: "Claude Code" }]);
+  assert.deepEqual(facts.models.map((o) => o.value), ["default", "gpt-6.2-astra", "gpt-6.1"]);
+});
+
+test("the chip names the agent and the model the task will run on", () => {
+  assert.equal(chipSummary(TASK, HARNESS_FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Claude Code · Default (Opus 5.5)", "the defaults read as such");
+  assert.equal(chipSummary({ ...TASK, model: "claude-sonnet-5-5" }, HARNESS_FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Claude Code · Sonnet 5.5");
+  const codex: ChipFacts = { ...HARNESS_FACTS, models: [{ value: "default", label: "Default" }, { value: "gpt-6.2-astra", label: "GPT-6.2 Astra" }] };
+  assert.equal(chipSummary({ ...TASK, agent: "codex", model: "gpt-6.2-astra" }, codex, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Codex · GPT-6.2 Astra");
+  assert.equal(chipSummary({ ...TASK, agent: "codex" }, { ...HARNESS_FACTS, models: [] }, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review · Codex", "no model named while its list loads");
+  assert.equal(chipSummary(TASK, FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review", "nothing said before the daemon answers");
+});
+
+test("the picker offers Agent and Model after After work, with the defaults standing until changed", () => {
+  const kinds = [{ value: "bugfix", label: "Fix a bug" }];
+  const fields = pickerFields(TASK, HARNESS_FACTS, kinds);
+  assert.deepEqual(fields.map((f) => f.key), ["kind", "afterWork", "agent", "model", "when"]);
+  assert.equal(fields.find((f) => f.key === "agent")?.label, "Agent");
+  assert.equal(fields.find((f) => f.key === "agent")?.value, "claude", "the kind's agent, listed first by the daemon");
+  assert.equal(fields.find((f) => f.key === "model")?.value, "default");
+  const pinned = pickerFields({ ...TASK, agent: "codex", model: "gpt-6.2-astra" }, HARNESS_FACTS, kinds);
+  assert.equal(pinned.find((f) => f.key === "agent")?.value, "codex");
+  assert.equal(pinned.find((f) => f.key === "model")?.value, "gpt-6.2-astra");
+  const single = pickerFields(TASK, { ...HARNESS_FACTS, agents: [{ value: "claude", label: "Claude Code" }] }, kinds);
+  assert.deepEqual(single.map((f) => f.key), ["kind", "afterWork", "model", "when"], "one agent is no choice");
+  assert.deepEqual(pickerFields(TASK, FACTS, kinds).map((f) => f.key), ["kind", "afterWork", "when"], "nothing to choose before the daemon answers");
 });
 
 test("the receipt names the task by what it is, never by its id", () => {
@@ -187,4 +234,22 @@ test("while Task details holds the description the chip quotes it, so the emptie
   assert.ok(texts(kept).includes('  "the login button ignores a second click"'));
   const plain = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false }, FACTS, "mission-control");
   assert.ok(!texts(plain).some((line) => line.startsWith('  "')), "nothing is quoted while the box holds the words");
+});
+
+test("a model is picked together with the agent the picker shows, so the two can never part", () => {
+  assert.deepEqual(modelChange(TASK, HARNESS_FACTS, "claude-sonnet-5-5"), { agent: "claude", model: "claude-sonnet-5-5" }, "the shown default agent is pinned with it");
+  assert.deepEqual(modelChange({ ...TASK, agent: "codex" }, HARNESS_FACTS, "gpt-6.2-astra"), { agent: "codex", model: "gpt-6.2-astra" });
+  assert.deepEqual(modelChange({ ...TASK, model: "claude-sonnet-5-5" }, HARNESS_FACTS, "default"), { model: undefined }, "Default clears the pin and leaves the agent");
+  assert.deepEqual(modelChange(TASK, { ...HARNESS_FACTS, agents: [] }, "claude-sonnet-5-5"), { model: "claude-sonnet-5-5" }, "no agent shown, none pinned");
+});
+
+test("Task details asks for room to open its longest list with every field still in view", () => {
+  const kinds = [1, 2, 3, 4, 5].map((n) => ({ value: "k" + n, label: "Kind " + n }));
+  const models = Array.from({ length: 12 }, (_, n) => ({ value: "m" + n, label: "Model " + n }));
+  const fields = pickerFields(TASK, { ...HARNESS_FACTS, models }, kinds);
+  // Five fields and the hint, plus a twelve-model list drawn as eight options and an "n more" row.
+  assert.equal(pickerRows(fields, null), 5 + 1 + 8 + 1);
+  assert.equal(pickerRows(fields, { label: "Other repo", value: "" }), 5 + 1 + 1 + 8 + 1, "the typed repo is one more row");
+  const short = pickerFields(TASK, FACTS, kinds.slice(0, 2));
+  assert.equal(pickerRows(short, null), PICKER_MIN_ROWS, "never smaller than before, so nothing that fit stops fitting");
 });

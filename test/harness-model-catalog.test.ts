@@ -360,3 +360,28 @@ test("the service remains exhaustive when its specs are traversed generically", 
   assert.deepEqual(Object.keys(result), [...AGENT_TYPES]);
   assert.deepEqual(seen, ["pi"]);
 });
+
+test("one agent's catalog probes that agent alone and shares the same cache", async () => {
+  const probed: AgentType[] = [];
+  const counting = (agent: AgentType): ModelCatalogSpecs[AgentType]["discover"] => async () => {
+    probed.push(agent);
+    return { ok: true, choices: [liveChoice] };
+  };
+  const service = new HarnessModelCatalogService({
+    specs: {
+      claude: { shipped: MODEL_CATALOG.claude, discover: counting("claude") },
+      codex: { shipped: MODEL_CATALOG.codex, discover: counting("codex") },
+      pi: { shipped: MODEL_CATALOG.pi, discover: counting("pi") },
+      gemini: { shipped: MODEL_CATALOG.gemini, discover: counting("gemini") },
+    },
+  });
+
+  const codex = await service.getCatalog("codex");
+  assert.deepEqual(probed, ["codex"], "no other harness is probed");
+  assert.equal(codex.source, "live");
+  assert.equal((await service.getCatalog("codex")).source, "cached");
+  assert.deepEqual(probed, ["codex"]);
+  const all = await service.getCatalogs();
+  assert.equal(all.codex.source, "cached", "the whole-catalog read reuses the single read's probe");
+  assert.deepEqual([...probed].sort(), ["claude", "codex", "gemini", "pi"]);
+});

@@ -105,3 +105,41 @@ test("a kept draft the daemon has let go is created afresh", async () => {
   assert.equal((await fileTask(fetcher, SESSION, { ...TASK, repo: "web" }, "add a flag", "d-1")).ok, true);
   assert.deepEqual(calls.map((call) => call.path), ["/dispatch/drafts/d-1", "/dispatch/drafts", "/dispatch/drafts/d-2/confirm"]);
 });
+
+test("filing sends the pinned agent and model, and nothing for the defaults", async () => {
+  const pinned = daemon({
+    create: [{ status: 200, body: summary("d-9", "/code/web") }],
+    confirm: [{ status: 200, body: { choice: "start", taskId: "t-9", started: true } }],
+  });
+  await fileTask(pinned.fetcher, SESSION, { ...TASK, agent: "codex", model: "gpt-6.2-astra" }, "add a flag");
+  const created = pinned.calls.find((call) => call.path === "/dispatch/drafts")!;
+  assert.equal(created.body.agent, "codex");
+  assert.equal(created.body.model, "gpt-6.2-astra");
+
+  const defaults = daemon({
+    create: [{ status: 200, body: summary("d-10", "/code/web") }],
+    confirm: [{ status: 200, body: { choice: "start", taskId: "t-10", started: true } }],
+  });
+  await fileTask(defaults.fetcher, SESSION, TASK, "add a flag");
+  const plain = defaults.calls.find((call) => call.path === "/dispatch/drafts")!;
+  assert.ok(!("agent" in plain.body) && !("model" in plain.body), "the daemon resolves the kind's agent and the launch model");
+});
+
+test("the retry's update carries the agent and model too", async () => {
+  const { fetcher, calls } = daemon({
+    update: [{ status: 200, body: summary("d-1", "/code/web") }],
+    confirm: [{ status: 200, body: { choice: "start", taskId: "t-1", started: true } }],
+  });
+  await fileTask(fetcher, SESSION, { ...TASK, repo: "web", agent: "codex", model: "gpt-6.2-astra" }, "add a flag", "d-1");
+  const update = calls.find((call) => call.path === "/dispatch/drafts/d-1")!;
+  assert.equal(update.body.agent, "codex");
+  assert.equal(update.body.model, "gpt-6.2-astra");
+});
+
+test("a pinned agent's models are asked for by that agent", async () => {
+  const { fetcher, calls } = daemon({ update: [{ status: 200, body: { questions: [] } }, { status: 200, body: { questions: [] } }] });
+  await fetchChipFacts(fetcher, SESSION, "ship", "codex");
+  assert.equal(calls[0]!.body.agent, "codex");
+  await fetchChipFacts(fetcher, SESSION, "ship");
+  assert.ok(!("agent" in calls[1]!.body), "no pin: the daemon lists the kind's agent's models");
+});

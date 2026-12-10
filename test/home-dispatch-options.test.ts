@@ -24,7 +24,7 @@ import {
   NO_MISTAKES_REVIEW_WORKFLOW_ID,
   PLAN_VALIDATION_WORKFLOW_ID,
 } from "../src/shared/builtin-workflow.ts";
-import { HomeDispatchOptionsResponseSchema } from "../src/shared/home-dispatch.ts";
+import { HOME_DISPATCH_AGENTS, HOME_DISPATCH_DEFAULT_MODEL, HomeDispatchOptionsResponseSchema } from "../src/shared/home-dispatch.ts";
 import { TASK_KIND_INFO } from "../src/shared/task.ts";
 import { TASK_KINDS } from "../src/shared/types.ts";
 
@@ -214,4 +214,62 @@ test("check-in is the last row of the launcher's kind list and appears nowhere e
   assert.equal(rows("first-message").filter((o) => o.value === "check-in").length, 1);
   assert.equal(buildDispatchQuestions(facts({ entry: "first-message" })).filter((q) => q.id === "start").flatMap((q) => q.options).some((o) => o.value === "check-in"), false);
   for (const entry of ["command", "conversation"] as const) assert.ok(!rows(entry).some((o) => o.value === "check-in"), entry);
+});
+
+/* ------------------------------------------------------- agent and model (launcher) */
+
+const harness = (over: Partial<NonNullable<DispatchQuestionFacts["harness"]>> = {}): DispatchQuestionFacts["harness"] => ({
+  agents: ["claude", "codex"],
+  defaultAgent: "claude",
+  agent: "claude",
+  models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }, { id: "claude-sonnet-5-5", label: "Sonnet 5.5" }],
+  defaultModel: "claude-opus-5-5",
+  ...over,
+});
+const optionsOf = (questions: ReturnType<typeof buildDispatchQuestions>, id: string) =>
+  questions.filter((q) => q.id === id).flatMap((q) => q.options).filter((o) => o.value !== "more");
+
+test("the launcher offers only Claude and Codex", () => {
+  assert.deepEqual([...HOME_DISPATCH_AGENTS], ["claude", "codex"]);
+});
+
+test("a known kind asks which agent, the kind's default first, after After work and before Repo", () => {
+  const questions = buildDispatchQuestions(facts({ kind: "ship", inRepository: false, workspaceRepos: ["/a/web"], harness: harness({ defaultAgent: "codex" }) }));
+  assert.deepEqual([...new Set(ids(questions))], ["after-work", "agent", "model", "repo"]);
+  assert.deepEqual(optionsOf(questions, "agent"), [
+    { value: "codex", label: "Codex", description: "Default for ship" },
+    { value: "claude", label: "Claude Code" },
+  ]);
+});
+
+test("the model list leads with the default the launch would resolve to, then the agent's catalog", () => {
+  const questions = buildDispatchQuestions(facts({ kind: "ship", harness: harness() }));
+  assert.deepEqual(optionsOf(questions, "model"), [
+    { value: HOME_DISPATCH_DEFAULT_MODEL, label: "Default (Opus 5.5)" },
+    { value: "claude-opus-5-5", label: "Opus 5.5" },
+    { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },
+  ]);
+  const unresolved = buildDispatchQuestions(facts({ kind: "ship", harness: harness({ defaultModel: null }) }));
+  assert.equal(optionsOf(unresolved, "model")[0]!.label, "Default", "the CLI decides when nothing is configured");
+  const uncatalogued = buildDispatchQuestions(facts({ kind: "ship", harness: harness({ defaultModel: "claude-opus-4-8" }) }));
+  assert.equal(optionsOf(uncatalogued, "model")[0]!.label, "Default (Opus 4.8)", "a default outside the catalog is still named");
+});
+
+test("agent and model wait for a kind, and a single available agent is no choice", () => {
+  assert.ok(!ids(buildDispatchQuestions(facts({ harness: harness() }))).some((id) => id === "agent" || id === "model"));
+  assert.ok(!ids(buildDispatchQuestions(facts({ kind: "ship" }))).some((id) => id === "agent" || id === "model"), "no harness facts, no questions");
+  const one = buildDispatchQuestions(facts({ kind: "ship", harness: harness({ agents: ["claude"] }) }));
+  assert.ok(!ids(one).includes("agent"));
+  assert.ok(ids(one).includes("model"), "the model is still a choice");
+});
+
+test("the agent and model questions parse on the wire", () => {
+  const questions = buildDispatchQuestions(facts({ kind: "ship", harness: harness() }));
+  assert.doesNotThrow(() => HomeDispatchOptionsResponseSchema.parse({ questions }));
+});
+
+test("a kind configured for another agent still leads with it, so the default shown is the one that runs", () => {
+  const questions = buildDispatchQuestions(facts({ kind: "ship", harness: harness({ agents: ["pi", "claude", "codex"], defaultAgent: "pi", agent: "pi" }) }));
+  assert.deepEqual(optionsOf(questions, "agent").map((o) => o.value), ["pi", "claude", "codex"]);
+  assert.equal(optionsOf(questions, "agent")[0]!.description, "Default for ship");
 });

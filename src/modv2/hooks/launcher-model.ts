@@ -1,6 +1,6 @@
 import type { DispatchIntent } from "@shared/home-dispatch.ts";
 import type { LauncherMenuRow } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
+import type { AgentType, TaskKind } from "@shared/types.ts";
 
 /**
  * The launcher's state machine: the first menu, the task chip, and the picker card, as plain data.
@@ -23,6 +23,10 @@ export interface TaskProposal {
   /** An After work workflow id, `"none"`, or `null` for the kind's default. */
   afterWork: string | null;
   when: DispatchIntent;
+  /** The agent picked in Task details; absent runs the kind's configured agent. */
+  agent?: AgentType;
+  /** The model picked for that agent; absent runs the agent's default. */
+  model?: string;
   /** Claude's short title for the chip and the receipt (tool only). */
   title?: string;
   /** The person's words, unchanged (tool only; from the menu the prompt supplies them). */
@@ -79,7 +83,7 @@ export type LauncherEvent =
    */
   | { type: "summon"; kind?: TaskKind; words?: string }
   /** A field changed in the picker card. */
-  | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when">> }
+  | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when" | "agent" | "model">> }
   | { type: "openPicker" }
   /** Esc: the picker closes first, then the chip (back to the menu, for a chip picked there). */
   | { type: "cancel" }
@@ -190,6 +194,12 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       const task = { ...state.task, ...event.change };
       // After work belongs to the kind: a different kind falls back to that kind's default.
       if (event.change.kind !== undefined && event.change.kind !== state.task.kind && event.change.afterWork === undefined) task.afterWork = null;
+      // A model belongs to its agent the same way: a different agent falls back to its own default.
+      const newAgent = event.change.agent !== undefined && event.change.agent !== state.task.agent;
+      if (newAgent && !("model" in event.change)) delete task.model;
+      // Absent is the default for both, so an edit to undefined (Default) leaves no key behind.
+      if (task.model === undefined) delete task.model;
+      if (task.agent === undefined) delete task.agent;
       return stay({ ...state, task, error: undefined });
     }
 

@@ -16,8 +16,9 @@ import {
   type HomeDispatchDraftSummary,
 } from "@shared/home-dispatch.ts";
 import { TASK_KIND_INFO, hasReviewableDiff, taskKindAllowsBacklog, taskKindBacklogRefusal } from "@shared/task.ts";
-import type { Task, TaskKind } from "@shared/types.ts";
+import type { AgentType, Task, TaskKind } from "@shared/types.ts";
 import { grillFirstDispatchBlock } from "../grill-first.ts";
+import { resolveTaskAgent } from "../harnesses.ts";
 import { parseBody } from "../http-body.ts";
 import { openDb } from "../db.ts";
 import { PlanStoreError } from "../plans/store.ts";
@@ -26,7 +27,7 @@ import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
 import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError } from "../tasks.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
-import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
+import { agentRefusal, defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -49,6 +50,10 @@ interface Draft {
   workflowId: string | null | undefined;
   words: string;
   context: string | null;
+  /** The agent picked for the task; `undefined` follows the kind's configured agent when it is filed. */
+  agent: AgentType | undefined;
+  /** The model pinned for the task; null leaves it to the agent's default at dispatch time. */
+  model: string | null;
   changedAt: number;
   /** Set while a confirm is filing this draft, so a second confirm or an edit cannot race it. */
   confirming: boolean;
@@ -174,6 +179,15 @@ function summarize(deps: HomeDispatchDeps, draft: Draft): HomeDispatchDraftSumma
   };
 }
 
+/**
+ * A model id names one agent's model, so a draft that pins a model pins its agent with it: the kind's
+ * agent as it is configured now. Otherwise a kind or config change before the confirm could hand the
+ * model to an agent that cannot run it, the pairing Settings already refuses for a kind's own row.
+ */
+function pairModelWithAgent(draft: Draft): void {
+  if (draft.model !== null && draft.agent === undefined) draft.agent = resolveTaskAgent(draft.kind);
+}
+
 /** The home session a draft route acts for, or the refusal to answer with. */
 function actingSession(deps: HomeDispatchDeps, sessionId: string): { ok: true; session: HomeSessionRow } | Failure {
   const home = requireHomeSession(deps, sessionId);
@@ -189,6 +203,8 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   if (!acting.ok) return c.json(acting.body, acting.status);
   const refused = kindRefusal(body.kind);
   if (refused) return c.json(refused.body, refused.status);
+  const agentRefused = agentRefusal(body.kind, body.agent);
+  if (agentRefused) return c.json({ error: agentRefused }, 400);
   const ticket = ++ticketCounter;
   const workflowId = workflowPick(body.workflowId);
   const blocked = selectionBlock(deps, workflowId);
@@ -211,9 +227,12 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     workflowId,
     words: body.words ?? "",
     context: body.context?.trim() || null,
+    agent: body.agent,
+    model: body.model ?? null,
     changedAt: Date.now(),
     confirming: false,
   };
+  pairModelWithAgent(draft);
   drafts.set(body.sessionId, draft);
   committedCreate.set(body.sessionId, { ticket, at: draft.changedAt });
   return c.json(summarize(deps, draft));
@@ -233,6 +252,8 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     const refused = kindRefusal(body.kind);
     if (refused) return c.json(refused.body, refused.status);
   }
+  const agentRefused = agentRefusal(body.kind ?? draft.kind, body.agent ?? draft.agent);
+  if (agentRefused) return c.json({ error: agentRefused }, 400);
   const workflowId = workflowPick(body.workflowId);
   const blocked = selectionBlock(deps, workflowId);
   if (blocked) return c.json(blocked.body, blocked.status);
@@ -253,6 +274,13 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   draft.repoRoot = repoRoot;
   if (body.words !== undefined) draft.words = body.words;
   if (body.context !== undefined) draft.context = body.context.trim() || null;
+  // A model belongs to its agent, as After work belongs to its kind: a new agent drops the old one's.
+  if (body.agent !== undefined && body.agent !== draft.agent) {
+    draft.agent = body.agent;
+    if (body.model === undefined) draft.model = null;
+  }
+  if (body.model !== undefined) draft.model = body.model;
+  pairModelWithAgent(draft);
   draft.changedAt = Date.now();
   return c.json(summarize(deps, draft));
 };
@@ -272,6 +300,7 @@ async function fileTask(
     primary: draft.repoRoot!,
     extras: [],
     kind: draft.kind,
+    agent: draft.agent,
     shortNameSelectors: "none",
   });
   if (!prepared.ok) return fail(prepared.status, prepared.error);
@@ -301,6 +330,7 @@ async function fileTask(
       intent: briefText({ words: draft.words, context: draft.context }),
       kind: draft.kind,
       agent: prepared.agent,
+      ...(draft.model === null ? {} : { model: draft.model }),
       workflowId: policy.workflowId,
       enabled: false,
       backlog: true,

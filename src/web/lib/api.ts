@@ -7,6 +7,7 @@ import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flag
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
+import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
 import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
@@ -1292,9 +1293,9 @@ export async function fetchRepos(options: { rescan?: boolean } = {}): Promise<st
  */
 export type RepoReadOutcome = "answered" | "held" | "failed" | "dropped";
 
-/** `fetchRepos`, with how the read ended. Never throws. */
+/** `fetchRepos`, with how the read ended. Never throws; a read that `signal` stops ends as a failed one. */
 export async function fetchReposAnswer(
-  options: { rescan?: boolean } = {},
+  options: { rescan?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ repos: string[]; outcome: RepoReadOutcome }> {
   // Captured before the request: one sent before the directories changed answers for the
   // directories that were, and is dropped rather than cached or returned.
@@ -1307,7 +1308,7 @@ export async function fetchReposAnswer(
       ? { repos: held(), outcome: "dropped" }
       : { repos: held(), outcome: lastRepos ? "held" : "failed" };
   try {
-    const res = await actionFetch(options.rescan ? "/api/repos?rescan=1" : "/api/repos");
+    const res = await actionFetch(options.rescan ? "/api/repos?rescan=1" : "/api/repos", options.signal ? { signal: options.signal } : {});
     if (!res.ok || generation !== repoCacheGeneration) return failure();
     const data = (await res.json()) as unknown;
     if (!Array.isArray(data) || generation !== repoCacheGeneration) return failure();
@@ -1417,6 +1418,13 @@ const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
+
+/**
+ * How long voice practice waits for start or stop, and for the repository list a start needs.
+ * Start and stop may wait on the daemon closing up to two earlier agents, 10 seconds each
+ * (`PRACTICE_STOP_WAIT_MS` in `routes.ts`), so this leaves room.
+ */
+export const VOICE_PRACTICE_REQUEST_MS = 60_000;
 
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
@@ -1577,6 +1585,10 @@ export async function fetchQueue(
     return { ok: false };
   }
 }
+
+/** The newest turns of a session's conversation, or null on a failed read. */
+export const fetchTranscriptTail = (id: string, signal?: AbortSignal) =>
+  fetchJsonWithSignal<{ messages?: TranscriptMessage[] }>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal);
 
 /**
  * The page of turns immediately before a byte offset - the conversation panel's
@@ -2416,6 +2428,28 @@ export const api = {
     post<ActionResult & { runId?: string; seeded?: boolean }>(
       `/api/tours/${encodeURIComponent(tourId)}/seed-run`,
     ),
+  /**
+   * Launch voice practice's two agents in `repoRoot`, closing any an earlier run left open. The
+   * call signs are the daemon's choice: the first of each fixed list no real agent answers to.
+   */
+  /**
+   * Launch the practice agents for the page's run (`runId`), which its stop names when it leaves.
+   * Bounded, like stop, so one answer that never comes cannot hold the page's later calls.
+   */
+  startVoicePractice: (repoRoot: string, runId?: string) =>
+    post<ActionResult & { agents?: VoicePracticeAgent[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`,
+      { repoRoot, ...(runId ? { runId } : {}) }, { signal: AbortSignal.timeout(VOICE_PRACTICE_REQUEST_MS) }),
+  /** Close the practice agents a page launched (`taskIds`, its `runId`), or with neither every one still open. */
+  stopVoicePractice: (taskIds?: readonly string[], runId?: string) => post<ActionResult & { closed?: number; failed?: VoicePracticeLeftover[] }>(
+    `/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, taskIds?.length || runId
+      ? { ...(taskIds?.length ? { taskIds } : {}), ...(runId ? { runId } : {}) } : undefined,
+    { signal: AbortSignal.timeout(VOICE_PRACTICE_REQUEST_MS) }),
+  /**
+   * The practice page's typed fallback: route one typed line the way a heard one is routed, among
+   * the practice agents only. `accepted` is false when voice is off.
+   */
+  sendVoicePracticeLine: (text: string) =>
+    post<ActionResult & { accepted?: boolean }>("/api/voice/practice/utterance", { text }),
   /** Record the tour's fixed outcome and close any session it launched. */
   completeTourTask: (tourId: TourId, taskId: string) =>
     post<ActionResult & { task?: Task }>(

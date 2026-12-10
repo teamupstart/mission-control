@@ -187,5 +187,6 @@ test("the entry opens on the Residents page and hands the fleet over on exit", (
   assert.equal(entry.palette.title, "Start Meet your residents tour");
   assert.equal(entry.preview.illustration, "residents");
   assert.ok(entry.palette.keywords.includes("agent shepherd"));
-  assert.equal(TOUR_ENTRIES.at(-1)?.id, "residents");
+  // Voice practice, the one page tour, follows it.
+  assert.deepEqual(TOUR_ENTRIES.slice(-2).map((tour) => tour.id), ["residents", "voice-practice"]);
 });

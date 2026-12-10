@@ -82,6 +82,19 @@ export interface HeardEntry {
   resentBy?: ResentBy;
   /** Memory only, on a resend command: the message it resends. */
   resendOf?: ResendOf;
+  /** Typed on the voice practice page rather than heard. Routed the same way, among practice agents only. */
+  typed?: true;
+}
+
+/**
+ * A typed practice line's capture ID: `typed:<uuid>`, and its separated parts `typed:<uuid>:<n>`.
+ * A listener's capture ID cannot contain `:` (`VoiceUtteranceSchema`), so no heard capture can
+ * carry this prefix, and a stored heard-log row keeps its typed provenance in its ID alone.
+ */
+export const TYPED_CAPTURE_PREFIX = "typed:";
+
+export function isTypedCaptureId(id: string): boolean {
+  return id.startsWith(TYPED_CAPTURE_PREFIX);
 }
 
 export function voiceCardCanExpire(card: VoiceCard): boolean {

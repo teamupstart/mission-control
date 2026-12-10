@@ -1802,7 +1802,10 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
         .filter((part): part is string => !!part)
         .join("\n\n");
-      const executable = await deps.executable();
+      // A voice practice task runs the scripted player instead of `claude`; every other launch
+      // pins the operator's own binary.
+      const executable = opts.scriptedAgent?.script ?? await deps.executable();
+      const scriptedRuntime = opts.scriptedAgent?.runtime;
       // This session's trace context, which also clears any `TRACEPARENT` the daemon
       // inherited. Claude Code reads it at each interaction span in an SDK session; it
       // needs no `CLAUDE_CODE_PROPAGATE_TRACEPARENT`, which governs OUTBOUND headers.
@@ -1897,7 +1900,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ childOwner: opts.childOwner, onFailedStartClosure, prompt, options: {
+        const fresh = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), onFailedStartClosure, prompt, options: {
           ...base,
           ...claudeFlagOptions(opts),
           // The original options predate any accepted live model change.
@@ -1911,7 +1914,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       if (opts.residentMcp) {
         session.configureStartCheck((query, observed) => verifyResidentMcp(query, opts, settleMs, outcomeMs, observed));
       }
-      const query = await deps.query({ childOwner: opts.childOwner, prompt: session.input(), options });
+      const query = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt: session.input(), options });
       session.attach(query);
       await session.checkStart(query);
       return session;

@@ -147,14 +147,17 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `outcome-ledger` off.
   // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // Voice practice adds POST /api/tours/voice-practice/start and POST /api/voice/practice/utterance,
+  // which answer 404 with Voice off, and POST /api/tours/voice-practice/stop, which is not gated;
+  // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
   // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
   // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 540);
+  assert.equal(others.length, 543);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "31d4c03d471954e1cd125b13bf4f80f279bb79a84e762cc0a5ae87933ceffe0d");
+    "3f25a0313c9c15af6bf90e60bb492ec6e646112c03d92f655b0506834d5613fe");
 });
 
 function sourceFiles(dir: string): string[] {

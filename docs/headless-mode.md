@@ -137,7 +137,15 @@ When the `mctl` command is installed but `~/.local/bin` is not on your PATH, the
 
 `npm run dev:headless-mode` runs headless mode from a checkout beside the installed app, with no Electron shell or dashboard. It starts a daemon on port 7417 with its state in `.dev-state/` (gitignored), the v2 mod's watch build, and Foreman with autopilot switched on, then opens the selected agent in the directory you ran it from. Leaving the agent stops the stack. The daemon and Foreman restart when their source changes, and the logs are in `.dev-state/logs/`.
 
-Three checks run before anything builds. Run it from a standalone terminal: Claude Code refuses to start inside its own integrated terminal (it sets `CLAUDECODE`), so the script says so instead of building first. One run holds the checkout at a time (`.dev-state.lock/`, released when the script exits), so a second launch is refused rather than sharing the first one's daemon and token; a lock left by a dead run is replaced. And `.dev-state` must be a real directory in the checkout: a symlink to somewhere else, such as the installed app's state home, is refused.
+Five checks run, in this order, before anything builds, and each failure names its fix:
+
+1. **Not inside the agent's own terminal.** Claude Code refuses to start inside its integrated terminal (it sets `CLAUDECODE`), so run the command from a standalone terminal.
+2. **The agent can start.** The script runs the agent with `--version` first. If it is not on `PATH`, put it there or set `MISSION_CLAUDE_BIN` to its path.
+3. **One run per checkout.** `.dev-state.lock/` is held until the script exits, so a second launch is refused rather than sharing the first one's daemon and token. A lock left by a dead run is replaced, and a lock that is a symlink is refused.
+4. **The scratch state stays in the checkout.** `.dev-state` must be a real directory in the checkout: a symlink to somewhere else, such as the installed app's state home, is refused, and so is a symlink at any file the run writes to (its logs, token and telemetry settings).
+5. **Port 7417 is free.** If something else is listening, the script stops and says how to find it.
+
+Once the daemon answers, the script also checks that it is this run's own daemon (another checkout may have taken the port first) before it sends any setup or settings.
 
 Choose the agent with its flag:
 

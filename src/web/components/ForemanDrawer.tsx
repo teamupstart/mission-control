@@ -28,6 +28,7 @@ export function ForemanDrawer({
   onClose,
   onWithdraw,
   onAcceptObjective,
+  onOpenIntent,
 }: {
   /**
    * The session this record is about. Carried whole rather than as the one field the
@@ -52,6 +53,12 @@ export function ForemanDrawer({
    * on failure, null on success.
    */
   onAcceptObjective: () => Promise<string | null>;
+  /**
+   * Opens the session's Intent tab (`editable-intent` preview). Given, the intent section is a
+   * short summary that links there, and accepting moves to the tab with editing; absent, the
+   * section is unchanged.
+   */
+  onOpenIntent?: () => void;
 }): React.JSX.Element | null {
   const [selected, setSelected] = useState<number | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -140,7 +147,11 @@ export function ForemanDrawer({
           <ForemanEpisodeCard episode={detail} detail />
         ) : (
           <>
-            <IntentSummary intent={intent} onAcceptObjective={onAcceptObjective} />
+            {onOpenIntent ? (
+              <IntentLink intent={intent} onOpenIntent={onOpenIntent} />
+            ) : (
+              <IntentSummary intent={intent} onAcceptObjective={onAcceptObjective} />
+            )}
             <div className="fd-history-head">
               <span>Decision history</span>
               <span>{episodes.length}</span>
@@ -169,6 +180,38 @@ const RELATIONSHIP_LABEL: Record<IntentRelationship, string> = {
   replace: "objective replaced",
   unclear: "needs more context",
 };
+
+/**
+ * The drawer's intent section while `editable-intent` is on: what Foreman judges against, in
+ * brief, and the way to the Intent tab, which owns reading, editing and accepting it.
+ */
+function IntentLink({
+  intent,
+  onOpenIntent,
+}: {
+  intent: SessionGoal | null;
+  onOpenIntent: () => void;
+}): React.JSX.Element {
+  const resolving = !!intent && intent.resolvedPromptRevision < intent.promptRevision;
+  const relationship = resolving ? null : intent?.relationship ?? null;
+  return (
+    <section className={`fd-intent fd-intent-${relationship ?? "pending"}`}>
+      <div className="fd-intent-top">
+        <span className="fd-intent-kicker">Current intent</span>
+        {intent?.objective && <span className="fd-intent-version">v{intent.objectiveVersion}</span>}
+      </div>
+      <p className="fd-intent-brief">
+        {intent?.objective ?? "Waiting for the session's first substantive instruction."}
+      </p>
+      {(resolving || relationship === "unclear") && (
+        <p className="fd-intent-brief-note">Automatic wrap-up is paused until you accept or edit it.</p>
+      )}
+      <button type="button" className="fd-intent-accept" onClick={onOpenIntent}>
+        Open the Intent tab
+      </button>
+    </section>
+  );
+}
 
 /** What Foreman will treat as the completion contract on its next prompted wrap-up. */
 function IntentSummary({

@@ -6052,6 +6052,23 @@ export interface ForemanLeaseResult {
 export const INTENT_MAX = 8000;
 
 /**
+ * `PUT /api/sessions/:id/intent` (docs/plans/editable-intent, plan section 2): replace a session's
+ * intent with `objective`, or revert the change `revertChangeId` names. Either is refused unless
+ * `expectedObjectiveVersion` is still the Goal's. `intentClick` is the request id of a desktop click
+ * armed for this session (contract C7); it labels the change `desktop` and authorizes nothing.
+ * `mctl` sends the same body, without `intentClick`, to `POST /dispatch/tasks/:taskId/intent`.
+ */
+const IntentEditBase = {
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  intentClick: z.uuid().optional(),
+};
+export const IntentEditSchema = z.union([
+  z.strictObject({ objective: z.string().max(INTENT_MAX), ...IntentEditBase }),
+  z.strictObject({ revertChangeId: z.number().int().positive(), ...IntentEditBase }),
+]);
+export type IntentEdit = z.infer<typeof IntentEditSchema>;
+
+/**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -
  * this matches the tightest mainstream PATH_MAX (darwin's 1024; linux allows 4096) -
  * and these are relative to the repo root, so a real path has room to spare.

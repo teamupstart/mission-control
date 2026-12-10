@@ -1210,12 +1210,46 @@ place the engine's control verbs go; filling it must not restructure the header 
 
 ## Who may change a Goal's objective
 
-A session Goal's `objective`, `text`, `source` and `objectiveVersion` have exactly two writers.
-`Registry.captureAcceptedPrompt` seeds a provisional objective (`source: "heuristic"`, version 1)
-from the first substantive instruction, and only while the Goal has no objective yet. After that,
-only the goal refiner changes them. Adopting a different deliverable requires an `initial`,
-`amend` or `replace` relationship. The refiner can also record an explicit operator handoff
-restriction and advance the objective version while the relationship stays `unclear`.
+Every change to a session Goal's `objective` goes through one writer,
+`Registry.prepareIntentChange` (or `applyIntentChange`, which prepares, persists and publishes in
+one call). `prepareIntentChange` builds the next Goal and, when the objective text changes, its
+row in `session_intent_changes`. `persist()` commits the Goal row, any steering notes and the log
+row together and joins a transaction that is already open. `publish()` then updates the in-memory
+Goal and its sessions' cards. `Registry.upsertGoal` (`mergeGoal`) throws on an objective change,
+so a write that skips the log fails loudly. The log row records `origin` (`INTENT_CHANGE_ORIGINS`
+in `src/shared/intent.ts`, append-only), `actor`, `surface`, `clicked`, the previous and new
+text and versions. A write that leaves the objective equal logs no row.
+
+The callers after phase 1 of `docs/plans/editable-intent`:
+
+- `Registry.captureAcceptedPrompt` seeds a provisional objective (`source: "heuristic"`,
+  version 1) from the first substantive instruction, only while the Goal has no objective yet.
+  Origin `opening`, actor `daemon`.
+- The goal refiner, through `Registry.resolveGoal`: `initial` logs `opening`, `amend` logs
+  `amend_auto`, `replace` logs `replace_auto`, and a change that differs only in the handoff line
+  logs `handoff_update`, all with actor `classifier`. Adopting a different deliverable requires
+  an `initial`, `amend` or `replace` relationship. The refiner can also record an explicit
+  operator handoff restriction and advance the objective version while the relationship stays
+  `unclear`.
+- A relayed amendment the operator confirmed (`Registry.prepareConfirmedAmendment`):
+  `relayed_amendment`, source `relayed`, actor `human`, surface `desktop`, clicked.
+- The operator's edit and revert, `editIntent` in `src/server/intent/edit.ts`, the one edit
+  path for both `PUT /api/sessions/:id/intent` and `mctl`'s `POST /dispatch/tasks/:taskId/intent`:
+  `operator_edit` or `revert`, clicked, relationship `replace`, a new `objectiveVersion` (a
+  revert never rewinds it), the operator-confirmed fields set. Instructions still waiting for
+  the refiner become steering notes with the rationale prefix `Superseded by your edit:`. Only
+  the newest text change, made with no click and with earlier text, can be reverted
+  (`revertableIntentChange`). The `/api` door is the operator's alone (`isIntentOperator` in
+  `src/server/operator-caller.ts`): an agent, a session acting through session control and
+  Foreman are refused. A desktop click armed with `intentClick` labels the change `desktop`;
+  otherwise it is `browser`.
+
+After an operator's edit or revert the session is sent an intent notice through
+`sendIntentNotice` (`src/server/intent/notice.ts`), the only sender of a turn with origin
+`intent`. The turn is queued through the composer outbox, so the Goal pipeline never captures
+it as an instruction, and the row records the notice as `sent` or `skipped`. Log rows that name
+a task are deleted with the task; a task-less row goes with its conversation's Goal row.
+
 `openingPrompt` is write-once.
 
 `POST /api/sessions/:id/goal/accept` (`Registry.acceptGoalObjective`) is a person's exit from a

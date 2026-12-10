@@ -1,0 +1,405 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  dropsOperatorHandoffHold,
+  INTENT_ORIGIN_LABEL,
+  revertableIntentChange,
+  type SessionIntentChange,
+  type SessionIntentRead,
+} from "@shared/intent.ts";
+import { lineDiff } from "@shared/line-diff.ts";
+import { INTENT_MAX } from "@shared/protocol.ts";
+
+import { api } from "../lib/api.ts";
+import { relativeTime } from "../lib/format.ts";
+import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
+import { Markdown } from "./Markdown.tsx";
+
+/**
+ * The session's Intent tab (`editable-intent` preview): the intent the session is judged
+ * against, as a document the operator reads and edits, with the log of every change to it.
+ *
+ * Later phases add their sections here (proposal cards, stop asking, adoption), so the tab has
+ * one owner. It reads its own route rather than the Foreman drawer's: the drawer loads only
+ * while open, and this tab needs the history the drawer never shows.
+ */
+export function IntentView({
+  sessionId,
+  refreshStamp,
+}: {
+  sessionId: string;
+  /** Changes whenever the Goal's version or revisions move, so the tab rereads. */
+  refreshStamp: string;
+}): React.JSX.Element {
+  const { read, failed, reload } = useSessionIntent(sessionId, refreshStamp);
+
+  if (read === null) {
+    return (
+      <div className="intent-view">
+        <p className="detail-empty">
+          {failed
+            ? "This session has no intent yet. Its first substantive instruction becomes the intent."
+            : "Loading the intent…"}
+        </p>
+      </div>
+    );
+  }
+  return <IntentDocument sessionId={sessionId} read={read} reload={reload} />;
+}
+
+/**
+ * The tab's read. Like the drawer's `useIntent`, a read applies only while it is the newest,
+ * so a GET that started before a save cannot land after it and put the old text back. A reread
+ * that fails keeps the last good read on screen, so a passing network error neither claims the
+ * session has no intent nor throws away an open draft; `failed` means nothing has loaded at all.
+ */
+function useSessionIntent(
+  sessionId: string,
+  refreshStamp: string,
+): { read: SessionIntentRead | null; failed: boolean; reload: () => void } {
+  const [read, setRead] = useState<SessionIntentRead | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [nonce, setNonce] = useState(0);
+  const generation = useRef(0);
+  useEffect(() => {
+    const mine = ++generation.current;
+    let live = true;
+    void api.intent(sessionId).then((next) => {
+      if (!live || generation.current !== mine) return;
+      if (next) {
+        setRead(next);
+        setFailed(false);
+      } else {
+        setFailed(true);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [sessionId, refreshStamp, nonce]);
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  return { read, failed, reload };
+}
+
+function IntentDocument({
+  sessionId,
+  read,
+  reload,
+}: {
+  sessionId: string;
+  read: SessionIntentRead;
+  reload: () => void;
+}): React.JSX.Element {
+  const { goal, history, opening, steering } = read;
+  // The version and text the open Edit box was started from, or null while it is closed. An edit
+  // is checked against this version, not the newest read, so a change that lands while the
+  // operator types is refused as stale instead of being silently overwritten.
+  const [editBase, setEditBase] = useState<{ version: number; objective: string } | null>(null);
+  const editing = editBase !== null;
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const latest = history[0] ?? null;
+  const revertable = revertableIntentChange(history);
+
+  /** Send one edit or revert, arming the desktop click inside this same click handler. */
+  async function send(
+    body: { objective: string } | { revertChangeId: number },
+    expectedObjectiveVersion: number,
+  ): Promise<boolean> {
+    if (!goal.objective) return false;
+    const requestId = crypto.randomUUID();
+    const clicked = authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
+    setBusy(true);
+    setError(null);
+    const res = await api.editIntent(sessionId, {
+      ...body,
+      expectedObjectiveVersion,
+      ...(clicked ? { intentClick: requestId } : {}),
+    });
+    setBusy(false);
+    reload();
+    if (res.ok) return true;
+    setError(`The intent was not changed: ${res.error.replace(/[.\s]+$/, "")}.`);
+    return false;
+  }
+
+  async function accept(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    const res = await api.acceptGoal(sessionId);
+    setBusy(false);
+    reload();
+    if (!res.ok) setError(`The intent was not accepted: ${res.error.replace(/[.\s]+$/, "")}.`);
+  }
+
+  if (!goal.objective) {
+    return (
+      <div className="intent-view">
+        <p className="detail-empty">
+          Waiting for the session&apos;s first substantive instruction. It becomes the intent.
+        </p>
+      </div>
+    );
+  }
+
+  const resolving = goal.resolvedPromptRevision < goal.promptRevision;
+  const paused = resolving || goal.relationship === "unclear";
+
+  return (
+    <div className="intent-view">
+      <section className="intent-doc" aria-label="Intent">
+        <header className="intent-doc-head">
+          <span className="intent-kicker">Intent</span>
+          <span className="intent-version">v{goal.objectiveVersion}</span>
+          {latest && (
+            <span className="intent-last">
+              {INTENT_ORIGIN_LABEL[latest.origin]}, {relativeTime(latest.createdAt)}
+            </span>
+          )}
+          {!editing && (
+            <button
+              type="button"
+              className="btn intent-edit-open"
+              disabled={busy}
+              onClick={() => {
+                setError(null);
+                setEditBase({ version: goal.objectiveVersion, objective: goal.objective ?? "" });
+              }}
+            >
+              Edit
+            </button>
+          )}
+        </header>
+        {editBase ? (
+          <IntentEditor
+            key={editBase.version}
+            base={editBase.objective}
+            baseVersion={editBase.version}
+            latestVersion={goal.objectiveVersion}
+            busy={busy}
+            onCancel={() => setEditBase(null)}
+            onRestart={() => {
+              setError(null);
+              setEditBase({ version: goal.objectiveVersion, objective: goal.objective ?? "" });
+            }}
+            onSave={async (objective) => {
+              if (await send({ objective }, editBase.version)) setEditBase(null);
+            }}
+          />
+        ) : (
+          <div className="intent-doc-body">
+            <Markdown breaks>{goal.objective}</Markdown>
+          </div>
+        )}
+        {paused && (
+          <div className="intent-reconciling">
+            <span>
+              {resolving
+                ? "A new instruction is being reconciled with this intent. Automatic wrap-up waits for it."
+                : "The last instruction did not clearly change this intent. Automatic wrap-up waits for you."}
+            </span>
+            <button type="button" className="btn" disabled={busy} onClick={() => void accept()}>
+              Accept intent as is
+            </button>
+          </div>
+        )}
+        {error && (
+          <p className="wf-error intent-error" role="alert">
+            {error}
+          </p>
+        )}
+      </section>
+
+      <IntentHistory
+        history={history}
+        revertable={revertable}
+        busy={busy}
+        onRevert={(change) => void send({ revertChangeId: change.id }, goal.objectiveVersion)}
+      />
+
+      <section className="intent-section" aria-label="Opening request">
+        <h3 className="intent-section-title">Opening request</h3>
+        {opening ? (
+          <p className="intent-quote">{opening}</p>
+        ) : (
+          <p className="detail-empty">No opening request was recorded for this conversation.</p>
+        )}
+      </section>
+
+      <section className="intent-section" aria-label="Steering notes">
+        <h3 className="intent-section-title">Steering notes</h3>
+        {steering.length === 0 ? (
+          <p className="detail-empty">No instruction has been recorded as steering.</p>
+        ) : (
+          <ol className="intent-steering">
+            {steering.map((note) => (
+              <li key={`${note.revision}:${note.timestamp}`}>
+                <p className="intent-quote">{note.instruction}</p>
+                <span className="intent-meta">{note.rationale}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+    </div>
+  );
+}
+
+/**
+ * The Edit box. The draft starts as the text of the version it was opened on, so an edit is a
+ * change to that version. If the intent moves on while it is open, the box says so: saving is
+ * then refused as stale, and **Start from version N** reopens it on the new text.
+ */
+function IntentEditor({
+  base,
+  baseVersion,
+  latestVersion,
+  busy,
+  onCancel,
+  onRestart,
+  onSave,
+}: {
+  base: string;
+  baseVersion: number;
+  latestVersion: number;
+  busy: boolean;
+  onCancel: () => void;
+  onRestart: () => void;
+  onSave: (objective: string) => Promise<void>;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(base);
+  const trimmed = draft.trim();
+  const unchanged = trimmed === base.trim();
+  const liftsHold = dropsOperatorHandoffHold(base, draft);
+  const moved = latestVersion !== baseVersion;
+  return (
+    <div className="intent-editor">
+      <label className="intent-editor-label" htmlFor="intent-editor-text">
+        Intent
+      </label>
+      <textarea
+        id="intent-editor-text"
+        className="intent-editor-text"
+        value={draft}
+        maxLength={INTENT_MAX}
+        rows={10}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      {moved && (
+        <div className="intent-warning intent-moved" role="status">
+          <span>
+            The intent changed to version {latestVersion} while you were editing version{" "}
+            {baseVersion}. Saving this draft will be refused; copy what you need and start again
+            from the new text.
+          </span>
+          <button type="button" className="btn" disabled={busy} onClick={onRestart}>
+            Start from version {latestVersion}
+          </button>
+        </div>
+      )}
+      {liftsHold && (
+        <p className="intent-warning" role="status">
+          This text drops the line &quot;Automatic handoff: operator only&quot;. Saving it lifts
+          the hold, so the session can hand off without you.
+        </p>
+      )}
+      <div className="intent-editor-actions">
+        <button
+          type="button"
+          className="btn btn-send"
+          disabled={busy || unchanged || trimmed === ""}
+          onClick={() => void onSave(trimmed)}
+        >
+          Save intent
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Who made a change, in History's words. */
+function actorLabel(change: SessionIntentChange): string {
+  if (change.actor === "human") return change.surface ? `you, ${change.surface}` : "you";
+  if (change.actor === "mctl") return "mctl";
+  if (change.actor === "classifier") return "the classifier";
+  if (change.actor === "daemon") return "Mission Control";
+  return "the session";
+}
+
+function IntentHistory({
+  history,
+  revertable,
+  busy,
+  onRevert,
+}: {
+  history: SessionIntentChange[];
+  revertable: SessionIntentChange | null;
+  busy: boolean;
+  onRevert: (change: SessionIntentChange) => void;
+}): React.JSX.Element {
+  const [open, setOpen] = useState<number | null>(null);
+  return (
+    <section className="intent-section" aria-label="History">
+      <h3 className="intent-section-title">History</h3>
+      {history.length === 0 ? (
+        <p className="detail-empty">
+          No changes are recorded. This intent was set before Mission Control kept a history of it.
+        </p>
+      ) : (
+        <ol className="intent-history">
+          {history.map((change) => (
+            <li key={change.id} className="intent-change">
+              <div className="intent-change-head">
+                <span className="intent-version">v{change.objectiveVersion}</span>
+                <span className="intent-change-origin">{INTENT_ORIGIN_LABEL[change.origin]}</span>
+                <span className={`intent-tag ${change.clicked ? "intent-tag-clicked" : "intent-tag-unclicked"}`}>
+                  {change.clicked ? "your click" : "no click"}
+                </span>
+                <span className="intent-meta">
+                  {actorLabel(change)}, {relativeTime(change.createdAt)}
+                </span>
+                {change.previousObjective !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    aria-expanded={open === change.id}
+                    onClick={() => setOpen(open === change.id ? null : change.id)}
+                  >
+                    Diff
+                  </button>
+                )}
+                {revertable?.id === change.id && (
+                  <button type="button" className="btn" disabled={busy} onClick={() => onRevert(change)}>
+                    Revert
+                  </button>
+                )}
+              </div>
+              {change.instruction && change.origin !== "opening" && (
+                <p className="intent-meta intent-change-instruction">From: {change.instruction}</p>
+              )}
+              {open === change.id && change.previousObjective !== null && (
+                <IntentDiff before={change.previousObjective} after={change.objective} />
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function IntentDiff({ before, after }: { before: string; after: string }): React.JSX.Element {
+  return (
+    <pre className="intent-diff" aria-label="Changes">
+      {lineDiff(before, after).map((row, index) => (
+        <span key={index} className={`intent-diff-${row.kind}`}>
+          {row.kind === "added" ? "+ " : row.kind === "removed" ? "- " : "  "}
+          {row.text}
+          {"\n"}
+        </span>
+      ))}
+    </pre>
+  );
+}

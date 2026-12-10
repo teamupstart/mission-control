@@ -38,7 +38,7 @@ function clickAuthorizations<T extends { requestId: string }>(
 
 const sessionControl = clickAuthorizations(SessionControlAuthorizationSchema,
   (armed, asked) => armed.sessionId === asked.sessionId && armed.enabled === asked.enabled
-    && armed.goalAmendmentReviewId === asked.goalAmendmentReviewId);
+    && armed.goalAmendmentReviewId === asked.goalAmendmentReviewId && armed.intentClick === asked.intentClick);
 const sessionSettings = clickAuthorizations(SessionSettingsAuthorizationSchema,
   (armed, asked) => armed.enabled === asked.enabled);
 const residentLaunch = clickAuthorizations(ResidentLaunchAuthorizationSchema,

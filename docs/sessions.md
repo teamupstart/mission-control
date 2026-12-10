@@ -2376,6 +2376,35 @@ nothing. If the request fails, the drawer shows why under the button and the pau
 was, so it can be pressed again. The route behind the control, and what it may and may not write, are specified in
 [Who may change a Goal's objective](agent-guides/change-contracts.md#who-may-change-a-goals-objective).
 
+#### The Intent tab (preview)
+
+With the **Editable intent** preview flag on (Settings > Feature flags), a session detail has an
+**Intent** tab, second after **Conversation**. Press Shift+I with a session selected, or click
+the Goal line under the title, to open it. The Foreman drawer's intent section becomes a short
+summary with an **Open the Intent tab** button. With the flag off, none of this appears and the
+drawer and Goal line work as described above.
+
+The tab shows the intent the session is judged against as a document, with its version and the
+last change. **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
+session is sent an **Intent notice** in its conversation with the new text, and its byline says
+Intent notice rather than you, so the notice is never read back as a new instruction. Any
+instruction still waiting to be reconciled is recorded as steering, superseded by your edit. If
+the text you save drops the line `Automatic handoff: operator only`, the box warns that saving
+lifts the hold. While the intent is reconciling or `unclear`, **Accept intent as is** does what
+the drawer's accept button does.
+
+**History** lists every change, newest first, with what made it (the opening request, the
+classifier's amendment or replacement, a relayed amendment, your edit, a revert) and a tag:
+**your click** for a change you made, **no click** for one made without you. **Diff** shows the
+lines each change removed and added. The newest change, if it was made with no click and had
+earlier text, offers **Revert**, which restores that text as a new version and notifies the
+session the same way. A Goal from before this history was kept has no rows, and History says
+so. The opening request and the steering notes are shown below, read-only.
+
+The edit is the operator's alone: an agent, a session acting through session control and
+Foreman cannot edit or revert an intent. `mctl` reaches the same edit through
+[its own door](headless-mode.md).
+
 What it deliberately isn't:
 
 - **Not** what the session is doing this second. That's the activity ticker, which reads

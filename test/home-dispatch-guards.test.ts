@@ -30,7 +30,8 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  assert.equal(dispatch.length, 15);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent.
+  assert.equal(dispatch.length, 17);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -154,10 +155,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
+  // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
+  // `editable-intent` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 543);
+  assert.equal(others.length, 545);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3f25a0313c9c15af6bf90e60bb492ec6e646112c03d92f655b0506834d5613fe");
+    "91a663c724849df1c68ff413a917d2d1d3827e19f4102108ab74ca59f373737f");
 });
 
 function sourceFiles(dir: string): string[] {

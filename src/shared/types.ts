@@ -1591,6 +1591,13 @@ export interface SessionGoal {
   handoffReleasedAt?: number;
   /** When the actual deliverable last changed, excluding handoff restrictions. */
   deliverableUpdatedAt?: number;
+  /**
+   * When the operator last confirmed this intent by a click, and the objective version that
+   * confirmation named. Set together by a clicked intent change, and by an operator's accept
+   * while `editable-intent` is on; absent until then.
+   */
+  operatorConfirmedAt?: number;
+  operatorConfirmedVersion?: number;
   updatedAt: number;
 }
 
@@ -2988,6 +2995,12 @@ export interface Task {
    * `provisioning`, derived on every publish and carried on `task_upsert`.
    */
   shapingContext?: { startedAt: number } | null;
+  /**
+   * When an edit last changed the saved prompt (`intent`). Absent on a task never edited, which
+   * reads as its creation. Only moves forward. The editable intent's carry-over (phase 5) compares
+   * it with the newest intent change from an earlier conversation.
+   */
+  intentEditedAt?: number;
   createdAt: number;
   updatedAt: number;
   dispatchedAt: number | null;
@@ -4742,9 +4755,10 @@ export type TranscriptPresentation =
  * A session Foreman is driving is mostly Foreman talking, workflow repair is delivered
  * under its own identity, and the dashboard types `/reload-skills` into idle sessions.
  * The transcript file records all of them exactly as it records a person's typing, so without this the log credits the human
- * with instructions they never wrote - and hides the machinery doing its job.
+ * with instructions they never wrote - and hides the machinery doing its job. `intent` is the
+ * notice the daemon sends when a session's intent changes (`src/server/intent/notice.ts`).
  */
-export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident";
+export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent";
 
 /** The session that typed a delegated turn: its id, and its name when the turn was sent. */
 export interface TurnOriginSession {

@@ -34,6 +34,7 @@ import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { prCreationFixture } from "./helpers/pr-creation-fixture.ts";
 import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("session-action-runtime-");
 process.env.MISSION_HOME = home;
@@ -764,7 +765,7 @@ async function runToAction(h: Harness, prompted = false, evidenceEpisode: string
   let runId: string;
   if (prompted) {
     const objective = "Publish the reviewed plan";
-    h.registry.upsertGoal(h.sessionId, {
+    seedGoal(h.registry, h.sessionId, {
       prompt: objective, text: objective, objective, focus: objective,
       relationship: "initial", rationale: "Plan completion", objectiveVersion: 1,
       promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "heuristic",
@@ -2712,7 +2713,7 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
       const revision = next === "human instruction" ? 2 : 1;
       const objective = "Publish the reviewed plan";
       if (revision === 2) {
-        h.registry.upsertGoal(h.sessionId, {
+        seedGoal(h.registry, h.sessionId, {
           prompt: "Review my follow-up", text: objective, objective, focus: "Review my follow-up",
           relationship: "amend", rationale: "Follow-up", objectiveVersion: 1,
           promptRevision: revision, resolvedPromptRevision: revision, pendingPrompts: [], source: "heuristic",
@@ -2951,7 +2952,7 @@ for (const [index, next] of INSPECTOR_REPAIR_CASES.entries()) {
       const objective = "Publish the reviewed plan";
       const revision = next === "human instruction" ? 2 : 1;
       if (revision === 2) {
-        h.registry.upsertGoal(h.sessionId, {
+        seedGoal(h.registry, h.sessionId, {
           prompt: "Also show the alias", text: objective, objective, focus: "Also show the alias",
           relationship: "amend", rationale: "Follow-up", objectiveVersion: 1,
           promptRevision: revision, resolvedPromptRevision: revision, pendingPrompts: [], source: "heuristic",
@@ -3260,7 +3261,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
         const ciFinished = Date.now();
         if (checks === "passing" && scenario === "new intent") {
           const objective = "Document the new API before publication.";
-          h.registry.upsertGoal(h.sessionId, { objective, text: objective, prompt: objective, focus: objective,
+          seedGoal(h.registry, h.sessionId, { objective, text: objective, prompt: objective, focus: objective,
             relationship: "amend", rationale: "Additional requirement", objectiveVersion: 2, promptRevision: 2,
             resolvedPromptRevision: 2, pendingPrompts: [], source: "heuristic" }, Date.now());
         }
@@ -3830,7 +3831,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       await h.restartDaemon();
       const objective = "Publish the reviewed plan";
       if (scenario === "human instruction") {
-        h.registry.upsertGoal(h.sessionId, {
+        seedGoal(h.registry, h.sessionId, {
           prompt: "Also show the alias", text: objective, objective, focus: "Also show the alias",
           relationship: "amend", rationale: "Follow-up", objectiveVersion: 1,
           promptRevision: 2, resolvedPromptRevision: 2, pendingPrompts: [], source: "heuristic",
@@ -4224,7 +4225,7 @@ for (const [index, next] of (["unchanged", "edited after repair", "human instruc
       assert.equal(h.registry.getSession(h.sessionId)!.workCycle?.generation, before.generation,
         "the restarted daemon recovered the durable work cycle");
       if (next === "human instruction") {
-        h.registry.upsertGoal(h.sessionId, {
+        seedGoal(h.registry, h.sessionId, {
           prompt: "Also show the alias", text: objective, objective, focus: "Also show the alias",
           relationship: "amend", rationale: "Follow-up", objectiveVersion: 1,
           promptRevision: 2, resolvedPromptRevision: 2, pendingPrompts: [], source: "heuristic",

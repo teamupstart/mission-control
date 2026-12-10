@@ -1,5 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
+import type { SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -129,6 +130,7 @@ import type {
   SnoozeAttentionItem,
   InspectorFindingsResponse,
   ReportGuidanceView,
+  IntentEdit,
 } from "@shared/protocol.ts";
 import {
   HarnessModelCatalogsSchema,
@@ -1188,6 +1190,31 @@ async function acceptGoal(id: string): Promise<AcceptGoalResult> {
     });
     const data = (await res.json().catch(() => ({}))) as SessionGoal & { error?: string };
     if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, goal: data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What an intent edit or revert answered: the new Goal, or the refusal and the Goal it saw. */
+export type EditIntentResult =
+  | { ok: true; goal: SessionGoal }
+  | { ok: false; error: string; status?: number; goal?: SessionGoal };
+
+/** PUT an intent edit or revert (`editable-intent`). Its own fetch for `acceptGoal`'s reason. */
+async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResult> {
+  try {
+    const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/intent`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as
+      & SessionGoal
+      & { error?: string; goal?: SessionGoal };
+    if (!res.ok) {
+      return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status, ...(data.goal ? { goal: data.goal } : {}) };
+    }
     return { ok: true, goal: data };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -2896,6 +2923,15 @@ export const api = {
    * objective. 404 without a goal, 409 without an objective, otherwise the full record.
    */
   acceptGoal: (id: string) => acceptGoal(id),
+  /**
+   * The session's intent as the Intent tab reads it: the Goal, its change history newest
+   * first, the opening request and the steering notes. Null when the `editable-intent` flag
+   * is off, the session has no Goal, or the read failed.
+   */
+  intent: (id: string) =>
+    fetchJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`),
+  /** Replace or revert the session's intent, as the operator. Never throws. */
+  editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
 
   /**
    * The answers this session's human gave, oldest first - the durable half of the

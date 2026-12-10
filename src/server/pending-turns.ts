@@ -58,6 +58,7 @@ import {
 } from "./review-deliveries.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
+import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
   confirmHumanEcho,
@@ -218,15 +219,16 @@ interface ArmedDrain {
  */
 /**
  * Who WROTE a queued row, when it was not the operator. Every row is the operator's words
- * except three the daemon composes: a snoozed question's "carry on" instruction, the answer
- * to a message-mode question, whoever gave it, and a Stuck row's fixed
- * Nudge, Continue or push message (`inbox`). Those are reserved and recorded
- * as `harness` authorship like any other daemon-typed text, so the agent's prompt hook does not
- * take them for the human's Goal and the scout trail does not archive them as something the
- * operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
+ * except the ones the daemon composes: a snoozed question's "carry on" instruction, the answer
+ * to a message-mode question, whoever gave it, a Stuck row's fixed
+ * Nudge, Continue or push message (`inbox`), and an intent notice. Those are reserved and recorded
+ * as `harness` authorship like any other daemon-typed text, an intent notice as `intent`, so the
+ * agent's prompt hook does not take them for the human's Goal and the scout trail does not archive
+ * them as something the operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
  * interrupts these rows on the same clock as an operator message.
  */
 function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
+  if (turn.id.startsWith(INTENT_NOTICE_TURN_PREFIX)) return "intent";
   return turn.id.startsWith(SNOOZE_INSTRUCTION_TURN_PREFIX)
     || turn.id.startsWith(MESSAGE_ANSWER_TURN_PREFIX)
     || turn.id.startsWith(AFTER_WORK_SKILLS_TURN_PREFIX)
@@ -500,6 +502,14 @@ export class PendingTurnManager {
    */
   submitInboxMessage(sessionId: string, kind: InboxMessageKind): PendingTurnSubmitResult {
     return this.queueMessage(sessionId, INBOX_MESSAGES[kind], INBOX_MESSAGE_TURN_PREFIX);
+  }
+
+  /**
+   * Queue an intent notice (`src/server/intent/notice.ts`, its one caller). Queued like a composer
+   * message, so a busy session gets it behind its current turn; authored `intent`.
+   */
+  submitIntentNotice(sessionId: string, text: string): PendingTurnSubmitResult {
+    return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX);
   }
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */

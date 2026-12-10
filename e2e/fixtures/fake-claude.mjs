@@ -909,6 +909,14 @@ function headlessAnswer(prompt) {
     }
     // A pick between offered options, misread as an amendment whose objective does not keep
     // the current one as its prefix: the shape that used to latch a session's goal for good.
+    // An amendment that keeps the current objective as its prefix: the classifier's own change
+    // to the intent, with no click, which the Intent tab logs and offers to revert.
+    if (objective.includes("E2E_AMEND_EXTEND")) {
+      const current = prompt.match(/## Current durable objective\n([\s\S]*?)\n\n## /)?.[1]?.trim() || "Complete the e2e task";
+      const amended = `${current} and its changelog`;
+      return JSON.stringify({ relationship: "amend", objective: amended, goal: amended,
+        focus: "Add the changelog", reason: "The human added the changelog to the deliverable" });
+    }
     if (objective.includes("E2E_AMEND_SHRINK")) {
       return JSON.stringify({ relationship: "amend", objective: "Implement option B only",
         goal: "Implement option B only", focus: "Implement option B",

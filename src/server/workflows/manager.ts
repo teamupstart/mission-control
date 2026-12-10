@@ -249,6 +249,7 @@ import {
 } from "./external-binding.ts";
 import {
   WorkflowStore,
+  WorkflowRunLifecycleError,
   WORKFLOW_RETENTION_BATCH_SIZE,
   type RunCursor,
   type ForemanCompletionStoreInput,
@@ -4049,17 +4050,30 @@ export class WorkflowManager {
       ? { status: "waiting_for_new_head" as const, phase: "inspector_findings" as const,
           gateState: inspectorGate as unknown as WorkflowJson }
       : this.parkedRestoreForGrant(run);
-    const updated = this.store.grantRunRepairRounds(run.id, granted, restore, latest.round + 1, {
-      kind: "repair_rounds_granted",
-      payload: {
-        requestId: input.requestId,
-        from: run.maxRepairRounds,
-        to: granted,
-        round: latest.round,
-        resumed: restore?.status ?? null,
-        ...(restore?.status === "waiting_for_new_head" ? { currentObservationRequired: true } : {}),
-      },
-    }, now);
+    let updated: WorkflowRun | null;
+    try {
+      updated = this.store.grantRunRepairRounds(run.id, granted, restore, latest.round + 1, {
+        kind: "repair_rounds_granted",
+        payload: {
+          requestId: input.requestId,
+          from: run.maxRepairRounds,
+          to: granted,
+          round: latest.round,
+          resumed: restore?.status ?? null,
+          ...(restore?.status === "waiting_for_new_head" ? { currentObservationRequired: true } : {}),
+        },
+      }, now);
+    } catch (error) {
+      // Only the lifecycle table's refusal is a refusal. The transaction rolled back, so the
+      // run is untouched. Any other store failure is a server fault and keeps its 500.
+      if (!(error instanceof WorkflowRunLifecycleError)) throw error;
+      console.warn(`[workflow] run=${run.id} grant refused by lifecycle: ${error.message}`);
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "The run cannot be moved back into its parked phase after this grant. Resubmit it instead.",
+      };
+    }
     if (!updated) {
       return { ok: false, reason: "conflict", message: "The run finished before the grant landed" };
     }

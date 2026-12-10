@@ -79,7 +79,7 @@ test("ready and failed toasts name the task, or count several", () => {
 
 test("an ask is fresh once: never on the first read, and not again while it waits", () => {
   const waiting = (reviewId: string) => ({
-    items: [{ taskId: "a", title: "Ship login", state: "waiting" as const, changedAt: 1, pending: { reviewId } }],
+    items: [{ taskId: "a", title: "Ship login", state: "waiting" as const, changedAt: 1, pending: { reviewId } as never }],
     needsYou: ["a"],
   });
   const first = askKeys(waiting("r1") as never);
@@ -88,4 +88,11 @@ test("an ask is fresh once: never on the first read, and not again while it wait
   const replaced = askKeys(waiting("r2") as never);
   assert.deepEqual(freshAsks(first, replaced), ["a:r2"]);
   assert.deepEqual(freshAsks(replaced, replaced), []);
+});
+
+test("a question replaced under a task that stayed waiting is announced, and the same question is not", () => {
+  const asking = (reviewId: string) => ({ items: [{ taskId: "a", title: "Ship login", state: "waiting" as const, changedAt: 0, pending: { reviewId } as never }] });
+  const first = asking("r1");
+  assert.deepEqual(noticesBetween(snapshotOf(first), asking("r1")), [], "the same question on the next poll");
+  assert.deepEqual(noticesBetween(snapshotOf(first), asking("r2")), [{ kind: "needsYou", titles: ["Ship login"] }], "answered and replaced between two polls");
 });

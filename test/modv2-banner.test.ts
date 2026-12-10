@@ -183,6 +183,15 @@ test("each count row turns compact only when its full words would not fit beside
   assert.equal(compactKinds(row2), false);
   assert.equal(compactKinds(row2 - 1), true);
   assert.equal(compactKinds(row2, { pipeline: 1 }), true, "pipeline's entry needs room of its own");
+  // Compact entries are "label count" with two cells between them; narrower than that they wrap.
+  const row2Compact = "ship 0  scout 0  plan 0  bugfix 0  backlog 0  residents 0".length + 4;
+  const wrapsKinds = (columns: number) => {
+    const { work } = bannerModel(healthy(1, 0, 0), columns, TALL)!;
+    return work.show === "kinds" && work.wrap;
+  };
+  assert.equal(wrapsKinds(row2Compact), false);
+  assert.equal(wrapsKinds(row2Compact - 1), true, "a split narrower than the compact row wraps instead of overflowing");
+  assert.equal(wrapsKinds(row2), false, "a row that fits in full does not wrap");
   // Drawn bare, the frame takes only its padding (2), so the same words fit two columns sooner.
   assert.equal(bannerModel(healthy(2, 1, 2), row1 - 2, ROWS_CARD - 1)!.totals?.compact, false);
 });

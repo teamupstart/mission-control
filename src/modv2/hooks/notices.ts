@@ -23,18 +23,31 @@ export interface Notice {
   titles: readonly string[];
 }
 
-/** Each task's state at the last poll, by task id. */
-export type InboxSnapshot = ReadonlyMap<string, InboxState>;
+/** What the last poll saw of one task: its state, and the review it waited on, so a replaced question is told from the same one. */
+export interface SeenTask {
+  state: InboxState;
+  ask: string | null;
+}
 
-type Item = Pick<HomeDispatchInboxItem, "taskId" | "title" | "state" | "changedAt">;
+/** Each task as the last poll saw it, by task id. */
+export type InboxSnapshot = ReadonlyMap<string, SeenTask>;
 
-export function snapshotOf(inbox: { items: readonly Pick<Item, "taskId" | "state">[] }): InboxSnapshot {
-  return new Map(inbox.items.map((item) => [item.taskId, item.state]));
+type Item = Pick<HomeDispatchInboxItem, "taskId" | "title" | "state" | "changedAt" | "pending">;
+
+const askOf = (item: Pick<Item, "state" | "pending">): string | null => (item.state === "waiting" ? (item.pending?.reviewId ?? null) : null);
+
+export function snapshotOf(inbox: { items: readonly Pick<Item, "taskId" | "state" | "pending">[] }): InboxSnapshot {
+  return new Map(inbox.items.map((item) => [item.taskId, { state: item.state, ask: askOf(item) }]));
 }
 
 const BACKLOG_STATES: ReadonlySet<InboxState> = new Set<InboxState>(["queued", "shelved"]);
 
-function noticeFor(item: Item, before: InboxState | undefined): NoticeKind | null {
+function noticeFor(item: Item, seen: SeenTask | undefined): NoticeKind | null {
+  const before = seen?.state;
+  // A question answered and replaced by another between two polls leaves the task `waiting` both
+  // times; the review it waits on is what tells a new ask from the one already announced.
+  const ask = askOf(item);
+  if (item.state === "waiting" && before === "waiting") return ask !== null && seen?.ask != null && ask !== seen.ask ? "needsYou" : null;
   if (item.state === before) return null;
   if (item.state === "waiting") return "needsYou";
   // As v1: a task first read as ready or failed was not seen becoming so, and is not announced.

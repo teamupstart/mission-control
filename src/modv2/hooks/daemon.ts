@@ -78,6 +78,9 @@ export async function createDaemonFetcher($: EngineInterface): Promise<DaemonFet
       const reply = await withDeadline($, $.http.fetch(`${baseUrl}${path}`, {
         method: init?.method ?? "GET",
         timeoutMs: REQUEST_DEADLINE_MS,
+        // The token header must never follow a redirect to another origin: a redirect is a failed
+        // daemon answer, as the CLI treats it.
+        redirect: "manual",
         headers: { "x-harness-token": token, "x-harness-surface": "mod", "content-type": "application/json" },
         ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       }), REQUEST_DEADLINE_MS + BACKSTOP_GRACE_MS);

@@ -17,13 +17,14 @@
 //   types/index.d.ts            the `$.state` contract
 //
 // `claude-code` stays external: the engine provides it at run time.
-import { build, context, type BuildOptions } from "esbuild";
+import { build, context, type BuildOptions, type Metafile } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile, cp } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { watchFile } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MOD_API } from "../src/mod/constants.ts";
-import { findDisallowedModCalls } from "./mod-calls.mjs";
+import { findDisallowedModCallsIn } from "./mod-calls.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = join(root, "src/modv2");
@@ -41,26 +42,51 @@ export const MODV2_BUNDLE_MAX_BYTES = 900 * 1024;
 /** The standalone dev copy, the folder `--plugin-dir` loads. */
 export const DEV_PLUGIN_DIR = join(root, "dist/modv2", MODV2_PLUGIN_NAME);
 
-/** Builds the v2 plugin into `pluginDir`, replacing it; with `watch`, keeps rebuilding it on every save. */
-export async function buildModV2(pluginDir: string, { watch = false }: { watch?: boolean } = {}): Promise<void> {
-  const refused = findDisallowedModCalls(root, "src/modv2");
-  if (refused.length > 0) {
-    throw new Error(`modv2 calls daemon paths outside src/mod/allowed-calls.json: ${refused.map((r) => `${r.path} (${r.file})`).join(", ")}`);
-  }
-  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
-  const manifest = JSON.parse(await readFile(join(source, ".claude-plugin/plugin.json"), "utf8")) as Record<string, unknown>;
+const SOURCE_FILE = /\.tsx?$/;
 
-  await rm(pluginDir, { recursive: true, force: true });
+/** Writes the manifest, the `$.state` contract and `hooks.json`: everything in the plugin that is not a bundle. */
+async function stagePlugin(pluginDir: string, version: string): Promise<void> {
+  const manifest = JSON.parse(await readFile(join(source, ".claude-plugin/plugin.json"), "utf8")) as Record<string, unknown>;
   await mkdir(join(pluginDir, ".claude-plugin"), { recursive: true });
   await mkdir(join(pluginDir, "hooks"), { recursive: true });
   await mkdir(join(pluginDir, "types"), { recursive: true });
-
   // The app's version and mod API, as v1's manifest carries them, so setup and doctor read both alike.
-  await writeFile(join(pluginDir, ".claude-plugin/plugin.json"), `${JSON.stringify({ ...manifest, name: MODV2_PLUGIN_NAME, version: pkg.version, modApi: MOD_API }, null, 2)}\n`);
+  await writeFile(join(pluginDir, ".claude-plugin/plugin.json"), `${JSON.stringify({ ...manifest, name: MODV2_PLUGIN_NAME, version, modApi: MOD_API }, null, 2)}\n`);
   await cp(join(source, "types/index.d.ts"), join(pluginDir, "types/index.d.ts"));
   await writeFile(join(pluginDir, "hooks/hooks.json"), `${JSON.stringify({ modules: ["./register.js"] }, null, 2)}\n`);
+}
+
+/**
+ * Judges the bundle that was just built and writes its verdict beside it. The route check runs over
+ * every first-party file esbuild bundled (`src/mod/client.ts` and `src/shared` as well as `src/modv2`),
+ * because the bundle is what calls the daemon, wherever a call was written. Throws on a refusal or an
+ * oversize bundle; the standalone build and each rebuild of watch mode both end here.
+ */
+async function verifyBundle(pluginDir: string, metafile: Metafile): Promise<void> {
+  const bundled = Object.keys(metafile.inputs)
+    .map((input) => resolve(root, input))
+    .filter((file) => SOURCE_FILE.test(file) && !file.includes(`${sep}node_modules${sep}`) && file.startsWith(`${root}${sep}`));
+  const refused = findDisallowedModCallsIn(root, bundled);
+  if (refused.length > 0) {
+    throw new Error(`modv2 calls daemon paths outside src/mod/allowed-calls.json: ${refused.map((r) => `${r.path} (${r.file})`).join(", ")}`);
+  }
+  const bundle = await readFile(join(pluginDir, "hooks/register.js"));
+  if (bundle.length > MODV2_BUNDLE_MAX_BYTES) {
+    throw new Error(`modv2's hooks/register.js is ${bundle.length} bytes, over the ${MODV2_BUNDLE_MAX_BYTES} it may weigh; Claude Code does not load a hooks module over 1 MiB. Shrink what the mod imports before adding to it.`);
+  }
+  // The source-aware check above is the proof doctor cannot redo; its verdict travels with the bundle.
+  const bundleSha256 = createHash("sha256").update(bundle).digest("hex");
+  await writeFile(join(pluginDir, "hooks/mod-calls.json"), `${JSON.stringify({ checked: true, bundleSha256 }, null, 2)}\n`);
+}
+
+/** Builds the v2 plugin into `pluginDir`, replacing it; with `watch`, keeps rebuilding and re-verifying it on every save. */
+export async function buildModV2(pluginDir: string, { watch = false }: { watch?: boolean } = {}): Promise<void> {
+  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
+  await rm(pluginDir, { recursive: true, force: true });
+  await stagePlugin(pluginDir, pkg.version);
 
   const options: BuildOptions = {
+    absWorkingDir: root,
     entryPoints: {
       register: join(source, "hooks/register.ts"),
       "pulse-dot": join(source, "hooks/pulse-dot.ts"),
@@ -68,6 +94,7 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
     },
     outdir: join(pluginDir, "hooks"),
     bundle: true,
+    metafile: true,
     platform: "neutral",
     format: "esm",
     target: "es2023",
@@ -83,19 +110,34 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
   };
 
   if (watch) {
+    // Every rebuild is judged as the standalone build is. A refusal is reported and the mod keeps the
+    // last bundle that passed its `mod-calls.json` hash, which no longer matches, so doctor says so.
+    options.plugins = [{
+      name: "verify-modv2",
+      setup(b) {
+        b.onEnd(async (result) => {
+          if (result.errors.length > 0 || !result.metafile) return;
+          try {
+            await verifyBundle(pluginDir, result.metafile);
+            console.log("[dev:modv2] bundle verified");
+          } catch (error) {
+            console.error(`[dev:modv2] ${error instanceof Error ? error.message : String(error)}`);
+          }
+        });
+      },
+    }];
     const ctx = await context(options);
     await ctx.watch();
+    // The manifest, the state contract and package.json's version are staged, not bundled, so a change
+    // to one restages them.
+    const restage = (): void => void stagePlugin(pluginDir, pkg.version).catch((error: unknown) => console.error(`[dev:modv2] restaging failed: ${String(error)}`));
+    for (const input of [join(source, ".claude-plugin/plugin.json"), join(source, "types/index.d.ts")]) watchFile(input, { interval: 500 }, restage);
     console.log(`[dev:modv2] watching src/modv2; load it with: claude --plugin-dir ${pluginDir}`);
     return;
   }
-  await build(options);
-  const bundle = await readFile(join(pluginDir, "hooks/register.js"));
-  if (bundle.length > MODV2_BUNDLE_MAX_BYTES) {
-    throw new Error(`modv2's hooks/register.js is ${bundle.length} bytes, over the ${MODV2_BUNDLE_MAX_BYTES} it may weigh; Claude Code does not load a hooks module over 1 MiB. Shrink what the mod imports before adding to it.`);
-  }
-  // The source-aware check above is the proof doctor cannot redo; its verdict travels with the bundle.
-  const bundleSha256 = createHash("sha256").update(bundle).digest("hex");
-  await writeFile(join(pluginDir, "hooks/mod-calls.json"), `${JSON.stringify({ checked: true, bundleSha256 }, null, 2)}\n`);
+  const result = await build(options);
+  if (!result.metafile) throw new Error("esbuild returned no metafile to judge the bundle by");
+  await verifyBundle(pluginDir, result.metafile);
   console.log(`[build:modv2] wrote ${pluginDir}`);
 }
 

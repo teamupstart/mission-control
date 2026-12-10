@@ -1,7 +1,7 @@
 import type { BoxProps, ButtonProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
-import { SETUP_COMMAND } from "./version.ts";
+import { BUILD_COMMAND } from "./version.ts";
 
 /**
  * The banner above the prompt, three rows in a bordered card, a blank row under the title:
@@ -84,7 +84,7 @@ export interface KindStat {
 
 /** The second row: open tasks by kind, or why there are no counts to show. */
 export type WorkRow =
-  | { show: "kinds"; kinds: readonly KindStat[]; compact: boolean }
+  | { show: "kinds"; kinds: readonly KindStat[]; compact: boolean; wrap: boolean }
   | { show: "unavailable"; text: string };
 
 /** The daemon's sentence around its address, which is a link while the daemon answers. */
@@ -227,14 +227,18 @@ function workRow(status: MissionStatus, room: number): WorkRow {
   if (!kinds) return { show: "unavailable", text: NO_KINDS_TEXT.olderDaemon };
   const stats = kindStats(kinds, status.counts.backlog);
   const full = stats.map((k) => `${k.mark} ${k.label} ${k.count}`);
-  return { show: "kinds", kinds: stats, compact: widthOf(full, KINDS_GAP.full) > room };
+  const compact = widthOf(full, KINDS_GAP.full) > room;
+  // Even without their marks the entries can outrun a narrow split: they then flow onto more lines
+  // instead of running past the edge.
+  const wrap = compact && widthOf(stats.map((k) => `${k.label} ${k.count}`), KINDS_GAP.compact) > room;
+  return { show: "kinds", kinds: stats, compact, wrap };
 }
 
 /** What follows the daemon's address while it is degraded, full and compact. A refused mod names its fix. */
 export const DEGRADED_WORDS: Record<DegradedBy, { full: string; compact: string }> = {
   token: { full: "refused the token", compact: "token refused" },
   error: { full: "is answering with errors", compact: "errors" },
-  modApi: { full: `needs a newer mod · run ${SETUP_COMMAND}`, compact: SETUP_COMMAND },
+  modApi: { full: `needs a newer mod · run ${BUILD_COMMAND}`, compact: BUILD_COMMAND },
 };
 
 function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
@@ -356,6 +360,7 @@ function workCells(els: BannerElements, work: WorkRow): RenderElement {
   return els.Box({
     key: "kinds",
     flexDirection: "row",
+    ...(work.wrap ? { flexWrap: "wrap" as const } : {}),
     gap: work.compact ? KINDS_GAP.compact : KINDS_GAP.full,
     children: work.kinds.map((k) => kindEntry(els, k, work.compact)),
   });

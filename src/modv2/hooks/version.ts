@@ -12,9 +12,9 @@ import { MOD_API, MOD_VERSION } from "../../mod/constants.ts";
  * surfaces: one toast, the banner's daemon line and the inbox pane's notice.
  *
  * - `refused`: the daemon needs a newer mod API. Nothing past the registration is called.
- * - `daemonNewer`: the daemon was updated and the mod was not. `mctl setup` installs the matching mod.
+ * - `daemonNewer`: the daemon was updated and the mod was not. a rebuild matches it.
  * - `modNewer`: the mod was updated and the running daemon is older. Restarting or updating Mission
- *   Control is the fix; `mctl setup` then installs the mod that matches it.
+ *   Control is the fix; a rebuild then matches it.
  * - `match`: nothing to say, including an answer without the version fields (a daemon too old to
  *   send them), since there is nothing to compare.
  */
@@ -53,14 +53,20 @@ export function versionVerdict(answer: VersionFields, mod: ModIdentity = THIS_MO
   if (daemon === "" || daemon === mod.version) return { kind: "match" };
   const ours = release(mod.version);
   const theirs = release(daemon);
-  // Versions that differ but cannot be ordered: say the mod is behind, since `mctl setup` fixes that case.
+  // Versions that differ but cannot be ordered: say the mod is behind, since a rebuild fixes that case.
   const order = ours && theirs ? compareReleases(ours, theirs) : -1;
   if (order === 0) return { kind: "match" };
   return order < 0 ? { kind: "daemonNewer", daemon, mod: mod.version } : { kind: "modNewer", daemon, mod: mod.version };
 }
 
-/** The command that installs the mod that matches the daemon. v2 is what it installs by default. */
-export const SETUP_COMMAND = "mctl setup";
+/**
+ * How a mod that does not match the daemon is replaced. `mctl setup` installs v1 in this release, so
+ * it cannot fix a v2 that was loaded by hand: the fix is a v2 build from the Mission Control checkout
+ * that matches the daemon, loaded the way v2 was.
+ */
+export const BUILD_COMMAND = "npm run build:modv2";
+export const LOAD_COMMAND = "claude --plugin-dir dist/modv2/mission-controller";
+const REBUILD = `Run \`${BUILD_COMMAND}\` in the matching Mission Control checkout, then restart Claude Code with \`${LOAD_COMMAND}\`.`;
 
 /** Mission Control with its version, when the daemon said it. */
 const named = (daemon: string): string => (daemon === "" ? "Mission Control" : `Mission Control ${daemon}`);
@@ -71,11 +77,11 @@ export function versionNoticeText(verdict: VersionVerdict): string | null {
     case "match":
       return null;
     case "refused":
-      return `${named(verdict.daemon)} needs a newer mod than ${verdict.mod}. Run \`${SETUP_COMMAND}\`, then restart Claude Code.`;
+      return `${named(verdict.daemon)} needs a newer mod than ${verdict.mod}. ${REBUILD}`;
     case "daemonNewer":
-      return `Mission Control ${verdict.daemon} is newer than this mod (${verdict.mod}). Run \`${SETUP_COMMAND}\`, then restart Claude Code.`;
+      return `Mission Control ${verdict.daemon} is newer than this mod (${verdict.mod}). ${REBUILD}`;
     case "modNewer":
-      return `This mod (${verdict.mod}) is newer than Mission Control ${verdict.daemon}. Restart or update Mission Control, then run \`${SETUP_COMMAND}\`.`;
+      return `This mod (${verdict.mod}) is newer than Mission Control ${verdict.daemon}. Update Mission Control, then restart Claude Code.`;
   }
 }
 

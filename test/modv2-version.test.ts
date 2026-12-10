@@ -36,26 +36,26 @@ function olderDaemonAnswer(): HomeSessionRegistrationAnswer {
   return rest as HomeSessionRegistrationAnswer;
 }
 
-test("a daemon whose minModApi is newer than this mod refuses it, and the line names mctl setup", () => {
+test("a daemon whose minModApi is newer than this mod refuses it, and the line names the rebuild", () => {
   const verdict = versionVerdict({ daemonVersion: "3.0.0", minModApi: MOD.api + 1 }, MOD);
   assert.deepEqual(verdict, { kind: "refused", daemon: "3.0.0", mod: "2.3.0" });
-  assert.equal(versionNoticeText(verdict), "Mission Control 3.0.0 needs a newer mod than 2.3.0. Run `mctl setup`, then restart Claude Code.");
+  assert.equal(versionNoticeText(verdict), "Mission Control 3.0.0 needs a newer mod than 2.3.0. Run `npm run build:modv2` in the matching Mission Control checkout, then restart Claude Code with `claude --plugin-dir dist/modv2/mission-controller`.");
 });
 
 test("a refusal outranks the versions: even a matching version is refused when the API is too old", () => {
   assert.equal(versionVerdict({ daemonVersion: MOD.version, minModApi: MOD.api + 1 }, MOD).kind, "refused");
 });
 
-test("a daemon newer than the mod points at mctl setup", () => {
+test("a daemon newer than the mod points at the rebuild", () => {
   const verdict = versionVerdict({ daemonVersion: "2.4.0", minModApi: MOD.api }, MOD);
   assert.deepEqual(verdict, { kind: "daemonNewer", daemon: "2.4.0", mod: "2.3.0" });
-  assert.equal(versionNoticeText(verdict), "Mission Control 2.4.0 is newer than this mod (2.3.0). Run `mctl setup`, then restart Claude Code.");
+  assert.equal(versionNoticeText(verdict), "Mission Control 2.4.0 is newer than this mod (2.3.0). Run `npm run build:modv2` in the matching Mission Control checkout, then restart Claude Code with `claude --plugin-dir dist/modv2/mission-controller`.");
 });
 
 test("a mod newer than the daemon points at Mission Control first", () => {
   const verdict = versionVerdict({ daemonVersion: "2.2.9", minModApi: MOD.api }, MOD);
   assert.deepEqual(verdict, { kind: "modNewer", daemon: "2.2.9", mod: "2.3.0" });
-  assert.equal(versionNoticeText(verdict), "This mod (2.3.0) is newer than Mission Control 2.2.9. Restart or update Mission Control, then run `mctl setup`.");
+  assert.equal(versionNoticeText(verdict), "This mod (2.3.0) is newer than Mission Control 2.2.9. Update Mission Control, then restart Claude Code.");
   // Numbers, not strings: 2.10.0 is newer than 2.9.0.
   assert.equal(versionVerdict({ daemonVersion: "2.9.0", minModApi: MOD.api }, { ...MOD, version: "2.10.0" }).kind, "modNewer");
 });
@@ -86,7 +86,7 @@ test("the guard toasts a refusal once and never calls the daemon again", async (
   const first = await register();
   const second = await register();
   assert.equal(isModApiRefusal(first), true);
-  assert.deepEqual(first, { kind: "error", status: MOD_API_REFUSED_STATUS, message: "Mission Control 3.0.0 needs a newer mod than 2.3.0. Run `mctl setup`, then restart Claude Code." });
+  assert.deepEqual(first, { kind: "error", status: MOD_API_REFUSED_STATUS, message: "Mission Control 3.0.0 needs a newer mod than 2.3.0. Run `npm run build:modv2` in the matching Mission Control checkout, then restart Claude Code with `claude --plugin-dir dist/modv2/mission-controller`." });
   assert.deepEqual(second, first);
   assert.equal(daemon.calls.count, 1, "the refusal is kept; the daemon is asked once");
   assert.equal(toasts.length, 1);
@@ -100,7 +100,7 @@ test("the guard passes a differing version through and toasts it once", async ()
   assert.equal((await register()).kind, "ok");
   assert.equal((await register()).kind, "ok");
   assert.equal(daemon.calls.count, 2);
-  assert.deepEqual(toasts, ["Mission Control 2.4.0 is newer than this mod (2.3.0). Run `mctl setup`, then restart Claude Code."]);
+  assert.deepEqual(toasts, ["Mission Control 2.4.0 is newer than this mod (2.3.0). Run `npm run build:modv2` in the matching Mission Control checkout, then restart Claude Code with `claude --plugin-dir dist/modv2/mission-controller`."]);
 });
 
 test("the guard says nothing for a matching version, an older daemon's answer, or a failure", async () => {
@@ -144,8 +144,8 @@ test("the poller shows a refusal as degraded, reads no inbox, and schedules no f
 test("the banner names the fix on the daemon line, in full and compact", () => {
   const refused: MissionStatus = { health: "degraded", degradedBy: "modApi", daemonUrl: DAEMON };
   const wide = bannerModel(refused, 120, 8)!;
-  assert.deepEqual(wide.daemon, { before: "Daemon ", url: DAEMON, isLink: true, after: " needs a newer mod · run mctl setup" });
+  assert.deepEqual(wide.daemon, { before: "Daemon ", url: DAEMON, isLink: true, after: " needs a newer mod · run npm run build:modv2" });
   assert.equal(wide.borderColor, "warning");
   assert.equal(wide.open, null);
-  assert.equal(bannerModel(refused, 60, 8)!.daemon.after, " · mctl setup");
+  assert.equal(bannerModel(refused, 60, 8)!.daemon.after, " · npm run build:modv2");
 });

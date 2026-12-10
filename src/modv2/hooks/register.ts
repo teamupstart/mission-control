@@ -37,7 +37,7 @@ import {
 // Bump a `shape` tag when that value's shape changes, so a hot reload never reads an old shape.
 const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-7" });
 /** `null` until `session.start` has read the person's overrides, so nothing is drawn before then. */
-const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-3" });
+const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-4" });
 
 /** A task waiting on the person stays up longer than the engine's default four seconds. */
 const NEEDS_YOU_TOAST_MS = 8000;
@@ -146,6 +146,10 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   poller.noteActivity(now);
+  // Registering is not a banner matter: it tells the daemon this session exists, which is what its
+  // repository trust answer and the version check hang on. Only the recurring inbox poll follows the
+  // banner's visibility (`applyOverrides`), so a hidden banner still registers.
+  void register();
 }
 
 /** Shows or hides one component for this and every later session, as its own command does. */
@@ -170,9 +174,15 @@ function toastVersion($: EngineInterface, text: string): void {
   $.ui.toast(text, { timeoutMs: VERSION_TOAST_MS });
 }
 
-/** One toast per kind of change, the one that wants the person first showing first. */
+/**
+ * One toast per poll, because Claude Code's classic renderer can replace a toast before it shows when
+ * another follows at once. The kinds are joined in the order that wants the person first, so a task
+ * waiting on an answer leads the line, and it keeps the longer timeout.
+ */
 function toastNotices($: EngineInterface, notices: readonly Notice[]): void {
-  for (const notice of notices) $.ui.toast(noticeText(notice), notice.kind === "needsYou" ? { timeoutMs: NEEDS_YOU_TOAST_MS } : undefined);
+  if (notices.length === 0) return;
+  const text = notices.map(noticeText).join(" · ");
+  $.ui.toast(text, notices.some((notice) => notice.kind === "needsYou") ? { timeoutMs: NEEDS_YOU_TOAST_MS } : undefined);
 }
 
 /**
@@ -212,7 +222,12 @@ export function register(on: On, options: PluginOptions): void {
   // the session id has changed, so the poller registers the new one with the daemon.
   on("session.load", async ($, e, next) => {
     const result = await next(e);
-    if (launch && result.id !== undefined) await startWiring($, launch);
+    if (launch && result.id !== undefined) {
+      // The directory may have changed since the process started, so the new session registers the
+      // one it is bound to now, not the one captured at start-up.
+      launch = { ...launch, cwd: await $.session.cwd().catch(() => launch!.cwd) };
+      await startWiring($, launch);
+    }
     return result;
   });
 

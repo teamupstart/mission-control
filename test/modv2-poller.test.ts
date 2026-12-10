@@ -47,7 +47,10 @@ const inbox = (counts: Counts = COUNTS): DaemonResult<HomeDispatchInbox> => ({
 });
 
 /** A poller over scripted daemon answers and a hand-turned clock. */
-function harness(script: { register: Array<DaemonResult<HomeSessionRegistrationAnswer>>; inbox: Array<DaemonResult<HomeDispatchInbox>> }) {
+function harness(
+  script: { register: Array<DaemonResult<HomeSessionRegistrationAnswer>>; inbox: Array<DaemonResult<HomeDispatchInbox>> },
+  delayFor?: PollerDeps["delayFor"],
+) {
   const published: MissionStatus[] = [];
   const notices: Notice[] = [];
   const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
@@ -73,9 +76,9 @@ function harness(script: { register: Array<DaemonResult<HomeSessionRegistrationA
       timers.push(timer);
       return { cancel: () => (timer.cancelled = true) };
     },
-    now: async () => 0,
+    now: async () => 1000,
     log: () => undefined,
-    delayFor: ({ health, consecutiveFailures }) => (health === "unreachable" ? 1000 * consecutiveFailures : 5000),
+    delayFor: delayFor ?? (({ health, consecutiveFailures }) => (health === "unreachable" ? 1000 * consecutiveFailures : 5000)),
   };
   const pending = () => timers.filter((t) => !t.cancelled);
   /** Fires the one live timer, as the clock would. */
@@ -237,4 +240,26 @@ test("after the daemon goes quiet the next poll starts a new comparison, so noth
   h.fire();
   await settle();
   assert.deepEqual(h.notices, []);
+});
+
+test("a prompt after a quiet poll shortens the pending timer, and an outage keeps its backoff", async () => {
+  // Quiet (30s) until the person has been active within the last second, then 5s; an outage backs off by failures.
+  const policy: PollerDeps["delayFor"] = ({ health, consecutiveFailures, msSinceActivity }) =>
+    health === "unreachable" ? 1000 * consecutiveFailures : msSinceActivity < 1000 ? 5000 : 30_000;
+  const healthy = harness({ register: [registration()], inbox: [inbox()] }, policy);
+  healthy.poller.setEnabled(true);
+  await settle();
+  assert.equal(healthy.pending()[0]!.ms, 30_000, "a quiet session polls slowly");
+  healthy.poller.noteActivity(1000);
+  await settle();
+  assert.equal(healthy.pending().length, 1, "still exactly one timer");
+  assert.equal(healthy.pending()[0]!.ms, 5000, "a prompt brings the next poll forward");
+
+  const down = harness({ register: [registration()], inbox: [{ kind: "down" }] }, policy);
+  down.poller.setEnabled(true);
+  await settle();
+  const backoff = down.pending()[0]!.ms;
+  down.poller.noteActivity(1000);
+  await settle();
+  assert.equal(down.pending()[0]!.ms, backoff, "activity does not cut an outage's backoff short");
 });

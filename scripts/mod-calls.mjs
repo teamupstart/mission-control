@@ -56,9 +56,18 @@ export function pathLiterals(source, fileName = "source.ts") {
  * refuses. Every mod shares `src/mod/allowed-calls.json`, so there is one list of what a mod may call.
  */
 export function findDisallowedModCalls(root, dir = "src/mod") {
+  return findDisallowedModCallsIn(root, sourceFiles(join(root, dir)));
+}
+
+/**
+ * The same check over an explicit list of source files, which is how a bundle is judged by what it
+ * actually contains: every first-party file esbuild bundled, wherever it lives, not only the files
+ * under one directory.
+ */
+export function findDisallowedModCallsIn(root, files) {
   const allowed = JSON.parse(readFileSync(join(root, "src/mod/allowed-calls.json"), "utf8"));
   const found = [];
-  for (const file of sourceFiles(join(root, dir))) {
+  for (const file of files) {
     for (const path of pathLiterals(readFileSync(file, "utf8"), file)) {
       if (startsDaemonRoute(path) && !isAllowedModCall(path, allowed)) found.push({ file, path });
     }

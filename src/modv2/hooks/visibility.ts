@@ -4,19 +4,14 @@
  *
  * Shown = the person's override (kept in `$.store`, so it holds across sessions) when there is one,
  * else the `userConfig` setting, else the component's `shownByDefault`. `/mission-control reset`
- * drops the overrides. The inbox is a pane, so it starts hidden: a pane nobody asked for takes
- * columns from the chat.
+ * drops the overrides. Only what this release can draw is listed: the inbox pane joins when it lands,
+ * so no setting or command here counts a component that is not there.
  */
 export const COMPONENTS = {
   banner: {
     command: "mission-control-banner",
     description: "Show or hide the Mission Control banner above the prompt",
     shownByDefault: true,
-  },
-  inbox: {
-    command: "mission-control-inbox",
-    description: "Show or hide the Mission Control inbox pane beside the chat",
-    shownByDefault: false,
   },
 } as const;
 
@@ -33,12 +28,6 @@ export const ALL_COMMAND = {
   name: "mission-control",
   description: "Show, hide or reset every Mission Control component",
   argumentHint: "[on|off|reset]",
-} as const;
-
-/** Moves the keyboard to the inbox pane, opening the pane first when it is hidden. */
-export const FOCUS_COMMAND = {
-  name: "mission-control-focus",
-  description: "Focus the Mission Control inbox pane, opening it if it is hidden",
 } as const;
 
 export function resolveVisibility(defaults: Visibility, overrides: VisibilityOverrides): Visibility {

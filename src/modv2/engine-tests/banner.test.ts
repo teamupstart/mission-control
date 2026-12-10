@@ -125,7 +125,7 @@ test("a refused token is degraded", async ($, on) => {
   await ui.unmount();
 });
 
-test("a daemon that needs a newer mod says so, names mctl setup, and is not polled", async ($, on) => {
+test("a daemon that needs a newer mod says so, names the rebuild, and is not polled", async ($, on) => {
   const toasts: string[] = [];
   let inboxFetches = 0;
   const clock = world(on, (url) => {
@@ -142,7 +142,7 @@ test("a daemon that needs a newer mod says so, names mctl setup, and is not poll
   await clock.settle();
 
   const ui = await $.ui.mount(banner("terminal"));
-  expect(await ui.find({ type: "Text", text: /needs a newer mod · run mctl setup/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /needs a newer mod · run npm run build:modv2/ })).toBeDefined();
   expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeUndefined();
   await ui.unmount();
   expect(toasts.filter((text) => /needs a newer mod/.test(text)).length).toBe(1);
@@ -177,6 +177,29 @@ test("/mission-control off hides the banner", async ($, on) => {
   const ui = await $.ui.mount(banner("terminal"));
   expect(await ui.find({ type: "Text", text: /Mission Control/ })).toBeUndefined();
   await ui.unmount();
+});
+
+test("a session started with the banner hidden still registers, and does not poll the inbox", async ($, on) => {
+  let registrations = 0;
+  let inboxFetches = 0;
+  const clock = world(on, (url) => {
+    if (url.includes("/dispatch/sessions")) registrations += 1;
+    if (url.includes("/dispatch/inbox")) inboxFetches += 1;
+    return healthyDaemon(url);
+  });
+  // Hide the banner and end that session; the choice is stored for the next one.
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control", args: "off", origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+  await $.session.end({ reason: "prompt_input_exit", sessionId: "s1", resume: { id: "s1" } });
+  registrations = 0;
+  inboxFetches = 0;
+
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+
+  expect(registrations).toBeGreaterThan(0);
+  expect(inboxFetches).toBe(0);
 });
 
 const runCommand = ($, args: string) =>

@@ -160,6 +160,9 @@ export function createPoller(deps: PollerDeps): Poller {
     refresh: () => void tick(),
     noteActivity: (at) => {
       lastActivityAt = Math.max(lastActivityAt, at);
+      // A timer set while the session was quiet would leave the banner on the slow interval through a
+      // long turn. Only a healthy session is rescheduled: an outage keeps its backoff.
+      if (timer && status.health === "healthy") void schedule();
     },
     setEnabled: (value) => {
       if (enabled === value) return;

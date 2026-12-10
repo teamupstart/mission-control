@@ -285,7 +285,11 @@ and the switch that turns the machine-wide links off follow in later releases.
   (`~/.claude.json`, or under `CLAUDE_CONFIG_DIR`), once. When `CLAUDE_CONFIG_DIR` is a saved
   agent environment name, the record goes to the location that selection resolves to for the
   launched agent (the daemon's value, else the login shell's); if the login shell cannot be read,
-  the launch carries no folder rather than guess. The operator approved this record for
+  the launch carries no folder rather than guess. A launch that does not forward the agent
+  environment (an unmanaged or resident resume, a resident dispatch) records it in the default
+  location. Known gap: a `CLAUDE_CONFIG_DIR` set only in the pane's own environment, different
+  from the daemon's, is invisible to the daemon before launch, so that session's Claude asks the
+  trust question once. The operator approved this record for
   the preview. Mission Control never answers the dialog itself. If the record cannot be written
   (no Claude config yet, or the write fails), the terminal launch starts without its folder and
   logs why, so an unattended session never waits on the question; it keeps what the global links

@@ -8182,8 +8182,11 @@ a.btn {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+/* One row: Mark read (the default) and the answer's button lead, Mute and Dismiss sit at the far
+   edge, and a narrow pane wraps the row rather than squeezing a label onto two lines. */
 .agent-report-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 8px;

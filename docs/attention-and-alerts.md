@@ -148,6 +148,11 @@ nothing waits on it.
   the inbox does not clear it; Mission
   Control records only when you first opened it, with no visible count. A report row has no
   **Dismiss**: one of those is how it leaves.
+- **Mark read** is an open report's default action. It leads the card's one row of controls as
+  the primary button, followed by **Send reply** (or **Start a follow-up task**), with **Mute** at
+  the far end. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox but the reply
+  box to mark the selected report read: it leaves the list and the next row opens, as described
+  in [Moving on](#unified-split-inbox). Marking the last thing in the inbox read closes it.
 - An agent that posts again with `replaces` set to its earlier report's id replaces it: the inbox
   shows only the latest, with a note such as **updated 2 times**, and it keeps the first report's
   place in the queue. Reports posted without `replaces` stack.
@@ -159,7 +164,9 @@ nothing waits on it.
 An open report offers the answer its agent can take now, read from the live sessions and resident
 runs:
 
-- **The agent is running.** Use **Send reply** or press **Cmd+Enter** (**Ctrl+Enter** also works).
+- **The agent is running.** Use **Send reply**, or press **Cmd+Enter** (**Ctrl+Enter** also
+  works) while typing in the reply box. In the box the shortcut belongs to the reply: it sends
+  what you wrote, does nothing while the box is empty, and never marks the report read instead.
   Plain Enter adds a line in the reply box. The reply is delivered through the
   session's outbox as your own message, exactly like one typed in the composer: queued behind a
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
@@ -175,7 +182,7 @@ runs:
   it again from the Residents drawer. That is text, not a control.
 - **A standard session that has ended.** A box with **Start a follow-up task**, which stays
   disabled until you write what the follow-up should do: a follow-up task is never filed without
-  your instructions. It files a new task in the repository the report recorded, with your words
+  your instructions. **Cmd+Enter** in its box starts it, as in a reply box. It files a new task in the repository the report recorded, with your words
   followed by the report as its
   intent, and dispatches it. When the report's own task can still be found, the follow-up keeps
   its harness and model, and its kind if that is a shipping kind (ship, bugfix or document;
@@ -349,7 +356,7 @@ opens in the pane with its card and controls, so answering, **Mark read**, **Acc
   row there.
 - **Submitting never closes the inbox early.** Submitting the open row with **Cmd+Enter**
   (**Ctrl+Enter** also works) or with its own button (**Send answer**, **Submit**, **Submit &
-  chat**, **Approve**, **Send reply**) moves on as above while anything is left, reports and
+  chat**, **Approve**, **Send reply**, **Start a follow-up task**, or a report's **Mark read**) moves on as above while anything is left, reports and
   snoozed rows included. Only a submit that leaves nothing at all closes the inbox. A question
   moved to chat is settled here like any other answer: the inbox does not leave for the
   conversation, as the review modal does.
@@ -388,6 +395,9 @@ Nothing is stored by the split view itself. `e2e/specs/inbox-split.spec.ts` cove
 moving on after an answer and a **Mark read**, **J**, the tabs and the narrow layout.
 `e2e/specs/inbox-submit-moves-on.spec.ts` covers **Cmd+Enter** and **Send reply** moving on,
 wrapping at the end, switching to **All** from an emptied tab, and closing only when nothing is left.
+`e2e/specs/inbox-report-mark-read-default.spec.ts` covers **Cmd+Enter** marking the selected
+report read and opening the next one, from the list row or the pane, while the reply box keeps the
+shortcut for its reply.
 
 ### Dismiss a row without resolving it
 

@@ -3169,6 +3169,10 @@ The MCP tools are:
   client id, caption, checkout-relative path, and `repositoryScope` set to an issued repository
   slot or `all`. At least one item is required. The daemon resolves and re-hashes the source;
   the caller never supplies an absolute path, digest, submission id, or storage location
+- `report_retro_outcome(result, reviewId?, commits?)` - the retro skill's last step: tell the
+  [outcome ledger](outcome-ledger.md#retro-reports) what the retro produced. Granted beside the
+  operator input tools in every MCP-client launch. It names no task: the daemon attributes the
+  session, checks the review and reads the memory commits itself
 
 Mission Control-authored task and workflow execution prompts carry a standing, conditional
 authorization for already-scoped work. If the task or current workflow asks for a pull request,
@@ -3654,6 +3658,10 @@ Every newly dispatched session, including residents, receives guidance to use
 guidance points agents to `request_plan_decisions` for selectable plan decisions and plan
 approval. Both tools send requests to the attention inbox. The guidance asks agents to
 include context, tradeoffs and a recommendation when offering options.
+
+Every MCP-client launch is also granted `report_retro_outcome`, the retro's reporting step,
+because any session can be given a retro. It is not an input tool, so the Codex filter check
+below does not require it.
 
 Claude pre-approves both tools and disallows its built-in `AskUserQuestion`. On the
 terminal runtime, `--mcp-config` registers the server, `--allowed-tools` pre-approves the

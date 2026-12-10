@@ -491,7 +491,7 @@ async function declaredMcpTools() {
       continue;
     }
     // Some names arrive as imported constants, each spelled in exactly one module: the two
-    // submission tools, workflow evidence, retro no-change completion, and the two a plan
+    // submission tools, workflow evidence, the two retro tools, and the two a plan
     // task's prompt names and its launch pre-approves.
     const ref = /^\s*([A-Z_]+),/.exec(line);
     if (!ref) continue;
@@ -500,6 +500,7 @@ async function declaredMcpTools() {
       SUBMIT_SCOUT_ARTIFACTS_TOOL: "src/server/scouts/submission-tool.ts",
       SUBMIT_WORKFLOW_EVIDENCE_TOOL: "src/server/workflows/evidence-tool.ts",
       COMPLETE_RETRO_NO_CHANGE_TOOL: "src/server/retro-tool.ts",
+      REPORT_RETRO_OUTCOME_TOOL: "src/server/retro-tool.ts",
       PLAN_DECISIONS_TOOL: "src/server/plans/tools.ts",
       PLAN_SCHEDULING_TOOL: "src/server/plans/tools.ts",
       PLAN_PUBLICATION_TOOL: "src/server/plans/tools.ts",

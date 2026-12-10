@@ -144,10 +144,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `leftover-checkouts` off.
   // The outcome ledger adds GET /api/outcomes, GET /api/outcomes/:id and GET /api/lessons, which
   // answer 404 with `outcome-ledger` off.
+  // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 536);
+  assert.equal(others.length, 537);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "44e487c31a4f62c52a5cdc0d48b86ec5ea1c99cfceee7e21e13480dc63744297");
+    "2fea09938f821e138fd9c201b5367d8b9bfb1b36932ab67748462c1253873a03");
 });
 
 function sourceFiles(dir: string): string[] {

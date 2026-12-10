@@ -70,8 +70,9 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 
 /**
  * The one owner of the Outcome ledger preview's id. Gates the completion write, the durable
- * retro-correction signal and the read routes; `src/shared/outcome-ledger.ts` re-exports it for
- * the FR-05 contract. See `docs/outcome-ledger.md`.
+ * retro-correction signal, the retro report route and the read routes;
+ * `src/shared/outcome-ledger.ts` re-exports it for the FR-05 contract. See
+ * `docs/outcome-ledger.md`.
  */
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 

@@ -7,9 +7,10 @@ were resolved, reads as waiting for its retro (`retro-pending`). The rows are se
 through `GET /api/outcomes`, `GET /api/outcomes/:id` and `GET /api/lessons`, and through an
 in-process read module that headless mode (FR-05) wraps in its own `/dispatch/` routes.
 
-This is FR-06 step 1. Retro reporting (a retro settles its row as `lesson`, `no-lesson` or
-`dismissed`, with lesson rows) and the lesson receipt (`approved`, `committed`, `published`) are
-later phases: until then `lessons` is always empty. The design is
+A retro tells the ledger what it produced through the `report_retro_outcome` MCP tool, and the
+row settles as `lesson`, `no-lesson` or `dismissed`, with one lesson row per memory file the
+retro committed ([Retro reports](#retro-reports)). The lesson receipt (`approved:` keys and
+`published` at merge) is a later phase: until then a lesson row stays `committed`. The design is
 [the FR-06 outcome ledger plan](plans/fr06-outcome-ledger/plan.md).
 
 ## What is recorded, and when
@@ -25,7 +26,7 @@ touch in one transaction gets one row.
 - A reopened task that completes again gets a second row; the first is kept.
 - No row for a resident task (its retro changes standing instructions, not repository memory), a
   tour's demo task, or a post-merge retro follow-up task (its report settles its source task's
-  row in a later phase).
+  row instead).
 - No row for a cancelled or failed task, and none for a completion before the flag was on.
   Nothing is backfilled.
 - The task's title, kind, repository and origin are snapshots, so a deleted task's row still reads.
@@ -36,11 +37,13 @@ only the database: no git and no network.
 
 | At completion | `outcome` | `reason` |
 | --- | --- | --- |
+| A retro report is waiting for this completion | From the report | From the report |
 | No evidence | `no-lesson` | `clean` |
 | Evidence | null | `retro-pending` |
 
 A `retro-pending` row waits until a person clicks **Run retro**, as the dashboard offers today.
-Nothing starts a retro automatically.
+Nothing starts a retro automatically. A row settled from a report keeps the evidence's
+`retroReasons`, which say why the run was worth a retro rather than what it taught.
 
 ## The evidence
 
@@ -71,16 +74,107 @@ typed within one scan interval (`MISSION_RETRO_SCAN_MS`, 10 seconds by default) 
 made while the session is still live can read `clean`. A session that exits is scanned once more
 as it exits.
 
+## Retro reports
+
+The [retro skill](../skills/retro/SKILL.md)'s last step calls the Mission Control MCP tool
+`report_retro_outcome` once, with what the retro produced:
+
+| `result` | Also sent | Review check | Settles the row as |
+| --- | --- | --- | --- |
+| `committed` | `reviewId`, `commits` (one to three shas) | Answered by the human | `lesson` / `committed` |
+| `none-approved` | `reviewId` | Answered by the human | `no-lesson` / `none-approved` |
+| `dismissed` | `reviewId` | Dismissed by the human | `dismissed` / `dismissed` |
+| `nothing-to-propose` | nothing | No review | `no-lesson` / `nothing-to-propose` |
+
+The tool posts to `POST /mcp/retros/outcome` (`ReportRetroOutcomeSchema` in
+`src/shared/outcome-ledger.ts`). Like `complete_retro_no_change`, it names no task, path or
+hash. `src/server/outcome-ledger/report.ts` is the one place a report is checked:
+
+1. **The caller.** The session is attributed from its evidence (`findSessionByEnv`), then its
+   task (`taskForSession`). No session or no task is 404.
+2. **The target.** A post-merge retro follow-up reports for its source task's merged episode
+   (`retro_followups`). Any other task reports for itself and its current work episode, or
+   `none`. A resident or a tour's demo task is refused: neither has a row.
+3. **The review.** It must be this session's own `request_plan_decisions` form, resolved by the
+   human (`isHumanResolvedReview`, so a Foreman answer does not count), `answered` for
+   `committed` and `none-approved` and `dismissed` for `dismissed`. A `request_plan_decisions`
+   receipt, its answer message and a result the call waited for each name the review id.
+4. **The commits.** For `committed`, the daemon resolves each sha in the reporting task's own
+   checkouts, the one the session stands in first. Each must be a commit reachable from that
+   checkout's `HEAD`. It lists what the commits changed under `.agents/memory/` with
+   `git diff-tree --no-renames`, so a rename is a removal plus an addition, and skips
+   `MEMORY.md`. Each file becomes a lesson: `added`, `updated` or `removed`, judged from before the
+   first named commit to after the last, with the sha256 of its bytes at the last commit that
+   touched it. A file is judged by whether a regular file is there, so one replaced by a
+   symlink is `removed`. The report is refused by any of these: a file larger than 256 KiB, an
+   unknown or unreachable sha, a merge commit, two commits in one repository that are not on one
+   line of history (their order, and so which version of a file is the last, would be a guess),
+   or commits that change no memory file. The daemon only reads git; it never commits.
+
+A refused report is 409 with the reason. The skill treats a refusal as information: the commit
+and the pull request are unaffected. With the preview off, the route's 404 is the expected
+state, not a refusal. The MCP tool answers it as a plain result saying the ledger is off, not
+as an error, and the skill says nothing about it, so a retro outside the preview ends silently.
+
+### When a report reaches its row
+
+The usual retro runs while the work pull request is still open, so its report arrives before
+the completion it describes:
+
+- **Filed before completion,** the report waits, holding the lesson fields it computed. It waits
+  under the work episode bound when it is stored, which is read inside the write lock and is
+  the episode the task's next completion records. That completion, through either writer of
+  `done`, takes the report inside the same ledger write: the new row settles from it and the
+  lesson rows are written under it, with no git read. If the task was rebound to a new work
+  episode after the report, the completion takes the task's newest waiting report instead, so
+  a rollover does not strand it. A report for the completion's own episode always wins. The
+  completion that takes a report retires the task's other waiting reports, because it ended the
+  cycle they were filed in: a retired report is kept but never settles a later completion and
+  never blocks a new report.
+- **Filed after completion,** it settles the row of the task's current completion
+  (`(task_id, completed_at)`) at once when that row is `retro-pending` or `clean`, and writes
+  the lesson rows. An older completion's row is never settled in its place.
+- **A post-merge follow-up never waits.** It settles the row of its source's merged episode,
+  even if the source task has since been reopened, and is refused when that completion was not
+  recorded.
+- **One report per completion.** An identical report is a no-op (`replayed: true`); a different
+  one is 409, whether the first is waiting or attached. A done task whose current completion has
+  no row (it completed while the flag was off), or whose row is already settled by a retro,
+  refuses the report.
+- **Reopen, then complete again:** the new completion writes a new row. The earlier report and
+  its lessons stay with the earlier row, and the new row is classified from evidence and can
+  take a report of its own.
+
+Lesson rows are written only when a report attaches, so every lesson row names a real outcome
+row and `lessons` is non-empty only when `outcome` is `lesson`. A waiting report's lessons are
+served by no route. Each lesson row is `committed`, with `approvedAt` and `committedAt` set to
+the time of the report; the receipt columns stay null until the receipt phase.
+
+A post-merge follow-up's report sets the source row's `retroTaskId` to the follow-up. A
+follow-up that completes with no approved change (`complete_retro_no_change`) without having
+reported settles its source row as `no-lesson` / `no-change`, if that row is still
+`retro-pending`. The skill reports first, so a follow-up that did report keeps its result.
+
+Sessions launched before this tool existed do not have it granted: the call meets a permission
+prompt or a refusal, and the row stays `retro-pending`.
+
 ## The flag, and what it does not gate
 
 `outcome-ledger` is a preview, off by default. It gates the completion write, the
-`session_retro_corrections` write and prune, and the three read routes. With it off, the routes
-answer 404 `{ "error": "This feature is disabled.", "feature": "outcome-ledger" }` and
-completion behaves exactly as before. With it on, a completion that would otherwise write its
+`session_retro_corrections` write and prune, the report route and the three read routes. With it
+off, the routes answer 404 `{ "error": "This feature is disabled.", "feature": "outcome-ledger" }`
+and completion behaves exactly as before. With it on, a completion that would otherwise write its
 task row on its own (no episode, no worktree and no other joined state) writes it inside a
 transaction with the ledger row; the persisted task and its `task_upsert` are the same.
 
-Not gated: the schema 121 migration, which creates the three tables empty.
+Not gated:
+
+- The schema 121 and 122 migrations, which create the four tables empty.
+- The `report_retro_outcome` tool in the MCP server's list, and its grant beside
+  `request_input` and `request_plan_decisions` in every MCP-client launch and in the post-merge
+  retro dispatch.
+- The retro skill's reporting step, and the review id a waited `request_plan_decisions` result
+  now ends with (`Review id: <id>`).
 
 ## Contract for FR-05
 
@@ -146,6 +240,9 @@ interface LessonRecord {
 
 `workPr` is the task's own pull request as completion saw it (`primaryRepoPrForTask`), with the
 Inspector's merge commit when it watched the pull request.
+
+The same file also exports `RETRO_REPORT_RESULTS` and `ReportRetroOutcomeSchema`, the body of
+the report route ([Retro reports](#retro-reports)). A reader does not need them.
 
 ### Routes
 
@@ -269,7 +366,7 @@ Fake values:
 
 ## Storage
 
-Schema 121 in `src/server/db.ts`:
+Schemas 121 and 122 in `src/server/db.ts`:
 
 - `task_outcomes`: one row per completion, `UNIQUE (task_id, completed_at)`, with CHECKs for the
   outcome, reason and origin values and for `outcome IS NULL` exactly when `reason` is
@@ -279,6 +376,13 @@ Schema 121 in `src/server/db.ts`:
   attaches to an outcome row; a foreign key to `task_outcomes(id)` refuses an orphan.
 - `session_retro_corrections`: `session_id` and `observed_at`, the durable transcript-correction
   signal.
+- `retro_outcome_reports` (schema 122): one row per report, with its target
+  `(task_id, episode_key)` (`episode_key` is the episode id or `none`), the session and the task
+  that made it (`reporter_task_id`, the follow-up for a post-merge retro), its result, review,
+  resolved commits and lesson fields as JSON, `outcome_id` once it attaches, and `retired_at` once
+  a completion took a different report for the task. A partial unique index allows one open
+  (unattached, unretired) report per target, and a unique index one report per outcome row.
 
 `src/server/outcome-ledger/` owns them: `store.ts` (the SQL), `classify.ts` (pure),
-`evidence.ts`, `record.ts` (the completion write), `read.ts` and `routes.ts`.
+`evidence.ts`, `record.ts` (the completion write), `report.ts` (the report checks), `git.ts`
+(the memory-commit reads), `read.ts` and `routes.ts`.

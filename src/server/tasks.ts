@@ -83,6 +83,7 @@ import { bulkTaskPatch } from "@shared/task-bulk.ts";
 import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
 import { declaredBlockers, type BacklogBlocker } from "@shared/backlog.ts";
@@ -423,7 +424,7 @@ export interface CreateRetroFollowupInput {
   agent: AgentType;
 }
 
-export const RETRO_NO_CHANGE_OUTCOME = "Retro complete: no memory changes approved";
+export { RETRO_NO_CHANGE_OUTCOME };
 
 export type CompleteRetroNoChangeOutcome =
   | { ok: true; task: Task; sourceTaskId: string; replayed: boolean }

@@ -70,7 +70,7 @@ import { markWorkEpisodeMerged, updateWorkEpisodePr, recordManagedPrObservation,
 import { TaskManager } from "./helpers/task-manager-fixture.ts";
 import { managedResumeRoot } from "../src/server/harness/resume.ts";
 import { beginResumeLaunch, claimResumeLease, completeResumeLease, createResumeLease } from "../src/server/terminal/resume-lease.ts";
-import { adoptManagedReceipt, joinEpisodeLauncher, managedReceiptHold, reconcileManagedReceipt } from "../src/server/managed-episodes.ts";
+import { adoptManagedReceipt, joinEpisodeLauncher, reconcileManagedReceipt, settleAbandonedManagedReceipt } from "../src/server/managed-episodes.ts";
 
 /** A resume guard that is still running: receipt reconciliation checks the claiming PID. */
 const LIVE_GUARD = process.pid;
@@ -338,7 +338,16 @@ for (const outcome of ["adopted and completed", "revoked on end", "expired", "un
   });
 }
 
-test("an ended episode releases a receipt whose claiming guard exited without completing, and retains the lease", () => {
+/** A complete inventory holding only the given processes. */
+function inventory(...processes: ReturnType<typeof observedProcess>[]) {
+  return async () => ({processes, unknownReason: null, cwdScopePids: [], completedCollectorPids: []});
+}
+/** The resumed agent a guard started: its argv names the conversation's native id. */
+function resumedAgent(pid: number, startMs: number, nativeId: string, zombie = false) {
+  return {...observedProcess(pid, startMs), command: `claude --resume ${nativeId}`, ...(zombie ? {zombie: true} : {})};
+}
+
+test("an ended episode releases a receipt claimed by an exited guard only once no resumed agent remains, and retains the lease", async () => {
   applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
   const {session, id} = terminal("abandoned-guard");
   managedDeparture(session.id);
@@ -350,15 +359,27 @@ test("an ended episode releases a receipt whose claiming guard exited without co
   assert.ok(claimResumeLease(lease, guard, 1000));
   joinEpisodeLauncher(id, lease.id);
   endManagedEpisode(id);
+  const nativeId = session.agentSessionId!;
+  const settle = (snapshot: NonNullable<Parameters<typeof settleAbandonedManagedReceipt>[1]>, gone = true) =>
+    settleAbandonedManagedReceipt(managedEpisode(id)!, snapshot, () => gone);
 
   // While the guard answers, the receipt holds and the hold names the guard.
-  reconcileManagedReceipt(managedEpisode(id)!, () => false);
+  assert.match(await settle(inventory(), false) ?? "", new RegExp(`terminal guard \\(PID ${guard}\\).*Close the resumed agent`));
+  // The guard is gone but the agent it started was never adopted and still runs: the episode
+  // still names its earlier runtime, so only the resumed agent's own absence releases it.
+  assert.match(await settle(inventory(resumedAgent(4242, lease.createdAt, nativeId))) ?? "",
+    new RegExp(`terminal guard \\(PID ${guard}\\).*exited, but its agent \\(PID 4242\\) is still running`));
+  assert.match(await settle(async () => ({processes: [], unknownReason: "process listing failed", cwdScopePids: [], completedCollectorPids: []})) ?? "",
+    /process list was incomplete/);
+  assert.match(await settle(async () => ({processes: [], unknownReason: null, incompleteLifetimes: true, cwdScopePids: [], completedCollectorPids: []})) ?? "",
+    /process list was incomplete/);
   assert.equal(managedEpisode(id)?.receipt, lease.id);
-  assert.match(managedReceiptHold(managedEpisode(id)!), new RegExp(`terminal guard \\(PID ${guard}\\).*Close the resumed agent`));
   confirmManagedShutdown(id, session.id);
   assert.equal(managedEpisode(id)?.state, "ending");
 
-  reconcileManagedReceipt(managedEpisode(id)!);
+  // A conversation process from before the lease, an exited zombie and an unrelated process do not hold it.
+  assert.equal(await settle(inventory(resumedAgent(4243, lease.createdAt - 5000, nativeId),
+    resumedAgent(4244, lease.createdAt, nativeId, true), observedProcess(4245, lease.createdAt))), null);
   assert.equal(managedEpisode(id)?.receipt, null);
   assert.equal(managedEpisode(id)?.receiptPending, false);
   // Only the receipt is released: the claimed lease and its prepared home are retained.
@@ -369,7 +390,7 @@ test("an ended episode releases a receipt whose claiming guard exited without co
   assert.equal(managedEpisode(id)?.state, "ended");
 });
 
-test("a live episode keeps a receipt claimed by a running guard and releases it once that guard exits", () => {
+test("a live episode keeps a receipt claimed by a guard that has exited", async () => {
   applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
   const {session, id} = terminal("abandoned-live-guard");
   managedDeparture(session.id);
@@ -377,15 +398,14 @@ test("a live episode keeps a receipt claimed by a running guard and releases it 
   assert.ok(claimEpisodeLaunch(id, lease.id));
   assert.ok(authorizeEpisodeSubmission(id, lease.id));
   beginResumeLaunch(lease);
-  assert.ok(claimResumeLease(lease, LIVE_GUARD, 1000));
+  assert.ok(claimResumeLease(lease, exitedPid(), 1000));
   joinEpisodeLauncher(id, lease.id);
   reconcileManagedReceipt(managedEpisode(id)!);
-  assert.equal(managedEpisode(id)?.receipt, lease.id, "a running guard may still start the agent");
+  // Only an ending episode's shutdown settles an abandoned claim; nothing else releases it.
+  assert.equal(await settleAbandonedManagedReceipt(managedEpisode(id)!, inventory(), () => true),
+    "Waiting for the resume launcher and terminal guard to finish");
+  assert.equal(managedEpisode(id)?.receipt, lease.id);
   assert.throws(() => validateEpisodeResume(managedEpisode(id)!), /cannot start another resume/);
-  const checked: number[] = [];
-  reconcileManagedReceipt(managedEpisode(id)!, owner => { checked.push(owner.pid); return true; });
-  assert.deepEqual(checked, [LIVE_GUARD]);
-  assert.equal(managedEpisode(id)?.receipt, null);
   assert.equal(managedEpisode(id)?.state, "recoverable");
 });
 
@@ -1437,8 +1457,10 @@ test("Retry shutdown confirms an ended episode once its claiming resume guard ha
     assert.ok(claimResumeLease(lease, guard.pid!, 1000));
     joinEpisodeLauncher(id, lease.id);
     const registry = new Registry();
+    // The guard's agent was never adopted: the episode is standalone and still names its earlier runtime.
+    let processes: ReturnType<typeof observedProcess>[] = [];
     const tasks = new TaskManager(registry, {}, undefined, undefined, undefined, {processSnapshot: async () => ({
-      processes: [], unknownReason: null, cwdScopePids: [], completedCollectorPids: []
+      processes, unknownReason: null, cwdScopePids: [], completedCollectorPids: []
     })});
     tasks.stopMissionSessionClosures();
     registry.applyDiscovery([]);
@@ -1455,6 +1477,13 @@ test("Retry shutdown confirms an ended episode once its claiming resume guard ha
     guard.kill("SIGKILL");
     await exited;
     assert.equal(resumeLeaseStatus(lease).state, "claimed");
+    // Its agent outlived it, so Retry still holds and names that agent.
+    processes = [resumedAgent(5151, lease.createdAt + 1000, session.agentSessionId!)];
+    assert.equal((await end()).status, 200);
+    assert.equal(managedEpisode(id)?.state, "ending");
+    assert.equal(managedEpisode(id)?.receipt, lease.id);
+    assert.match(managedEpisode(id)?.holdReason ?? "", /its agent \(PID 5151\) is still running/);
+    processes = [];
     assert.equal((await end()).status, 200);
     assert.equal(managedEpisode(id)?.receipt, null);
     assert.equal(managedEpisode(id)?.state, "ended");

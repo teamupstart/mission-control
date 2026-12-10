@@ -15189,6 +15189,19 @@ export function isSessionGoalSteering(noteKey: string, revision: number, instruc
     .get(noteKey, revision, instruction);
 }
 
+/**
+ * Whether every prompt revision after `after`, through `through`, resolved as recorded steering.
+ * A missing row - an amendment, a replacement, an unclear instruction or a pruned note - answers
+ * false, so a caller can only ever widen on proof that nothing but steering came between.
+ */
+export function sessionGoalSteeringCovers(noteKey: string, after: number, through: number): boolean {
+  if (!Number.isSafeInteger(after) || !Number.isSafeInteger(through) || after < 0 || through < after) return false;
+  if (through === after) return true;
+  const row = openDb().prepare(`SELECT COUNT(*) AS n FROM session_goal_steering
+    WHERE note_key = ? AND revision > ? AND revision <= ?`).get(noteKey, after, through) as { n: number } | undefined;
+  return Number(row?.n) === through - after;
+}
+
 /** The caller must have observed sessions; an empty live-key set then means none remain. */
 export function pruneSessionGoalSteering(liveKeys: Iterable<string>, olderThan: number): number {
   const keys = [...new Set(liveKeys)];

@@ -3060,6 +3060,15 @@ commit starts a fresh review even if it has the same tree. Another pending obser
 can extend the handoff again. A passing observation spends the final handoff. An explicit
 **Run again** starts a separate review.
 
+The author's idle after End belongs to the completed publication while the session's intent is
+still the run's frozen intent, or that intent has advanced only by recorded steering. Steering
+never changes acceptance criteria, so a message such as "I bypassed what was blocking you",
+typed while the run is in flight or after it publishes, does not make unchanged accepted content
+earn a second review. The objective version must still match, and every later revision must be in
+the durable steering log. An amendment, a replacement or an unclear instruction has no steering
+row, so it breaks that run and starts a fresh review, even when steering follows it. A pruned
+note proves nothing either.
+
 Without an Inspector head, the published head comes from the completed Pull Request action. That
 action completes on adoption and keeps the head the adoption ledger held at that moment. The
 Inspector reads GitHub about every ninety seconds, so that head is often missing or still the

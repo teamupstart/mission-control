@@ -89,6 +89,9 @@ test("the synchronous removal slot lock still fails at once instead of stalling 
   const release = await holdInheritedLock(guard);
   const fd = openSync(guard, directory);
   try {
+    const start = performance.now();
     assert.throws(() => nativePlanFiles().openRemovalSlots(fd), { code: "EPLANIO" });
+    // A waiting lock would hold the event loop for the full one-second bound before throwing.
+    assert.ok(performance.now() - start < 500, "the synchronous lock waited for the holder");
   } finally { closeSync(fd); await release(); }
 });

@@ -806,7 +806,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Choose when sessions and residents answer aloud and which inbox items they announce, and whether lines a call silences wait to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Hold the lines a call silences to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",

@@ -17,7 +17,7 @@ import { carrySessionRetroCorrection } from "./outcome-ledger/store.ts";
 import { OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ResumeSource } from "./harness/resume.ts";
 import type { StateOwnership } from "./state-ownership.ts";
-import { processBirth } from "./util/process-birth.ts";
+import { processBirth, processGone } from "./util/process-birth.ts";
 import { confirmRetiredSdkProcessAbsence, retiredSdkChildrenDeparted } from "./sdk/child-lifetime.ts";
 import { getSdkSession, getSdkSessionProcess, recoverRetiredSdkDrivers, sdkRuntimeClosed } from "./sdk/store.ts";
 import { providerOwnsTaskCompletion } from "@shared/task.ts";
@@ -336,23 +336,65 @@ export async function runtimeDeparted(e: ManagedEpisode, processSnapshot = listP
   return proc.zombie === true || (expected.startMs != null && expected.startMs > 0 &&
     proc.startMs > 0 && proc.startMs !== expected.startMs);
 }
-/** Only the guarded backend can prove that a queued command can no longer start. */
-export function reconcileManagedReceipt(e: ManagedEpisode): void {
-  if (!e.receipt || !e.launcher) return;
+/**
+ * Whether the guard that claimed a resume lease has verifiably exited. Only absence of its PID
+ * is proof: a PID that still answers, including an unreaped zombie on macOS or a reused PID, holds.
+ */
+export type ResumeGuardGone = (owner: { pid: number; startMs: number }) => boolean;
+const resumeGuardGone: ResumeGuardGone = owner => processGone(owner.pid);
+
+/** The receipt's lease once it may be reconciled, or null while its submitter can still return. */
+function receiptLease(e: ManagedEpisode) {
+  if (!e.receipt || !e.launcher) return null;
   // Only one daemon owns the state home. An old incarnation cannot call the backend
   // again. Any command it already handed off can only run this lease's one-use guard.
   // A submitter in this incarnation must still return, even if the guard has finished.
   const retired = e.launcher !== launcherIncarnation;
-  if (!retired && !e.joined) return;
+  if (!retired && !e.joined) return null;
   const lease = readResumeLease(managedResumeRoot(), e.receipt);
-  if (lease.conversation !== `${e.source.agent}:${e.source.agentSessionId}`) return;
-  const status = resumeLeaseStatus(lease);
+  if (lease.conversation !== `${e.source.agent}:${e.source.agentSessionId}`) return null;
+  return { lease, retired, status: resumeLeaseStatus(lease) };
+}
+
+/**
+ * Only the guarded backend can prove that a queued command can no longer start.
+ *
+ * A claimed lease is that proof once its guard has exited: the claim is the lease's one-use
+ * decision, so nothing can start from it again. The guard completes its lease only when it can
+ * also account for every descendant, so a closed terminal, a killed guard, or a descendant it
+ * could not rule out leaves the lease claimed with nobody left to finish it. Only this receipt
+ * is released then. The lease and its prepared home stay as the guard left them, and shutdown
+ * still verifies the episode's own runtime departure and checkout occupancy before confirming.
+ */
+export function reconcileManagedReceipt(e: ManagedEpisode, guardGone: ResumeGuardGone = resumeGuardGone): void {
+  const reconciled = receiptLease(e);
+  if (!reconciled) return;
+  const { lease, retired, status } = reconciled;
   const expired = status.state === "pending" && status.deadline !== null && status.deadline <= Date.now();
   const mayRevoke = e.disposition || expired || (retired && status.state === "preparing");
-  if (status.state !== "completed" && status.state !== "revoked" && !(mayRevoke && revokeResumeLease(lease))) return;
+  const abandoned = status.state === "claimed" && !!status.owner && guardGone(status.owner);
+  if (abandoned) {
+    console.warn(`[managed episode] resume guard PID ${status.owner!.pid} for receipt ${lease.id} exited without`
+      + ` completing its lease; releasing the receipt of episode ${e.id} and retaining the lease for inspection`);
+  }
+  if (status.state !== "completed" && status.state !== "revoked" && !abandoned && !(mayRevoke && revokeResumeLease(lease))) return;
   openDb().prepare(`UPDATE managed_episodes SET receipt=NULL,claim_state=NULL
     WHERE id=? AND receipt=? AND launcher=? AND (launcher_joined=1 OR launcher<>?)`)
     .run(e.id, e.receipt, e.launcher, launcherIncarnation);
+}
+
+/** What a shutdown held by an unreleased resume receipt is waiting for, in words an operator can act on. */
+export function managedReceiptHold(e: ManagedEpisode): string {
+  let owner: { pid: number } | null = null;
+  try {
+    const reconciled = receiptLease(e);
+    owner = reconciled?.status.state === "claimed" ? reconciled.status.owner : null;
+  } catch {
+    // An unreadable lease is retained for inspection; the generic wait still applies.
+  }
+  return owner
+    ? `Waiting for the terminal guard (PID ${owner.pid}) of the resumed session to exit. Close the resumed agent in its terminal, then retry shutdown.`
+    : "Waiting for the resume launcher and terminal guard to finish";
 }
 // Emulator hooks may precede discovery and carry no pane handle. Pair their exact native
 // identity with the claimed backend wrapper before attaching them to a discovered process.

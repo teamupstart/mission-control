@@ -888,6 +888,16 @@ checkout; [guarded return](#guarded-return-of-ended-managed-checkouts) does that
 Production checkout providers do not offer guarded recovery admission, so only the isolated
 test adapters reach this path today.
 
+A resume launch receipt resolves when its lease is revoked or completed, or when the terminal
+guard that claimed the lease has exited. The claim is the lease's one use, so nothing can start
+from it again. The guard completes its lease only after it accounts for every process it
+started, so a closed terminal, a killed guard or a surviving descendant leaves the lease claimed
+with nothing left to complete it. The daemon then releases only the episode's receipt and keeps
+the lease and its prepared home for inspection; shutdown still verifies the episode's runtime
+departure and checkout occupancy. While the guard runs, **Session history** names its PID and
+asks the operator to close the resumed agent in its terminal, then **Retry shutdown**. A PID that
+still answers, including a reused one, keeps the receipt held.
+
 Capture starts only after Phase 1's durable end request has a verified shutdown for the same
 session incarnation, every resume launch receipt is resolved, and the checkout generation still
 matches. An end request alone authorizes no fetch, pin, scratch write or publication. The worker

@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { test, expect } from "../fixtures/test.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
@@ -10,6 +10,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectEpisodeStatus } from "../fixtures/session-history.ts";
 import { scopedProcessInventory } from "../fixtures/process-scope.ts";
 import type { ManagedEpisodeView, Session, Task } from "../../src/shared/types.ts";
+import { readResumeLease, resumeLeaseRoot, resumeLeaseStatus } from "../../src/server/terminal/resume-lease.ts";
 
 test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1" } });
 
@@ -552,6 +553,98 @@ test.describe("guarded history resume", () => {
       forward.resolve();
       rmSync(discoveryBlock, {force: true});
       writeFileSync(join(daemon.recordDir, "resume-stop"), "stop");
+    }
+  });
+
+  test("Retry shutdown ends a board-resumed session whose terminal closed before its guard completed the lease", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(120000);
+    const nativeId = randomUUID();
+    const id = "sdk:" + nativeId;
+    const name = "Resident resumed in a closed terminal";
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: true }, "PUT");
+    await daemon.shutdown();
+    withDaemonDb(daemon, db => {
+      db.prepare(`INSERT INTO sdk_sessions(id,agent,agent_session_id,cwd,extra_dirs_json,status,created_at,updated_at,display_name)
+        VALUES(?,?,?,?,?,'suspended',?,?,?)`).run(id, "claude", nativeId, daemon.repo, "[]", Date.now(), Date.now(), name);
+    });
+    await daemon.restart();
+    const sessions = async (): Promise<Session[]> => api(daemon, "/api/sessions");
+    await expect.poll(async () => (await sessions()).find(s => s.id === id)?.managedEpisode?.id).toBeTruthy();
+    const episodeId = (await sessions()).find(s => s.id === id)!.managedEpisode!.id;
+    await api(daemon, `/api/sessions/${encodeURIComponent(id)}/send`, { text: "Inspect the fixture", submit: true, origin: "human" });
+    await expect.poll(async () => (await sessions()).find(s => s.id === id)?.state).toBe("idle");
+    await api(daemon, `/api/sessions/${encodeURIComponent(id)}/send`, { text: "E2E_EXIT_SDK_PROCESS", submit: true, origin: "human" });
+    const episode = async (): Promise<ManagedEpisodeView | undefined> =>
+      (await api(daemon, "/api/managed-episodes") as ManagedEpisodeView[]).find(e => e.id === episodeId);
+    await expect.poll(async () => (await episode())?.state).toBe("recoverable");
+    await expect.poll(() => withDaemonDb(daemon, db =>
+      db.prepare("SELECT runtime_closed_at FROM sdk_sessions WHERE id=?").get(id)?.runtime_closed_at)).toBeTruthy();
+    await daemon.shutdown();
+    await daemon.restart();
+
+    // 1. Resume from the board. The terminal boundary runs the production wrapper and guard.
+    await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+    await page.goto(daemon.baseURL + "/#/fleet");
+    const region = page.getByRole("region", { name: "Managed session history" });
+    const card = region.getByRole("article").filter({ hasText: name });
+    let guardPid = 0;
+    mkdirSync(daemon.recordDir, { recursive: true });
+    try {
+      await card.getByRole("button", { name: "Resume", exact: true }).click();
+      const launched = page.waitForResponse(r => r.url().endsWith("/resume") && r.request().method() === "POST");
+      await card.getByRole("button", { name: /Ghostty/ }).click();
+      expect((await launched).ok()).toBe(true);
+      const successor = async () => (await sessions()).find(s => s.runtime === "terminal" && s.managedEpisode?.id === episodeId);
+      await expect.poll(async () => (await successor())?.agentSessionId, { timeout: 30000 }).toBe(nativeId);
+      await expect(card).toBeHidden();
+      const boundary = join(daemon.home, "terminal-boundary.json");
+      const home = dirname(JSON.parse(readFileSync(boundary, "utf8")).argv[1]);
+      const lease = readResumeLease(resumeLeaseRoot(daemon.home), basename(home));
+      guardPid = (JSON.parse(readFileSync(join(home, "terminal-launch.json"), "utf8")) as { pid: number }).pid;
+      expect(resumeLeaseStatus(lease)).toMatchObject({ state: "claimed", owner: { pid: guardPid } });
+      expect(processGone(guardPid)).toBe(false);
+
+      // 2. The guard can no longer finish its lease (held here so it cannot win a race to
+      //    complete), the operator exits the agent, and the terminal window closes.
+      process.kill(guardPid, "SIGSTOP");
+      writeFileSync(join(daemon.recordDir, "resume-stop"), "stop");
+      rmSync(boundary);
+      await expect.poll(async () => (await successor()) === undefined, { timeout: 30000 }).toBe(true);
+      await expect.poll(async () => (await episode())?.state, { timeout: 30000 }).toBe("recoverable");
+      expect((await episode())?.receiptPending).toBe(true);
+
+      // 3. End the card from history. Its guard still exists, so shutdown waits for it.
+      await card.getByRole("button", { name: "Complete", exact: true }).click();
+      await card.getByRole("button", { name: "End without shipping", exact: true }).click();
+      await expectEpisodeStatus(card, "Ended without shipping", "Waiting for resume launch confirmation", { timeout: 30000 });
+      await expect(card.getByRole("button", { name: "Retry shutdown" })).toBeVisible();
+      // Soft, so a run without the fix still reaches the stuck shutdown below.
+      await expect.soft(card.locator(".mh-hold")).toHaveText(`Waiting for the terminal guard (PID ${guardPid}) of the resumed session to exit. Close the resumed agent in its terminal, then retry shutdown.`);
+      const evidenceDir = artifactsDir("managed-episodes/closed-terminal-guard");
+      if (process.env.MC_E2E_EVIDENCE) {
+        mkdirSync(evidenceDir, { recursive: true });
+        await card.screenshot({ path: join(evidenceDir, "guard-running.png") });
+      }
+
+      // 4. The guard dies with its terminal before writing completed.json; nothing alive can finish the lease.
+      process.kill(guardPid, "SIGKILL");
+      await expect.poll(() => processGone(guardPid), { timeout: 30000 }).toBe(true);
+      expect(resumeLeaseStatus(lease).state).toBe("claimed");
+      expect(existsSync(join(lease.root, "leases", lease.id, "completed.json"))).toBe(false);
+      const retried = page.waitForResponse(r => new URL(r.url()).pathname === `/api/managed-episodes/${episodeId}/end` && r.request().method() === "POST");
+      await card.getByRole("button", { name: "Retry shutdown" }).click();
+      expect((await retried).ok()).toBe(true);
+
+      // 5. Shutdown completes and the card leaves Session history.
+      await expect(card).toHaveCount(0, { timeout: 30000 });
+      expect(withDaemonDb(daemon, db => db.prepare("SELECT state,receipt,shutdown_at FROM managed_episodes WHERE id=?").get(episodeId)))
+        .toEqual({ state: "ended", receipt: null, shutdown_at: expect.any(Number) });
+      // Only the receipt was released; the claimed lease is retained for inspection.
+      expect(resumeLeaseStatus(lease).state).toBe("claimed");
+      if (process.env.MC_E2E_EVIDENCE) await page.screenshot({ path: join(evidenceDir, "closed.png") });
+    } finally {
+      writeFileSync(join(daemon.recordDir, "resume-stop"), "stop");
+      if (guardPid && !processGone(guardPid)) process.kill(guardPid, "SIGKILL");
     }
   });
 });

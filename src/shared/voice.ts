@@ -698,6 +698,15 @@ export const VOICE_SPEECH_START_HEADER = "x-voice-speech-start-host-us";
 export const VOICE_FOCUS_UNCONFIRMED_HEADER = "x-voice-focus-unconfirmed";
 export const VOICE_HELD_REVISION_HEADER = "x-voice-held-revision";
 export const VOICE_DRAINING_REVISIONS_HEADER = "x-voice-draining-revisions";
+/** Directive request header: how many captures still hold dictation the daemon has not received. */
+export const VOICE_DICTATION_OPEN_HEADER = "x-voice-dictation-open";
+/** Directive request header: the sequence of that observation, so an older one never replaces a newer. */
+export const VOICE_DICTATION_SEQ_HEADER = "x-voice-dictation-seq";
+/**
+ * The longest a spoken reply waits, past the hold limit, for open dictation to be posted. A
+ * listener that stops reporting cannot hold speech back for longer.
+ */
+export const VOICE_DICTATION_HANDOFF_GRACE_MS = 30_000;
 export const VoiceListenerIdSchema = z.uuid();
 
 /** The values macOS reports for a media permission, which a Linux listener can also name. */

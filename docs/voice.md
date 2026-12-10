@@ -3100,3 +3100,47 @@ can reserve a spoken Cancel before the daemon receives the shell key-down. Deliv
 requires the physical key-up and the daemon's grant, destination and audio checks. Losing
 the private pipe, losing speech during capture or missing the release before the hold watchdog expires
 discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.
+
+### Push-to-talk and spoken replies
+
+A message spoken with push-to-talk is never silently lost to a spoken reply. Three rules keep it:
+
+- **A reply waits for dictation.** On every directive poll, and with a `POST /voice/listener/dictation`
+  `{ open }` whenever it changes, the listener reports how many captures still hold dictation the
+  daemon has not received: a hold whose microphone is open, and each released hold still decoding
+  or posting (`x-voice-dictation-open`). Each observation carries a sequence (`x-voice-dictation-seq`,
+  or `seq` in the report), so an older one, such as a poll retried after a 503, never replaces a newer. An Always-on microphone, open between messages, is never
+  counted. While any is open, no spoken line of any purpose is handed
+  to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
+  by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
+  reporting cannot silence replies. In Push-to-talk a line also waits while a message counts down in its
+  cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
+  it over would retire the hold's grant so the countdown could not prove Cancel was not said.
+- **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
+  through the listener's stop handshake. Lines still waiting keep their place. Once the stop is
+  confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold
+  is delivered as usual. The microphone opens only after playback stops, about a third of a second
+  after the press on an Apple silicon Mac, so start speaking once the reply goes quiet: words spoken
+  over its last moment are not captured. Audio under a grant issued after a line ended is never
+  treated as heard while speaking, even when clock skew dates its first frame a moment before the end.
+- **What cannot be sent says why.** A hold the listener discards, or a push-to-talk message the
+  daemon declines (including one heard while a reply played), shows a **Not sent** notice and a Recently heard row with the rule `not-sent`
+  (“not sent”) and the reason. A declined message keeps its words. A released hold keeps decoding
+  and posting through a grant change or a reply, because its audio is already captured. A hold
+  past the hold limit gets the capture-limit notice, as Always-on speech past the capture limit
+  does.
+
+Every path that discards or ignores dictation writes one line to `daemon.log`, so a lost message
+can be traced afterwards from the log alone. None carries transcript text:
+
+| Line | Written by |
+|---|---|
+| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `press-ignored`, `press-deferred`, `hold-cancelled`, `decode-cancelled`, `segment-dropped`, `decoded-empty`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. |
+| `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. |
+| `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, or with dictation still open once the wait expired (`waitExpired=true`). |
+| `[voice] talk key interrupted a spoken reply pressUs=…` | The daemon, when a press stopped a reply. |
+
+`e2e/specs/voice-dictation-handoff.spec.ts` drives the production listener, recognizer and
+playback (`SpeechHandoffTests` in `native/voice-listener`) around a hold with the installed models
+(`MISSION_LONG_VOICE_MODELS`), and checks the notices with a fixture listener on every run.

@@ -199,7 +199,8 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
   // candidates; it keeps its words on screen to select and copy. Every other state keeps its
   // countdown, recipient choice or recovery actions until they settle.
   const holdNotice = card.reason === "unaddressed-hold" && !!card.detail && !card.candidates.length;
-  const receiptState = card.state === "sent" || card.state === "queued" || (card.state === "cancelled" && !holdNotice);
+  // A message that was not sent is a notice with its own actions, not a receipt to dismiss by its body.
+  const receiptState = card.state === "sent" || card.state === "queued" || (card.state === "cancelled" && !holdNotice && card.reason !== "not-sent");
   const dismiss = settled && receiptState && !detailOnly && actions.dismiss;
   // Where a resend took a "Who is this for?" card's words: "Resent to Luna".
   const recipientDetail = card.detail && (RECIPIENT_REASONS.includes(card.reason) || (card.reason === "unaddressed-hold" && !holdNotice)) ? card.detail : "";
@@ -294,6 +295,9 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
       // A push-to-talk hold that could not be offered keeps its words on screen: nothing was sent.
       // So does a resend too old to send ("resend-expired"): its words are there to say again.
       body = (card.reason === "unaddressed-hold" || (card.reason === "resend-expired" && first)) && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} /></>
+        // A push-to-talk message that was not sent says why, and keeps any words to select and copy.
+        : card.reason === "not-sent" && card.detail ? <><b>{card.detail}</b>{first?.text && <Transcript text={first.text} />}
+          {actions.openRecentlyHeard && button("Recently heard", "Open recently heard utterances", actions.openRecentlyHeard, "vc-history-link")}</>
         // A voice focus that could not focus says why. A stopped resident can be relaunched from here.
         // Its words stay on the card, so a phrase that could not be typed back is still there to copy.
         : card.reason === "focus-notice" && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} />

@@ -147,10 +147,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `outcome-ledger` off.
   // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
+  // POST /voice/listener/dropped, which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 538);
+  assert.equal(others.length, 540);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7820e607d14e7d31e96674bcbccf8ac22fc883a035ace8d25707e85dc1c8038b");
+    "d3447fa0c0afb218ca9e1ff61d6154a6547a2f4de94877284f836dd3ca36a06f");
 });
 
 function sourceFiles(dir: string): string[] {

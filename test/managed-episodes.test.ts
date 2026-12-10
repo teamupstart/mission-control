@@ -389,6 +389,9 @@ test("an ended episode releases a receipt claimed by an exited guard only once n
   writeResumeAgentLaunch(lease, 4247, lease.createdAt + 2000);
   assert.match(await settle(inventory({...observedProcess(4247, lease.createdAt + 2000), command: "pi"})) ?? "",
     /its agent \(PID 4247\) is still running/);
+  // The record holds the clock read before spawn; ps rounding the agent's birth down still holds.
+  assert.match(await settle(inventory({...observedProcess(4247, lease.createdAt + 1100), command: "pi"})) ?? "",
+    /its agent \(PID 4247\) is still running/);
   assert.equal(managedEpisode(id)?.receipt, lease.id);
 
   // A conversation process from before the lease, an exited zombie and an unrelated process do not hold it.

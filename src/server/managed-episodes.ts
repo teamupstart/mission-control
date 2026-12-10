@@ -386,8 +386,8 @@ const RECEIPT_WAIT = "Waiting for the resume launcher and terminal guard to fini
  * claimed with nobody left to finish it. The agent the guard started may still be running
  * without having been adopted, and then the episode still names its earlier runtime, whose
  * departure proves nothing about this one. A complete inventory, with births read in UTC, must
- * show neither the agent the guard recorded right after spawning it (its PID, born no earlier
- * than that spawn) nor a live process that names the conversation's native id in its argv and
+ * show neither the agent the guard recorded when it spawned it (its PID, born no earlier than the
+ * clock the guard read before that spawn) nor a live process that names the conversation's native id in its argv and
  * started after the lease. Every harness's `resumeArgvFor` passes that id, but an agent may
  * retitle itself (Pi reports `pi`), so the recorded PID is the identity that survives; the argv
  * match covers a guard that died before its record was written. Only the receipt is
@@ -413,9 +413,9 @@ export async function settleAbandonedManagedReceipt(e: ManagedEpisode, processSn
     return `The terminal guard (PID ${guard}) of the resumed session exited, but the process list was incomplete, so the resumed agent's exit is not verified. Retry shutdown.`;
   }
   // ps rounds births down to whole seconds (on Linux, by up to two), so compare upper bounds.
-  // The recorded spawn time comes just after the spawn; allow for the guard being descheduled.
+  // The guard read its spawn time before spawning, so its agent cannot have started earlier.
   const bornBy = (p: { startMs: number }, at: number) => p.startMs <= 0 || psStartUpperBound(p.startMs) >= at;
-  const survivor = snapshot.processes.find(p => !p.zombie && ((agent && p.pid === agent.pid && bornBy(p, agent.spawnedAt - 5000))
+  const survivor = snapshot.processes.find(p => !p.zombie && ((agent && p.pid === agent.pid && bornBy(p, agent.spawnedAt))
     || (bornBy(p, lease.createdAt) && p.command.includes(nativeId))));
   if (survivor) {
     return `The terminal guard (PID ${guard}) of the resumed session exited, but its agent (PID ${survivor.pid}) is still running. Close it in its terminal, then retry shutdown.`;

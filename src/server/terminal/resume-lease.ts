@@ -71,7 +71,8 @@ export function readResumeEnvironmentSocket(lease: ResumeLease): string | null {
 }
 
 /**
- * The agent the guard started: its PID and the guard's clock just after the spawn returned.
+ * The agent the guard started: its PID and the guard's clock just before it called spawn, so the
+ * agent cannot have started earlier however long the guard stalled.
  * The daemon reads it to verify that agent exited when the guard could not complete its lease,
  * because a resumed agent can rewrite its process title and drop the conversation from argv.
  */

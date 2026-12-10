@@ -64,13 +64,13 @@ flowchart LR
 
 ## Concurrency and merge order
 
-- Phases 1 and 2 run concurrently. Phase 2 starts only when the operator is signed in to agy.
+- Phases 1 and 2 run concurrently and share no file. Phase 1's Setup spec uses a spec-local stub, `e2e/fixtures/fake-agy-status.mjs`, passed as `MISSION_AGY_BIN`; Phase 2 alone owns `e2e/fixtures/fake-agy.mjs` and its entry in `e2e/fixtures/fake-agents.ts`. Phase 3, which depends on both, moves the Setup spec onto the full fake and deletes the stub. Phase 2 starts only when the operator is signed in to agy.
 - Phase 6 runs concurrently with 3 and 5 once 1 and 2 merge. It touches only `src/server/llm/`, the executable catalog entry and the fixture's headless mode. If it merges before 3, it still leaves the `fake-gemini.mjs` `--acp` mode for 3 to delete. If it merges after 3, it deletes the remaining file.
 - Phase 5 runs after 3. There is no Phase 4 (finding 7).
 
 ## Cross-phase contracts
 
-- **Fixture contract (2 → all):** `test/fixtures/antigravity/acp/probe-<version>.jsonl` and `e2e/fixtures/fake-agy.mjs`, with prompt-keyed scripts `AGY_ASK`, `SLOWLY` and `AGY_MCP` (the renamed shipped `GEMINI_*` scripts). Later phases extend the fake and never rename these scripts.
+- **Fixture contract (2 → all):** `test/fixtures/antigravity/acp/probe-<version>.jsonl` and `e2e/fixtures/fake-agy.mjs`, with prompt-keyed scripts `AGY_ASK`, `SLOWLY` and `AGY_MCP` (the renamed shipped `GEMINI_*` scripts). Phase 2 owns the fake and its `fake-agents.ts` entry; Phase 1 never edits that registry. Later phases extend the fake and never rename these scripts.
 - **Findings note (2 → 3, 5, 6):** `docs/plans/gemini-antigravity-migration/spike-findings.md`. It records the minimum version, transcript location and format, usage field, skills directory, MCP exclusion options, authenticate requirements and the `agy -p` envelope.
 - **Executable (1 → 3, 6):** executable id `agy`, override `MISSION_AGY_BIN`.
 - **Diagnosis kinds (1 → 3):** `GeminiFailureKind` gains `unsupported-account` in 1, and `signed-out`, `not-installed`, `too-old` and `interactive-prompt` in 3. Kind names are never renamed.

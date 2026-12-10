@@ -25,7 +25,7 @@ Real `agy acp` and `agy -p` behaviour is measured once and recorded, so every la
   - the `agy -p "..." --output-format json` envelope and how a prompt is passed (argument or stdin).
 - Write the redacted frames to `test/fixtures/antigravity/acp/probe-<version>.jsonl` (redact tokens, emails and home paths).
 - `test/antigravity-acp-contract.test.ts` replays the fixture through `acp-protocol.ts` parsing and asserts the shapes later phases rely on.
-- `e2e/fixtures/fake-agy.mjs`: a scripted ACP server and `-p` responder shaped from the fixture, with the scripts `AGY_ASK`, `SLOWLY` and `AGY_MCP` (renamed from `GEMINI_ASK`, `SLOWLY` and `GEMINI_MCP` in `fake-gemini.mjs`). Register it in `e2e/fixtures/fake-agents.ts` as an extension of the minimal Phase 1 fake.
+- `e2e/fixtures/fake-agy.mjs`: a scripted ACP server and `-p` responder shaped from the fixture, with the scripts `AGY_ASK`, `SLOWLY` and `AGY_MCP` (renamed from `GEMINI_ASK`, `SLOWLY` and `GEMINI_MCP` in `fake-gemini.mjs`). Phase 2 owns this file and its `agy` entry in `e2e/fixtures/fake-agents.ts` (copied into the fake bin directory like `fake-gemini`). It does not depend on Phase 1: Phase 1's Setup spec uses its own stub, `e2e/fixtures/fake-agy-status.mjs`, which Phase 2 leaves alone.
 - `docs/plans/gemini-antigravity-migration/spike-findings.md`: one table answering each item above, the minimum agy version (D16), and the parity-matrix rows it changes.
 
 ## Non-goals
@@ -42,3 +42,5 @@ Phases 3, 5 and 6 consume the fixture, the fake's script names and the findings 
 
 ## Cross-phase audit
 If the findings disprove a later phase's route, for example no transcript file or no MCP exclusion, record the change in the findings note. The affected phase adapts and notes the deviation in its PR.
+
+Revision 4 (Plan Validation repair round 1): Phase 2 no longer extends a Phase 1 fake. It creates the full fake and the `fake-agents.ts` entry itself, and Phase 1 keeps a separate stub, so the two phases share no file and merge in either order.

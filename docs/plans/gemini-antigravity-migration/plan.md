@@ -1,6 +1,6 @@
 # Gemini on Antigravity: migrating the Gemini harness from the Gemini CLI to `agy acp`
 
-Status: approved (revision 1, 2026-12-10); revision 2 records the review decisions and the phasing change in section 8; revision 3 folds the former Phase 4 into Phase 3 so no merge loses a capability (section 8). Storage: `docs/plans/gemini-antigravity-migration/plan.md`.
+Status: approved (revision 1, 2026-12-10); revision 2 records the review decisions and the phasing change in section 8; revision 3 folds the former Phase 4 into Phase 3 so no merge loses a capability (section 8); revision 4 gives the fake `agy` fixture a single owner so Phases 1 and 2 stay concurrent (section 8). Storage: `docs/plans/gemini-antigravity-migration/plan.md`.
 Supersedes parts of `docs/plans/gemini-integration/plan.md` (listed in section 9).
 
 ## 1. Outcome
@@ -204,7 +204,7 @@ flowchart LR
 | 6 | Offline `agy -p` transport | 1, 2 | S-M, ~200-300 | `headless` runs `agy -p --output-format json` with the prompt delivered as the spike records, telemetry off, tool lockdown via agy's permission flags; `sdk` unchanged; deletes the `gemini -p` path, the rest of `fake-gemini.mjs`, and retires the `gemini` executable id once Phase 3 has also merged (whichever of 3 and 6 lands second does it) | `test/llm-runner-contract.test.ts` for Gemini; settings-models-gemini spec; live item 12 | revert restores `gemini -p` |
 | 7 | Optional: agy terminal runtime | 5, 6 | M | Not scheduled (D5) | | |
 
-Phases 5 and 6 can run concurrently, and Phase 6 can also run alongside Phase 3. Phases 1 and 2 are separate PRs (D18). Phase 2 needs the operator's agy login and spends a few tiny prompts (D7); it can run alongside Phase 1.
+Phases 5 and 6 can run concurrently, and Phase 6 can also run alongside Phase 3. Phases 1 and 2 are separate PRs (D18). Phase 2 needs the operator's agy login and spends a few tiny prompts (D7); it can run alongside Phase 1. The two share no file: Phase 1's Setup check uses its own small `agy` stub, Phase 2 owns the full `fake-agy.mjs` and its fixture registry entry, and Phase 3 replaces the stub with the full fake (revision 4).
 
 ## 9. What this supersedes in `docs/plans/gemini-integration`
 

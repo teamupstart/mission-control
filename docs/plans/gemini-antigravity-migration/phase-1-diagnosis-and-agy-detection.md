@@ -21,15 +21,16 @@ No change to which engine runs sessions (Phase 3). No ACP traffic to agy.
 
 ## Tests and verification
 - Unit: classification of the captured scout errors (T2, T4, T9, T12b; the transcripts are in the scout archive report). Copy the minimal error strings into `test/fixtures/gemini/` and do not commit the archive. Fail-fast timing on a fake that prints an OAuth prompt.
-- E2E: a spec that turns the flag on and sees the agy row in Setup with signed-in and signed-out states, from a minimal fake `agy` (`--version` and `usage --json` only) added to `e2e/fixtures/fake-agents.ts`. Phase 2 grows it into the full fake.
+- E2E: a spec that turns the flag on and sees the agy row in Setup with signed-in and signed-out states. It uses a spec-local status stub, `e2e/fixtures/fake-agy-status.mjs` (`--version` and `usage --json` only), passed to the daemon as `MISSION_AGY_BIN` through `startDaemon` extra env (`e2e/fixtures/daemon.ts`). Phase 1 does not edit `e2e/fixtures/fake-agents.ts`; the full `fake-agy.mjs` and its `agy` entry there belong to Phase 2, so the two phases can merge in either order.
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, focused `node --test --import ./test/setup-state.mjs --import tsx test/gemini-*.test.ts`, and the new e2e spec after `npm run build`.
 
 ## Merge and exit criteria
 The diagnosis copy and the hint never tell a personal account to sign in to the Gemini CLI again. Setup shows agy. Flag-off behaviour is unchanged.
 
 ## Downstream handoff
-Phase 3 relies on the executable id `agy`, the override name, the Setup status probe and the kind names. Never rename the `GeminiFailureKind` values added here.
+Phase 3 relies on the executable id `agy`, the override name, the Setup status probe and the kind names. Never rename the `GeminiFailureKind` values added here. Phase 3 moves the Setup spec onto Phase 2's full fake and deletes `fake-agy-status.mjs`.
 
 ## Cross-phase audit
 - Phase 3 extends `GeminiFailureKind` and reuses `unsupported-account` for agy tier refusals.
 - Phase 6 relies on the `agy` executable id.
+- Revision 4 (Plan Validation repair round 1): the minimal fake is a separate spec-local stub, not an entry in `fake-agents.ts`, so Phase 2 owns the fake registry alone and Phases 1 and 2 stay concurrent.

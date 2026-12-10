@@ -8,6 +8,9 @@ import { GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.
 
 const home = tempDir("mission-gemini-flag-gate-");
 process.env.MISSION_HOME = home;
+// Setup probes the Antigravity CLI while the flag is on. An override naming a missing file reads
+// as "not installed" with no fallback to PATH, so a developer's real, signed-in `agy` never runs.
+process.env.MISSION_AGY_BIN = join(home, "missing-agy");
 const repoDir = join(home, "repo");
 mkdirSync(repoDir, { recursive: true });
 execFileSync("git", ["init", "-q"], { cwd: repoDir });
@@ -98,6 +101,13 @@ test("GET /api/setup/checks hides gemini-cli while gemini-integration is off and
     false,
     "gemini-cli row must be withheld while flag is off",
   );
+  for (const id of ["agy-cli", "agy-auth"]) {
+    assert.equal(
+      offBody.rows.some((r) => r.rowId.source === "dependency" && r.rowId.id === id),
+      false,
+      `${id} row must be withheld while flag is off`,
+    );
+  }
 
   const toggleOn = await app.request("/api/feature-flags", {
     method: "PUT",
@@ -112,6 +122,10 @@ test("GET /api/setup/checks hides gemini-cli while gemini-integration is off and
   const row = onBody.rows.find((r) => r.rowId.source === "dependency" && r.rowId.id === "gemini-cli");
   assert.ok(row, "gemini-cli row must appear when gemini-integration is enabled");
   assert.equal(row.label, "Gemini CLI");
+  const agyLabels = onBody.rows
+    .filter((r) => r.rowId.source === "dependency" && (r.rowId.id === "agy-cli" || r.rowId.id === "agy-auth"))
+    .map((r) => r.label);
+  assert.deepEqual(agyLabels, ["Antigravity CLI", "Antigravity CLI sign-in"]);
 });
 
 test("TaskManager.create replays a saved reserved-id Gemini task when flag is off while refusing fresh creates", () => {

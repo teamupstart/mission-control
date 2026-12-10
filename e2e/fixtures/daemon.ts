@@ -512,6 +512,10 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MISSION_CODEX_BIN: codexOnDaemonPathOnly ? "codex" : bins.codex,
     MISSION_PI_BIN: bins.pi,
     MISSION_GEMINI_BIN: bins.gemini,
+    // Setup reads the Antigravity CLI while `gemini-integration` is on. A missing override reads
+    // as "not installed" with no PATH fallback, so a developer's real, signed-in `agy` is never
+    // run. The Setup spec points it at `fake-agy-status.mjs` through `daemonEnv`.
+    MISSION_AGY_BIN: join(home, "missing-agy"),
     // Keep Gemini CLI config/transcript reads inside the disposable home, never host ~/.gemini.
     GEMINI_CLI_HOME: join(home, "gemini-home"),
     // Catalog-only fake has no installed extension unless a spec explicitly supplies one.

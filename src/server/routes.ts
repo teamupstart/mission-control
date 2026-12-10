@@ -10201,6 +10201,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ...(setupInstallDeps?.conductorIntegration
           ? { conductorIntegration: setupInstallDeps.conductorIntegration }
           : {}),
+        ...(setupInstallDeps?.flagEnabled ? { flagEnabled: setupInstallDeps.flagEnabled } : {}),
         launchTerminal: terminalLauncher,
       });
     } catch (error) {

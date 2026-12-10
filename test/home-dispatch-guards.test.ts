@@ -150,12 +150,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Voice practice adds POST /api/tours/voice-practice/start and POST /api/voice/practice/utterance,
   // which answer 404 with Voice off, and POST /api/tours/voice-practice/stop, which is not gated;
   // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
+  // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
+  // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 543);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "9aad2e52229eea17c992dfdc8e5364744779f81050e9b7af845a082621acaf4a");
+    "3f25a0313c9c15af6bf90e60bb492ec6e646112c03d92f655b0506834d5613fe");
 });
 
 function sourceFiles(dir: string): string[] {

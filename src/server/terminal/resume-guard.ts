@@ -8,15 +8,19 @@ import { WORK_UNIT_ENV_VAR } from "@shared/work-unit.ts";
 import { FIXED_OS_EXECUTABLES } from "../executables/catalog.ts";
 import { probePadding } from "./shell.ts";
 import { run } from "../util/exec.ts";
-import { claimResumeLease, completeResumeLease, readResumeEnvironmentSocket, readResumeLease, writeResumeRecord } from "./resume-lease.ts";
+import { claimResumeLease, completeResumeLease, readResumeEnvironmentSocket, readResumeLease, writeResumeAgentLaunch, writeResumeRecord } from "./resume-lease.ts";
 import { parseResumeProcesses, resumeDescendantsExited } from "./resume-processes.ts";
 
 const handoffTicket = process.env.MISSION_TERMINAL_HANDOFF_TICKET;
 delete process.env.MISSION_TERMINAL_HANDOFF_TICKET;
 const inventoryOptions = { timeoutMs: 5_000, env: { ...process.env, LC_ALL: "C", LANG: "C" } };
 
-function waitForAgent(executable: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string): Promise<number> {
+function waitForAgent(executable: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string,
+  onSpawn?: (pid: number, notBefore: number) => void): Promise<number> {
+  // Read the clock first: however long this guard stalls, the agent cannot start earlier.
+  const notBefore = Date.now();
   const child = spawn(executable, args, { cwd, env, stdio: "inherit" });
+  if (child.pid) onSpawn?.(child.pid, notBefore);
   return new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", (code) => resolve(code ?? 1));
@@ -74,7 +78,11 @@ async function main(): Promise<number> {
       return 1;
     }
     delete env.ELECTRON_RUN_AS_NODE;
-    const code = await waitForAgent(executable, input.argv.slice(1), env, input.cwd).catch(() => 127);
+    // Record the agent before anything else can happen to this guard. If the guard dies without
+    // completing its lease, the daemon proves this exact agent exited before releasing the episode.
+    const code = await waitForAgent(executable, input.argv.slice(1), env, input.cwd, (pid, notBefore) => {
+      try { writeResumeAgentLaunch(lease, pid, notBefore); } catch { /* The daemon still matches the conversation in argv. */ }
+    }).catch(() => 127);
     const after = await processInventory();
     // Detached children can leave the process group and double-forked children lose their
     // original parent. Unavailable inventory or ambiguous ancestry cannot authorize deletion.

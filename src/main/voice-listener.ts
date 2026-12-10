@@ -13,6 +13,33 @@ type HoldEdge = { session: string; press: number } & (
   { action: "start" | "cancel" } | { action: "release"; release: number }
 );
 
+/** At most this many listener stderr lines reach daemon.log in one window; the rest are counted. */
+export const LISTENER_LOG_LINES_PER_WINDOW = 30;
+export const LISTENER_LOG_WINDOW_MS = 10_000;
+
+/**
+ * Forwards every listener stderr line to daemon.log under a `voice-listener` prefix, so a lost
+ * dictation can be diagnosed from the log alone. The listener never writes transcript text there.
+ * Rate limited per window; the first line of the next window says how many were suppressed.
+ */
+export function stderrForwarder(log: (line: string) => void, pid: number | string, now = Date.now) {
+  let windowStart = -Infinity;
+  let sent = 0;
+  let suppressed = 0;
+  return (line: string) => {
+    const at = now();
+    if (at - windowStart >= LISTENER_LOG_WINDOW_MS) {
+      if (suppressed) log(`voice-listener pid=${pid}: ${suppressed} line(s) suppressed by the rate limit`);
+      windowStart = at;
+      sent = 0;
+      suppressed = 0;
+    }
+    if (sent >= LISTENER_LOG_LINES_PER_WINDOW) { suppressed++; return; }
+    sent++;
+    log(`voice-listener pid=${pid}: ${line}`);
+  };
+}
+
 /** An exited helper is replaced only while the same verified model is still wanted. */
 export class VoiceListener {
   private directory: string | null = null;
@@ -86,9 +113,8 @@ export class VoiceListener {
     child.stdin?.on("error", () => { if (this.child === child) this.terminate(); });
     const pid = child.pid ?? "none";
     if (child.stderr) {
-      createInterface({ input: child.stderr }).on("line", line => {
-        if (line === "Voice listener could not open the selected push-to-talk input.") this.log(line);
-      });
+      const forward = stderrForwarder(this.log, pid);
+      createInterface({ input: child.stderr }).on("line", forward);
     }
     this.log(`Voice listener launch pid=${pid} modelRevision=${JSON.stringify(basename(directory))}`);
     // close follows both a normal exit and a spawn error (including a missing binary).

@@ -1,4 +1,4 @@
-import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
+import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, settleAbandonedManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
@@ -2513,9 +2513,13 @@ export class TaskManager {
       return;
     }
     if (!this.completedInitialSessionSweep) return;
-    if (managedEpisode(e.id)?.receipt) {
-      holdManagedShutdown(e.id, "Waiting for the resume launcher and terminal guard to finish");
-      return;
+    const held = managedEpisode(e.id);
+    if (held?.receipt) {
+      const waiting = await settleAbandonedManagedReceipt(held, this.startupDeps.processSnapshot);
+      if (waiting) {
+        holdManagedShutdown(e.id, waiting);
+        return;
+      }
     }
     const reason = "Runtime departure has not been verified";
     const blocker = this.supervisor?.handleFor(e.sessionId) ? reason : await this.managedRuntimeDepartureBlocker(e, reason);

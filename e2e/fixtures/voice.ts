@@ -191,6 +191,12 @@ async function postUtterance(daemon: VoiceDaemon, utterance: VoiceUtterance): Pr
   }
 }
 
+/** POST as the fixture listener, such as a report of a hold it discarded. */
+export function postAsListener(daemon: VoiceDaemon, path: string, body: unknown): Promise<Response> {
+  return fetch(daemon.baseURL + path, { method: "POST", body: JSON.stringify(body),
+    headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId } });
+}
+
 /** Submit a short, released local hold under the grant already served to the fixture listener. */
 export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string) {
   const press = voiceHostTimeUs();

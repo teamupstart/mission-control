@@ -150,10 +150,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Voice practice adds POST /api/tours/voice-practice/start and POST /api/voice/practice/utterance,
   // which answer 404 with Voice off, and POST /api/tours/voice-practice/stop, which is not gated;
   // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
+  // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
+  // POST /voice/listener/dropped, which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 541);
+  assert.equal(others.length, 543);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "909eec3a1a6db979a08da3d7d2d741494ae4231504e214e167cfb10bb2c61962");
+    "9aad2e52229eea17c992dfdc8e5364744779f81050e9b7af845a082621acaf4a");
 });
 
 function sourceFiles(dir: string): string[] {

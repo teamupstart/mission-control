@@ -851,8 +851,8 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
   return (
     <section className="wt-group" data-anchor="worktrees/retention" aria-label="Task worktree retention">
       <h4>Task worktree retention</h4>
-      <p className="settings-hint">Done, failed and cancelled tasks retain their worktrees for this many days without a Git-visible change. Applies to all providers. Default: 7 days; allowed: 7–90 days. Retention cannot be disabled.</p>
-      <p className="settings-hint" id="retention-warning">At the deadline, automatic cleanup deletes staged changes, unstaged changes, untracked files, local commits and unpushed commits. Push and pull-request state are not checked.</p>
+      <p className="settings-hint">Done, failed and cancelled tasks retain their worktrees for this many days without a Git-visible change. Applies to all providers. Default: 7 days; allowed: {TASK_RETENTION_MIN_DAYS}–{TASK_RETENTION_MAX_DAYS} days. Retention cannot be disabled.</p>
+      <p className="settings-hint" id="retention-warning">At the deadline, which a short window brings close, automatic cleanup deletes staged changes, unstaged changes, untracked files, local commits and unpushed commits. Push and pull-request state are not checked.</p>
       <div className="kb-row">
         <div className="kb-row-text">
           <label className="kb-row-label" htmlFor="task-retention-days">Retention window (days)</label>

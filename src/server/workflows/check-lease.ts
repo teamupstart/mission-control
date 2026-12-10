@@ -597,6 +597,19 @@ const GIT_WORKTREE_REMOVE_TIMEOUT_MS = 60_000;
 /** Reading the worktree list and the common directory is quick. */
 const GIT_WORKTREE_READ_TIMEOUT_MS = 30_000;
 
+// Git does not lock .git/worktrees: `worktree add` and `list` die on a registration another call is
+// creating or removing. So this daemon touches one repository's registrations one call at a time.
+const registrationQueues = new Map<string, Promise<void>>();
+
+export function withRegistrationLock<T>(repoRoot: string, operation: () => Promise<T>): Promise<T> {
+  const key = canonicalWorktreePath(repoRoot);
+  const result = (registrationQueues.get(key) ?? Promise.resolve()).then(operation);
+  const settled = result.then(() => {}, () => {});
+  registrationQueues.set(key, settled);
+  void settled.then(() => { if (registrationQueues.get(key) === settled) registrationQueues.delete(key); });
+  return result;
+}
+
 /**
  * A one-attempt detached Git worktree, used only after native policy is disabled or the
  * allocator positively refuses an acquisition.
@@ -624,7 +637,11 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
 
   private readonly execute: typeof run;
 
-  async acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
+  acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
+    return withRegistrationLock(input.repoRoot, () => this.addTree(input));
+  }
+
+  private async addTree(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
     mkdirSync(CHECK_WORKTREES_DIR, { recursive: true });
     const path = join(CHECK_WORKTREES_DIR, input.attemptId);
     if (existsSync(path)) {
@@ -679,7 +696,11 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     await verifyHeadIs(input.path, input.baseSha);
   }
 
-  async ownership(ref: CheckTreeRef): Promise<CheckTreeOwnership> {
+  ownership(ref: CheckTreeRef): Promise<CheckTreeOwnership> {
+    return withRegistrationLock(ref.repoRoot, () => this.readOwnership(ref));
+  }
+
+  private async readOwnership(ref: CheckTreeRef): Promise<CheckTreeOwnership> {
     // Before the first git read of any pass: a pre-identity remnant standing without its
     // `.git` is protected from here on, so a pointer that appears while git is consulted can
     // never route it to git's removal.
@@ -780,7 +801,11 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     }
   }
 
-  async handBack(ref: CheckTreeRef): Promise<RunResult> {
+  handBack(ref: CheckTreeRef): Promise<RunResult> {
+    return withRegistrationLock(ref.repoRoot, () => this.removeTree(ref));
+  }
+
+  private async removeTree(ref: CheckTreeRef): Promise<RunResult> {
     const cleared = await clearInterruptedRemoval(
       ref.repoRoot,
       ref.leasePath,
@@ -818,10 +843,8 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     return this.remove(ref.repoRoot, ref.leasePath);
   }
 
-  /**
-   * There is no cross-process pool to serialise against. Git takes its own repository locks,
-   * and the manager's `busy` set provides the in-process single-flight this lifecycle needs.
-   */
+  // Free on purpose: it spans pinning and dependency claims. Registration work is serialised
+  // inside `acquire`, `ownership` and `handBack`; the manager's `busy` set guards each attempt.
   withLock<T>(_repoRoot: string, fn: () => Promise<T>): Promise<T> {
     return fn();
   }

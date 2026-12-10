@@ -15191,8 +15191,10 @@ export function isSessionGoalSteering(noteKey: string, revision: number, instruc
 
 /**
  * Whether every prompt revision after `after`, through `through`, resolved as recorded steering.
- * A missing row - an amendment, a replacement, an unclear instruction or a pruned note - answers
- * false, so a caller can only ever widen on proof that nothing but steering came between.
+ * A missing row - an amendment, a replacement, an unclear instruction that paused wrap-up, or a
+ * pruned note - answers false, so a caller can only ever widen on proof that nothing but steering
+ * came between. An unclear instruction resolved with newer prompts queued is stored as steering
+ * by `Registry.resolveGoal`, and counts.
  */
 export function sessionGoalSteeringCovers(noteKey: string, after: number, through: number): boolean {
   if (!Number.isSafeInteger(after) || !Number.isSafeInteger(through) || after < 0 || through < after) return false;

@@ -335,6 +335,43 @@ test("an SDK session's skill folder is keyed by its id at start and rebuilt unde
   assert.deepEqual(owner(started), { kind: "session", sessionId: session.id });
 });
 
+test("an SDK start that requires a skill its folder could not deliver is refused before the driver starts", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { sessionSkillsRoot } = await import("../src/server/skills/session-bundle.ts");
+  const { mkdirSync: mkdir } = await import("node:fs");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  const savedSkills = process.env.CLAUDE_SKILLS_DIR;
+  // No global links at all, so nothing but the session folder could deliver a skill.
+  process.env.CLAUDE_SKILLS_DIR = tempDir("sdk-sup-no-links-");
+  // A file where the folder root belongs: every session folder fails to materialize.
+  const root = sessionSkillsRoot();
+  rmSync(root, { recursive: true, force: true });
+  mkdir(join(root, ".."), { recursive: true });
+  writeFileSync(root, "not a folder");
+  t.after(() => {
+    rmSync(root, { force: true });
+    setFlag(false);
+    if (savedSkills === undefined) delete process.env.CLAUDE_SKILLS_DIR; else process.env.CLAUDE_SKILLS_DIR = savedSkills;
+  });
+  t.mock.method(console, "error", () => {});
+  setFlag(true);
+  const fake = withFakeDriver(async () => fakeHandle());
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+
+  await assert.rejects(supervisor.start({ ...START, taskId: null, requiredSkills: ["pull-request"] }),
+    /requires the pull-request skill, but its session skill folder could not be delivered .* and no global link provides it/);
+  assert.equal(fake.calls.length, 0, "no driver starts for turn one that names a skill it cannot load");
+
+  // A launch that requires nothing still fails open and starts without a folder.
+  await supervisor.start({ ...START, taskId: null });
+  assert.equal(fake.calls.length, 1);
+  assert.equal(fake.calls[0]?.sessionSkillsDir ?? null, null);
+});
+
 test("restore defers an unreadable persisted SDK checkout grant", async (t) => {
   const id = "sdk:unreadable-restore-grant";
   upsertSdkSession({

@@ -6,7 +6,13 @@ import type { AgentType, SessionRuntime } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { trustClaudeSessionSkillsRoot } from "../harness/claude/session-skills-trust.ts";
 import { getSkillsConfig } from "./config.ts";
-import { materializeSessionBundle, sessionSkillsRoot, type SessionBundleOwner } from "./session-bundle.ts";
+import {
+  discardSessionBundle,
+  globalLinkDelivers,
+  materializeSessionBundle,
+  sessionSkillsRoot,
+  type SessionBundleOwner,
+} from "./session-bundle.ts";
 
 // The two delivery predicates, shared by launch, the required-skill gate, and (in a later phase)
 // the reconciler and Settings. One owner, so "does this harness get session skills" and "does it
@@ -55,11 +61,13 @@ export interface SessionSkillsLaunch {
   args: readonly string[];
   /** The bundle root, for a runtime that passes it through its SDK. Null otherwise. */
   directory: string | null;
+  /** The skill ids the delivered bundle holds. Empty when nothing is delivered. */
+  skills: readonly string[];
   /** Things the operator should know about; a launch never fails over them. */
   problems: string[];
 }
 
-const NOTHING: SessionSkillsLaunch = { args: [], directory: null, problems: [] };
+const NOTHING: SessionSkillsLaunch = { args: [], directory: null, skills: [], problems: [] };
 
 function runFolderTrust(delivery: SessionSkillsDelivery): string | null {
   if (delivery.kind !== "launch-args" || delivery.folderTrust === null) return null;
@@ -73,9 +81,14 @@ function runFolderTrust(delivery: SessionSkillsDelivery): string | null {
  * agent starts.
  *
  * Fails OPEN: a bundle that cannot be written, or a folder-trust record a delivery needs and
- * cannot get, is logged and the launch goes on without the folder. While
- * the machine-wide links remain, the session still has every skill they deliver, and the
- * required-skill gate refuses an instruction whose skill neither source provides.
+ * cannot get, is logged and the launch goes on without the folder. While the machine-wide links
+ * remain, the session still has every skill they deliver. A launch that REQUIRES a skill asks
+ * `undeliveredSkillProblem` next, so it is refused rather than started without that skill.
+ *
+ * A bundle exists on disk only when its launch carries it. Trust is settled before anything is
+ * written, and a bundle made for a launch that then fails is discarded: discovery binds a
+ * terminal session to whatever bundle its launch home owns, and the live required-skill gate
+ * reads that manifest as what the session holds.
  */
 export function prepareSessionSkills(
   agent: AgentType,
@@ -86,28 +99,63 @@ export function prepareSessionSkills(
   if (!sessionDelivery(agent, deps)) return NOTHING;
   const delivery = HARNESS_CAPABILITIES[agent].sessionSkills?.delivery[runtime];
   if (!delivery) return NOTHING;
+  let made: { key: string } | null = null;
   try {
-    const bundle = materializeSessionBundle({ agent, owner, config: getSkillsConfig() });
-    if (!bundle) return NOTHING;
-    const problems = [...bundle.problems];
     const trustProblem = runFolderTrust(delivery);
     if (trustProblem) {
       // A folder the harness has not been told to trust stops an interactive launch on its
       // trust question, with "start without it" preselected, and an unattended session waits
       // there. Hand nothing over instead: the session keeps what the global links deliver.
       const problem = `${trustProblem}; this launch starts without its session skill folder`;
-      for (const each of [...problems, problem]) console.warn("[skills] session bundle:", each);
-      return { ...NOTHING, problems: [...problems, problem] };
+      console.warn("[skills] session bundle:", problem);
+      return { ...NOTHING, problems: [problem] };
     }
+    const bundle = materializeSessionBundle({ agent, owner, config: getSkillsConfig() });
+    if (!bundle) return NOTHING;
+    made = bundle;
+    const problems = [...bundle.problems];
     for (const problem of problems) console.warn("[skills] session bundle:", problem);
     // The real path: the harness compares the folder it is handed with the trust record above.
     const root = realpathSync(bundle.root);
-    if (delivery.kind === "launch-args") return { args: delivery.args(root), directory: null, problems };
-    if (delivery.kind === "sdk-option") return { args: [], directory: root, problems };
-    return { args: [], directory: null, problems };
+    const skills = bundle.manifest.skills;
+    if (delivery.kind === "launch-args") return { args: delivery.args(root), directory: null, skills, problems };
+    if (delivery.kind === "sdk-option") return { args: [], directory: root, skills, problems };
+    // A runtime shape this phase does not launch: nothing carries the folder, so it must not stay.
+    discardSessionBundle(bundle.key);
+    return { ...NOTHING, problems };
   } catch (err) {
     const problem = `couldn't prepare session skills for this ${agent} launch: ${err instanceof Error ? err.message : String(err)}`;
     console.error("[skills]", problem);
+    if (made) {
+      try {
+        discardSessionBundle(made.key);
+      } catch (discardErr) {
+        console.error("[skills] couldn't discard the undelivered session skill folder:", discardErr);
+      }
+    }
     return { ...NOTHING, problems: [problem] };
   }
+}
+
+/**
+ * Why a launch that REQUIRES these skills (a plan's skills, Grill me first's) must not start, or
+ * null when every one reaches the session: its delivered bundle holds it, or one of our global
+ * links delivers it. Asked after `prepareSessionSkills`, because the launch gate before it could
+ * only ask whether the catalog has the skill, and a launch that failed open carries no folder.
+ *
+ * Null without session delivery: the launch gate already required the machine-wide link.
+ */
+export function undeliveredSkillProblem(
+  agent: AgentType,
+  launch: SessionSkillsLaunch,
+  required: readonly string[],
+  deps: DeliveryDeps = defaultDeliveryDeps,
+): string | null {
+  if (required.length === 0 || !sessionDelivery(agent, deps)) return null;
+  const missing = required.filter((id) => !launch.skills.includes(id) && !globalLinkDelivers(agent, id));
+  if (missing.length === 0) return null;
+  const why = launch.problems.length > 0 ? ` (${launch.problems.join("; ")})` : "";
+  return `This ${agent} launch requires the ${missing.join(", ")} skill${missing.length === 1 ? "" : "s"}, `
+    + `but its session skill folder could not be delivered${why} and no global link provides `
+    + `${missing.length === 1 ? "it" : "them"}.`;
 }

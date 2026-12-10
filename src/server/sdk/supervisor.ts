@@ -64,7 +64,7 @@ import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
-import { prepareSessionSkills } from "../skills/delivery.ts";
+import { prepareSessionSkills, undeliveredSkillProblem } from "../skills/delivery.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
@@ -534,6 +534,12 @@ export class SdkSupervisor {
      */
     extraDirs?: readonly string[];
     /**
+     * Skills turn one tells the agent to run (a plan's skills, Grill me first's). The launch is
+     * refused, before the driver starts, when its session skill folder could not be prepared
+     * and no global link delivers one of them. Omitted: nothing is required.
+     */
+    requiredSkills?: readonly string[];
+    /**
      * What the operator's repository standing instructions resolved to for this launch.
      *
      * The WHOLE delivery rather than the text, because this class is the only place that
@@ -599,6 +605,10 @@ export class SdkSupervisor {
       const residentStateDir = await residentStateForTask(input.taskId);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
       const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
+      // Keyed by this session's id, minted above before the driver exists.
+      const sessionSkills = prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id });
+      const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
+      if (undeliveredSkills) throw new Error(undeliveredSkills);
       handle = await spec.launch({
         childOwner,
         ...(scriptedAgent ? { scriptedAgent } : {}),
@@ -618,8 +628,7 @@ export class SdkSupervisor {
           ? { missionToolCaller: missionToolCaller(id) } : {}),
         residentMcp: input.residentMcp ?? null,
         extraDirs,
-        // Keyed by this session's id, minted above before the driver exists.
-        sessionSkillsDir: prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id }).directory,
+        sessionSkillsDir: sessionSkills.directory,
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the

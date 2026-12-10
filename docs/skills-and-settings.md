@@ -288,9 +288,10 @@ and the switch that turns the machine-wide links off follow in later releases.
   logs why, so an unattended session never waits on the question; it keeps what the global links
   deliver. The SDK runs without a terminal, where Claude Code asks no trust question.
 - **No skill loads twice.** A skill is left out of the folder while one of our `mission-` or
-  `fleet-` links for it resolves in a folder that harness reads (`sessionSkills.readsGlobalSkillsOf`
-  in `src/shared/harness-capabilities.ts`). While the links exist, most folders are therefore
-  empty; a skill whose link is missing or dangling is copied in instead.
+  `fleet-` links for it, in a folder that harness reads (`sessionSkills.readsGlobalSkillsOf` in
+  `src/shared/harness-capabilities.ts`), points at this build's copy of the skill and that copy
+  holds a `SKILL.md`. While the links exist, most folders are therefore empty; a skill whose link
+  is missing, dangling or pointed elsewhere is copied in instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
   reconciled. A folder that moved bumps the skills generation like a link change does, so the
   reload loop owes those sessions `/reload-skills` exactly as before.
@@ -300,9 +301,13 @@ and the switch that turns the machine-wide links off follow in later releases.
   session leaves (`session_remove`). Folders whose owner is gone are swept when the daemon's
   first discovery pass completes, on each new launch, and on each toggle.
 - **Required skills.** A launch's required skill (Plan, Pull Request, Retro, Grill me first) is
-  checked against the catalog while the preview is on. Before typing a skill invocation into a
-  live session, the gate accepts a skill the session's folder holds **or** one a global link
-  delivers to it, and refuses only when neither does.
+  checked against the catalog while the preview is on. Once the launch has prepared its folder, a
+  launch whose turn one names a skill (a plan's skills, Grill me first's) is refused when the
+  folder could not be delivered and no global link provides that skill, rather than started with
+  an instruction it cannot follow. A folder its launch did not carry is never left on disk, so
+  discovery cannot tie a session to it. Before typing a skill invocation into a live session, the
+  gate accepts a skill the session's folder holds **or** one a global link delivers to it, and
+  refuses only when neither does.
 
 Turning the flag off stops new launches from getting a folder; a running session keeps the one it
 started with until it ends. With the flag off, launches, links and the gates are exactly what

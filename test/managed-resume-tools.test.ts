@@ -147,6 +147,39 @@ test("a resumed Claude terminal gets its own skill folder with session-scoped-sk
   } finally { on.dispose(); }
 });
 
+test("a resumed Claude terminal whose trust record cannot be written gets no folder, and the gate refuses an undelivered skill", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { bindSessionBundleSighting } = await import("../src/server/skills/session-bundle.ts");
+  const { getSkillsConfig, setSkillsConfig } = await import("../src/server/skills/config.ts");
+  const { requiredSkillCommand } = await import("../src/server/skills/invoke.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  const saved = { config: process.env.CLAUDE_CONFIG_DIR, skills: process.env.CLAUDE_SKILLS_DIR, cfg: getSkillsConfig() };
+  // A Claude config folder with no config in it, and no global links.
+  process.env.CLAUDE_CONFIG_DIR = tempDir("resume-no-claude-config-");
+  process.env.CLAUDE_SKILLS_DIR = tempDir("resume-no-links-");
+  t.after(() => {
+    setFlag(false);
+    setSkillsConfig(saved.cfg);
+    for (const [name, value] of [["CLAUDE_CONFIG_DIR", saved.config], ["CLAUDE_SKILLS_DIR", saved.skills]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  t.mock.method(console, "warn", () => {});
+  setSkillsConfig({ enabled: true, skills: { "pull-request": true } });
+  setFlag(true);
+
+  const resumed = await prepareTerminalResume({ ...session("skills-untrusted"), runtime: "terminal" }, context);
+  try {
+    assert.equal(resumed.argv.includes("--add-dir"), false, "no folder Claude was not told to trust");
+    bindSessionBundleSighting(resumed.lease.home, "proc:resumed-untrusted");
+    const refused = requiredSkillCommand(mkSession({ id: "proc:resumed-untrusted", agent: "claude", startedAt: Date.now() }), "pull-request");
+    assert.equal(refused.ok, false);
+    assert.match(refused.ok ? "" : refused.message, /neither in its own skill folder nor from a global link/);
+  } finally { resumed.dispose(); }
+});
+
 test("Codex resumes retain each permission posture, exact scope and coupled hooks", async () => {
   const bridge = join(home, "codex-hook.mjs");
   writeFileSync(bridge, "");

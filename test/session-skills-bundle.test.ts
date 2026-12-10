@@ -1,6 +1,7 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -132,6 +133,28 @@ test("the duplicate rule leaves out a skill one of our live global links already
   assert.equal(bundle.globalLinkDelivers("claude", "beta"), false);
 });
 
+test("a global link delivers only when it points at this build's copy of the skill and that holds SKILL.md", () => {
+  // Somewhere else, even a folder that looks like a skill: not ours to count.
+  const elsewhere = join(home, "elsewhere", "alpha");
+  mkdirSync(elsewhere, { recursive: true });
+  writeFileSync(join(elsewhere, "SKILL.md"), "---\nname: alpha\n---\n");
+  symlinkSync(elsewhere, join(claudeGlobal, "mission-alpha"), "dir");
+  // The right target, emptied after the link was made: nothing to load.
+  rmSync(join(catalogDir, "beta", "SKILL.md"));
+  symlinkSync(join(catalogDir, "beta"), join(claudeGlobal, "fleet-beta"), "dir");
+  // The right target, under the legacy prefix: delivers.
+  symlinkSync(join(catalogDir, "pull-request"), join(claudeGlobal, "fleet-pull-request"), "dir");
+  assert.equal(bundle.globalLinkDelivers("claude", "alpha"), false);
+  assert.equal(bundle.globalLinkDelivers("claude", "beta"), false);
+  assert.equal(bundle.globalLinkDelivers("claude", "pull-request"), true);
+  const made = bundle.materializeSessionBundle({
+    agent: "claude", owner: { kind: "launch-home", path: launchHome() }, config: cfg(), catalog: catalog(),
+  })!;
+  // alpha is copied in; pull-request is left to its link.
+  assert.ok(made.manifest.skills.includes("alpha"));
+  assert.ok(!made.manifest.skills.includes("pull-request"));
+});
+
 test("a link in a retiring folder does not count, so the bundle takes the skill over first", () => {
   symlinkSync(join(catalogDir, "alpha"), join(claudeGlobal, "mission-alpha"), "dir");
   bundle.markRetiringSkillFolders([claudeGlobal]);
@@ -179,6 +202,39 @@ test("a toggle updates live bundles in place, stamps the generation, and leaves 
   // The master switch off empties it.
   bundle.updateLiveBundles(cfg({ enabled: false }), catalog(), 8);
   assert.deepEqual(heldIn(made.root), []);
+});
+
+test("an update that moved a copy still reports the change when the manifest cannot be recorded", (t) => {
+  const made = bundle.materializeSessionBundle({
+    agent: "claude", owner: { kind: "launch-home", path: launchHome() }, config: cfg(), catalog: catalog(),
+  })!;
+  // The bundle folder refuses new files, so the manifest's temp file cannot be written; the
+  // skills folder beneath it still accepts the removal.
+  chmodSync(made.dir, 0o500);
+  t.after(() => chmodSync(made.dir, 0o700));
+  const off = bundle.updateLiveBundles(cfg({ skills: { alpha: false } }), catalog(), 5);
+  assert.equal(off.changed, true, "the removed copy still owes live sessions a reload");
+  assert.deepEqual(heldIn(made.root), ["mission-beta", "mission-pull-request"]);
+  assert.ok(off.problems.some((problem) => problem.includes("couldn't record the manifest")));
+});
+
+test("a dead bundle that cannot be removed does not hide another bundle's change", (t) => {
+  const live = bundle.materializeSessionBundle({
+    agent: "claude", owner: { kind: "launch-home", path: launchHome() }, config: cfg(), catalog: catalog(),
+  })!;
+  const goneHome = launchHome();
+  const dead = bundle.materializeSessionBundle({
+    agent: "claude", owner: { kind: "launch-home", path: goneHome }, config: cfg(), catalog: catalog(),
+  })!;
+  rmSync(goneHome, { recursive: true, force: true });
+  // The root refuses the dead bundle's own removal; each bundle's contents stay writable.
+  const root = join(home, "session-skills");
+  chmodSync(root, 0o500);
+  t.after(() => chmodSync(root, 0o700));
+  const off = bundle.updateLiveBundles(cfg({ skills: { alpha: false } }), catalog(), 5);
+  assert.equal(off.changed, true);
+  assert.deepEqual(heldIn(live.root), ["mission-beta", "mission-pull-request"]);
+  assert.ok(off.problems.some((problem) => problem.includes(`couldn't remove the session skill folder ${dead.dir}`)));
 });
 
 test("an unreadable catalog changes no live bundle", () => {
@@ -260,7 +316,7 @@ test("the predicates: sessionDelivery reads the flag and slot only; globalDelive
 
 test("with the flag off a launch carries nothing and writes nothing", () => {
   const launch = delivery.prepareSessionSkills("claude", "terminal", { kind: "launch-home", path: launchHome() });
-  assert.deepEqual(launch, { args: [], directory: null, problems: [] });
+  assert.deepEqual(launch, { args: [], directory: null, skills: [], problems: [] });
   assert.equal(existsSync(join(home, "session-skills")), false);
   assert.equal(existsSync(join(claudeConfigDir, ".claude.json")), false);
 });
@@ -323,10 +379,48 @@ test("a terminal launch whose trust record cannot be written starts without its 
   assert.match(launch.problems[0]!, /does not exist yet, so .* was not recorded as trusted; this launch starts without its session skill folder/);
   assert.equal(existsSync(join(claudeConfigDir, ".claude.json")), false);
   assert.ok(warnings.mock.calls.some(({ arguments: args }) => String(args[1]).includes("starts without its session skill folder")));
+  // And nothing was written for it, so discovery has no manifest to bind and the live gate
+  // cannot read skills this session never received as delivered.
+  const root = join(home, "session-skills");
+  assert.deepEqual(existsSync(root) ? readdirSync(root).filter((name) => name.startsWith("launch-")) : [], []);
   // The SDK delivery needs no trust record, so the same missing config costs it nothing.
   const sdk = delivery.prepareSessionSkills("claude", "sdk", { kind: "session", sessionId: "sdk-no-config" });
   assert.equal(sdk.directory, realpathSync(join(home, "session-skills", "sdk-no-config", "claude")));
   assert.deepEqual(sdk.problems, []);
+});
+
+test("after a trust failure the required-skill gate refuses a skill no global link delivers", (t) => {
+  flag(true);
+  t.mock.method(console, "warn", () => {});
+  setSkillsConfig({ enabled: true, skills: { "pull-request": true } });
+  // No Claude config, so the terminal launch carries no folder; no global link for pull-request.
+  const owner = launchHome();
+  const launch = delivery.prepareSessionSkills("claude", "terminal", { kind: "launch-home", path: owner });
+  assert.deepEqual(launch.args, []);
+  // Discovery's first sighting of the agent beneath that launch home binds nothing.
+  bundle.bindSessionBundleSighting(owner, "proc:trust-failed");
+  assert.equal(bundle.sessionBundleFor({ id: "proc:trust-failed" }), null);
+  const session = mkSession({ id: "proc:trust-failed", agent: "claude", startedAt: Date.now() });
+  const refused = invoke.requiredSkillCommand(session, "pull-request");
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? "" : refused.message, /neither in its own skill folder nor from a global link/);
+  // And the launch-time check refuses to start a launch that requires it.
+  assert.match(delivery.undeliveredSkillProblem("claude", launch, ["pull-request"]) ?? "",
+    /requires the pull-request skill, but its session skill folder could not be delivered \(.*not recorded as trusted.*\) and no global link provides it/);
+});
+
+test("the launch-time delivery check: bundle or global link satisfies it, the flag off asks nothing", () => {
+  const nothing = { args: [], directory: null, skills: [], problems: ["it failed"] };
+  // Flag off: the launch gate already required the machine-wide link.
+  assert.equal(delivery.undeliveredSkillProblem("claude", nothing, ["alpha"]), null);
+  flag(true);
+  assert.equal(delivery.undeliveredSkillProblem("claude", nothing, []), null);
+  assert.match(delivery.undeliveredSkillProblem("claude", nothing, ["alpha", "beta"]) ?? "", /requires the alpha, beta skills/);
+  // The delivered bundle holds it.
+  assert.equal(delivery.undeliveredSkillProblem("claude", { ...nothing, args: ["--add-dir", "/x"], skills: ["alpha"] }, ["alpha"]), null);
+  // One of our global links delivers it.
+  symlinkSync(join(catalogDir, "beta"), join(claudeGlobal, "mission-beta"), "dir");
+  assert.equal(delivery.undeliveredSkillProblem("claude", nothing, ["beta"]), null);
 });
 
 test("the trust writer: missing config, already trusted, unreadable config, memo, and the test-runner refusal", () => {

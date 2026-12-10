@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -153,8 +154,11 @@ export function globalSkillFoldersReadBy(agent: AgentType): string[] {
  * accepts it). Two checks would eventually disagree, and a gate that disagreed with the bundle
  * would refuse a skill the session demonstrably has, or accept one it does not.
  *
- * A dangling link delivers nothing, so the bundle carries that skill instead. A prefixed entry
- * that is not a link is the operator's own directory, not ours; it is not counted.
+ * A dangling link delivers nothing, so the bundle carries that skill instead. Neither does a link
+ * that points anywhere but this build's catalog copy of the skill, or whose target holds no
+ * `SKILL.md`: the reconciler repairs that drift later, and until then the bundle carries the
+ * skill. The target test is `skillInstallProblem`'s. A prefixed entry that is not a link is the
+ * operator's own directory, not ours; it is not counted.
  */
 export function globalLinkDelivers(agent: AgentType, id: string): boolean {
   for (const folder of globalSkillFoldersReadBy(agent)) {
@@ -163,7 +167,8 @@ export function globalLinkDelivers(agent: AgentType, id: string): boolean {
       const path = join(folder, `${prefix}${id}`);
       try {
         if (!lstatSync(path).isSymbolicLink()) continue;
-        if (statSync(path).isDirectory()) return true;
+        if (readlinkSync(path) !== skillSourceDir(id)) continue;
+        if (statSync(join(path, "SKILL.md")).isFile()) return true;
       } catch {
         // Absent, or a link that no longer resolves: it delivers nothing.
       }
@@ -303,7 +308,12 @@ function writeBundleSkills(
     generation: changed ? generation : manifest.generation,
   };
   const manifestMoved = JSON.stringify(next) !== JSON.stringify(manifest);
-  if (manifestMoved || !existsSync(join(dir, MANIFEST))) writeManifest(dir, next);
+  try {
+    if (manifestMoved || !existsSync(join(dir, MANIFEST))) writeManifest(dir, next);
+  } catch (err) {
+    // The copies above already moved; losing `changed` here would skip the reload they owe.
+    problems.push(`couldn't record the manifest of ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+  }
   return { manifest: next, changed, problems };
 }
 
@@ -394,13 +404,22 @@ export function updateLiveBundles(config: SkillsConfig, catalog: Catalog, genera
   // otherwise read as "every skill was removed" and empty every live session's folder.
   if (config.enabled && !catalog.readable) return out;
   const wanted = desiredSkillIds(config, catalog);
+  // A folder that cannot be removed is reported and left for the next sweep; it must not end
+  // the pass, or an earlier bundle's change would go unreported and owe no reload.
+  const remove = (key: string, dir: string): void => {
+    try {
+      removeBundle(key, dir);
+    } catch (err) {
+      out.problems.push(`couldn't remove the session skill folder ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
   for (const { key, dir, manifest } of listBundles()) {
     if (!manifest) {
-      if (abandoned(dir, now)) removeBundle(key, dir);
+      if (abandoned(dir, now)) remove(key, dir);
       continue;
     }
     if (!ownerLive(manifest, now)) {
-      removeBundle(key, dir);
+      remove(key, dir);
       continue;
     }
     const spec = specFor(manifest.agent);
@@ -414,6 +433,15 @@ export function updateLiveBundles(config: SkillsConfig, catalog: Catalog, genera
     }
   }
   return out;
+}
+
+/**
+ * Remove a bundle a launch made but could not hand to its agent, so nothing reads its manifest
+ * as delivered: discovery would otherwise bind a terminal session to it, and the required-skill
+ * gate would accept skills that session never received.
+ */
+export function discardSessionBundle(key: string): void {
+  removeBundle(key, join(sessionSkillsRoot(), key));
 }
 
 /** Remove every bundle whose owner has gone. Run at daemon start and after a session leaves. */

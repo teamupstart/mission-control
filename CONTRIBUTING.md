@@ -266,7 +266,7 @@ counts.
 
 The ordinary CI job target is four minutes of execution, including checkout, cache restore,
 tests, build, and smoke where applicable. Queue time and release-only macOS packaging are
-separate. Unit tests use twelve shards per Node release; browser tests use sixty shards.
+separate. Unit tests use eighteen shards per Node release; browser tests use ninety shards.
 Both keep four workers per runner, and both derive the shard denominator from the matrix.
 More jobs add runner setup cost and can increase queue time when account capacity is full.
 Compiler mutation tests live in separate files so a single serial file cannot dominate a

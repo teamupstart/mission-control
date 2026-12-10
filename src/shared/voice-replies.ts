@@ -40,18 +40,39 @@ export const REPLY_MORE_IN_INBOX = "More is in your inbox.";
  */
 export type ReplySpokenVersion = "takeaway" | "spoken-answer" | "cue";
 
-const SCHEME_LINK = /\b[a-z][a-z0-9+.-]*:\/\/\S|\bmailto:\S/iu;
-// A link without its scheme: dotted labels ending in a name of two or more letters
-// ("docs.example.com", "README.md"). Version numbers such as 2.3 do not match.
-const BARE_LINK = /[\p{L}\p{N}-]+\.(?:[\p{L}\p{N}-]+\.)*\p{L}{2,}(?![\p{L}\p{N}])/u;
-const MARKDOWN_LINK = /\[[^\]\n]+\]\([^)\n]+\)/u;
-// A path: a slash between two names (src/app, and/or), a leading ./, ../ or ~/, or a drive letter.
-const PATH = /[\p{L}\p{N}_.-]\/[\p{L}\p{N}_.-]|(?:^|[\s("'])(?:\.{1,2}|~)\/|\b[A-Za-z]:\\/u;
+// Every rule runs in time linear in the text: a written final is up to 64 KiB and the check runs
+// on the daemon thread, so no rule may retry a long run from each position.
+// A scheme is short (RFC 3986 names are well under 32 characters), so its run is bounded.
+const SCHEME_LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/\S|\bmailto:\S/iu;
+const MARKDOWN_LINK = /\[[^\][\n]+\]\([^()\n]+\)/u;
+// A path: a slash between two names (src/app, and/or), a leading /, ./, ../ or ~/ before a name
+// (/etc, ./build), or a drive letter.
+const PATH = /[\p{L}\p{N}_.-]\/[\p{L}\p{N}_.-]|(?:^|[\s("'])(?:\.{1,2}|~)?\/[\p{L}\p{N}_.~-]|\b[A-Za-z]:\\/u;
 const INLINE_CODE = /`[^`\n]+`/u;
 const FENCE = /^ {0,3}(?:`{3,}|~{3,})/mu;
 // A Markdown table's delimiter row: dashes between pipes, with optional alignment colons.
-const TABLE = /^\s*\|?\s*:?-{3,}:?\s*\|/mu;
-const IMAGE = /!\[[^\]\n]*\]\([^)\n]*\)|<img\b/iu;
+const TABLE = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\|/mu;
+const IMAGE = /!\[[^\][\n]*\]\([^()\n]*\)|<img\b/iu;
+const LABEL = /^[\p{L}\p{N}-]+$/u;
+const TOP_LABEL = /^\p{L}{2,}$/u;
+
+/**
+ * A link without its scheme: dotted labels ending in a name of two or more letters
+ * ("docs.example.com", "README.md"). Version numbers such as 2.3, and "e.g.", do not count.
+ * Each run of label and dot characters is split once, so a long run costs one pass.
+ */
+function holdsBareLink(text: string): boolean {
+  for (const run of text.split(/[^\p{L}\p{N}.-]+/u)) {
+    if (!run.includes(".")) continue;
+    const labels = run.split(".");
+    while (labels.length && labels.at(-1) === "") labels.pop();
+    for (let end = labels.length - 1; end >= 1; end--) {
+      if (!TOP_LABEL.test(labels[end]!)) continue;
+      if (LABEL.test(labels[end - 1]!)) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Whether the written reply holds something no spoken version can carry: a link (with or without
@@ -60,7 +81,7 @@ const IMAGE = /!\[[^\]\n]*\]\([^)\n]*\)|<img\b/iu;
  * false veto files a reply that did not need filing, never the reverse.
  */
 export function replyHoldsUnspokenContent(text: string): boolean {
-  return [SCHEME_LINK, MARKDOWN_LINK, IMAGE, FENCE, INLINE_CODE, TABLE, PATH, BARE_LINK].some(rule => rule.test(text));
+  return [SCHEME_LINK, MARKDOWN_LINK, IMAGE, FENCE, INLINE_CODE, TABLE, PATH].some(rule => rule.test(text)) || holdsBareLink(text);
 }
 
 /** The longest spoken version the agent supplied, which `covers` describes. */

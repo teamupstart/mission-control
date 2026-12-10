@@ -44,7 +44,8 @@ export function ReplyCard({ reply, controls }: { reply: VoiceReplyItem; controls
   const author = useReportAuthorIdentity(reply.author);
   const name = spokenNameLabel(author);
   const voice = !!useContext(VoiceAnswersContext);
-  const speaker = useContext(VoiceRosterContext).find(r => r.key === reply.author.key || r.sessionId === reply.sessionId);
+  // A task keeps its call sign across sessions, as on the report card.
+  const speaker = useContext(VoiceRosterContext).find(r => r.key === reply.author.key || (r.taskId && r.taskId === reply.taskId) || r.sessionId === reply.sessionId);
   const title = replyTitle(reply.text);
   const job = controls.playing(reply);
   const [error, setError] = useState<string | null>(null);

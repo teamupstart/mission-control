@@ -32,6 +32,7 @@ test("O1: the daemon vetoes covers for every kind of content a spoken version ca
     "a Markdown link": "See [the run](runs/1).",
     "a path": "I changed src/server/db.ts and nothing else.",
     "a home path": "It lives in ~/notes.",
+    "a lone absolute path": "Read /etc for details.",
     "inline code": "Run `npm test` again.",
     "a fenced block": "Here it is:\n```\nnpm test\n```",
     "a Markdown table": "| Check | Result |\n| --- | --- |\n| lint | pass |",
@@ -44,6 +45,21 @@ test("O1: the daemon vetoes covers for every kind of content a spoken version ca
   for (const plain of ["CI passed on the branch.", "Version 2.3 shipped, e.g. today.", "Three checks ran. All passed!"]) {
     assert.equal(replyHoldsUnspokenContent(plain), false, plain);
   }
+});
+
+test("O1: the veto takes linear time on adversarial 64 KiB finals", () => {
+  const size = 64 * 1024;
+  for (const [name, text] of Object.entries({
+    letters: "A".repeat(size), dots: "a.".repeat(size / 2), brackets: "[".repeat(size), openLinks: "[a](".repeat(size / 4),
+    newlines: "\n".repeat(size), pipes: "| ".repeat(size / 2), backticks: "`a".repeat(size / 2), slashes: "a/".repeat(size / 2),
+  })) {
+    const started = performance.now();
+    replyHoldsUnspokenContent(text);
+    assert.ok(performance.now() - started < 250, name + " took " + Math.round(performance.now() - started) + " ms");
+  }
+  // The linear bare-link scan still finds what the regex did.
+  for (const linked of ["See docs.example.com now", "Edit README.md", "(at ci.example.io)"]) assert.equal(replyHoldsUnspokenContent(linked), true, linked);
+  for (const plain of ["e.g. this", "Version 2.3 and v10.4.1", "It ended.", "Mr. Smith left"]) assert.equal(replyHoldsUnspokenContent(plain), false, plain);
 });
 
 test("Play speaks the stored takeaway through the spoken-line filter, or nothing", () => {
@@ -119,7 +135,8 @@ test("Replies fold one row per speaker before Reports, count toward to read only
 test("ReplyManager is the only writer of the Replies tables and the only publisher of their events", async () => {
   const { readdirSync, readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
-  const root = new URL("../src/", import.meta.url).pathname;
+  const { fileURLToPath } = await import("node:url");
+  const root = fileURLToPath(new URL("../src/", import.meta.url));
   const owner = join(root, "server/voice-replies.ts");
   const registry = join(root, "server/registry.ts");
   const writes = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+(?:voice_replies|reply_mutes)\b/iu;

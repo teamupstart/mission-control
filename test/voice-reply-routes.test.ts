@@ -53,6 +53,26 @@ test("every Replies route answers 404 while the feature is off, and reads, mutes
   assert.deepEqual(await listed(), []);
 });
 
+test("a page on another site cannot play, read or mute Replies; the dashboard and the daemon itself can", async t => {
+  enableReplies(t);
+  seed("cross-origin");
+  const send = (method: string, path: string, origin?: string, body?: unknown) => app.request(path, { method,
+    headers: { host: "localhost", ...(origin && { origin }), ...(body !== undefined && { "content-type": "application/json" }) },
+    ...(body !== undefined && { body: JSON.stringify(body) }) });
+  for (const origin of ["https://evil.example", "http://evil.example", "null"]) {
+    for (const [method, path, body] of [["POST", "/api/voice/replies/cross-origin/read"], ["POST", "/api/voice/replies/cross-origin/play"],
+      ["POST", "/api/voice/replies/mutes", { sourceKey: "session:sdk:Steve" }],
+      ["DELETE", "/api/voice/replies/mutes/" + encodeURIComponent("session:sdk:Steve")]] as const) {
+      assert.equal((await send(method, path, origin, body)).status, 403, `${origin} ${method} ${path}`);
+    }
+  }
+  assert.ok(replies.get("cross-origin"), "nothing was read");
+  assert.deepEqual(replies.listMutes(), []);
+  assert.equal((await send("POST", "/api/voice/replies/cross-origin/read", "http://127.0.0.1:4100")).status, 200, "a loopback dashboard");
+  seed("internal");
+  assert.equal((await send("POST", "/api/voice/replies/internal/read")).status, 200, "the daemon's own body-less call");
+});
+
 test("{name}, mark read reads the agent's only Reply with the inbox closed, and refuses beside a report", async t => {
   mockCaptureClock(t);
   enableReplies(t);

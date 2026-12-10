@@ -167,6 +167,43 @@ test("the generic cue names the inbox and files; covers cannot make a cue comple
   assert.deepEqual(f.replies.get("filtered")?.playable, false);
 });
 
+test("completeness is judged on the whole written final, not the stored 64 KiB", async t => {
+  const f = await fixture(t);
+  const long = "CI passed on the branch. ".repeat(3000) + "The log is at https://ci.example.com/1.";
+  request(f, "long", { takeaway: "CI passed on the branch.", covers: true, written: long });
+  assert.equal(play(f.jobs[0]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX, "the link past the cut still vetoes covers");
+  assert.equal(state("long"), "filed");
+  const stored = f.replies.get("long")!;
+  assert.equal(stored.truncated, true);
+  assert.ok(!stored.text.includes("https://"), "the stored text keeps only its first 64 KiB");
+});
+
+test("a line queued before the preview turns off speaks the legacy words and files nothing", async t => {
+  const f = await fixture(t);
+  request(f, "queued-work", { kind: "work" });
+  request(f, "queued-answer", { takeaway: "CI passed on the branch." });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+  assert.equal(play(f.jobs[0]!, "finished"), "My reply is ready.");
+  assert.equal(play(f.jobs[1]!, "finished"), "CI passed on the branch.", "no More is in your inbox once the preview is off");
+  assert.equal(f.replies.get("queued-work"), null);
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
+  assert.deepEqual(listed(f), [], "nothing was filed while it was off");
+});
+
+test("startup deletes an awaiting row older than the cap before it would file it", async t => {
+  const f = await fixture(t);
+  request(f, "stale-await", { takeaway: "CI passed on the branch.", covers: true });
+  request(f, "fresh-await", { takeaway: "CI passed on the branch.", covers: true });
+  assert.equal(state("stale-await"), "awaiting-outcome");
+  openDb().prepare("UPDATE voice_replies SET staged_at = ?, confirmed_at = ? WHERE request_id = 'stale-await'")
+    .run(f.clock.now - 8 * REPLY_DAY_MS, f.clock.now - 8 * REPLY_DAY_MS);
+  f.replies.stop();
+  const restarted = new ReplyManager(f.registry, { now: () => f.clock.now });
+  t.after(() => restarted.stop());
+  assert.equal(state("stale-await"), undefined, "recovery never restarts an expired row's age");
+  assert.equal(state("fresh-await"), "filed");
+});
+
 test("a line that is not queued or is refused at admission files at once", async t => {
   const f = await fixture(t);
   f.admit.value = false;

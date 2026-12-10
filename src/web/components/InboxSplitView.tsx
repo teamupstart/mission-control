@@ -235,6 +235,8 @@ export function InboxSplitView({
     row?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
+  // Replies exist only under their preview, so with it off the tooltip reads as it always has.
+  const listsReplies = entries.some(entry => entry.type === "item" && entry.item.kind === "voice_replies");
   const groups: { heading: string; entries: InboxSplitEntry[] }[] = [];
   for (const entry of visible) {
     const heading = headingFor(entry);
@@ -251,7 +253,7 @@ export function InboxSplitView({
     <div ref={root} className="inbox-split-root">
       <div className="modal-bleed inbox-split-tabs" role="tablist" aria-label="Inbox filter">
         {INBOX_SPLIT_TABS.map((id) => (
-          <Tooltip key={id} label={TAB_TIPS[id]}>
+          <Tooltip key={id} label={id === "read" && listsReplies ? "List the replies and reports to read" : TAB_TIPS[id]}>
             <button
               type="button"
               role="tab"
@@ -343,7 +345,7 @@ export function InboxSplitView({
 const TAB_TIPS: Record<InboxSplitTab, string> = {
   all: "List everything in the inbox",
   answer: "List what is waiting on an answer, including rows settled on another page",
-  read: "List the replies and reports to read",
+  read: "List the reports to read",
   snoozed: "List what you chose Remind me later on",
 };
 

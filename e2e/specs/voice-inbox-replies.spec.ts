@@ -133,6 +133,22 @@ test("a work reply named by the inbox cue files one Reply that Mark read clears 
     await retention.press("Enter");
     await expect(peerGroup.getByLabel("Keep replies for (days)")).toHaveValue("3");
     await expect(peerGroup).toContainText("deletes both 3 days after filing");
+    // Only whole days from 1 to 30 save; anything else says so and keeps the stored value.
+    const storedDays = async () => (await api<{ config: { spokenReplies: { replyRetentionDays: number } } }>(daemon, "/api/voice/config")).config.spokenReplies.replyRetentionDays;
+    for (const value of ["0", "31", "2.5", ""]) {
+      await retention.fill(value);
+      await retention.press("Enter");
+      await expect(group.getByRole("alert")).toHaveText("Keep replies for a whole number of days from 1 to 30.");
+      await expect(retention).toHaveValue("3");
+      expect(await storedDays()).toBe(3);
+    }
+    for (const value of ["1", "30"]) {
+      await retention.fill(value);
+      await retention.press("Enter");
+      await expect.poll(storedDays).toBe(Number(value));
+      await expect(group.getByRole("alert")).toHaveCount(0);
+      await expect(peerGroup.getByLabel("Keep replies for (days)")).toHaveValue(value);
+    }
     await capture(group, "settings");
     // Back to the defaults for the rest of the test.
     await group.getByLabel("When to file").selectOption("unspoken");
@@ -227,9 +243,23 @@ test("muting an agent's Replies hides them until Unmute, the flag hides the sect
     const first = await send(daemon, session, "Fix CI for the spoken adapter probe.");
     await expect.poll(() => replyState(daemon, first), { timeout: 30_000 }).toBe("filed");
 
-    // Mute from the card: the row leaves without being read, and Settings lists the agent.
+    // A refused Mark read and an unavailable Play each say why on the card, and nothing changes.
+    await page.route("**/api/voice/replies/*/play", route => route.request().method() === "GET"
+      ? route.fulfill({ json: { unavailable: "A call is in progress." } }) : route.continue());
+    await page.route("**/api/voice/replies/*/read", route => route.fulfill({ status: 409, json: { error: "This reply is not in the inbox." } }));
     let inbox = await openInbox(page);
     await repliesGroup(inbox).getByRole("option").click();
+    const refusing = inbox.getByRole("article", { name: "Reply: The probe passed." });
+    await expect(refusing.getByRole("button", { name: "Play this reply" })).toBeDisabled();
+    await expect(refusing).toContainText("A call is in progress.");
+    await refusing.getByRole("button", { name: "Mark read" }).click();
+    await expect(refusing.getByRole("alert")).toHaveText("This reply is not in the inbox.");
+    expect(replyState(daemon, first)).toBe("filed");
+    await capture(refusing, "refused-and-unavailable");
+    await page.unroute("**/api/voice/replies/*/play");
+    await page.unroute("**/api/voice/replies/*/read");
+
+    // Mute from the card: the row leaves without being read, and Settings lists the agent.
     await inbox.getByRole("button", { name: "Mute Finch's replies" }).click();
     await expect(repliesGroup(inbox)).toHaveCount(0);
     expect(replyState(daemon, first)).toBe("filed");

@@ -18,6 +18,7 @@ import {
   type VoiceReplyItem,
 } from "@shared/voice-replies.ts";
 import type { VoiceSpeechJob } from "@shared/voice-speech.ts";
+import { DIRECT_ANSWER_FALLBACK } from "@shared/voice-direct-answers.ts";
 import { openDb } from "./db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import type { Registry } from "./registry.ts";
@@ -199,11 +200,12 @@ export class ReplyManager {
     this.speakers = options.speakers ?? speakerStore;
     this.wasEnabled = voiceRepliesEnabled();
     this.retentionDays = settings().replyRetentionDays;
-    // Startup, before anything can read: a row awaiting its line's outcome when the daemon stopped
-    // was not fully spoken, so it files; then whatever passed the cap while the daemon was down goes.
+    // Startup, before anything can read: whatever passed the cap while the daemon was down goes
+    // first, so recovery cannot restart an expired row's age; then a row still awaiting its line's
+    // outcome when the daemon stopped was not fully spoken, so it files.
     this.guard("startup", () => {
-      if (this.wasEnabled) this.fileAwaitingAtStartup();
       this.sweep();
+      if (this.wasEnabled) this.fileAwaitingAtStartup();
     });
     if (this.wasEnabled) this.publishAll();
     this.stopFlags = onFeatureFlagsChanged(() => this.flagsChanged());
@@ -329,10 +331,14 @@ export class ReplyManager {
         else this.discard(requestId);
       });
     };
+    const enabled = () => this.enabled;
     return {
-      cue: muted ? REPLY_IN_CONVERSATION : REPLY_IN_INBOX,
+      // Read at every render: once the preview is off nothing files, so a queued line goes back to
+      // the legacy words rather than pointing at an inbox Reply that will not exist.
+      get cue() { return enabled() ? muted ? REPLY_IN_CONVERSATION : REPLY_IN_INBOX : DIRECT_ANSWER_FALLBACK; },
       // "More" only when the rest will be listed: a muted speaker's Reply is filed but hidden.
-      tail: version => version !== "cue" && !muted && !replyComplete(versions, version, written.text) ? REPLY_MORE_IN_INBOX : null,
+      // Completeness is judged on the whole written final, not the stored 64 KiB.
+      tail: version => enabled() && version !== "cue" && !muted && !replyComplete(versions, version, final.text) ? REPLY_MORE_IN_INBOX : null,
       wait: () => {
         if (decided) return;
         const deadline = now + ANNOUNCEMENT_FRESH_MS + REPLY_OUTCOME_MARGIN_MS;
@@ -342,7 +348,7 @@ export class ReplyManager {
       },
       handedOff: version => { spoken ??= version; },
       settled: outcome => decide(!(outcome === "finished" && spoken !== null && settings().replyFiling === "unspoken"
-        && replyComplete(versions, spoken, written.text))),
+        && replyComplete(versions, spoken, final.text))),
       file: () => decide(true),
     };
   }

@@ -31,6 +31,7 @@ The planning session's pull request has merged, publishing `docs/plans/session-s
 3. Create `src/server/skills/session-bundle.ts`:
    - `materializeSessionBundle(session, agent)` copies each enabled catalog skill (`skillSourceDir`, `src/server/skills/catalog.ts`) into the harness subfolder as `mission-<id>/`, applies the duplicate rule, writes atomically per skill (temp sibling, then rename), and writes the manifest.
    - `updateLiveBundles(config)` applies a toggle to every live session.
+   - Hold a retiring-folder set in this module, with `markRetiringSkillFolders(folders)` and `clearRetiringSkillFolders(folders)`. The duplicate rule ignores links in a retiring folder. Nothing in this phase marks a folder; Phase 4's cleanup does.
    - The bundle root sits under the state home, so a `MISSION_HOME` test daemon stays isolated.
    - Subscribe to `session_remove` through `Registry.subscribe` to delete a bundle, and sweep bundles for unknown sessions at daemon start.
 4. Add `sessionDelivery(agent)` and `globalDelivery(agent)` in `src/server/skills/`, reading the flag and the slot. The global switch is a parameter fixed at false until Phase 4. `reconcile.ts` is unchanged in this phase.
@@ -46,7 +47,7 @@ With the flag off, behaviour is byte-identical: no bundle, no extra argument, th
 
 ## Tests and verification
 
-- Unit tests (`test/`): bundle copy and isolation from the catalog, atomic update, manifest, duplicate rule, removal on `session_remove`, startup sweep, predicates, the gate under both deliveries, and reload targets. The gate tests cover three live-session cases: the skill is in the manifest; the skill is absent from the manifest but globally linked (accepted); the skill is in neither (rejected).
+- Unit tests (`test/`): bundle copy and isolation from the catalog, atomic update, manifest, duplicate rule, removal on `session_remove`, startup sweep, predicates, the gate under both deliveries, and reload targets. The gate tests cover three live-session cases: the skill is in the manifest; the skill is absent from the manifest but globally linked (accepted); the skill is in neither (rejected). The duplicate-rule tests also show that a link in a retiring folder does not exclude the skill.
 - `e2e/fixtures/fake-claude.mjs` records its argv. A spec turns the flag on, launches a Claude session, and asserts `--add-dir` and the bundle contents. A second case removes the global link fixture and asserts the bundle holds the skill.
 - Run `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, `npm run smoke`, the new spec under `npm run test:e2e`, and the existing `skills-*` tests.
 
@@ -63,3 +64,4 @@ Phases 2 and 3 rely on the slot, the bundle API, the predicates and the duplicat
 - Defines every contract in `phased-plan.md`.
 - Adopts finding F1 (keep the SDK reload path) in place of the source plan's `reloadSkills()` step.
 - Revision 3: the live-session gate accepts a skill that the manifest holds or that a global link delivers (the duplicate rule's check). A manifest-only gate would reject skills during the preview, while global links remain and bundles leave them out. Contract 7 in `phased-plan.md` and section 6 of `plan.md` say the same. Phase 4 needs no change: it adds each skill to the bundle before removing its link, so one source always satisfies the gate.
+- Revision 4: adds the retiring-folder set to the duplicate rule, so Phase 4 can copy skills into live bundles before removing their links.

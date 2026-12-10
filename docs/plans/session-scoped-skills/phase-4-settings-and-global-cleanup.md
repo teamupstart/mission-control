@@ -24,7 +24,7 @@ The `globalInstall` setting, the Skills panel switch, copy and status, the recon
 - The reconciler is `src/server/skills/reconcile.ts`. Its removal discipline (prefix, symlink-only, catalog target, and the test-isolation guards) must be reused, not reimplemented.
 - Settings changes follow the onboarding contract in `CONTRIBUTING.md#onboard-a-setting`: a stable key, read and write behaviour, an access policy, and `mission_settings` find, get and set.
 - The attention-inbox owner is to be chosen (phased-plan finding F3).
-- Inherited: the predicates from Phase 1, extended here with the switch input, and the `sessionSkills` declarations from Phases 1 to 3.
+- Inherited: the predicates from Phase 1, extended here with the switch input; the duplicate rule's retiring-folder set from Phase 1; and the `sessionSkills` declarations from Phases 1 to 3.
 
 ## Implementation steps
 
@@ -35,7 +35,13 @@ The `globalInstall` setting, the Skills panel switch, copy and status, the recon
    - Otherwise remove only the links we own.
    - Treat `~/.agents/skills` as writable only when Codex's `globalDelivery` holds.
    - Run at daemon start and on any flag or switch change.
-4. **Before removing any link:** for each live session of an affected harness, call `updateLiveBundles` (the duplicate rule no longer excludes that skill) and owe a reload. Remove the link only after that.
+4. **Before removing any link**, for each folder being cleared:
+   - call `markRetiringSkillFolders` with that folder, so the duplicate rule ignores its links (the Phase 1 contract);
+   - call `updateLiveBundles` so every live session of a harness that reads the folder gets the copies, and owe those sessions a reload;
+   - remove the owned links;
+   - call `clearRetiringSkillFolders`.
+
+   Launches during this window also get the copies, because the mark is already set.
 5. **One-time notice:**
    - Read `src/shared/alerts.ts`, the web attention hooks and `src/server/product-issues.ts`, and raise the notice through the existing daemon-originated owner.
    - Store a marker in `app_config` so it fires once.
@@ -58,7 +64,7 @@ The `globalInstall` setting, the Skills panel switch, copy and status, the recon
 
 - **Unit tests:**
   - only owned symlinks are removed; hand-written skill folders, foreign symlinks and other prefixes survive;
-  - a live session's bundle gains the skill before its link goes;
+  - a live session's bundle gains the skill before its link goes, because the folder is marked retiring first, and the mark is cleared after removal;
   - switch on restores the links;
   - the notice fires once;
   - the setting has `mission_settings` find, get and set coverage.
@@ -82,3 +88,4 @@ Phase 5 flips the flag and relies on this phase's docs as the base for the rever
 - Extends the Phase 1 predicates by input only.
 - Depends on all harness declarations, so nothing is removed for a harness without session delivery (D9).
 - Owns D2, D3, D7 and D8.
+- Revision 4: lifts the duplicate rule through the Phase 1 retiring-folder set rather than an unspecified exception.

@@ -2,7 +2,7 @@
 
 ## Status
 
-Revision 1 approved on 2026-12-10. Revision 3 corrects the live-session required-skill gate (section 6) to accept a skill delivered by either the bundle or a global link. The operator then chose a phased implementation plan; the implementation units are in [`phased-plan.md`](phased-plan.md), which consolidates the logical steps below into five merge units. The operator settled the behaviour in three rounds of questions before drafting; every answer is recorded under [Decisions](#decisions).
+Revision 1 approved on 2026-12-10. Revision 3 corrects the live-session required-skill gate (section 6) to accept a skill delivered by either the bundle or a global link. Revision 4 specifies how cleanup lifts the duplicate rule before removing links (retiring folders, sections 1 and 7). The operator then chose a phased implementation plan; the implementation units are in [`phased-plan.md`](phased-plan.md), which consolidates the logical steps below into five merge units. The operator settled the behaviour in three rounds of questions before drafting; every answer is recorded under [Decisions](#decisions).
 
 ## Problem
 
@@ -116,7 +116,7 @@ flowchart LR
 - A small manifest records the config generation and the skill ids the bundle holds. The required-skill gate and the reload loop read it.
 - Writes are atomic per skill (write to a temp sibling, then rename), the same publish-by-rename rule the native addons use, so a session reading mid-update never sees half a skill.
 - Lifecycle: materialized before launch and before resume; updated in place on a toggle; deleted when the registry emits `session_remove` (a listener, never a second eviction path); and swept at daemon start for bundles whose session no longer exists.
-- **Duplicate rule:** a skill is left out of the bundle when a `mission-` or `fleet-` link for it already exists in a folder that harness reads (its own global folder, plus `~/.agents/skills` for Pi and Gemini). This is what makes every delivery phase safe to activate while global links still exist, and it is the round-2 rule for the global switch.
+- **Duplicate rule:** a skill is left out of the bundle when a `mission-` or `fleet-` link for it already exists in a folder that harness reads (its own global folder, plus `~/.agents/skills` for Pi and Gemini). This is what makes every delivery phase safe to activate while global links still exist, and it is the round-2 rule for the global switch. A folder the reconciler has marked as **retiring** does not count: the bundle owner keeps a retiring-folder set, empty until cleanup, and the rule ignores links in those folders, so a bundle can take a skill over before its link is removed (section 7).
 
 ### 2. Capability slot
 
@@ -148,7 +148,7 @@ In `src/server/skills/` (shared by reconcile, launch, gate and Settings):
 
 ### 7. Global link cleanup and notice (D7, D8)
 
-Cleanup is the reconciler's existing removal path under the new predicate, run at daemon start and whenever the flag or switch changes. Before removing a harness's links it re-materializes every live bundle for that harness (the duplicate rule no longer excludes those skills) and owes those sessions a reload, so a running session never drops a skill. The first time any link is removed, Mission Control raises one attention-inbox item naming the folders and links removed and how to restore them (the global switch). A stored marker (`app_config`) keeps it to once.
+Cleanup is the reconciler's existing removal path under the new predicate, run at daemon start and whenever the flag or switch changes. Before removing a folder's links it marks that folder retiring in the bundle owner, so the duplicate rule ignores links there. It then re-materializes every live bundle for the harnesses that read the folder and owes those sessions a reload, removes the links, and finally clears the mark. A session launched while the mark is set also gets the copies, and a running session never drops a skill. The first time any link is removed, Mission Control raises one attention-inbox item naming the folders and links removed and how to restore them (the global switch). A stored marker (`app_config`) keeps it to once.
 
 ## Phases
 

@@ -53,7 +53,7 @@ Owned by Phase 1 and not changed later without amending this file:
 
 1. **Flag id** `session-scoped-skills` in `src/shared/feature-flag-registry.ts`, stage `preview`.
 2. **Bundle owner** `src/server/skills/session-bundle.ts`. Layout `<state>/session-skills/<session id>/<harness>/...`; Claude's subfolder is `claude/.claude/skills/mission-<id>/`. Skills are copies, written atomically per skill, with a manifest `{ generation, skills: string[] }`.
-3. **Duplicate rule:** a skill is left out of a bundle while one of our `mission-` or `fleet-` links for it exists in any folder that harness reads. The capability slot declares those folders.
+3. **Duplicate rule:** a skill is left out of a bundle while one of our `mission-` or `fleet-` links for it exists in any folder that harness reads. The capability slot declares those folders. Folders in the bundle owner's **retiring-folder set** do not count. Phase 1 provides the set (`markRetiringSkillFolders(folders)` and `clearRetiringSkillFolders(folders)`); it stays empty until Phase 4's cleanup uses it.
 4. **Capability slot** `sessionSkills: SessionSkillsSpec | null` on `HarnessCapabilities`. A harness declares it only when every runtime it has can receive a bundle. Launchers read the slot and never compare agent names.
 5. **Predicates** `sessionDelivery(agent)` and `globalDelivery(agent)` in `src/server/skills/`. Phase 1 defines them reading the flag and the slot, with the global switch treated as false. Phase 4 adds the switch input without changing the signatures.
 6. **Lifecycle:** materialize before launch and resume; update on toggle; delete on `session_remove` through `Registry.subscribe`; sweep orphans at daemon start.

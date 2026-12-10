@@ -6487,8 +6487,11 @@ function migrate(d: DatabaseSync): void {
   // stored, so the list survives a restart; `kind` spellings are append-only (`HELD_LINE_KINDS`).
   // `voice_call_hold_state` holds one row: how many unread lines the bound dropped since the list
   // was last emptied. New tables, created here beside their upgrade path; an upgraded database
-  // opens with nothing held.
-  d.exec(`
+  // opens with nothing held. One transaction, so the step is one commit (one WAL sync) rather
+  // than one per statement on every fresh database, and never leaves half of it behind.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
     CREATE TABLE IF NOT EXISTS voice_call_holds (
       id            TEXT PRIMARY KEY,
       held_at       INTEGER NOT NULL,
@@ -6506,6 +6509,11 @@ function migrate(d: DatabaseSync): void {
       dropped  INTEGER NOT NULL
     );
   `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }
+    throw error;
+  }
 
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:
   // a report outlives the session that posted it, so nothing here is keyed to a live session and

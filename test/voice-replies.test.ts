@@ -30,6 +30,9 @@ test("O1: the daemon vetoes covers for every kind of content a spoken version ca
     "a link with a scheme": "See https://ci.example.com/runs/1 for the log.",
     "a link without a scheme": "The log is at ci.example.com now.",
     "a Markdown link": "See [the run](runs/1).",
+    "a link with balanced parentheses": "Read [details](#result(ok)).",
+    "an image with balanced parentheses": "![chart](#a(b))",
+    "an indented table": "  | a | b |\n  | --- | --- |",
     "a path": "I changed src/server/db.ts and nothing else.",
     "a home path": "It lives in ~/notes.",
     "a lone absolute path": "Read /etc for details.",
@@ -52,6 +55,8 @@ test("O1: the veto takes linear time on adversarial 64 KiB finals", () => {
   for (const [name, text] of Object.entries({
     letters: "A".repeat(size), dots: "a.".repeat(size / 2), brackets: "[".repeat(size), openLinks: "[a](".repeat(size / 4),
     newlines: "\n".repeat(size), pipes: "| ".repeat(size / 2), backticks: "`a".repeat(size / 2), slashes: "a/".repeat(size / 2),
+    paddedProse: " ".repeat(size) + "CI passed.", tabs: "\t".repeat(size) + "x", nestedOpens: "[a](b(".repeat(size / 6),
+    imageOpens: "![a](".repeat(size / 5),
   })) {
     const started = performance.now();
     replyHoldsUnspokenContent(text);

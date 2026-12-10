@@ -178,6 +178,19 @@ test("completeness is judged on the whole written final, not the stored 64 KiB",
   assert.ok(!stored.text.includes("https://"), "the stored text keeps only its first 64 KiB");
 });
 
+test("a Replies mute made while a line waits changes where the line points, and the Reply still files", async t => {
+  const f = await fixture(t);
+  request(f, "earlier", { kind: "work" });
+  play(f.jobs[0]!, "finished");
+  request(f, "waiting-cue", { kind: "work" });
+  request(f, "waiting-takeaway", { takeaway: "CI passed on the branch." });
+  assert.equal(f.replies.mute("session:" + f.sessionId)?.authorName, "Finch");
+  assert.equal(play(f.jobs[1]!, "finished"), REPLY_IN_CONVERSATION, "the inbox hides this agent's Replies now");
+  assert.equal(play(f.jobs[2]!, "finished"), "CI passed on the branch.", "no More is in your inbox for a hidden Reply");
+  assert.equal(state("waiting-cue"), "filed");
+  assert.equal(state("waiting-takeaway"), "filed");
+});
+
 test("a line queued before the preview turns off speaks the legacy words and files nothing", async t => {
   const f = await fixture(t);
   request(f, "queued-work", { kind: "work" });

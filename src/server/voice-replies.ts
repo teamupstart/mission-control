@@ -315,7 +315,8 @@ export class ReplyManager {
     // Confirmed once already (a retried notification) or past staging: the first decision stands.
     if (!stored) return null;
     const versions = { takeaway: stored.takeaway, spokenAnswer: stored.spoken_answer, covers: !!stored.covers };
-    const muted = this.replyMuted(speaker.sourceKey);
+    // Read at every render, so a Replies mute made while the line waits changes where it points.
+    const muted = () => this.replyMuted(speaker.sourceKey);
     let decided = false;
     let spoken: ReplySpokenVersion | null = null;
     const decide = (file: boolean) => {
@@ -335,10 +336,10 @@ export class ReplyManager {
     return {
       // Read at every render: once the preview is off nothing files, so a queued line goes back to
       // the legacy words rather than pointing at an inbox Reply that will not exist.
-      get cue() { return enabled() ? muted ? REPLY_IN_CONVERSATION : REPLY_IN_INBOX : DIRECT_ANSWER_FALLBACK; },
+      get cue() { return enabled() ? muted() ? REPLY_IN_CONVERSATION : REPLY_IN_INBOX : DIRECT_ANSWER_FALLBACK; },
       // "More" only when the rest will be listed: a muted speaker's Reply is filed but hidden.
       // Completeness is judged on the whole written final, not the stored 64 KiB.
-      tail: version => enabled() && version !== "cue" && !muted && !replyComplete(versions, version, final.text) ? REPLY_MORE_IN_INBOX : null,
+      tail: version => enabled() && version !== "cue" && !muted() && !replyComplete(versions, version, final.text) ? REPLY_MORE_IN_INBOX : null,
       wait: () => {
         if (decided) return;
         const deadline = now + ANNOUNCEMENT_FRESH_MS + REPLY_OUTCOME_MARGIN_MS;

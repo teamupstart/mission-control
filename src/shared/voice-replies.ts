@@ -44,15 +44,19 @@ export type ReplySpokenVersion = "takeaway" | "spoken-answer" | "cue";
 // on the daemon thread, so no rule may retry a long run from each position.
 // A scheme is short (RFC 3986 names are well under 32 characters), so its run is bounded.
 const SCHEME_LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/\S|\bmailto:\S/iu;
-const MARKDOWN_LINK = /\[[^\][\n]+\]\([^()\n]+\)/u;
+// A destination may hold balanced parentheses one level deep, as CommonMark allows ("(#a(b))").
+// Each part stops at the next parenthesis, so a failed attempt never rescans the line.
+const DESTINATION = String.raw`\((?:[^()\n]|\([^()\n]*\))*\)`;
+const MARKDOWN_LINK = new RegExp(String.raw`\[[^\][\n]+\]` + DESTINATION, "u");
 // A path: a slash between two names (src/app, and/or), a leading /, ./, ../ or ~/ before a name
 // (/etc, ./build), or a drive letter.
 const PATH = /[\p{L}\p{N}_.-]\/[\p{L}\p{N}_.-]|(?:^|[\s("'])(?:\.{1,2}|~)?\/[\p{L}\p{N}_.~-]|\b[A-Za-z]:\\/u;
 const INLINE_CODE = /`[^`\n]+`/u;
 const FENCE = /^ {0,3}(?:`{3,}|~{3,})/mu;
-// A Markdown table's delimiter row: dashes between pipes, with optional alignment colons.
-const TABLE = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\|/mu;
-const IMAGE = /!\[[^\][\n]*\]\([^()\n]*\)|<img\b/iu;
+// A Markdown table's delimiter row: dashes between pipes, with optional alignment colons. The
+// indentation is read once; a second whitespace run is allowed only after a leading pipe.
+const TABLE = /^[ \t]*(?:\|[ \t]*)?:?-{3,}:?[ \t]*\|/mu;
+const IMAGE = new RegExp(String.raw`!\[[^\][\n]*\]` + DESTINATION + "|<img\\b", "iu");
 const LABEL = /^[\p{L}\p{N}-]+$/u;
 const TOP_LABEL = /^\p{L}{2,}$/u;
 

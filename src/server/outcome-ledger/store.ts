@@ -12,9 +12,10 @@ import type {
 import { LESSON_CHANGES, OUTCOME_ORIGINS, RETRO_REASONS } from "@shared/outcome-ledger.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { openDb } from "../db.ts";
+import { LESSON_RECORDED_BEFORE_APPROVAL_KEYS } from "./problems.ts";
 
 // The outcome ledger's SQL, and the only module that writes its tables. The schema lives in
-// `migrate()` in `src/server/db.ts` (schemas 121 and 122); the shapes are
+// `migrate()` in `src/server/db.ts` (schemas 121, 122 and 123); the shapes are
 // `src/shared/outcome-ledger.ts`.
 
 /** How long a durable correction signal is kept. */
@@ -330,13 +331,24 @@ function parseRetroReasons(raw: string): RetroReason[] {
 
 // ---- retro reports (schema 122) ----
 
-/** One memory file change a retro's commits made, computed by the daemon at report time. */
+/**
+ * One memory file change a retro's commits made, computed by the daemon at report time, with its
+ * receipt (`receipt.ts`). A report stored before receipts has only the first five fields: its
+ * lessons attach as `committed` with `approval: null` and `recorded before approval keys`.
+ */
 export interface LessonDraft {
   repoRoot: string;
   path: string;
   change: LessonChange;
   contentSha256: string | null;
   commit: string;
+  /** The front matter `approval:` value at `commit`; null for `removed`, or when it had none. */
+  approval?: string | null;
+  /** Where the receipt checks left the lesson. Absent on a report stored before receipts. */
+  state?: Extract<LessonState, "approved" | "committed">;
+  receiptProblem?: string | null;
+  /** The reporting task's work episode at report time, whose pull request carries the commit. */
+  carrierEpisodeId?: string | null;
 }
 
 /** A commit a report named, resolved to its full sha in the repository that holds it. */
@@ -487,29 +499,150 @@ export function settleTaskOutcome(outcomeId: string, settlement: OutcomeSettleme
 }
 
 /**
- * Write a report's lesson rows under the outcome row it attached to, in state `committed`.
- * `approved_at` and `committed_at` are the report's time, not the attachment's: that is when the
- * daemon checked the review and read the commit. The receipt columns stay null.
+ * Write a report's lesson rows under the outcome row it attached to, with the state, `approval`
+ * and `receipt_problem` the receipt checks computed when the report was filed. `approved_at` and
+ * `committed_at` are the report's time, not the attachment's: that is when the daemon checked the
+ * review and read the commit, and a lesson held at `approved` has no `committed_at`. `pr_url` is
+ * the carrying pull request when it is already known (`prUrlOf`); the merge columns stay null
+ * until publication.
  */
 export function insertReportLessons(
   outcomeId: string,
   report: Pick<RetroReport, "lessons" | "reviewId" | "reportedAt">,
   at: number,
+  prUrlOf: (lesson: LessonDraft) => string | null = () => null,
 ): void {
   if (report.lessons.length === 0) return;
   if (report.reviewId === null) throw new Error("a lesson needs the review that approved it");
   const insert = openDb().prepare(
     `INSERT INTO task_outcome_lessons (
-       outcome_id, repo_root, path, change, content_sha256, commit_sha, review_id, state,
-       approved_at, committed_at, recorded_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?, ?)`,
+       outcome_id, repo_root, path, change, content_sha256, commit_sha, review_id, state, approval, pr_url,
+       receipt_problem, approved_at, committed_at, recorded_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   for (const lesson of report.lessons) {
+    // A report filed before receipts checked nothing: committed as phase 2 recorded it, and said so.
+    const state = lesson.state ?? "committed";
+    const problem = lesson.state === undefined ? LESSON_RECORDED_BEFORE_APPROVAL_KEYS : lesson.receiptProblem ?? null;
     insert.run(
       outcomeId, lesson.repoRoot, lesson.path, lesson.change, lesson.contentSha256, lesson.commit, report.reviewId,
-      report.reportedAt, report.reportedAt, at, at,
+      state, lesson.approval ?? null, prUrlOf(lesson), problem,
+      report.reportedAt, state === "committed" ? report.reportedAt : null, at, at,
     );
   }
+}
+
+// ---- publication (schema 123) ----
+
+/** A `committed`, unpublished lesson, with what publication needs to find its pull request. */
+export interface PublicationCandidate {
+  outcomeId: string;
+  repoRoot: string;
+  path: string;
+  change: LessonChange;
+  contentSha256: string | null;
+  commit: string;
+  prUrl: string | null;
+  receiptProblem: string | null;
+  /** The outcome row's repository: the primary repository of the task it records. */
+  outcomeRepoRoot: string;
+  /** The task whose session filed the report, and so whose pull request carries the lesson. */
+  reporterTaskId: string | null;
+  /** The reporting task's work episode at report time, when the report recorded one. */
+  carrierEpisodeId: string | null;
+}
+
+/**
+ * Every `committed` lesson not yet published, oldest first. Small by construction (at most three
+ * lessons per retro, and a lesson leaves the set when it publishes or settles), so the caller
+ * filters it in memory.
+ */
+export function unpublishedLessons(): PublicationCandidate[] {
+  const rows = openDb()
+    .prepare(
+      `SELECT l.outcome_id, l.repo_root, l.path, l.change, l.content_sha256, l.commit_sha, l.pr_url, l.receipt_problem,
+              o.repo_root AS outcome_repo_root, r.reporter_task_id, r.lessons AS report_lessons
+         FROM task_outcome_lessons l
+         JOIN task_outcomes o ON o.id = l.outcome_id
+         LEFT JOIN retro_outcome_reports r ON r.outcome_id = l.outcome_id
+        WHERE l.state = 'committed' AND l.published_at IS NULL
+        ORDER BY l.recorded_at, l.outcome_id, l.repo_root, l.path`,
+    )
+    .all() as Array<{
+      outcome_id: string; repo_root: string; path: string; change: string; content_sha256: string | null;
+      commit_sha: string; pr_url: string | null; receipt_problem: string | null; outcome_repo_root: string;
+      reporter_task_id: string | null; report_lessons: string | null;
+    }>;
+  return rows.map((row) => {
+    const draft = parseJsonArray(row.report_lessons ?? "[]").find((entry) => {
+      const value = entry as Partial<LessonDraft>;
+      return value.repoRoot === row.repo_root && value.path === row.path;
+    }) as Partial<LessonDraft> | undefined;
+    return {
+      outcomeId: row.outcome_id,
+      repoRoot: row.repo_root,
+      path: row.path,
+      change: row.change as LessonChange,
+      contentSha256: row.content_sha256,
+      commit: row.commit_sha,
+      prUrl: row.pr_url,
+      receiptProblem: row.receipt_problem,
+      outcomeRepoRoot: row.outcome_repo_root,
+      reporterTaskId: row.reporter_task_id,
+      carrierEpisodeId: typeof draft?.carrierEpisodeId === "string" ? draft.carrierEpisodeId : null,
+    };
+  });
+}
+
+type LessonKey = Pick<PublicationCandidate, "outcomeId" | "repoRoot" | "path">;
+
+/**
+ * Publish a `committed` lesson: its carrying pull request merged and the file was read at the
+ * merge commit. The only move to `published`, and only from `committed`, so a lesson held at
+ * `approved` never publishes. The outcome row's `updated_at` moves too, so a reader polling
+ * outcomes with `updatedAfter` sees the lesson it carries change. Returns whether it changed.
+ */
+export function publishLesson(
+  key: LessonKey,
+  values: { prUrl: string; mergeSha: string; publishedAt: number; publishedSha256: string | null; receiptProblem: string | null; at: number },
+): boolean {
+  const d = openDb();
+  const result = d
+    .prepare(
+      `UPDATE task_outcome_lessons
+          SET state = 'published', pr_url = ?, merge_sha = ?, published_at = ?, published_sha256 = ?,
+              receipt_problem = ?, updated_at = ?
+        WHERE outcome_id = ? AND repo_root = ? AND path = ? AND state = 'committed' AND published_at IS NULL`,
+    )
+    .run(
+      values.prUrl, values.mergeSha, values.publishedAt, values.publishedSha256, values.receiptProblem, values.at,
+      key.outcomeId, key.repoRoot, key.path,
+    );
+  const changed = Number(result.changes) > 0;
+  if (changed) touchOutcome(key.outcomeId, values.at);
+  return changed;
+}
+
+/**
+ * Record what publication learned about a lesson that stays `committed`: its carrying pull
+ * request, and a problem that settles it (the file still there at the merge, say). Returns whether
+ * it changed.
+ */
+export function noteLessonPublication(key: LessonKey, values: { prUrl: string | null; receiptProblem: string | null; at: number }): boolean {
+  const result = openDb()
+    .prepare(
+      `UPDATE task_outcome_lessons SET pr_url = COALESCE(pr_url, ?), receipt_problem = ?, updated_at = ?
+        WHERE outcome_id = ? AND repo_root = ? AND path = ? AND state = 'committed' AND published_at IS NULL
+          AND (pr_url IS NOT COALESCE(pr_url, ?) OR receipt_problem IS NOT ?)`,
+    )
+    .run(values.prUrl, values.receiptProblem, values.at, key.outcomeId, key.repoRoot, key.path, values.prUrl, values.receiptProblem);
+  const changed = Number(result.changes) > 0;
+  if (changed) touchOutcome(key.outcomeId, values.at);
+  return changed;
+}
+
+function touchOutcome(outcomeId: string, at: number): void {
+  openDb().prepare(`UPDATE task_outcomes SET updated_at = MAX(updated_at, ?) WHERE id = ?`).run(at, outcomeId);
 }
 
 /** A completion row as a report sees it. */
@@ -553,17 +686,26 @@ function toReport(row: RetroReportRow): RetroReport {
       const value = entry as Partial<ReportCommit>;
       return typeof value.repoRoot === "string" && typeof value.sha === "string" ? [{ repoRoot: value.repoRoot, sha: value.sha }] : [];
     }),
-    lessons: parseJsonArray(row.lessons).flatMap((entry) => {
+    lessons: parseJsonArray(row.lessons).flatMap((entry): LessonDraft[] => {
       const value = entry as Partial<LessonDraft>;
       if (typeof value.repoRoot !== "string" || typeof value.path !== "string" || typeof value.commit !== "string") return [];
       if (!(LESSON_CHANGES as readonly string[]).includes(value.change ?? "")) return [];
-      return [{
+      const draft: LessonDraft = {
         repoRoot: value.repoRoot,
         path: value.path,
         change: value.change as LessonChange,
         contentSha256: typeof value.contentSha256 === "string" ? value.contentSha256 : null,
         commit: value.commit,
-      }];
+      };
+      // The receipt fields, only when the report was checked: their absence is what marks a
+      // report stored before receipts (`insertReportLessons`).
+      if (value.state === "approved" || value.state === "committed") {
+        draft.state = value.state;
+        draft.approval = typeof value.approval === "string" ? value.approval : null;
+        draft.receiptProblem = typeof value.receiptProblem === "string" ? value.receiptProblem : null;
+        draft.carrierEpisodeId = typeof value.carrierEpisodeId === "string" ? value.carrierEpisodeId : null;
+      }
+      return [draft];
     }),
     outcomeId: row.outcome_id,
     reportedAt: Number(row.reported_at),

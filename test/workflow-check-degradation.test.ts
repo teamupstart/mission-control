@@ -19,7 +19,7 @@ const home = realpathSync(tempDir("mission-check-degrade-"));
 process.env.HARNESS_HOME = home;
 
 const { openDb } = await import("../src/server/db.ts");
-const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, directoryIdentity, removeEntryAnchored } =
+const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, directoryIdentity, removeEntryAnchored, withRegistrationLock } =
   await import("../src/server/workflows/check-lease.ts");
 const { CheckRuntime } = await import("../src/server/workflows/check-runtime.ts");
 const { provisionWorktree, verifyPinnedBase } =
@@ -483,6 +483,151 @@ function asMissionRow(git: InstanceType<typeof GitCheckTreeProvider>) {
     withLock: git.withLock.bind(git),
   };
 }
+
+test("two check trees of one repository hand back in turn, so git never reads a registration mid-removal", async () => {
+  // Git does not lock .git/worktrees: a `worktree list` that reads a registration while another
+  // hand-back deletes it can die. The fake git below always loses that race.
+  const { repo, head } = mkRepo("git-provider-concurrent-hand-back");
+  let midRemoval: string | null = null;
+  let resume: () => void = () => {};
+  const paused = new Promise<void>((resolve) => { resume = resolve; });
+  let pausedOnce = false;
+  const git = new GitCheckTreeProvider({
+    execute: async (bin, args, options) => {
+      if (midRemoval && args.includes("worktree") && args.includes("list")) {
+        return stubRun({ code: 128, stdout: "", stderr: `fatal: failed to read ${midRemoval}/commondir: No such file or directory` });
+      }
+      return runCommand(bin, args, options);
+    },
+    removeEntry: async (directory, name) => {
+      await removeEntryAnchored(directory, name);
+      if (name !== "commondir" || pausedOnce) return;
+      pausedOnce = true;
+      midRemoval = join(repo, ".git", "worktrees", "registration-of-the-first-check");
+      await paused;
+      midRemoval = null;
+    },
+  });
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
+  const first = attemptRef();
+  const second = attemptRef();
+  await leases.acquireForAttempt({ ...first, repoRoot: repo, headSha: head });
+  await leases.acquireForAttempt({ ...second, repoRoot: repo, headSha: head });
+
+  const firstReleased = leases.releaseForAttempt(first.attemptId);
+  while (!midRemoval) await new Promise((resolve) => setImmediate(resolve));
+  const secondReleased = leases.releaseForAttempt(second.attemptId);
+  // Every git call the second hand-back could make without waiting has been made by now.
+  await new Promise((resolve) => setImmediate(resolve));
+  resume();
+
+  assert.deepEqual(await firstReleased, { outcome: "returned" });
+  assert.deepEqual(await secondReleased, { outcome: "returned" });
+  assert.equal(leaseRows.get(second.attemptId)?.cleanupState, "returned");
+});
+
+test("a check tree is not added to a repository while another check's registration is mid-removal", async () => {
+  const { repo, head } = mkRepo("git-provider-add-waits-for-hand-back");
+  let midRemoval = false;
+  const addsDuringRemoval: boolean[] = [];
+  let resume: () => void = () => {};
+  const paused = new Promise<void>((resolve) => { resume = resolve; });
+  let pausedOnce = false;
+  const git = new GitCheckTreeProvider({
+    execute: (bin, args, options) => {
+      if (args.includes("worktree") && args.includes("add")) addsDuringRemoval.push(midRemoval);
+      return runCommand(bin, args, options);
+    },
+    removeEntry: async (directory, name) => {
+      await removeEntryAnchored(directory, name);
+      if (name !== "commondir" || pausedOnce) return;
+      pausedOnce = true;
+      midRemoval = true;
+      await paused;
+      midRemoval = false;
+    },
+  });
+  let verified: () => void = () => {};
+  const secondVerified = new Promise<void>((resolve) => { verified = resolve; });
+  let verifications = 0;
+  const leases = new CheckLeaseManager(db, {
+    acquisitionProvider: asMissionRow(git),
+    verifyBase: async (root, sha) => {
+      const base = await verifyPinnedBase(root, sha);
+      if (++verifications === 2) verified();
+      return base;
+    },
+  });
+  const first = attemptRef();
+  const second = attemptRef();
+  await leases.acquireForAttempt({ ...first, repoRoot: repo, headSha: head });
+
+  const firstReleased = leases.releaseForAttempt(first.attemptId);
+  while (!midRemoval) await new Promise((resolve) => setImmediate(resolve));
+  const secondAcquired = leases.acquireForAttempt({ ...second, repoRoot: repo, headSha: head });
+  // Past its commit check, the second acquisition would call `git worktree add` without waiting.
+  await secondVerified;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(addsDuringRemoval, [false], "the second add ran while the first registration was mid-removal");
+  resume();
+
+  assert.deepEqual(await firstReleased, { outcome: "returned" });
+  const secondPath = await secondAcquired;
+  assert.deepEqual(addsDuringRemoval, [false, false]);
+  assert.equal(existsSync(join(secondPath, ".git")), true);
+  assert.deepEqual(await leases.releaseForAttempt(second.attemptId), { outcome: "returned" });
+});
+
+test("the registration lock releases after a failure, keeps later waiters queued, and is per repository", async () => {
+  const repoA = join(home, "registration-lock-a");
+  const repoB = join(home, "registration-lock-b");
+  const aliasOfA = join(home, "registration-lock-a-alias");
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  symlinkSync(repoA, aliasOfA);
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const gate = () => {
+    let open: () => void = () => {};
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    return { open, opened };
+  };
+
+  // A rejected operation hands the lock on rather than stalling the queue.
+  await assert.rejects(withRegistrationLock(repoA, async () => { throw new Error("git worktree add failed"); }), /add failed/);
+  assert.equal(await withRegistrationLock(repoA, async () => "ran after the failure"), "ran after the failure");
+
+  // While A is held, another repository runs at once; the same repository under another spelling waits.
+  const holdA = gate();
+  const heldA = withRegistrationLock(repoA, () => holdA.opened);
+  let ranB = false;
+  let ranAlias = false;
+  const onB = withRegistrationLock(repoB, async () => { ranB = true; });
+  const onAlias = withRegistrationLock(aliasOfA, async () => { ranAlias = true; });
+  await flush();
+  assert.equal(ranB, true, "repository B waited behind repository A");
+  assert.equal(ranAlias, false, "a symlinked path to A did not share A's lock");
+  holdA.open();
+  await Promise.all([heldA, onB, onAlias]);
+  assert.equal(ranAlias, true);
+
+  // The first holder finishing must not drop the queue a second, still-running holder heads.
+  const holdFirst = gate();
+  const holdSecond = gate();
+  const first = withRegistrationLock(repoA, () => holdFirst.opened);
+  let secondRunning = false;
+  const second = withRegistrationLock(repoA, async () => { secondRunning = true; await holdSecond.opened; });
+  holdFirst.open();
+  await first;
+  await flush();
+  assert.equal(secondRunning, true);
+  let thirdRan = false;
+  const third = withRegistrationLock(repoA, async () => { thirdRan = true; });
+  await flush();
+  assert.equal(thirdRan, false, "a later operation ran beside the one still holding the lock");
+  holdSecond.open();
+  await Promise.all([second, third]);
+  assert.equal(thirdRan, true);
+});
 
 /** Everything this attempt has left in the check worktree directory, besides the tree itself. */
 const leftovers = (path: string): string[] =>

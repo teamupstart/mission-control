@@ -241,6 +241,8 @@ import {
   ResolveReviewSchema,
   SnoozeReviewSchema,
   ArchiveScheduleSchema,
+  DeleteScheduleSchema,
+  UnarchiveScheduleSchema,
   CreateScheduleSchema,
   CreateResidentProfileSchema,
   UpdateResidentProfileSchema,
@@ -11636,6 +11638,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.get("/api/schedules", listScheduleCatalog);
   app.get("/mcp/schedules", listScheduleCatalog);
 
+  // Archived missions are out of the live catalog and out of the SSE snapshot. This is the
+  // one place they are listed, read on demand when the operator opens the Archived filter.
+  app.get("/api/schedules/archived", (c) => {
+    const svc = scheduleService();
+    if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
+    return c.json(svc.listArchived());
+  });
+
   // Preview is a READ: no schedule, revision, occurrence, or task is written and no
   // ServerEvent is emitted. It forwards the WHOLE definition and the service runs the same
   // validation save does - cadence, name, title, intent, and repo-root resolution - so the
@@ -11714,19 +11724,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok ? c.json(result.schedule) : scheduleValidationFailure(c, result.error);
   });
 
-  app.post("/api/schedules/:id/set-enabled", async (c) => {
+  const setScheduleEnabledRoute = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, SetScheduleEnabledSchema);
     if (!parsed.ok) return parsed.res;
-    const existing = svc.get(c.req.param("id"));
+    const existing = svc.get(c.req.param("id") ?? "");
     if (!existing) return c.json({ error: "no such schedule" }, 404);
     if (existing.archivedAt !== null) return c.json({ error: "this schedule is archived" }, 404);
     // The service recomputes the cursor from the resume instant (enabling) or clears it
     // (pausing); the route never does date math.
     const result = await svc.setEnabled(existing.id, parsed.data.enabled);
     return result.ok ? c.json(result.schedule) : scheduleValidationFailure(c, result.error);
-  });
+  };
+  app.post("/api/schedules/:id/set-enabled", setScheduleEnabledRoute);
+  app.post("/mcp/schedules/:id/set-enabled", setScheduleEnabledRoute);
 
   // Run now works while paused and leaves the cron cursor untouched (see the service). The
   // occurrence it returns carries its own terminal status, so an overlap skip or a failed
@@ -11750,14 +11762,49 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Archive is idempotent and removes the schedule from the live catalog ONLY after the
   // durable archive write: the service notifies `remove` post-commit, which emits
   // `schedule_remove`. Direct occurrence history stays reachable afterwards.
-  app.post("/api/schedules/:id/archive", async (c) => {
+  const archiveScheduleRoute = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, ArchiveScheduleSchema);
     if (!parsed.ok) return parsed.res;
-    const schedule = await svc.archive(c.req.param("id"));
+    const schedule = await svc.archive(c.req.param("id") ?? "");
+    return schedule ? c.json(schedule) : c.json({ error: "no such schedule" }, 404);
+  };
+  app.post("/api/schedules/:id/archive", archiveScheduleRoute);
+  app.post("/mcp/schedules/:id/archive", archiveScheduleRoute);
+
+  // Unarchive returns the mission to the live catalog PAUSED (an upsert after the durable
+  // write); Resume is a separate, explicit step. Idempotent on a live mission.
+  app.post("/api/schedules/:id/unarchive", async (c) => {
+    const svc = scheduleService();
+    if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
+    const parsed = await parseBody(c, UnarchiveScheduleSchema);
+    if (!parsed.ok) return parsed.res;
+    const schedule = await svc.unarchive(c.req.param("id"));
     return schedule ? c.json(schedule) : c.json({ error: "no such schedule" }, 404);
   });
+
+  // Delete is permanent and works on a live or an archived mission. The service serializes
+  // it with the scheduler and emits `schedule_remove` only after the durable delete. Tasks
+  // the mission filed are untouched; a deep link from one then finds no schedule (404).
+  // It is the operator's alone, by the test the inbox's operator-only controls use: a request
+  // carrying an agent's marks is refused before anything is read or removed.
+  const deleteScheduleRoute = async (c: Context) => {
+    if (reviewOperatorActor(c) !== "human") {
+      return c.json({ error: "Only the operator can delete a recurring mission" }, 403);
+    }
+    const svc = scheduleService();
+    if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
+    const parsed = await parseBody(c, DeleteScheduleSchema);
+    if (!parsed.ok) return parsed.res;
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "no such schedule" }, 404);
+    const result = await svc.delete(id);
+    return result
+      ? c.json({ id, deleted: true, ...result })
+      : c.json({ error: "no such schedule" }, 404);
+  };
+  app.post("/api/schedules/:id/delete", deleteScheduleRoute);
 
   // Occurrence history is page-oriented and fetched on demand, never in the SSE snapshot.
   // The page carries the schedule INCLUDING an archived one, so a generated task can still

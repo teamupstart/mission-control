@@ -14,7 +14,7 @@ process.env.HARNESS_HOME = home;
 const { openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
-const { insertTaskOutcome } = await import("../src/server/outcome-ledger/store.ts");
+const { insertTaskOutcome, publishLesson } = await import("../src/server/outcome-ledger/store.ts");
 const { listTaskOutcomes, getTaskOutcome, listLessons, outcomeLedgerEnabled } = await import("../src/server/outcome-ledger/read.ts");
 const contract = await import("../src/shared/outcome-ledger.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
@@ -239,6 +239,25 @@ test("lesson filters and paging: repo, task, state, updatedAfter, newest updated
   seed({ id: "o3", completedAt: 3 });
   const outcomeCursor = contract.TaskOutcomePageSchema.parse((await get("/api/outcomes?limit=1")).body).nextCursor!;
   assert.equal((await get(`/api/lessons?cursor=${encodeURIComponent(outcomeCursor)}`)).status, 400);
+});
+
+test("a published lesson's body parses with the shared schema, through both routes", async (t) => {
+  ledgerOn(t);
+  seed({ id: "published-row", completedAt: 50, outcome: "lesson", reason: "committed", reviewId: "review-fake" });
+  seedLesson("published-row", ".agents/memory/landed.md", { updatedAt: 60 });
+  const mergeSha = "1".repeat(40);
+  assert.equal(publishLesson(
+    { outcomeId: "published-row", repoRoot: "/fake/repo-a", path: ".agents/memory/landed.md" },
+    { prUrl: "https://github.com/example/example/pull/9", mergeSha, publishedAt: 70, publishedSha256: "2".repeat(64), receiptProblem: null, at: 80 },
+  ), true);
+  const page = contract.LessonPageSchema.parse((await get("/api/lessons?state=published")).body);
+  assert.deepEqual(
+    page.lessons.map((l) => [l.path, l.state, l.prUrl, l.mergeSha, l.publishedAt, l.publishedSha256, l.updatedAt]),
+    [[".agents/memory/landed.md", "published", "https://github.com/example/example/pull/9", mergeSha, 70, "2".repeat(64), 80]],
+  );
+  const one = contract.TaskOutcomeResponseSchema.parse((await get("/api/outcomes/published-row")).body);
+  assert.deepEqual(one.outcome.lessons, page.lessons);
+  assert.equal(one.outcome.updatedAt, 80, "the outcome row moves with its lesson");
 });
 
 test("the contract's schemas carry exactly the fields plan section 6 names, and its example parses", () => {

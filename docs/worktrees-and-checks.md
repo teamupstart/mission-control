@@ -1453,6 +1453,12 @@ It then resolves each row in the background. Each release runs Git against the t
 Git fallback tree removes the whole checkout, which takes a while for a large repository; a
 failure is logged and retried by the next maintenance pass.
 
+Git fallback trees of one repository create, read and remove their worktree registrations one
+call at a time. Git does not lock its registration metadata, and `git worktree add` or
+`git worktree list` can fail on a registration another check is removing at that moment, which
+would leave the second check's lease unresolved. Pinning, the dependency claim and the Command
+itself still run concurrently.
+
 #### The dependency claim in a check lease
 
 A check lease runs the pool's [dependency claim](#dependency-claims) under the same rules as a

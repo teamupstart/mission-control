@@ -12,6 +12,7 @@ import {
 } from "@shared/schedules.ts";
 import {
   fetchScheduleHistory,
+  fetchScheduleHistoryPage,
   previewSchedule,
   type ScheduleDefinitionPayload,
 } from "../../lib/api.ts";
@@ -130,6 +131,9 @@ export function ScheduleSpine({
   const [history, setHistory] = useState(EMPTY_SPINE_HISTORY);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The daemon has no schedule under this id: it was deleted. Only reachable from a deep
+  // link (a generated task outlives its mission), and shown as a state, not an error.
+  const [deleted, setDeleted] = useState(false);
   const [openId, setOpenId] = useState<string | null>(initialOccurrenceId ?? null);
 
   const [futureCount, setFutureCount] = useState(FUTURE_PAGE);
@@ -158,12 +162,13 @@ export function ScheduleSpine({
     setHistory(EMPTY_SPINE_HISTORY);
     setLoading(true);
     setError(null);
+    setDeleted(false);
     setOpenId(initialOccurrenceId ?? null);
     void (async () => {
       const before: number | null =
         initialOccurrenceId && initialScheduledFor != null ? initialScheduledFor + 1 : null;
-      const [firstPage, newestPage] = await Promise.all([
-        fetchScheduleHistory(scheduleId, {
+      const [firstResult, newestPage] = await Promise.all([
+        fetchScheduleHistoryPage(scheduleId, {
           before,
           limit: SCHEDULE_HISTORY_DEFAULT_LIMIT,
         }),
@@ -175,6 +180,12 @@ export function ScheduleSpine({
             }),
       ]);
       if (stamp !== requestRef.current) return;
+      if (!firstResult.ok && firstResult.missing) {
+        setLoading(false);
+        setDeleted(true);
+        return;
+      }
+      const firstPage = firstResult.ok ? firstResult.page : null;
       if (!firstPage || (before !== null && !newestPage)) {
         setLoading(false);
         setError("History is unavailable for this mission.");
@@ -360,6 +371,20 @@ export function ScheduleSpine({
   const futureShown = spine.filter((row) => row.kind === "future").length;
   const canShowMore =
     futureReason === null && preview?.ok === true && futureCount < SCHEDULE_PREVIEW_MAX_COUNT;
+
+  if (deleted) {
+    return (
+      <div className="rm-spine">
+        <div className="rm-deleted" role="status">
+          <strong>This mission was deleted.</strong>
+          <p>
+            Its schedule and run history were removed. Tasks it already filed are unaffected and
+            still open from the board.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="rm-spine">

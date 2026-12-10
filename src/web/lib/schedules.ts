@@ -380,7 +380,12 @@ function ordinalDay(day: number): string {
 
 // ---- search and filter ----
 
-export type ScheduleCatalogFilter = "all" | "healthy" | "paused" | "attention";
+/**
+ * The rail's filters. The first four slice the LIVE catalog by the daemon's health word;
+ * `archived` is a different list altogether - archived missions are out of the SSE catalog
+ * and are fetched on demand when this filter is chosen.
+ */
+export type ScheduleCatalogFilter = "all" | "healthy" | "paused" | "attention" | "archived";
 
 /**
  * Shorten a repo root to its last path segment for the catalog's tight columns.
@@ -417,6 +422,7 @@ export function scheduleMatchesFilter(
   schedule: MissionSchedule,
   filter: ScheduleCatalogFilter,
 ): boolean {
+  if (filter === "archived") return schedule.archivedAt !== null;
   return filter === "all" || schedule.health === filter;
 }
 

@@ -147,10 +147,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `outcome-ledger` off.
   // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // Recurring missions add GET /api/schedules/archived, POST /api/schedules/:id/{unarchive,delete}
+  // and the MCP-token aliases POST /mcp/schedules/:id/{set-enabled,archive}.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 538);
+  assert.equal(others.length, 543);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7820e607d14e7d31e96674bcbccf8ac22fc883a035ace8d25707e85dc1c8038b");
+    "fc998ffb93c06ce7b77e77e868a1675f80157df1a4739ec93a6d5a5dffa3972f");
 });
 
 function sourceFiles(dir: string): string[] {

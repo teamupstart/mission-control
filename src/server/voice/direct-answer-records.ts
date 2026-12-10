@@ -290,12 +290,14 @@ export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getS
   // An unstaged request stays watched while its native turn holds it alone, for its own
   // final (D7). A shared, uptake or lost cursor or a cancel stops the watch. An ended turn
   // stops it through the cursor, which a consumed end resets: a work-start check can record
-  // the end and still leave the final unread for this reader.
+  // the end and still leave the final unread for this reader. A bound request never marked seen
+  // was bound by a catch-up read that stopped at its final before saving any progress; it
+  // replays from the saved offset. Any read that gets past the request saves it as seen.
   const staged = d.prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries
     WHERE session_id IN (SELECT value FROM json_each(?))
       AND ((work_started_at >= ? AND work_turn_ended_at IS NULL) OR staged_at IS NOT NULL OR (request_fingerprints IS NOT NULL AND request_record_id IS NULL)
         OR (staged_at IS NULL AND request_record_id IS NOT NULL AND delivered_at >= ?
-          AND (native_reply_cursor LIKE 'turn:%' OR native_reply_cursor LIKE 'entry:%')))
+          AND (native_reply_cursor LIKE 'turn:%' OR native_reply_cursor LIKE 'entry:%' OR request_seen = 0)))
       AND ${pendingDelivery}`).all(sessions, now - ANNOUNCEMENT_FRESH_MS, now - UNSTAGED_FINAL_WATCH_MS) as unknown as Delivery[];
   for (const row of staged) {
     const session = registry.getSession(row.session_id);

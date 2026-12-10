@@ -1742,6 +1742,17 @@ test("an unstaged final settles only inside its window, alone, and survives a wo
   scan();
   assert.deepEqual(finals.map(f => [f.requestId, f.evidence]), [[started, "unstaged-single-input"]]);
 
+  // A work-start check whose first read holds both the request and its final binds the request
+  // and stops at the final before saving any cursor: the periodic scan still replays and settles it.
+  const firstRead = "start-first-read";
+  request(firstRead);
+  final(firstRead, "Already done.");
+  assert.equal(recordWorkStart(session, identity, firstRead), null, "no start for a request whose final is already written");
+  const bound = openDb().prepare("SELECT request_record_id, native_reply_cursor, request_seen FROM operator_request_deliveries WHERE request_id = ?").get(firstRead);
+  assert.deepEqual({ ...bound }, { request_record_id: firstRead + "-request", native_reply_cursor: null, request_seen: 0 });
+  scan();
+  assert.deepEqual(finals.map(f => [f.requestId, f.evidence]), [[started, "unstaged-single-input"], [firstRead, "unstaged-single-input"]]);
+
   // A final carrying other requests' receipts answers several requests: it settles none.
   const multi = "multiple-receipts";
   request(multi);
@@ -1761,5 +1772,5 @@ test("an unstaged final settles only inside its window, alone, and survives a wo
   scan();
   const row = openDb().prepare("SELECT request_record_id, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(late);
   assert.deepEqual({ ...row }, { request_record_id: late + "-request", final_record_id: null });
-  assert.deepEqual(finals.map(f => f.requestId), [started]);
+  assert.deepEqual(finals.map(f => f.requestId), [started, firstRead]);
 });

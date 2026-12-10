@@ -3011,8 +3011,12 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "schedule_upsert", schedule });
   }
 
+  // Emitted even when the mission was not live: deleting an ARCHIVED mission removes nothing
+  // from this catalog, but every open Missions panel still has to hear it to drop the row
+  // from its Archived list and count. A client drops an unknown id as a no-op.
   removeSchedule(id: string): void {
-    if (this.schedules.delete(id)) this.emitEvent({ type: "schedule_remove", id });
+    this.schedules.delete(id);
+    this.emitEvent({ type: "schedule_remove", id });
   }
 
   // ---- resident profiles (live catalog) ----

@@ -91,6 +91,7 @@ test("doctor with a plugin dir swaps the installed-mod checks for mod-dev and ke
     assert.equal(dev.find((c) => c.name === "daemon")?.status, "ok");
     const mutating = claude.invocations().filter((i) => i.argv[0] === "plugin" && ["install", "uninstall", "marketplace"].includes(i.argv[1] ?? ""));
     assert.deepEqual(mutating, [], "doctor installs nothing");
+    assert.equal(claude.invocations().some((i) => i.argv[0] === "plugin" && i.argv[1] === "list"), false, "nothing is listed for a row that is dropped");
 
     // A missing build fails mod-dev alone, and a normal run has the installed-mod checks instead.
     rmSync(plugin, { recursive: true, force: true });

@@ -35,3 +35,4 @@ export function assertScratchHome(repoRoot: string, stateHome: string): void;
 export function assertScratchInCheckout(repoRoot: string, stateHome: string): void;
 export function nestedLaunchError(env: NodeJS.ProcessEnv, launcher: Pick<Launcher, "label" | "refusesEnv">): string | null;
 export function acquireRunLock(lockDir: string, isAlive?: (pid: number) => boolean): () => void;
+export function waitForModBuild(logFile: string, timeoutMs?: number): Promise<boolean>;

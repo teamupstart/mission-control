@@ -21,6 +21,7 @@ export const LOCK_DIR_NAME = ".dev-state.lock";
 const HEALTH_TIMEOUT_MS = 90_000;
 const FOREMAN_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 5_000;
+const MOD_BUILD_TIMEOUT_MS = 60_000;
 
 /**
  * The agents the stack can open, keyed by the flag that selects one (`--claude`). Each entry names
@@ -111,11 +112,20 @@ function withoutTokenOverrides(base) {
 }
 
 /**
- * The daemon's and Foreman's environment: the dev port and state home, and nothing written into
- * the operator's own Claude settings. The agents they launch inherit it, so they report here too.
+ * The daemon's and Foreman's environment: the dev port and state home, nothing written into the
+ * operator's own Claude settings, and the folder Claude loads the v2 mod from. The daemon builds its
+ * own setup panel and `mod` step from this, so without that folder its panel would report the mod as
+ * not installed and its `mod` step could install over the operator's user-scope mod. The agents they
+ * launch inherit it, so they report here too.
  */
 export function stackEnv(base, port, paths) {
-  return { ...withoutTokenOverrides(base), MISSION_PORT: String(port), MISSION_HOME: paths.stateHome, CLAUDE_SETTINGS_PATH: paths.claudeSettings };
+  return {
+    ...withoutTokenOverrides(base),
+    MISSION_PORT: String(port),
+    MISSION_HOME: paths.stateHome,
+    CLAUDE_SETTINGS_PATH: paths.claudeSettings,
+    MISSION_MOD_PLUGIN_DIR: paths.pluginDir,
+  };
 }
 
 /**
@@ -127,11 +137,11 @@ export function claudeEnv(base, port, paths) {
 }
 
 /**
- * `mctl setup`'s environment: the stack's, plus the folder Claude loads the v2 mod from, so the
- * mod step checks that build and installs nothing over the operator's own user-scope mod.
+ * `mctl setup`'s environment: the stack's, which names the folder Claude loads the v2 mod from, so
+ * the mod step checks that build and installs nothing over the operator's own user-scope mod.
  */
 export function setupEnv(base, port, paths) {
-  return { ...stackEnv(base, port, paths), MISSION_MOD_PLUGIN_DIR: paths.pluginDir };
+  return stackEnv(base, port, paths);
 }
 
 /** The real `mctl setup`, run from source, so the dev stack takes every step a person's install does. */
@@ -289,6 +299,22 @@ async function waitForForeman(port, token) {
   return false;
 }
 
+/**
+ * Waits for the watch build's first publish. Every build starts by deleting the plugin folder, so the
+ * watcher's first pass leaves the folder without its bundle until it logs `bundle verified`; setup
+ * reads the folder, and reading it in that gap reports a build that exists as missing. Not fatal.
+ */
+export async function waitForModBuild(logFile, timeoutMs = MOD_BUILD_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (readFileSync(logFile, "utf8").includes("[dev:modv2] bundle verified")) return true;
+    } catch { /* the log is not there yet */ }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return false;
+}
+
 async function putJson(port, token, path, body) {
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: "PUT",
@@ -353,15 +379,25 @@ async function main() {
   // the mod (checked in place, never installed) and doctor. Run where the agent will open, because the
   // trust step trusts the repository it runs from. A failed step is reported and the stack goes on.
   const cwd = process.env.INIT_CWD || process.cwd();
+  if (!(await waitForModBuild(join(paths.logsDir, "modv2.log")))) {
+    say(`the mod's watch build has not published yet (see ${join(paths.logsDir, "modv2.log")}); setup may report it missing`);
+  }
   say("running mctl setup");
   const setup = setupCommand(repoRoot);
   const ran = spawnSync(setup.command, setup.args, { cwd, env: setupEnv(process.env, port, paths), stdio: "inherit" });
   if (ran.status !== 0) say("mctl setup reported a failed step (above); the stack is still starting");
-  await putJson(port, token, "/api/foreman/config", { enabled: true });
+  // `enabled` is Foreman itself; `autoBacklog` is the autopilot that launches enabled backlog tasks,
+  // and it ships off, so it is switched on here for the stack this script reports as autopilot on.
+  await putJson(port, token, "/api/foreman/config", { enabled: true, autoBacklog: true });
+  // A signal during setup has already begun stopping the stack; never start anything after it.
+  if (stopping) { await stopping; return 130; }
   // After the daemon answers, so the worker's first call reaches it instead of backing off.
   children.push(startChild("foreman", tsx, ["watch", "src/server/foreman/worker.ts"], childOpts));
   say("waiting for Foreman to take the lead");
   const foremanLeads = await waitForForeman(port, token);
+  // The same for a signal during the wait: the agent is not one of `children`, so launching it now
+  // would leave it running on the terminal with no stack behind it.
+  if (stopping) { await stopping; return 130; }
 
   say(`daemon   http://127.0.0.1:${port}  (state ${STATE_DIR_NAME}/)`);
   say(foremanLeads

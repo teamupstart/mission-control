@@ -18,6 +18,7 @@ import {
   setupCommand,
   setupEnv,
   stackEnv,
+  waitForModBuild,
 } from "../scripts/dev-headless-mode.mjs";
 
 const REPO = "/work/mission-control";
@@ -85,6 +86,23 @@ test("the stack runs beside the installed app and writes nothing into the operat
   assert.equal(env.MISSION_HOME, paths.stateHome);
   assert.equal(env.CLAUDE_SETTINGS_PATH, paths.claudeSettings);
   assert.equal(env.PATH, "/bin");
+});
+
+test("the daemon is told where the mod is loaded from, so its own setup never installs over the user-scope mod", () => {
+  assert.equal(stackEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_MOD_PLUGIN_DIR, paths.pluginDir);
+  assert.equal(setupEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_MOD_PLUGIN_DIR, paths.pluginDir);
+  assert.equal("MISSION_MOD_PLUGIN_DIR" in claudeEnv({ PATH: "/bin" }, DEV_PORT, paths), false, "the agent loads the mod by flag");
+});
+
+test("setup waits for the watch build's first publish, because every build deletes the plugin folder first", async () => {
+  const dir = tempDir("dev-modbuild-");
+  const log = join(dir, "modv2.log");
+  assert.equal(await waitForModBuild(log, 300), false, "no log yet");
+  writeFileSync(log, "[dev:modv2] watching src/modv2\n");
+  assert.equal(await waitForModBuild(log, 300), false, "watching is not published");
+  const waiting = waitForModBuild(log, 5_000);
+  setTimeout(() => writeFileSync(log, "[dev:modv2] watching src/modv2\n[dev:modv2] bundle verified\n"), 400);
+  assert.equal(await waiting, true);
 });
 
 test("Claude reaches the dev daemon by its port and home, and keeps its own settings path", () => {

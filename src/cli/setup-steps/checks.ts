@@ -390,6 +390,8 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
  * `mods-can-load` (nothing is installed to load), with `mod-dev` in place of the installed and staged mod checks.
  */
 async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorCheck[]> {
-  const { checks } = await baselineChecks(deps, () => null);
+  // Nothing is installed in dev mode, and the `mods-can-load` row is dropped below, so hand it an
+  // answer rather than let it run `claude plugin list` to produce a row nobody reads.
+  const { checks } = await baselineChecks(deps, () => Promise.resolve({ mod: null }));
   return [...checks.filter((c) => c.name !== "mods-can-load"), await checkDevPlugin(pluginDir), checkForemanLaunchAgent(deps)];
 }

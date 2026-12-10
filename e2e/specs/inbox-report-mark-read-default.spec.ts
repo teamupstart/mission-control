@@ -132,3 +132,52 @@ test("Cmd+Enter marks the open report read and opens the next one, while the rep
   await expect(inbox).toBeHidden();
   await expect.poll(() => readBy(daemon, session.id, third.id)).toBe("mark-read");
 });
+
+test("once the session has ended, Cmd+Enter in the follow-up box starts the follow-up and moves on, and does nothing while the box is empty", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const session = await idleSession(page, daemon, "Trace the flaky test");
+  const first = await report(daemon, session.cwd!, "Flaky test traced");
+  const second = await report(daemon, session.cwd!, "Retry loop audited");
+  // The session ends. It is never resumed, so each card offers a follow-up task instead of a reply.
+  const completed = await page.request.post(`${daemon.baseURL}/api/tasks/${session.task!.id}/complete`, { data: { outcome: "Traced" } });
+  expect(completed.ok(), await completed.text()).toBe(true);
+  await expect.poll(async () => {
+    const sessions = await (await page.request.get(`${daemon.baseURL}/api/sessions`)).json() as Session[];
+    return sessions.some((s) => s.id === session.id && s.state !== "exited");
+  }, { timeout: 60_000 }).toBe(false);
+
+  const inbox = await openInbox(page);
+  const list = inbox.getByRole("listbox", { name: "Inbox items" });
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  const row = (name: string) => list.getByRole("option", { name: new RegExp(name) });
+  await row(first.title).click();
+  const card = pane.getByRole("article", { name: `Report: ${first.title}` });
+  await expect(card).toContainText("never resumed");
+  const box = card.getByRole("textbox", { name: "Instructions for the follow-up task" });
+  const start = card.getByRole("button", { name: "Start a follow-up task" });
+  await expect(start).toBeDisabled();
+  const markBox = await card.getByRole("button", { name: "Mark read" }).boundingBox();
+  expect(markBox!.x, "Mark read sits before Start a follow-up task").toBeLessThan((await start.boundingBox())!.x);
+
+  // Cmd+Enter in the empty box: no task is filed, and the report is not marked read behind it.
+  await box.click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(row(first.title)).toBeVisible();
+  expect(await readBy(daemon, session.id, first.id)).toBeNull();
+  const tasksBefore = await (await page.request.get(`${daemon.baseURL}/api/tasks`)).json() as Task[];
+  expect(tasksBefore.some((t) => t.title === `Follow up: ${first.title}`)).toBe(false);
+
+  // With instructions, Cmd+Enter in the box starts the follow-up, and the next report opens.
+  await box.fill("Fix the race in the retry loop.");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(row(first.title)).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => readBy(daemon, session.id, first.id), { timeout: 30_000 }).toBe("follow-up");
+  const tasks = await (await page.request.get(`${daemon.baseURL}/api/tasks`)).json() as Task[];
+  const followUp = tasks.find((t) => t.title === `Follow up: ${first.title}`);
+  expect(followUp?.intent.startsWith("Fix the race in the retry loop.")).toBe(true);
+  await expect(list.getByRole("option", { selected: true })).toContainText(second.title);
+  await expect(pane.getByRole("status")).toHaveText("Done. Moved on to the next item.");
+  await expect(pane.getByRole("textbox", { name: "Instructions for the follow-up task" })).toHaveValue("");
+  await capture(inbox, "03-follow-up-started-moved-on", page);
+});

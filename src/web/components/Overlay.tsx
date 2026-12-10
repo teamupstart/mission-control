@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { DIALOG_DEFAULT_SELECTOR, fieldDefaultButton } from "../lib/dialog-default.ts";
 
 /**
  * The shared overlay primitive, and the single source of truth for "is an overlay open".
@@ -423,16 +424,16 @@ export function Overlay({
       // otherwise the first visible question is next. Do not skip a disabled default to
       // submit a different question. Native form submit buttons already declare a default;
       // non-form actions opt in with data-dialog-default, independent of their styling.
-      const selector = 'button[data-dialog-default], button[type="submit"]';
+      // Which buttons qualify is `lib/dialog-default.ts`'s rule, shared with the split inbox.
+      const selector = DIALOG_DEFAULT_SELECTOR;
       // A field can name the button its own Cmd+Enter belongs to (a reply box and its Send
       // reply), which outranks the dialog's default while the field has focus. Its words would
       // otherwise go unsent while the default acted on something else. A field whose button is
       // disabled (an empty reply) does nothing, as a disabled default does.
-      const fieldOwner = document.activeElement?.closest("[data-dialog-default-button]")?.getAttribute("data-dialog-default-button");
-      const fieldButton = fieldOwner ? document.getElementById(fieldOwner) : null;
+      const fieldButton = fieldDefaultButton(document.activeElement);
       const focused = document.activeElement?.closest("[data-dialog-action-scope], form");
       const scope = focused && panel.contains(focused) && focused.querySelector(selector) ? focused : panel;
-      const candidates = fieldButton instanceof HTMLButtonElement && panel.contains(fieldButton)
+      const candidates = fieldButton && panel.contains(fieldButton)
         ? [fieldButton]
         : [...scope.querySelectorAll<HTMLButtonElement>(selector)];
       const button = candidates.find((candidate) =>

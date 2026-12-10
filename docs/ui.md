@@ -13,8 +13,9 @@ cannot act on the shortcut.
 A text box can own the shortcut for its own button while it has focus: in the attention inbox an
 open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
 (or does nothing while the box is empty) rather than marking the report read. A box names its
-button with `data-dialog-default-button` set to the button's id, and the button carries
-`data-dialog-field-default` instead of `data-dialog-default`.
+button with `data-dialog-default-button` set to the button's id; that button is not itself a
+`data-dialog-default`. [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
+the rule for which buttons the shortcut can press, shared by the overlay and the split inbox.
 
 # The Line (the pipeline strip above the fleet)
 

@@ -314,8 +314,10 @@ test("Mark read is a report card's dialog default, and the reply box names Send 
     // The box's button is never the dialog default; the box names it by id instead.
     const owner = /<textarea[^>]*data-dialog-default-button="([^"]+)"/.exec(html)?.[1];
     assert.ok(owner, `${target.kind}: the box names its button`);
-    const send = new RegExp(`<button[^>]*id="${owner.replace(/[^\w-]/g, "\\$&")}"[^>]*data-dialog-field-default="true"[^>]*data-inbox-action="(reply|follow-up)"`);
+    const send = new RegExp(`<button[^>]*id="${owner.replace(/[^\w-]/g, "\\$&")}"[^>]*data-inbox-action="(reply|follow-up)"`);
     assert.match(html, send);
+    // The row is drawn once: Mark read, Mute and the answer's button share one actions row.
+    assert.equal(html.match(/class="agent-report-actions"/g)?.length, 1, `${target.kind}: one action row`);
   }
   // With no answer to give, Mark read is still the default.
   assert.match(await drawCard({ kind: "unreachable", sessionId: "s1" }), /data-dialog-default="true"[^>]*data-inbox-action="mark-read"/);

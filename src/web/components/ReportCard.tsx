@@ -155,6 +155,17 @@ export function ReportCard({
       )}
     </>
   );
+  // The card's one row of controls, drawn here once for every kind of answer: Mark read (the
+  // dialog's default for Cmd+Enter) leads, then the answer's own button when it has one, and Mute
+  // and Dismiss sit at the far edge. `ReportAnswer` hands over only its button.
+  const actionRow = (answer: ReactNode) => (
+    <div className="agent-report-actions">
+      {markRead}
+      {answer}
+      <span className="inbox-spacer" />
+      {noiseControls}
+    </div>
+  );
   return (
     <article data-voice-kind={voice && open ? "report" : undefined} data-voice-id={report.id} data-voice-session={report.sessionId} data-voice-key={speaker?.key} className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${report.title}`}>
       <div className="agent-report-head">
@@ -193,7 +204,7 @@ export function ReportCard({
               onOpenArchive={onOpenArchive}
             />
           )}
-          <ReportAnswer report={report} target={target} onReply={onReply} onFollowUp={onFollowUp} lead={markRead} trail={noiseControls} />
+          <ReportAnswer report={report} target={target} onReply={onReply} onFollowUp={onFollowUp} actionRow={actionRow} />
           {muted && (
             <p className="inbox-line dim agent-report-muted">
               {mutesNotifyOnly
@@ -210,36 +221,38 @@ export function ReportCard({
   );
 }
 
+/** What one kind of answer contributes: the lines and box above the row, and its button in it. */
+type AnswerParts = { body: ReactNode; button: ReactNode };
+
 /**
- * How the operator answers this report, by where its agent is now, and the card's one row of
- * controls beneath it. A follow-up task created by an earlier press whose dispatch failed
- * outranks everything else: its Retry dispatches that same task, so the box that would file a
- * second one is not offered.
+ * How the operator answers this report, by where its agent is now. A follow-up task created by
+ * an earlier press whose dispatch failed outranks everything else: its Retry dispatches that same
+ * task, so the box that would file a second one is not offered.
  *
- * The row leads with `lead` (Mark read, the dialog's default for Cmd+Enter), then the answer's
- * own button (Send reply, Start a follow-up task, or Retry), and ends with `trail` (Mute and
- * Dismiss) at its far edge. Cmd+Enter typed in the reply box belongs to the box: it sends the
- * reply, or does nothing while the box is empty, and never marks the report read behind it.
+ * Every kind of answer is reduced to `AnswerParts` by one exhaustive switch, and the card's row
+ * (`actionRow`, owned by `ReportCard`) is drawn once below them, so no kind can leave out Mark
+ * read, Mute or Dismiss. The draft and the send state stay here, so a keystroke re-renders this
+ * part of the card alone. Cmd+Enter typed in the box belongs to the box: it presses the box's own
+ * button (`data-dialog-default-button`), which does nothing while the box is empty, and never
+ * marks the report read behind it.
  */
 function ReportAnswer({
   report,
   target,
   onReply,
   onFollowUp,
-  lead,
-  trail,
+  actionRow,
 }: {
   report: ReportItem;
   target: ReplyTarget;
   onReply: (text: string) => Promise<string | null>;
   onFollowUp: (text: string) => Promise<string | null>;
-  lead: ReactNode;
-  trail: ReactNode;
+  actionRow: (answer: ReactNode) => ReactNode;
 }): React.JSX.Element {
   const author = useReportAuthorIdentity(report.author);
   const name = spokenNameLabel(author);
   // Held by chain outside React state (`lib/reportDrafts.ts`): a replacement report keeps the
-  // words, and a keystroke re-renders this card alone.
+  // words, and a keystroke re-renders this part of the card alone.
   const [draft, onDraft] = useReportDraft(report.rootId);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -253,22 +266,12 @@ function ReportAnswer({
       setFailure(error);
     });
   };
-  const failureLine = failure && <p className="inbox-line inbox-error" role="alert">{failure}</p>;
-  const actions = (answer: ReactNode = null) => (
-    <div className="agent-report-actions">
-      {lead}
-      {answer}
-      <span className="inbox-spacer" />
-      {trail}
-    </div>
-  );
 
-  if (report.followUpTaskId !== null && report.readAt === null) {
-    return (
-      <div className="agent-report-answer">
-        <p className="inbox-line">Follow-up task created but not started.</p>
-        {failureLine}
-        {actions(
+  const parts = ((): AnswerParts => {
+    if (report.followUpTaskId !== null && report.readAt === null) {
+      return {
+        body: <p className="inbox-line">Follow-up task created but not started.</p>,
+        button: (
           <InboxActionButton
             action="follow-up"
             name={author}
@@ -278,65 +281,66 @@ function ReportAnswer({
             disabled={busy}
             cardOpen
             onClick={() => run(onFollowUp, "")}
-          />,
-        )}
-      </div>
-    );
-  }
-
-  switch (target.kind) {
-    case "resident-not-running":
-      return (
-        <div className="agent-report-answer">
-          <p className="inbox-line"><strong>{name} isn't running.</strong></p>
-          <p className="inbox-line dim">To reply, launch it again from the Residents drawer.</p>
-          {actions()}
-        </div>
-      );
-    case "unreachable":
-      return (
-        <div className="agent-report-answer">
-          <p className="inbox-line dim">
-            {name}'s session is still running but cannot take a message from here. It is not ended,
-            so no follow-up task is offered either.
-          </p>
-          {actions()}
-        </div>
-      );
-    case "gone-no-repository":
-      return (
-        <div className="agent-report-answer">
-          <p className="inbox-line dim">
-            This session has ended, and its report recorded no repository, so a follow-up task
-            cannot be started from here.
-          </p>
-          {actions()}
-        </div>
-      );
-    case "live":
-    case "gone": {
-      const live = target.kind === "live";
-      const label = live ? `Reply to ${name}` : "Instructions for the follow-up task";
-      return (
-        <div className="agent-report-answer">
-          {!live && (
-            <p className="inbox-line dim">
-              This session has ended and is never resumed. A follow-up task starts a new session
-              with this report as its context.
-            </p>
-          )}
-          <textarea
-            className="agent-report-reply"
-            aria-label={label}
-            placeholder={live ? `Reply to ${name}. The message names and restates this report` : "What the follow-up task should do"}
-            rows={3}
-            value={draft}
-            disabled={busy}
-            data-dialog-default-button={sendId}
-            onChange={(event) => onDraft(event.target.value)}
           />
-          {failureLine}
-          {actions(live ? (
+        ),
+      };
+    }
+    switch (target.kind) {
+      case "resident-not-running":
+        return {
+          body: (
+            <>
+              <p className="inbox-line"><strong>{name} isn't running.</strong></p>
+              <p className="inbox-line dim">To reply, launch it again from the Residents drawer.</p>
+            </>
+          ),
+          button: null,
+        };
+      case "unreachable":
+        return {
+          body: (
+            <p className="inbox-line dim">
+              {name}'s session is still running but cannot take a message from here. It is not ended,
+              so no follow-up task is offered either.
+            </p>
+          ),
+          button: null,
+        };
+      case "gone-no-repository":
+        return {
+          body: (
+            <p className="inbox-line dim">
+              This session has ended, and its report recorded no repository, so a follow-up task
+              cannot be started from here.
+            </p>
+          ),
+          button: null,
+        };
+      case "live":
+      case "gone": {
+        const live = target.kind === "live";
+        return {
+          body: (
+            <>
+              {!live && (
+                <p className="inbox-line dim">
+                  This session has ended and is never resumed. A follow-up task starts a new session
+                  with this report as its context.
+                </p>
+              )}
+              <textarea
+                className="agent-report-reply"
+                aria-label={live ? `Reply to ${name}` : "Instructions for the follow-up task"}
+                placeholder={live ? `Reply to ${name}. The message names and restates this report` : "What the follow-up task should do"}
+                rows={3}
+                value={draft}
+                disabled={busy}
+                data-dialog-default-button={sendId}
+                onChange={(event) => onDraft(event.target.value)}
+              />
+            </>
+          ),
+          button: live ? (
             <InboxActionButton
               action="reply"
               id={sendId}
@@ -345,7 +349,6 @@ function ReportAnswer({
               tooltip="Send this reply to the agent as your message (Cmd+Enter in the reply box). It marks the report read"
               disabled={busy || !draft.trim()}
               cardOpen
-              fieldDefault
               onDictate={text => run(onReply, text)}
               dictateDisabled={busy}
               onClick={() => run(onReply, draft)}
@@ -359,16 +362,23 @@ function ReportAnswer({
               tooltip="Dispatch a new task in this report's repository with your words and the report as context (Cmd+Enter in the box). It marks the report read once the task is dispatched"
               disabled={busy || !draft.trim()}
               cardOpen
-              fieldDefault
               onDictate={text => run(onFollowUp, text)}
               dictateDisabled={busy}
               onClick={() => run(onFollowUp, draft)}
             />
-          ))}
-        </div>
-      );
+          ),
+        };
+      }
     }
-  }
+  })();
+
+  return (
+    <div className="agent-report-answer">
+      {parts.body}
+      {failure && <p className="inbox-line inbox-error" role="alert">{failure}</p>}
+      {actionRow(parts.button)}
+    </div>
+  );
 }
 
 /**

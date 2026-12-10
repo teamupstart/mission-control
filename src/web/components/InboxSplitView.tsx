@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { relativeTime } from "../lib/format.ts";
+import { dialogSubmitButton } from "../lib/dialog-default.ts";
 import {
   INBOX_SPLIT_KIND_LABELS,
   INBOX_SPLIT_TAB_LABELS,
@@ -163,7 +164,7 @@ export function InboxSplitView({
     if (!element) return;
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("button[data-dialog-default], button[data-dialog-field-default], button[type='submit']")) submitted.current = selectedRef.current;
+      if (dialogSubmitButton(target)) submitted.current = selectedRef.current;
     };
     element.addEventListener("click", onClick, true);
     return () => element.removeEventListener("click", onClick, true);

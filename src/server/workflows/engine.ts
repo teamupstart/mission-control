@@ -72,6 +72,7 @@ import { type WorkflowStore, type WorkflowRunMetadata, workflowJson } from "./st
 import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
 import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, recoverClippedPersonaVerdictMiss, verdictRequestedChanges } from "./verdict.ts";
 import { workflowLog } from "./log.ts";
+import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
 import { resolveSubmissionImageInputs } from "./images.ts";
 import { getWorkflowPolicy } from "./config.ts";
 import {
@@ -2196,27 +2197,45 @@ export class WorkflowEngine {
     if (!isRepositoryReviewProvider(provider)) {
       throw new Error("Local Inspector reviews read the repository, which only Claude Code and Codex can do. Choose one of them for the Inspector in Settings > Models.");
     }
-    const callId = randomUUID();
     const purpose = "inspector_review";
-    this.store.insertLlmCall({
-      id: callId, runId: run.id, submissionId: submission.id, nodeAttemptId: attempt.id, purpose,
-      runner: execution.runner.id, model: execution.model.id, effort: execution.effort,
-      attempt: 1, state: "running", startedAt: this.now(), finishedAt: null, durationMs: null,
-      inputBytes: Buffer.byteLength(prompt), outputBytes: 0, costUsd: null, errorCode: null,
-    });
-    try {
-      const raw = await this.repositoryReview.run({
-        attemptId: attempt.id, submissionId: submission.id, prompt, offDiffFindings,
-        accounting: { runId: run.id, purpose, attempt: 1, callId },
-        execution: { provider, model: execution.model.id, effort: execution.effort },
-        images: [], deadline: Date.now() + timeoutMs,
-      }, signal);
-      this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
-      return raw;
-    } catch (error) {
-      this.store.finishLlmCall(callId, "failed", 0, error instanceof ProviderFailure && error.kind === "authentication" ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
-      throw error;
+    const deadline = Date.now() + timeoutMs;
+    // The review copies the login's access token, which another Claude or Codex process can
+    // rotate mid-review. One refused copy earns one retry with a fresh read, in the same deadline.
+    const credentials = new ReviewCredentialMemory();
+    for (let call = 1; ; call++) {
+      const callId = randomUUID();
+      this.store.insertLlmCall({
+        id: callId, runId: run.id, submissionId: submission.id, nodeAttemptId: attempt.id, purpose,
+        runner: execution.runner.id, model: execution.model.id, effort: execution.effort,
+        attempt: call, state: "running", startedAt: this.now(), finishedAt: null, durationMs: null,
+        inputBytes: Buffer.byteLength(prompt), outputBytes: 0, costUsd: null, errorCode: null,
+      });
+      try {
+        const raw = await this.repositoryReview.run({
+          attemptId: attempt.id, submissionId: submission.id, prompt, offDiffFindings,
+          accounting: { runId: run.id, purpose, attempt: call, callId },
+          execution: { provider, model: execution.model.id, effort: execution.effort },
+          images: [], deadline,
+        }, signal, credentials);
+        this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
+        if (call > 1) this.noteRefreshedLogin(run.id, attempt, provider, callId);
+        return raw;
+      } catch (error) {
+        const authentication = error instanceof ProviderFailure && error.kind === "authentication";
+        this.store.finishLlmCall(callId, "failed", 0, authentication ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+        if (!authentication || call > 1 || credentials.rejections !== 1 || signal.aborted || Date.now() >= deadline) throw error;
+        workflowLog("info", { run: run.id, event: "local_inspector_login_reread", call: callId, runner: provider, attempt: call });
+      }
     }
+  }
+
+  /** A retried review that succeeded: a timeline note, never an operator card. */
+  private noteRefreshedLogin(runId: string, attempt: WorkflowNodeAttempt, provider: string, callId: string) {
+    workflowLog("info", { run: runId, event: "local_inspector_login_refreshed", call: callId, runner: provider, attempt: 2 });
+    this.store.appendEvent(runId, "local_inspector_login_refreshed", {
+      nodeId: attempt.nodeId, attemptId: attempt.id, submissionId: attempt.submissionId, provider,
+      reason: "the provider rejected the login this review copied, so the review read the login again and completed",
+    }, this.now());
   }
 
   /** An incomplete review takes the graph's failure edge without inventing a model verdict. */

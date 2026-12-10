@@ -4,6 +4,7 @@ import type {
   PersonaWorkloadReconciliation,
   RepositoryViewDescriptor,
 } from "@shared/repository-access.ts";
+import type { ReviewCredentialMemory } from "./credentials.ts";
 
 /**
  * Supervisor-owned sinks an in-process executor calls synchronously at a boundary that must
@@ -22,6 +23,8 @@ export interface PersonaWorkloadSinks {
     event: Extract<PersonaWorkloadEvent, { type: "persona_returned" }>,
     history: readonly PersonaWorkloadEvent[],
   ): void;
+  /** The review's credential memory: the copy handed to the provider, and the copies it refused. */
+  credentials?: ReviewCredentialMemory;
 }
 export interface PersonaWorkloadExecutor {
   readonly repositoryEvidenceCapability?: string;

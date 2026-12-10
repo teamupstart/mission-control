@@ -655,6 +655,14 @@ reader tests run without provider binaries. `npm run smoke` verifies both built 
 
 ## Provider sign-in
 
-Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each attempt gets a private Codex home with access and identity tokens. Refresh and rotation stay with the original CLI. The repository MCP receives a scrubbed environment.
+Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each workload reads the login again and copies only its access token, with identity tokens for Codex, into a private home. Refresh and rotation stay with the original CLI, and the refresh token is never copied. A login that expires within two minutes is treated as expired. The repository MCP receives a scrubbed environment.
+
+A copied access token can be revoked while a review runs, because another Claude Code or Codex process refreshed the login after the copy. The login itself is still healthy. When the provider refuses a copy after it started, the Local Inspector reads the login again and runs the review once more, in the same attempt and before the same deadline. Both workloads share the attempt's one execution, which is spent only if a provider returns. A retry that succeeds adds a **Local inspector login refreshed** line to the run timeline and raises no operator card. The review keeps a digest of each refused copy, never the token, and does not send a refused copy again:
+
+- If the fresh read returns the same rejected login, the stage blocks without a second launch. The message says the login this review copied was rejected and a fresh read returned the same credential, and asks you to open Claude Code and sign in again with `/login`, or run `codex login`.
+- If a daemon credential such as `ANTHROPIC_API_KEY` was refused, the message names that variable. Configure a valid one.
+- If the fresh read finds no login or an expired one, or the provider also refuses the fresh copy, the stage asks you to sign in or configure a daemon credential.
+
+Personas with read access do not retry yet. Their refusal asks you to sign in.
 
 If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { repositoryProviderEnvironment } from "../src/server/workflows/persona-workload/credentials.ts";
+import {
+  LOGIN_EXPIRY_MARGIN_MS, repositoryProviderEnvironment, ReviewCredentialMemory,
+} from "../src/server/workflows/persona-workload/credentials.ts";
 import { claudeProviderFailure, ProviderFailure } from "../src/server/llm/provider-failure.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -16,8 +18,8 @@ const login = {
 
 test("review credentials exclude refresh tokens and use a private Codex file", async () => {
   const root = tempDir("review-credentials-");
-  assert.deepEqual(await repositoryProviderEnvironment("claude", root, login), { CLAUDE_CODE_OAUTH_TOKEN: "access" });
-  assert.deepEqual(await repositoryProviderEnvironment("codex", root, login), {});
+  assert.deepEqual(await repositoryProviderEnvironment("claude", root, undefined, login), { CLAUDE_CODE_OAUTH_TOKEN: "access" });
+  assert.deepEqual(await repositoryProviderEnvironment("codex", root, undefined, login), {});
   const path = join(root, "auth.json");
   const stored = await readFile(path, "utf8");
   assert.ok(!stored.includes("private"));
@@ -28,8 +30,8 @@ test("review credentials exclude refresh tokens and use a private Codex file", a
 test("explicit keys take precedence and stay provider scoped", async () => {
   const options = { env: { OPENAI_API_KEY: "openai", ANTHROPIC_API_KEY: "anthropic" },
     readClaudeLogin: async (): Promise<string> => assert.fail(), readCodexLogin: async (): Promise<string> => assert.fail() };
-  assert.deepEqual(await repositoryProviderEnvironment("claude", "", options), { ANTHROPIC_API_KEY: "anthropic" });
-  assert.deepEqual(await repositoryProviderEnvironment("codex", "", options), { OPENAI_API_KEY: "openai" });
+  assert.deepEqual(await repositoryProviderEnvironment("claude", "", undefined, options), { ANTHROPIC_API_KEY: "anthropic" });
+  assert.deepEqual(await repositoryProviderEnvironment("codex", "", undefined, options), { OPENAI_API_KEY: "openai" });
 });
 
 test("expired logins give a safe runner-specific repair", async () => {
@@ -39,7 +41,7 @@ test("expired logins give a safe runner-specific repair", async () => {
     readCodexLogin: async () => JSON.stringify({ tokens: { access_token: "secret." + payload + ".sig", account_id: "id", id_token: "id" } }),
   };
   for (const provider of ["claude", "codex"] as const) {
-    await assert.rejects(repositoryProviderEnvironment(provider, "", options), (error: unknown) =>
+    await assert.rejects(repositoryProviderEnvironment(provider, "", undefined, options), (error: unknown) =>
       error instanceof ProviderFailure && error.kind === "authentication" && error.message.toLowerCase().includes(provider)
       && !error.message.includes("secret"));
   }
@@ -51,4 +53,60 @@ test("provider diagnostics recognize both CLI authentication responses", () => {
   assert.equal(failure?.kind, "authentication");
   assert.match(failure.message, /Not logged in/);
   assert.equal(new ProviderFailure("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header").kind, "authentication");
+});
+
+test("a login that expires within the margin is refused before it is copied", async () => {
+  const claude = (expiresAt: number) => ({ env: {}, readCodexLogin: async (): Promise<string> => assert.fail(),
+    readClaudeLogin: async () => JSON.stringify({ claudeAiOauth: { accessToken: "secret-soon", expiresAt } }) });
+  const codex = (exp: number) => ({ env: {}, readClaudeLogin: async (): Promise<string> => assert.fail(),
+    readCodexLogin: async () => JSON.stringify({ tokens: { account_id: "id", id_token: "id",
+      access_token: "secret-soon." + Buffer.from(JSON.stringify({ exp })).toString("base64url") + ".sig" } }) });
+  const soon = Date.now() + LOGIN_EXPIRY_MARGIN_MS - 5_000, later = Date.now() + LOGIN_EXPIRY_MARGIN_MS + 60_000;
+  await assert.rejects(repositoryProviderEnvironment("claude", "", undefined, claude(soon)), (error: unknown) =>
+    error instanceof ProviderFailure && /Sign in to Claude/.test(error.message) && !error.message.includes("secret"));
+  await assert.rejects(repositoryProviderEnvironment("codex", tempDir("review-credentials-"), undefined, codex(soon / 1000)),
+    (error: unknown) => error instanceof ProviderFailure && /Sign in to Codex/.test(error.message));
+  assert.deepEqual(await repositoryProviderEnvironment("claude", "", undefined, claude(later)), { CLAUDE_CODE_OAUTH_TOKEN: "secret-soon" });
+  assert.deepEqual(await repositoryProviderEnvironment("codex", tempDir("review-credentials-"), undefined, codex(later / 1000)), {});
+});
+
+test("a review never resends a credential its provider refused", async () => {
+  let token = "secret-first";
+  const options = { env: {}, readCodexLogin: async (): Promise<string> => assert.fail(),
+    readClaudeLogin: async () => JSON.stringify({ claudeAiOauth: { accessToken: token, refreshToken: "secret-refresh" } }) };
+  const memory = new ReviewCredentialMemory();
+  memory.reject("ignored before any copy");
+  assert.equal(memory.rejections, 0);
+  assert.deepEqual(await repositoryProviderEnvironment("claude", "", memory, options), { CLAUDE_CODE_OAUTH_TOKEN: "secret-first" });
+  memory.reject("Claude success (api_error): Failed to authenticate: OAuth token revoked");
+  assert.equal(memory.rejections, 1);
+  await assert.rejects(repositoryProviderEnvironment("claude", "", memory, options), (error: unknown) => {
+    assert.ok(error instanceof ProviderFailure && error.kind === "authentication");
+    assert.match(error.message, /^Claude rejected the login this review copied, and a fresh read of the Claude login returned the same rejected credential\. Open Claude Code and sign in again with \/login, then retry\. Claude success \(api_error\): Failed to authenticate: OAuth token revoked$/);
+    assert.ok(!error.message.includes("secret"));
+    return true;
+  });
+  token = "secret-second";
+  assert.deepEqual(await repositoryProviderEnvironment("claude", "", memory, options), { CLAUDE_CODE_OAUTH_TOKEN: "secret-second" });
+  assert.equal(memory.rejections, 1, "a fresh copy is not rejected until its provider refuses it");
+  assert.ok(!JSON.stringify(memory).includes("secret"), "the memory holds digests, never a credential");
+});
+
+test("a refused environment credential is named without its value", async () => {
+  const memory = new ReviewCredentialMemory();
+  const options = { env: { OPENAI_API_KEY: "secret-env" },
+    readClaudeLogin: async (): Promise<string> => assert.fail(), readCodexLogin: async (): Promise<string> => assert.fail() };
+  await repositoryProviderEnvironment("codex", "", memory, options);
+  memory.reject("Unexpected status 401 Unauthorized");
+  await assert.rejects(repositoryProviderEnvironment("codex", "", memory, options), (error: unknown) =>
+    error instanceof ProviderFailure && error.message.startsWith("Codex rejected the OPENAI_API_KEY configured for the daemon.")
+    && !error.message.includes("secret"));
+});
+
+test("revoked and expired OAuth wording is an authentication failure", () => {
+  for (const text of ["OAuth token revoked", "OAuth token has been revoked", "OAuth token has expired",
+    "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"token_revoked\"}}", "The OAuth access token is expired"]) {
+    assert.equal(new ProviderFailure(text, "api_error").kind, "authentication", text);
+  }
+  assert.equal(new ProviderFailure("cache token expired; retrying", "api_error").kind, "retryable");
 });

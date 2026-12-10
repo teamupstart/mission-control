@@ -1,4 +1,6 @@
-import { credentialRepair, repositoryProviderEnvironment } from "./persona-workload/credentials.ts";
+import {
+  credentialRejectedTwiceRepair, credentialRepair, repositoryProviderEnvironment, type ReviewCredentialMemory,
+} from "./persona-workload/credentials.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "../llm/spend.ts";
 import type { LlmSpendReport } from "@shared/llm-spend.ts";
@@ -174,15 +176,16 @@ export class RepositoryReview {
     return localRepositoryExecutor(service, this.local);
   }
 
-  async run(input: ReviewInput, shutdown: AbortSignal): Promise<string> {
+  /** `credentials` spans every workload of one review, so a retry never resends a refused copy. */
+  async run(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentialMemory): Promise<string> {
     const id = input.accounting.callId;
     if (this.dispatching.has(id)) throw new Error("Repository workload is already dispatching");
     this.dispatching.add(id);
-    try { return await this.dispatch(input, shutdown); }
+    try { return await this.dispatch(input, shutdown, credentials); }
     finally { this.dispatching.delete(id); }
   }
 
-  private async dispatch(input: ReviewInput, shutdown: AbortSignal): Promise<string> {
+  private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentialMemory): Promise<string> {
     const { offDiffFindings, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
@@ -245,6 +248,7 @@ export class RepositoryReview {
     let recorded = cursor.fork();
     let returnRecorded = false;
     let queriedRepository = false;
+    let providerStarted = false;
     const inspectedPaths = new Set<string>();
     try {
       signal.throwIfAborted();
@@ -255,6 +259,7 @@ export class RepositoryReview {
           const parsed = this.orderedSinkReturn(request, event, history);
           this.store.recordRepositoryReturn(request, parsed, eventHash(parsed));
         },
+        credentials,
       })[Symbol.asyncIterator]();
       while (true) {
         const next = await untilAbort(events.next(), signal);
@@ -268,6 +273,7 @@ export class RepositoryReview {
         this.store.recordRepositoryEvent(request, event, eventHash(event), () => Boolean(this.current(id)));
         recorded = cursor.fork();
         if (event.type === "persona_returned") returnRecorded = true;
+        if (event.type === "persona_started") providerStarted = true;
         if (event.type === "repository_query") {
           const { audit } = event;
           // The provider can issue a replacement on the same reader. Keep the
@@ -291,8 +297,10 @@ export class RepositoryReview {
         errorCode = terminal.result.code;
         const { diagnostic, capabilityReason, providerFailure } = terminal.result;
         if (providerFailure === "authentication") {
-          const repair = credentialRepair(request.execution.provider);
-          const reason = diagnostic && diagnostic !== repair ? repair + " " + diagnostic : repair;
+          // A credential preflight's diagnostic is already its repair; a provider's refusal needs one.
+          const provider = request.execution.provider;
+          const repair = (credentials?.rejections ?? 0) > 1 ? credentialRejectedTwiceRepair(provider) : credentialRepair(provider);
+          const reason = !providerStarted && diagnostic ? diagnostic : [repair, diagnostic].filter(Boolean).join(" ");
           throw new ProviderFailure(reason, null, providerFailure);
         }
         if (providerFailure) throw new ProviderFailure(diagnostic ?? errorCode, null, providerFailure);

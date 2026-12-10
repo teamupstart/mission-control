@@ -7,6 +7,8 @@ import { MOD_MARKETPLACE, MOD_PLUGIN_NAMES, MOD_VERSIONS, RETIRED_MOD, SHIPPED_M
 import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
+import { shaperSwitchedOn, type Shaper } from "@shared/shaping.ts";
+import { readShaping, sendsCallerUser } from "../shaping.ts";
 import type { SetupDeps } from "./context.ts";
 import { checkKeys } from "./keys.ts";
 import { checkForemanLaunchAgent, checkModsCanLoad } from "./mods-checks.ts";
@@ -372,6 +374,7 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   checks.push(await checkModCalls(claude, deps));
   checks.push(await checkKeys(deps));
   checks.push(checkForemanLaunchAgent(deps));
+  checks.push(...(await checkShaping(deps)));
   return checks;
 }
 
@@ -383,5 +386,54 @@ async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorC
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
   const canRun = (await checkModsCanLoad(claude, deps, null)).filter((c) => c.name !== "mods-can-load");
-  return [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...canRun, await checkDevPlugin(pluginDir), await checkKeys(deps), checkForemanLaunchAgent(deps)];
+  return [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...canRun, await checkDevPlugin(pluginDir), await checkKeys(deps), checkForemanLaunchAgent(deps), ...(await checkShaping(deps))];
+}
+
+/**
+ * Task shaping as `mctl setup` leaves it, read from `GET /api/shaping` and nothing else: the flag
+ * is on, a caller identity is declared when a registered shaper sends one, and every registered
+ * shaper is switched on. Read only and offline: no shaper is dry-run, so doctor never reaches a
+ * shaper's server. All three are always reported: when the route cannot be read, the caller and
+ * shapers checks say they cannot be checked yet. See `docs/task-shaping.md#set-up-from-mctl`.
+ */
+export async function checkShaping(deps: SetupDeps): Promise<DoctorCheck[]> {
+  const api = { env: { ...deps.env, MISSION_HOME: deps.stateDir }, fetch: deps.fetch };
+  let config: Awaited<ReturnType<typeof readShaping>>["config"];
+  try {
+    ({ config } = await readShaping(api));
+  } catch (error) {
+    const status = (error as { status?: unknown }).status;
+    const flag: DoctorCheck = status === 404
+      ? { name: "shaping-flag", status: "fail", message: "task shaping is off", fix: "Run `mctl setup`." }
+      : status === 401
+        ? { name: "shaping-flag", status: "fail", message: "cannot be checked until the daemon accepts the token", fix: "Fix the token check first." }
+        : { name: "shaping-flag", status: "fail", message: "task shaping could not be read (" + (error instanceof Error ? error.message : String(error)) + ")", fix: "Fix the daemon check first." };
+    const blocked = (name: string): DoctorCheck => ({ name, status: "fail", message: "cannot be checked until task shaping can be read", fix: "Fix the shaping-flag check first." });
+    return [flag, blocked("shaping-caller"), blocked("shaping-shapers")];
+  }
+  const checks: DoctorCheck[] = [{ name: "shaping-flag", status: "ok", message: "task shaping is on" }];
+  const registered = config.shapers.filter((entry): entry is Shaper => !("unsupported" in entry));
+  const caller = config.caller.user.trim();
+  const sending = registered.filter(sendsCallerUser).map((shaper) => shaper.id);
+  if (caller) checks.push({ name: "shaping-caller", status: "ok", message: "the caller identity is declared as " + caller });
+  else if (sending.length === 0) checks.push({ name: "shaping-caller", status: "ok", message: "no caller identity is declared, and no registered shaper sends one" });
+  else {
+    checks.push({
+      name: "shaping-caller", status: "fail",
+      message: sending.join(", ") + " send {caller.user}, and no caller identity is declared, so every call is refused",
+      fix: "Declare it in Settings > Task shaping, or run `mctl setup --shapers <path> --caller <your username>`.",
+    });
+  }
+  const ids = config.shapers.map((entry) => entry.id);
+  const off = ids.filter((shaperId) => !shaperSwitchedOn(config, shaperId, "registered"));
+  if (ids.length === 0) checks.push({ name: "shaping-shapers", status: "ok", message: "no shapers are registered" });
+  else if (off.length === 0) checks.push({ name: "shaping-shapers", status: "ok", message: "every registered shaper is on (" + ids.join(", ") + ")" });
+  else {
+    checks.push({
+      name: "shaping-shapers", status: "warn",
+      message: off.join(", ") + (off.length === 1 ? " is" : " are") + " registered and switched off",
+      fix: "Dry-run and switch them on in Settings > Task shaping, or run `mctl setup --shapers <path>` again.",
+    });
+  }
+  return checks;
 }

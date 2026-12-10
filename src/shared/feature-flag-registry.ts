@@ -34,6 +34,12 @@ export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 
 /**
+ * The one owner of the task shaping preview's id: shapers are called at dispatch only while it is
+ * on. `mctl setup` turns it on with the headless flags. See `docs/task-shaping.md`.
+ */
+export const TASK_SHAPING_FLAG_ID = "task-shaping" as const;
+
+/**
  * The one owner of the shaper sign-in preview's id. A remote shaper whose server carries the
  * `auth` marker is called only while it is on and signed in. See `docs/task-shaping.md`.
  */
@@ -228,7 +234,7 @@ export const FEATURE_FLAGS = [
     keywords: ["keyboard", "shortcuts", "keybindings", "terminal", "claude code", "plugin", "sessions", "residents"],
   },
   {
-    id: "task-shaping",
+    id: TASK_SHAPING_FLAG_ID,
     label: "Task shaping",
     description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
     stage: "preview",

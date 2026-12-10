@@ -189,7 +189,7 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.match(result.out, /- codex: step not available in this build/);
     assert.match(result.out, /ok {4}keys: bound 23 chords \(ctrl\+x i, d, 1-9, r 1-9, \], \[, \/\) in /);
     assert.match(result.out, /ok {4}keys: all 23 keyboard shortcuts are bound/);
-    assert.match(result.out, /ok {4}doctor: all 16 checks passed/);
+    assert.match(result.out, /ok {4}doctor: all 19 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
     // The chords went into the temp home's Claude config, never the operator's own.
     const bound = JSON.parse(readFileSync(join(r.home, ".claude", "keybindings.json"), "utf8")) as { bindings: { context: string; bindings: Record<string, string> }[] };
@@ -385,7 +385,7 @@ test("setup reports an unauthorized preview flag change", async () => {
     r.env.MISSION_API_TOKEN = "wrong-token";
     const result = await r.run("setup");
     assert.equal(result.code, 1);
-    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode, the launcher and the keyboard shortcuts\): HTTP 401/);
+    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode, the launcher, the keyboard shortcuts and task shaping\): HTTP 401/);
     assert.equal((await r.run("doctor")).code, 1);
   } finally { await r.cleanup(); }
 });
@@ -460,12 +460,13 @@ test("doctor fails the token check when the daemon refuses the token the mod wou
       "the check asks a token-checked route with the token the mod reads",
     );
 
-    // A token from another state directory: health still answers, so every other check passes.
+    // A token from another state directory: health still answers, so every check that does not
+    // need the token passes, and the three task shaping checks, which read a token-checked route, cannot run.
     r.env.MISSION_API_TOKEN = "stale-token";
     const refused = await r.run("doctor");
     assert.equal(refused.code, 1);
     assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Point MISSION_HOME at the state directory/);
-    assert.match(refused.err, /1 of 16 checks failed/);
+    assert.match(refused.err, /4 of 19 checks failed/);
 
     // No token anywhere: named by the file the mod would read.
     delete r.env.MISSION_API_TOKEN;
@@ -1134,7 +1135,7 @@ test("doctor always prints all seven checks, saying so when one cannot run", asy
     const fresh = await r.run("doctor");
     assert.ok(lines(fresh.out).every(Boolean), fresh.out);
     assert.match(fresh.out, /FAIL {2}mod-current: cannot be checked: the mod is not installed/);
-    assert.match(fresh.err, /of 16 checks failed/);
+    assert.match(fresh.err, /of 19 checks failed/);
 
     // An unreadable listing.
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "boom", times: 5 } } });
@@ -1147,7 +1148,7 @@ test("doctor always prints all seven checks, saying so when one cannot run", asy
     const none = await r.run("doctor");
     assert.ok(lines(none.out).every(Boolean), none.out);
     assert.match(none.out, /FAIL {2}mod-current: cannot be checked without claude/);
-    assert.match(none.err, /of 16 checks failed/);
+    assert.match(none.err, /of 19 checks failed/);
   } finally {
     await r.cleanup();
   }
@@ -1177,7 +1178,7 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
     }
     assert.match(missing.out, /ok {4}mod-enabled: /);
     assert.match(missing.out, /FAIL {2}mod-current: no staged mod at /);
-    assert.match(missing.err, /2 of 16 checks failed/, "mod-current and mod-calls both fail");
+    assert.match(missing.err, /2 of 19 checks failed/, "mod-current and mod-calls both fail");
   } finally {
     await r.cleanup();
   }

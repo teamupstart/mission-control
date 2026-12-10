@@ -8,7 +8,7 @@ import { z } from "zod";
  */
 
 /** The steps of `mctl setup`, in the order it runs them. */
-export const SETUP_STEP_IDS = ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"] as const;
+export const SETUP_STEP_IDS = ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "shapers", "doctor"] as const;
 export type SetupStepId = (typeof SETUP_STEP_IDS)[number];
 
 export const HEADLESS_SETUP_ROUTES = {

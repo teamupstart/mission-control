@@ -42,6 +42,12 @@ export const IMAGE_REFUSED = "A task description is text only. Remove the attach
 /** How long a fresh start waits for the daemon before the menu gives its moment up. */
 export const MENU_WAIT_MS = 1500;
 export const LAUNCHER_TOOL_ID = `mcp__mission-controller__${LAUNCHER_TOOL}`;
+/** The chip's line when the daemon could not say whether the preview is still on, so nothing was filed. */
+const PREVIEW_UNCONFIRMED = "Mission Control could not confirm the launcher is still on, so nothing was filed. Press Enter to try again.";
+/** Said to Claude in the same case: the proposal stays, so the call can be repeated. */
+const PREVIEW_UNCONFIRMED_TOOL = "Mission Control could not confirm the launcher preview is still on, so nothing was created. Make the confirm call again, or tell the person to check Mission Control.";
+/** Said to Claude when the proposal went away while the flag was being checked. */
+const CONFIRM_UNKNOWN_AFTER_CHECK = "That proposal is no longer pending. Make the first call again and ask the person to confirm it. Nothing was created.";
 /** Said to Claude when the preview is turned off after the tool was registered. */
 export const TOOL_OFF = "The Mission Control launcher preview is turned off, so nothing was created. Tell the person it can be turned on in Mission Control under Settings > Feature flags.";
 export const TOOL_UNAVAILABLE = "Mission Control is not connected in this session, so nothing was created.";
@@ -200,8 +206,27 @@ async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session
   return filed.line;
 }
 
+/**
+ * Asks the daemon whether the preview is on right now, before a task is filed: the flag can be turned
+ * off in Settings at any moment, and the cached answer is only as old as the last registration. The
+ * registration this makes passes through `launcherRegistered`, so the cache is refreshed too.
+ */
+async function previewState(current: LauncherWiring): Promise<"on" | "off" | "unknown"> {
+  const answer = await current.register().catch(() => null);
+  if (answer === null || answer.kind !== "ok") return "unknown";
+  return answer.value.launcherMenu === true ? "on" : "off";
+}
+
 async function fileInBackground($: EngineInterface, task: TaskProposal, words: string, draftId: string | undefined): Promise<void> {
   if (!wiring) return;
+  const mine = generation;
+  const live = await previewState(wiring);
+  if (mine !== generation || !wiring) return;
+  if (live !== "on") {
+    // Nothing is filed: the chip comes back with the reason and the description back in the box.
+    await launcherEvent($, { type: "refused", line: live === "off" ? LAUNCHER_FLAG_OFF : PREVIEW_UNCONFIRMED });
+    return;
+  }
   await fileAndReport($, wiring.fetcher, wiring.session, task, words, draftId, "chip");
 }
 
@@ -454,6 +479,11 @@ async function confirmTask($: EngineInterface, current: LauncherWiring, code: st
   if (chipOwnsKeys(state)) return TOOL_BUSY;
   const task = pending!.task;
   if (task.repo === null && outsideRepo) return NEEDS_REPO_TOOL_LINE;
+  // The proposal was made while the preview was on; whether it still is is the daemon's to say now.
+  const live = await previewState(current);
+  if (live === "off") return TOOL_OFF;
+  if (live === "unknown") return PREVIEW_UNCONFIRMED_TOOL;
+  if (pending === null || pending.code !== code) return CONFIRM_UNKNOWN_AFTER_CHECK;
   pending = null;
   const mine = generation;
   await launcherEvent($, { type: "toolFiling", task });

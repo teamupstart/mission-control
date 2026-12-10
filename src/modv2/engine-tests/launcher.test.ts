@@ -515,3 +515,38 @@ test("turning the preview off closes the first menu", async ($, on) => {
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
   await ui.unmount();
 });
+
+test("a confirm checks the flag as it is now: turned off in Settings since the proposal, nothing starts", async ($, on) => {
+  const registration = { ...REGISTRATION };
+  const { clock, seen } = world(on, registration, { text: "" }, MID_SESSION);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix" });
+  await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
+  await clock.settle();
+
+  // The operator turns the preview off. No registration follows on its own: the approval is the next thing.
+  registration.launcherMenu = false;
+  registration.offerLauncher = false;
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1" }))).toMatch(/preview is turned off/);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+});
+
+test("a chip's Enter checks the flag as it is now: turned off since the chip opened, nothing is filed and the words come back", async ($, on) => {
+  const registration = { ...REGISTRATION };
+  const { clock, seen, prompt } = world(on, registration);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  registration.launcherMenu = false;
+  registration.offerLauncher = false;
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+  expect(await ui.find({ type: "Text", text: /launcher is a preview that is turned off/ })).toBeDefined();
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  await ui.unmount();
+});

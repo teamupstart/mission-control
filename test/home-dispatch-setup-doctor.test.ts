@@ -370,6 +370,24 @@ test("setup turns on the Claude Code launcher, and --off turns it off", async ()
   } finally { await r.cleanup(); }
 });
 
+test("setup still turns the launcher on when headless-mode is already on", async () => {
+  // The two flags are independent: a headless-mode that already matches must not skip the launcher.
+  const r = await rig({ flag: true });
+  const writes = () => r.daemon.requests
+    .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags")
+    .map((q) => `${(q.body as { id: string }).id}=${(q.body as { enabled: boolean }).enabled}`);
+  try {
+    const setup = await r.run("setup");
+    assert.equal(setup.code, 0, setup.out + setup.err);
+    assert.deepEqual(writes(), ["modv2-launcher=true"], "only the launcher needed a write");
+    assert.match(setup.out, /ok {4}flag: .*the Claude Code launcher is on/);
+    // Now both match: nothing is written, and the message still names the launcher.
+    const again = await r.run("setup");
+    assert.deepEqual(writes(), ["modv2-launcher=true"]);
+    assert.match(again.out, /ok {4}flag: .*the Claude Code launcher is on/);
+  } finally { await r.cleanup(); }
+});
+
 test("setup reports an unauthorized preview flag change", async () => {
   const r = await rig({ flag: false });
   try {

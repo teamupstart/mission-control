@@ -177,7 +177,7 @@ time; `publish.ts` checks the third at merge.
 
 | State | Reached when | What it reads |
 | --- | --- | --- |
-| `approved` | The report's review is the session's own, human-resolved, and its answer for the lesson's decision approved it | The review's decisions and answers |
+| `approved` | The report's review is the session's own and human-resolved, and either its answer for the lesson's decision approved it or no decision matched the lesson. A lesson held here always has a `receiptProblem`. With `no decision for this lesson`, no human approval of that specific file was seen. Only a `committed` or `published` lesson proves one. | The review's decisions and answers |
 | `committed` | Also, for `added` and `updated`, the file's `approval:` key at the lesson's commit equals the review id. A `removed` lesson needs only the commit check. | The file at `commit` |
 | `published` | The pull request carrying the commit merged, and the file was read at its merge commit | The file at `mergeSha` |
 
@@ -225,7 +225,7 @@ reads.
 
 | Problem | Meaning | State it leaves |
 | --- | --- | --- |
-| `no decision for this lesson` | The review has no decision whose id is the lesson's slug: the retro loaded the skill before slug ids | `approved` |
+| `no decision for this lesson` | The review has no decision whose id is the lesson's slug (the retro loaded the skill before slug ids), so no human approval of this file was seen | `approved` |
 | `missing approval key` | The added or updated file has no `approval:` key at its commit | `approved` |
 | `approval key names another review` | Its `approval:` key names a review other than the report's | `approved` |
 | `recorded before approval keys` | The lesson was recorded before receipts existed: no key was written and none was checked. Set on every lesson row the schema 123 upgrade finds, and on the lessons of a report filed before it. | `committed`, and `published` at its merge |
@@ -233,7 +233,7 @@ reads.
 | `file still present at merge` | A removed lesson's file is still there at the merge commit | `committed`, no longer evaluated |
 | `file absent at merge` | An added or updated lesson's file is not there at the merge commit | `committed`, no longer evaluated |
 | `file too large at merge` | The file at the merge commit is larger than 256 KiB | `committed`, no longer evaluated |
-| `merge commit unknown` | A week after the merge, its merge commit is still unknown or cannot be read | `committed`, no longer evaluated |
+| `merge commit unknown` | A week after the merge, its merge commit is still unknown, or git still cannot read the lesson at it: the commit is missing even after a fetch, or the fetch or the read fails. Each failed read is logged and retried until then. | `committed`, no longer evaluated |
 
 A later phase may add a problem, but never weakens a check or reuses a text for a different
 meaning.

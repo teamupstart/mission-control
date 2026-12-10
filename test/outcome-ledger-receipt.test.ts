@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, afterEach, test, type TestContext } from "node:test";
 import type { QueueManager } from "../src/server/queue.ts";
@@ -332,6 +332,57 @@ test("a recorded merge sha the repository does not have, even after a fetch, wai
   assert.deepEqual(
     lessonsOf(stale.w.task.id).map((l) => [l.state, l.receiptProblem, l.mergeSha]),
     [["committed", "merge commit unknown", null]],
+  );
+  // The fresh lesson is still waiting; the stale one is no longer evaluated at all.
+  await assertNotSwept(stale.w.task.id, 1);
+});
+
+/**
+ * A merge commit the task's clone holds, but whose memory file git cannot read. The merge lands
+ * a new version of the file, which the task's clone fetches as a partial clone without blobs.
+ * Origin then disappears, so the lazy blob fetch fails: the commit is there and `ls-tree` lists
+ * the file, but reading it errors.
+ */
+async function unreadableMerge(f: Fixture, name: string): Promise<{ w: Worker; mergeSha: string }> {
+  const { w } = await committedLesson(f, name);
+  const origin = w.repo.git("remote", "get-url", "origin");
+  execFileSync("git", ["-C", origin, "config", "uploadpack.allowFilter", "true"], { stdio: "pipe" });
+  w.repo.git("push", "-q", "origin", w.branch);
+  const gh = w.github;
+  gh.git("fetch", "-q", "origin");
+  gh.git("checkout", "-q", "-B", "main", "origin/main");
+  gh.git("merge", "-q", "--no-ff", "-m", "Merge pull request", `origin/${w.branch}`);
+  gh.commit("edit the memory on main", { [`${MEMORY}/${name}.md`]: `${memory(name, `rv-${name}`)}\nEdited on main.\n` });
+  gh.git("push", "-q", "origin", "main");
+  const mergeSha = gh.git("rev-parse", "HEAD");
+  for (const [key, value] of [["core.repositoryformatversion", "1"], ["extensions.partialClone", "origin"],
+    ["remote.origin.promisor", "true"], ["remote.origin.partialclonefilter", "blob:none"]] as const) {
+    w.repo.git("config", key, value);
+  }
+  w.repo.git("fetch", "-q", "--filter=blob:none", "origin");
+  renameSync(origin, `${origin}-gone`);
+  assert.doesNotThrow(() => w.repo.git("cat-file", "-e", `${mergeSha}^{commit}`), "the clone holds the merge commit");
+  assert.throws(() => w.repo.git("cat-file", "-s", `${mergeSha}:${MEMORY}/${name}.md`), "but cannot read the file at it");
+  return { w, mergeSha };
+}
+
+test("a merge commit git cannot read is logged and waits, then after a week records merge commit unknown", async (t) => {
+  const f = setup(t);
+  const warn = t.mock.method(console, "warn", () => {});
+  const fresh = await unreadableMerge(f, "unreadable-fresh");
+  stampMerge(fresh.w, Date.now(), fresh.mergeSha);
+  await drainLessonPublication();
+  assert.deepEqual(lessonsOf(fresh.w.task.id).map((l) => [l.state, l.receiptProblem]), [["committed", null]], "waiting inside the window");
+  const logged = warn.mock.calls.map((call) => call.arguments.join(" "));
+  assert.ok(logged.some((line) => line.includes("could not read") && line.includes("unreadable-fresh.md") && line.includes(fresh.mergeSha)),
+    `the read error is logged: ${JSON.stringify(logged)}`);
+
+  const stale = await unreadableMerge(f, "unreadable-stale");
+  stampMerge(stale.w, Date.now() - MERGE_COMMIT_WAIT_MS - DAY, stale.mergeSha);
+  await drainLessonPublication();
+  assert.deepEqual(
+    lessonsOf(stale.w.task.id).map((l) => [l.state, l.receiptProblem, l.mergeSha, l.publishedAt]),
+    [["committed", "merge commit unknown", null, null]],
   );
   // The fresh lesson is still waiting; the stale one is no longer evaluated at all.
   await assertNotSwept(stale.w.task.id, 1);

@@ -109,7 +109,8 @@ export interface PublicationResult {
  *
  * - With no merge commit known yet (neither merge tracking nor the Inspector has one), the lesson
  *   waits for the sweep; a week after the merge it records `merge commit unknown` and is no longer
- *   swept.
+ *   swept. A merge commit git cannot read (missing even after a fetch, or a fetch or read that
+ *   fails, which is logged) waits the same week and then settles the same way.
  * - An added or updated lesson publishes with the sha256 of its file at the merge commit, and
  *   records `content changed after approval` when that differs from the approved bytes. A file
  *   missing or oversized at the merge settles it as `committed` with the problem.
@@ -159,7 +160,14 @@ async function evaluateOne(
   if (mergeSha === null) return late ? settle(LESSON_MERGE_COMMIT_UNKNOWN) : "waiting";
 
   const read = await readLessonAtMerge(lesson.repoRoot, mergeSha, lesson.path);
-  if (read.kind === "error") return "waiting";
+  // A read git could not answer (a fetch whose outcome is unknown, a listing or read that
+  // failed) is retried by later sweeps, and is logged so a lesson that never publishes leaves a
+  // trace. It gets the same week as an unknown merge commit, after which an unreadable merge
+  // commit settles the lesson the same way.
+  if (read.kind === "error") {
+    console.warn("[outcome-ledger] could not read", lesson.path, "at merge commit", mergeSha, "in", lesson.repoRoot, ":", read.error);
+    return late ? settle(LESSON_MERGE_COMMIT_UNKNOWN) : "waiting";
+  }
   if (read.kind === "no-commit") return late ? settle(LESSON_MERGE_COMMIT_UNKNOWN) : "waiting";
 
   const publish = (publishedSha256: string | null, problem: string | null): keyof PublicationResult => {

@@ -12,7 +12,10 @@ const home = tempDir("mission-pr-merge-commit-");
 process.env.HARNESS_HOME = home;
 
 const db = await import("../src/server/db.ts");
-const { closeDb, openDb, bindTaskWorkEpisode, markWorkEpisodeMerged, episodePullRequest } = db;
+const {
+  closeDb, openDb, bindTaskWorkEpisode, markWorkEpisodeMerged, episodePullRequest, replaceSessionWorkEpisode, sessionWorkEpisodeFor,
+  taskWorkEpisodeForTask,
+} = db;
 const { mergeCommitShaOf, parsePrCandidate, parsePrView } = await import("../src/server/pr.ts");
 const { onWorkEpisodeMerged } = await import("../src/server/outcome-ledger/merge-signal.ts");
 
@@ -100,6 +103,33 @@ test("a rollover archives the merge commit with its episode and clears it from t
   const current = openDb().prepare("SELECT episode_id, merge_commit_sha FROM task_work_episode_bindings WHERE task_id = 'task-roll'").get();
   assert.deepEqual({ ...current }, { episode_id: "ep-roll-2", merge_commit_sha: null });
   assert.deepEqual(episodePullRequest("task-roll", "ep-roll-1", null), { prUrl: URL, mergedAt: 1_000, mergeCommitSha: SHA }, "kept on the historical row");
+});
+
+test("rewriting a merged binding or session episode for the same episode keeps its merge commit; a rollover drops it", () => {
+  seedEpisode("task-keep", "ep-keep-1", "sess-keep");
+  assert.equal(markWorkEpisodeMerged("sess-keep", "ep-keep-1", URL, 1_000, SHA), true);
+  assert.deepEqual(shas("ep-keep-1"), [SHA, SHA, SHA, SHA, SHA]);
+
+  // The ordinary rewrites of a merged episode, as the registry makes them: the rows read back
+  // and written again, merged_at and all. Neither column is in the written values.
+  const binding = taskWorkEpisodeForTask("task-keep")!;
+  assert.equal(binding.mergedAt, 1_000);
+  bindTaskWorkEpisode({ ...binding, updatedAt: 10 });
+  const episode = sessionWorkEpisodeFor("sess-keep")!;
+  assert.equal(episode.mergedAt, 1_000);
+  replaceSessionWorkEpisode({ ...episode, updatedAt: 10 });
+  assert.deepEqual(shas("ep-keep-1"), [SHA, SHA, SHA, SHA, SHA], "every table keeps the sha across a same-episode rewrite");
+  assert.deepEqual(episodePullRequest("task-keep", "ep-keep-1", null), { prUrl: URL, mergedAt: 1_000, mergeCommitSha: SHA });
+
+  // A rollover to a new episode: the new episode's rows carry no merge commit of the old one.
+  replaceSessionWorkEpisode({ ...episode, episodeId: "ep-keep-2", prUrl: null, prHeadSha: null, mergedAt: null, startedAt: 20, updatedAt: 20 });
+  bindTaskWorkEpisode({ ...binding, episodeId: "ep-keep-2", prUrl: null, prHeadSha: null, mergedAt: null, boundAt: 20, updatedAt: 20 });
+  const read = (table: string, key: string, id: string) =>
+    ({ ...openDb().prepare(`SELECT episode_id, merge_commit_sha FROM ${table} WHERE ${key} = ?`).get(id) });
+  assert.deepEqual(read("session_work_episodes", "session_id", "sess-keep"), { episode_id: "ep-keep-2", merge_commit_sha: null });
+  assert.deepEqual(read("task_work_episode_bindings", "task_id", "task-keep"), { episode_id: "ep-keep-2", merge_commit_sha: null });
+  assert.deepEqual(episodePullRequest("task-keep", "ep-keep-1", null), { prUrl: URL, mergedAt: 1_000, mergeCommitSha: SHA },
+    "the old episode keeps it on its historical row");
 });
 
 test("the upgrade to schema 123 marks the lesson rows recorded before approval keys, once", () => {

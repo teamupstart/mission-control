@@ -729,6 +729,12 @@ inside a git checkout, because every shaper is dry-run against it.
   there. Register such a shaper in Settings, dry-run it, and switch it on yourself.
 - **From the app.** Settings > Feature flags > mctl setup runs the same steps with no `--shapers`,
   so it turns the flag on and registers nothing.
+- **From the dev stack.** `npm run dev:headless-mode -- --shapers <path> [--caller <name>]` hands
+  both flags to the `mctl setup` the stack runs, so the shapers are registered on the dev daemon
+  (port 7417, state in `.dev-state/`), never on the installed app's. A relative path is read from
+  the directory you ran the command from. Without the flags the stack registers nothing, and what an
+  earlier run registered stays in `.dev-state/` until `--fresh` removes it. See
+  [Developing headless mode](headless-mode.md#developing-headless-mode).
 
 `mctl doctor` adds three checks, read from `GET /api/shaping` only: it never dry-runs a shaper
 or reaches a shaper's server. `shaping-flag` fails while the flag is off. `shaping-caller` fails

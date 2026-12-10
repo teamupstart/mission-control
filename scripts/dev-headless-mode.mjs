@@ -33,7 +33,7 @@ export const DEFAULT_AGENT = "claude";
 
 const agentFlags = () => Object.keys(LAUNCHERS).map((name) => `--${name}`).join(", ");
 
-export const USAGE = `Usage: npm run dev:headless-mode [-- [--<agent>] [--fresh] [agent arguments...] [-- agent arguments...]]
+export const USAGE = `Usage: npm run dev:headless-mode [-- [--<agent>] [--fresh] [--shapers <path> [--caller <name>]] [agent arguments...] [-- agent arguments...]]
 
 Runs a Mission Control daemon on port ${DEV_PORT}, Foreman and the v2 mod's watch build, with
 their state in ${STATE_DIR_NAME}/ and their logs in ${STATE_DIR_NAME}/logs/, then opens the
@@ -42,6 +42,11 @@ app is untouched.
 
   --<agent> The agent to open: ${agentFlags()}. Defaults to --${DEFAULT_AGENT}.
   --fresh   Delete ${STATE_DIR_NAME}/ first and start from an empty fleet.
+  --shapers <path>
+            Register the task shaping manifests at <path> on the dev daemon, as
+            \`mctl setup --shapers\` does. Relative to the directory you ran this from.
+  --caller <name>
+            The caller identity to declare with --shapers when none is stored.
   --help    Show this.
 
 Any other argument is passed to the agent, e.g. \`npm run dev:headless-mode -- --claude --resume\`.
@@ -54,31 +59,51 @@ function agentForFlag(arg, launchers) {
   return Object.hasOwn(launchers, name) ? name : null;
 }
 
+/** The script's flags that take a value, passed on to `mctl setup` as they are. */
+const SETUP_VALUE_FLAGS = ["shapers", "caller"];
+
+/** `shapers` or `caller` when `arg` is `--shapers`, `--shapers=...` and so on, else null. */
+function setupFlagFor(arg) {
+  return SETUP_VALUE_FLAGS.find((name) => arg === `--${name}` || arg.startsWith(`--${name}=`)) ?? null;
+}
+
 /**
- * Our flags are --fresh, --help and one agent flag; every other argument is the agent's, as is
- * everything after a second --. Naming two different agents is an error, caught before anything builds.
+ * Our flags are --fresh, --help, one agent flag, and --shapers <path> and --caller <name>, which
+ * are handed to `mctl setup`; every other argument is the agent's, as is everything after a second
+ * --. Naming two different agents, a value flag without its value or twice, or --caller without
+ * --shapers is an error, caught before anything builds.
  */
 export function parseArgs(argv, launchers = LAUNCHERS) {
   const harnessArgs = [];
   const agents = new Set();
+  const setup = {};
   let fresh = false;
   let help = false;
-  for (const [index, arg] of argv.entries()) {
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
     if (arg === "--") {
       harnessArgs.push(...argv.slice(index + 1));
       break;
     }
     const agent = agentForFlag(arg, launchers);
+    const setupFlag = setupFlagFor(arg);
     if (agent) agents.add(agent);
-    else if (arg === "--fresh") fresh = true;
+    else if (setupFlag) {
+      if (setup[setupFlag] !== undefined) throw new Error(`--${setupFlag} is given twice`);
+      const inline = arg.includes("=");
+      const value = inline ? arg.slice(arg.indexOf("=") + 1) : argv[++index];
+      if (value === undefined || value.trim() === "" || (!inline && value.startsWith("--"))) throw new Error(`--${setupFlag} needs a value`);
+      setup[setupFlag] = value;
+    } else if (arg === "--fresh") fresh = true;
     else if (arg === "--help" || arg === "-h") help = true;
     else harnessArgs.push(arg);
   }
   if (agents.size > 1) {
     throw new Error(`choose one agent; got ${[...agents].map((name) => `--${name}`).join(" and ")}`);
   }
+  if (setup.caller !== undefined && setup.shapers === undefined) throw new Error("--caller is declared for the shapers --shapers registers; pass both");
   const [agent = DEFAULT_AGENT] = agents;
-  return { fresh, help, agent, harnessArgs };
+  return { fresh, help, agent, harnessArgs, ...setup };
 }
 
 export function devPaths(repoRoot) {
@@ -119,9 +144,19 @@ export function setupEnv(base, port, paths) {
   return { ...stackEnv(base, port, paths), MISSION_MOD_PLUGIN_DIR: paths.pluginDir };
 }
 
-/** The real `mctl setup`, run from source, so the dev stack takes every step a person's install does. */
-export function setupCommand(repoRoot) {
-  return { command: join(repoRoot, "node_modules", ".bin", "tsx"), args: [join(repoRoot, "src", "cli", "main.ts"), "setup"] };
+/**
+ * The real `mctl setup`, run from source, so the dev stack takes every step a person's install does.
+ * `shapers` and `caller` become its `--shapers` and `--caller`, so the dev daemon registers them.
+ */
+export function setupCommand(repoRoot, { shapers, caller } = {}) {
+  return {
+    command: join(repoRoot, "node_modules", ".bin", "tsx"),
+    args: [
+      join(repoRoot, "src", "cli", "main.ts"), "setup",
+      ...(shapers === undefined ? [] : ["--shapers", shapers]),
+      ...(caller === undefined ? [] : ["--caller", caller]),
+    ],
+  };
 }
 
 /** The Claude binary (`MISSION_CLAUDE_BIN`, as `mctl setup` honours, or `claude`) with the v2 mod loaded. */
@@ -219,7 +254,7 @@ async function putJson(port, token, path, body) {
 }
 
 async function main() {
-  const { fresh, help, agent, harnessArgs } = parseArgs(process.argv.slice(2));
+  const { fresh, help, agent, harnessArgs, shapers, caller } = parseArgs(process.argv.slice(2));
   if (help) {
     console.log(USAGE);
     return 0;
@@ -267,7 +302,7 @@ async function main() {
   // trust step trusts the repository it runs from. A failed step is reported and the stack goes on.
   const cwd = process.env.INIT_CWD || process.cwd();
   say("running mctl setup");
-  const setup = setupCommand(repoRoot);
+  const setup = setupCommand(repoRoot, { shapers, caller });
   const ran = spawnSync(setup.command, setup.args, { cwd, env: setupEnv(process.env, port, paths), stdio: "inherit" });
   if (ran.status !== 0) say("mctl setup reported a failed step (above); the stack is still starting");
   await putJson(port, token, "/api/foreman/config", { enabled: true });

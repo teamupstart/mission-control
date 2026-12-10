@@ -486,6 +486,8 @@ function serveAcp() {
           mkdirSync(join(transcriptPath(sessionId), ".."), { recursive: true });
           copyFileSync(from, transcriptPath(sessionId));
         }
+        // The fork continues the copied history, so its next transcript line follows it.
+        session.step = (readTranscript(sessionId) ?? []).length;
         return ok(sessionResult(sessionId, session));
       }
       case "session/close": {

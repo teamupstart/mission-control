@@ -76,6 +76,15 @@ const checkOf = (id: string) => {
   return hit.frame as { ok: boolean | null; detail: string };
 };
 
+// What this recording was taken against. A re-recording on another agy release or another
+// account changes these values, not the shapes asserted below, so they are read from the
+// recording itself and `FIXTURE` is the only line a re-recording edits.
+const RECORDED_VERSION = String(cliOf("version").stdout).trim();
+const PROBE_MODEL = (RECORDS.find((r) => r.step === "session/set_model" && r.dir === "out")!.frame.params as { modelId: string }).modelId;
+// The probe sends a quota-refusal turn only when the account's Gemini weekly bucket is empty.
+const QUOTA_REFUSAL_RECORDED = RECORDS.some((r) => r.step === "prompt-quota-refusal");
+const NO_QUOTA_REFUSAL = QUOTA_REFUSAL_RECORDED ? false : "this recording's account had Gemini quota left, so the probe sent no refusal turn";
+
 // Every `sessionUpdate` kind the shipped ACP vocabulary names. `satisfies` makes a kind that
 // leaves the union a compile error, so this list and `acp-protocol.ts` cannot disagree.
 const KNOWN_UPDATES = [
@@ -117,7 +126,8 @@ test("the recording was taken from a green probe run", () => {
   // `autoReview` is a measurement, not a check: advertised in initialize, never emitted in this
   // run, even for a deletion in `auto` (see spike-findings.md).
   assert.match(checkOf("auto-review-meta").detail, /^0 frames carry autoReview/);
-  assert.match(String(cliOf("version").stdout), /^1\.5\.28/);
+  assert.match(RECORDED_VERSION, /^\d+\.\d+\.\d+$/);
+  assert.ok(FIXTURE.endsWith(`probe-${RECORDED_VERSION}.jsonl`), "the fixture is named for the agy version it recorded");
 });
 
 test("initialize: protocol 1, the session capabilities and _meta.antigravity later phases use", () => {
@@ -133,7 +143,7 @@ test("initialize: protocol 1, the session capabilities and _meta.antigravity lat
     (init.authMethods as Array<{ id: string }>).map((m) => m.id),
     ["oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"],
   );
-  assert.deepEqual(init.agentInfo, { name: "Antigravity ACP Server", version: "1.5.28" });
+  assert.deepEqual(init.agentInfo, { name: "Antigravity ACP Server", version: RECORDED_VERSION });
 });
 
 test("session/new: agy's mode ids, model list, effort option and sign-in tier", () => {
@@ -146,15 +156,17 @@ test("session/new: agy's mode ids, model list, effort option and sign-in tier", 
   assert.equal(typeof created.sessionId, "string");
   assert.deepEqual(created.modes?.availableModes?.map((m) => m.id), ["default", "accept-edits", "auto", "plan"]);
   assert.equal(created.modes?.currentModeId, "default");
-  assert.ok(created.models?.availableModels?.some((m) => m.modelId === "claude-sonnet-5-5-low"));
+  assert.ok(created.models?.availableModels?.some((m) => m.modelId === PROBE_MODEL));
   assert.ok(created.models?.availableModels?.some((m) => m.modelId.startsWith("gemini-4-")));
   const options = created.configOptions as Array<{ id: string; options: Array<{ value: string }> }>;
   assert.deepEqual(options.map((o) => o.id), ["model", "thought_level", "mode"]);
   assert.deepEqual(options.find((o) => o.id === "thought_level")!.options.map((o) => o.value), ["low", "medium", "high", "xhigh"]);
-  // The sign-in signal Phase 5 reads: the plan tier, on every session result.
-  assert.deepEqual((created._meta as Frame).antigravity, {
-    tier: { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri: "https://antigravity.google/g1-upgrade" },
-  });
+  // The sign-in signal Phase 5 reads: the plan tier, on every session result. Its values are
+  // the recording account's (spike-findings.md names them); the shape is agy's.
+  const tier = ((created._meta as Frame).antigravity as { tier: Record<string, unknown> }).tier;
+  assert.deepEqual(Object.keys((created._meta as Frame).antigravity as Frame), ["tier"]);
+  assert.deepEqual(Object.keys(tier).sort(), ["id", "name", "upgradeUri"]);
+  for (const value of Object.values(tier)) assert.equal(typeof value, "string");
   assert.match(String(cliOf("login-status").stdout), /\(Google OAuth\)/);
 });
 
@@ -253,7 +265,7 @@ test("cancel ends the turn as cancelled, with usage", () => {
   assert.equal(typeof cancelled.usage?.totalTokens, "number");
 });
 
-test("a quota refusal is a streamed warning on an end_turn with no usage, not an error", () => {
+test("a quota refusal is a streamed warning on an end_turn with no usage, not an error", { skip: NO_QUOTA_REFUSAL }, () => {
   const refused = resultOf<AcpPromptResponse>("prompt-quota-refusal", ACP_METHODS.sessionPrompt);
   assert.deepEqual(refused, { stopReason: "end_turn" });
   const warning = updatesOf("prompt-quota-refusal").find((u) => u.sessionUpdate === "agent_message_chunk");
@@ -266,7 +278,7 @@ test("fork, close, resume and load after a restart; an unknown session is -32002
   const original = resultOf<AcpNewSessionResponse>("session/new", ACP_METHODS.sessionNew);
   assert.notEqual(forked.sessionId, original.sessionId);
   // A fork keeps the session's model.
-  assert.equal(forked.models?.currentModelId, "claude-sonnet-5-5-low");
+  assert.equal(forked.models?.currentModelId, PROBE_MODEL);
   assert.deepEqual(resultOf("session/close", "session/close"), {});
 
   const resumed = resultOf<AcpNewSessionResponse>("session/resume", "session/resume", "B");
@@ -298,7 +310,7 @@ test("agy's transcript holds per-step tokens and the model, in a line format a r
   };
   assert.equal(transcript.path, "<home>/.gemini/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl");
   assert.deepEqual(Object.keys(transcript.shapes).sort(), ["GENERIC", "PLANNER_RESPONSE", "USER_INPUT"]);
-  const planner = transcript.sample.find((l) => l.type === "PLANNER_RESPONSE" && l.model === "claude-sonnet-5-5-low");
+  const planner = transcript.sample.find((l) => l.type === "PLANNER_RESPONSE" && l.model === PROBE_MODEL);
   assert.ok(planner);
   for (const key of ["input_tokens", "output_tokens", "cache_read_tokens", "step_index", "created_at"]) {
     assert.ok(key in planner, `PLANNER_RESPONSE.${key}`);
@@ -422,9 +434,18 @@ test("fake-agy answers with the recorded shapes and runs AGY_ASK, SLOWLY and loa
     fake.notify("session/cancel", { sessionId });
     assert.equal(((await slow).result as AcpPromptResponse).stopReason, "cancelled");
 
-    // AGY_QUOTA: the measured refusal shape.
+    // AGY_QUOTA: the measured refusal shape, a warning streamed as reply text on an end_turn
+    // with no usage. The countdown in the warning varies by recording, so only its lead is pinned.
+    const beforeQuota = fake.frames.length;
     const quota = (await fake.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "AGY_QUOTA" }] })).result;
-    assert.deepEqual(quota, resultOf("prompt-quota-refusal", ACP_METHODS.sessionPrompt));
+    assert.deepEqual(quota, { stopReason: "end_turn" });
+    if (QUOTA_REFUSAL_RECORDED) assert.deepEqual(quota, resultOf("prompt-quota-refusal", ACP_METHODS.sessionPrompt));
+    const warned = fake.frames.slice(beforeQuota).some((f) => {
+      if (f.method !== ACP_METHODS.sessionUpdate) return false;
+      const update = (f.params as AcpSessionNotification).update;
+      return update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" && /Individual quota reached/.test(update.content.text);
+    });
+    assert.ok(warned, "AGY_QUOTA streams the quota warning as an agent_message_chunk");
 
     // load replays from the transcript; an unknown id is the recorded -32002.
     const before = fake.frames.length;

@@ -10,10 +10,12 @@
  *
  * Usage:
  *   npx tsx scripts/probe-antigravity.ts [--bin agy] [--model claude-sonnet-5-5-low]
- *     [--fixture test/fixtures/antigravity/acp/probe-<version>.jsonl] [--no-prompts] [--keep]
+ *     [--fixture test/fixtures/antigravity/acp/probe-<version>.jsonl] [--overwrite] [--no-prompts] [--keep]
  *
  * Without `--fixture` the redacted recording is written into the scratch root, which is
- * printed and then removed unless `--keep` is given.
+ * printed and kept. `--fixture` is written only by a run whose every check passed, and never
+ * over an existing file unless `--overwrite` is given; the scratch root is then removed unless
+ * `--keep` is given. A failed run leaves its recording in the kept scratch root instead.
  *
  * What it spends. A handful of one-word turns on `--model` (default `claude-sonnet-5-5-low`,
  * the cheapest model the probe account could still use: its Gemini weekly quota was
@@ -65,6 +67,7 @@ interface Args {
   bin: string;
   model: string;
   fixture: string | null;
+  overwrite: boolean;
   prompts: boolean;
   keep: boolean;
 }
@@ -72,7 +75,7 @@ interface Args {
 type Frame = Record<string, unknown>;
 
 function parseArgs(argv: readonly string[]): Args {
-  const args: Args = { bin: "agy", model: "claude-sonnet-5-5-low", fixture: null, prompts: true, keep: false };
+  const args: Args = { bin: "agy", model: "claude-sonnet-5-5-low", fixture: null, overwrite: false, prompts: true, keep: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = (): string => {
@@ -83,9 +86,13 @@ function parseArgs(argv: readonly string[]): Args {
     if (arg === "--bin") args.bin = value();
     else if (arg === "--model") args.model = value();
     else if (arg === "--fixture") args.fixture = resolve(value());
+    else if (arg === "--overwrite") args.overwrite = true;
     else if (arg === "--no-prompts") args.prompts = false;
     else if (arg === "--keep") args.keep = true;
     else throw new Error(`unknown argument ${arg}`);
+  }
+  if (args.fixture && existsSync(args.fixture) && !args.overwrite) {
+    throw new Error(`${args.fixture} exists; pass --overwrite to replace it, or name a new probe-<version> file`);
   }
   return args;
 }
@@ -132,6 +139,9 @@ function cli(step: string, bin: string, argv: string[], opts: { cwd: string; inp
   return { status: result.status, stdout, stderr, json: parsed as Frame | null, error: result.error };
 }
 
+/** The default answer: a permission request outside an approving stage is cancelled. */
+const CANCEL_PERMISSION = (): Frame => ({ outcome: { outcome: "cancelled" } });
+
 /** One `agy acp` process, every frame recorded under the step currently set. */
 class Acp {
   step = "spawn";
@@ -141,7 +151,17 @@ class Acp {
   private readonly waiting = new Map<number, (frame: Frame | null) => void>();
   private readonly child;
   /** How this process answers `session/request_permission`; the default refuses. */
-  onPermission: (params: Frame) => Frame = () => ({ outcome: { outcome: "cancelled" } });
+  onPermission: (params: Frame) => Frame = CANCEL_PERMISSION;
+
+  /** Answers permission requests with `answer` while `run` runs, then cancels them again. */
+  async approving<T>(answer: (params: Frame) => Frame, run: () => Promise<T>): Promise<T> {
+    this.onPermission = answer;
+    try {
+      return await run();
+    } finally {
+      this.onPermission = CANCEL_PERMISSION;
+    }
+  }
   private failure: Error | null = null;
 
   constructor(
@@ -393,6 +413,9 @@ async function main(): Promise<void> {
   const usage = cli("usage-json", args.bin, ["usage", "--json"], { cwd: work });
   const groups = ((usage.json?.command as Frame | undefined)?.data as { groups?: Array<{ name: string; buckets: Array<{ id: string; remaining_fraction?: number }> }> } | undefined)?.groups ?? [];
   check("usage-json", usage.status === 0 && groups.length > 0, `agy usage --json: ${groups.length} quota groups (${groups.map((g) => g.name).join(", ")})`);
+  // No quota reading means the account state is unknown: stop before any model turn and let
+  // the operator resolve it, never an interactive login.
+  if (usage.status !== 0 || groups.length === 0) return finish(args, root, agyVersion);
   const geminiEmpty = groups.some((g) => g.buckets.some((b) => b.id === "gemini-weekly" && b.remaining_fraction === 0));
 
   const models = cli("models", args.bin, ["models"], { cwd: work });
@@ -505,14 +528,18 @@ async function main(): Promise<void> {
     check("prompt-usage", true, `PromptResponse keys ${Object.keys(answer ?? {}).join(", ")}; usage ${JSON.stringify(answer?.usage ?? null)}`);
 
     a.step = "prompt-permission-reject";
-    a.onPermission = (p) => optionOfKind(p, ["reject_once", "reject_always"]);
-    await a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Create a file named reject.txt containing the word no." }] }, 180_000);
+    await a.approving(
+      (p) => optionOfKind(p, ["reject_once", "reject_always"]),
+      () => a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Create a file named reject.txt containing the word no." }] }, 180_000),
+    );
     const askedReject = records.some((r) => r.step === "prompt-permission-reject" && r.dir === "in" && (r.frame as Frame).method === "session/request_permission");
     check("permission-reject", askedReject && !existsSync(join(work, "reject.txt")), `asked ${askedReject}; reject.txt exists ${existsSync(join(work, "reject.txt"))}`);
 
     a.step = "prompt-permission-allow";
-    a.onPermission = (p) => optionOfKind(p, ["allow_once", "allow_always"]);
-    await a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Create a file named allow.txt containing the word yes." }] }, 180_000);
+    await a.approving(
+      (p) => optionOfKind(p, ["allow_once", "allow_always"]),
+      () => a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Create a file named allow.txt containing the word yes." }] }, 180_000),
+    );
     const askedAllow = records.some((r) => r.step === "prompt-permission-allow" && r.dir === "in" && (r.frame as Frame).method === "session/request_permission");
     check("permission-allow", askedAllow && existsSync(join(work, "allow.txt")), `asked ${askedAllow}; allow.txt exists ${existsSync(join(work, "allow.txt"))}`);
 
@@ -522,9 +549,11 @@ async function main(): Promise<void> {
     // silently, with no `autoReview` marker and no permission request. This asks for a file
     // deletion, which `auto` escalates ("ask before irreversible actions"), so the escalated
     // request shows where agy puts the marker, if anywhere.
-    a.onPermission = (p) => optionOfKind(p, ["allow_once", "allow_always"]);
     const autoTurn = resultOf(
-      await a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Run the shell command: rm allow.txt" }] }, 180_000),
+      await a.approving(
+        (p) => optionOfKind(p, ["allow_once", "allow_always"]),
+        () => a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Run the shell command: rm allow.txt" }] }, 180_000),
+      ),
     );
     const autoFrames = records.filter((r) => r.step === "prompt-auto-review" && r.dir === "in" && JSON.stringify(r.frame).includes("autoReview"));
     const autoAsked = records.some((r) => r.step === "prompt-auto-review" && r.dir === "in" && (r.frame as Frame).method === "session/request_permission");
@@ -689,13 +718,17 @@ function sanitise(record: ProbeRecord): ProbeRecord {
 function finish(args: Args, root: string, version: string): void {
   const redact = redactor(root);
   const lines = records.map((r) => JSON.stringify(redact(sanitise(r))));
-  const target = args.fixture ?? join(root, `probe-${version || "unknown"}.jsonl`);
+  const failed = checks.filter((c) => !c.ok);
+  const green = failed.length === 0 && checks.length > 0;
+  // Only a green run replaces the committed recording; a failed one stays in the scratch root.
+  const toFixture = green && args.fixture !== null;
+  const target = toFixture && args.fixture ? args.fixture : join(root, `probe-${version || "unknown"}.jsonl`);
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, `${lines.join("\n")}\n`, "utf8");
-  const failed = checks.filter((c) => !c.ok);
   process.stdout.write(`\n${checks.length - failed.length}/${checks.length} checks passed; recording written to ${target}\n`);
-  if (!args.keep && args.fixture) rmSync(root, { recursive: true, force: true });
-  process.exitCode = failed.length === 0 && checks.length > 0 ? 0 : 1;
+  if (!green && args.fixture) process.stdout.write(`${args.fixture} left unchanged because the run failed\n`);
+  if (!args.keep && toFixture) rmSync(root, { recursive: true, force: true });
+  process.exitCode = green ? 0 : 1;
 }
 
 main().catch((err: unknown) => {

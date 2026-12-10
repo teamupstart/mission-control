@@ -24,7 +24,7 @@ export const command: CommandSpec = {
       return 2;
     }
     // The environment comes from the caller, so the steps see what `mctl` was started with.
-    const options: SetupStepOptions = { live: false, off: args.includes("--off"), deps: { env: io.env, runCache: {} } };
+    const options: SetupStepOptions = { live: false, off: args.includes("--off"), cwd: io.cwd, deps: { env: io.env, runCache: {} } };
     const { failed } = await runSetup(options, (line) => {
       if (line.status === "unavailable") {
         io.stdout("- " + line.id + ": " + line.message + "\n");

@@ -481,6 +481,17 @@ test("doctor fails the token check when the daemon refuses the token the mod wou
     const missing = await r.run("doctor");
     assert.ok(missing.out.includes("FAIL  token: no daemon token in " + join(r.state, "token")), missing.out);
 
+    // A token file override outranks the state directory, so MISSION_HOME is not the fix.
+    const stale = join(r.state, "stale-token-file");
+    writeFileSync(stale, "stale-token\n");
+    r.env.MISSION_API_TOKEN_FILE = stale;
+    const staleFile = await r.run("doctor");
+    assert.match(staleFile.out, /FAIL {2}token: the daemon refused the token in .*stale-token-file[^\n]*\n {8}fix: Unset MISSION_API_TOKEN_FILE/);
+    r.env.MISSION_API_TOKEN_FILE = join(r.state, "no-such-token-file");
+    const unreadable = await r.run("doctor");
+    assert.match(unreadable.out, /FAIL {2}token: no daemon token in [^\n]*\n {8}fix: Unset MISSION_API_TOKEN_FILE/);
+    delete r.env.MISSION_API_TOKEN_FILE;
+
     // Flag off: the check cannot run, and says which checks to fix first.
     r.env.MISSION_API_TOKEN = "fake-token";
     r.daemon.setFlag(false);

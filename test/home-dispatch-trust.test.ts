@@ -89,6 +89,13 @@ test("a revoke removes the entry, tolerating a trailing slash, and leaves the re
   assert.equal(changeRepositoryTrust({ op: "revoke", repo: "/r/a" }, s).repoChanged, false);
 });
 
+test("a revoke with a trailing slash removes the same entry as one without", () => {
+  const s = store({ repoAllowlist: ["/r/a", "/r/b/"] });
+  assert.equal(changeRepositoryTrust({ op: "revoke", repo: "/r/a/" }, s).repoChanged, true);
+  assert.equal(changeRepositoryTrust({ op: "revoke", repo: "/r/b" }, s).repoChanged, true);
+  assert.deepEqual(s.read().repoAllowlist, []);
+});
+
 test("the request schema is strict and names exactly one repository", () => {
   assert.equal(WorkflowTrustChangeSchema.safeParse({ op: "grant", repo: "/r", enableLive: true }).success, true);
   assert.equal(WorkflowTrustChangeSchema.safeParse({ op: "revoke", repo: "/r" }).success, true);

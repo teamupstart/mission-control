@@ -293,6 +293,30 @@ test("a linked worktree whose files differ from the main checkout still resolves
   assert.equal(await resolveRepoRoot(realExec, realpathSync(worktree)), repo, "trust is shared with the main checkout");
 }));
 
+test("git location variables in the caller's environment do not change which repository is resolved", withRepo(async ({ dir, repo }) => {
+  const other = makeRepo(dir, "other");
+  const saved = { GIT_WORK_TREE: process.env.GIT_WORK_TREE, GIT_DIR: process.env.GIT_DIR };
+  process.env.GIT_WORK_TREE = other;
+  process.env.GIT_DIR = join(other, ".git");
+  try {
+    assert.equal(await resolveRepoRoot(realExec, repo), repo, "the named path is the one resolved");
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+}));
+
+test("a refused token does not blame a stopped daemon", withRepo(async ({ repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
+  const { io, text } = cli(daemon, repo);
+  const answering = async (url: string, init: Parameters<typeof daemon.fetch>[1]) => ({ ...(await daemon.fetch(url, init)), ok: false, status: 401 });
+  io.fetch = answering as unknown as NonNullable<CliIo["fetch"]>;
+  assert.equal(await runCli(["trust", "grant"], io), 1);
+  assert.match(text().err, /the daemon answered HTTP 401/);
+  assert.doesNotMatch(text().err, /daemon running/);
+}));
+
 test("a malformed token is named without printing it", withRepo(async ({ repo }) => {
   const secret = "leaky-token-value";
   const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
@@ -302,6 +326,7 @@ test("a malformed token is named without printing it", withRepo(async ({ repo })
   const { out, err } = text();
   assert.ok(!(out + err).includes(secret), "the credential is never printed");
   assert.match(out + err, /token contains characters a header cannot carry/);
+  assert.doesNotMatch(out + err, /daemon running/, "the daemon was never asked, so a stopped daemon is not the cause");
   assert.equal(daemon.changes().length, 0);
 }));
 

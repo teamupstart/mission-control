@@ -1,4 +1,5 @@
 import { realExec } from "../claude-cli.ts";
+import { DaemonAnswerError } from "../daemon-call.ts";
 import { grantWorkflowTrust, readWorkflowTrust, repoRootOf, revokeWorkflowTrust, type TrustDeps } from "../trust.ts";
 import { repoAllowlisted } from "../../shared/allowlist.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
@@ -75,7 +76,9 @@ export const command: CommandSpec = {
       io.stdout(trust.repoAllowlist.length > 0 ? `Trusted for workflows:\n${trust.repoAllowlist.map((entry) => `  ${entry}`).join("\n")}\n` : "No repository is trusted for workflows\n");
       return 0;
     } catch (error) {
-      io.stderr(`mctl trust: ${error instanceof Error ? error.message : String(error)} (is the Mission Control daemon running?)\n`);
+      // Only a call that never got an answer points at a stopped daemon; a refusal or a bad answer means it is running.
+      const message = error instanceof Error ? error.message : String(error);
+      io.stderr(`mctl trust: ${message}${error instanceof DaemonAnswerError ? "" : " (is the Mission Control daemon running?)"}\n`);
       return 1;
     }
   },

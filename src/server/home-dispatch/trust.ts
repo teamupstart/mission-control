@@ -99,7 +99,7 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
       repoChanged = true;
     }
   } else {
-    const kept = current.repoAllowlist.filter((entry) => stripSlash(entry) !== change.repo);
+    const kept = current.repoAllowlist.filter((entry) => stripSlash(entry) !== stripSlash(change.repo));
     if (kept.length !== current.repoAllowlist.length) {
       patch.repoAllowlist = kept;
       repoChanged = true;

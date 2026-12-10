@@ -36,6 +36,9 @@ export interface DaemonCall<F extends DaemonFetch> {
 /** The token `mctl` sends: `MISSION_API_TOKEN`, else the first token file the daemon's clients read; `""` when none. */
 export const readCliToken = (env: DaemonEnv): Promise<string> => readDaemonToken(env, (path) => readFile(path, "utf8"));
 
+/** A failure that is not about reaching the daemon: it answered, or the call was refused before it was sent. */
+export class DaemonAnswerError extends Error {}
+
 /**
  * Thrown before any request when the token cannot be a header value. Node's own error for such a
  * header quotes the whole value, so a pasted token with a second line would leak into `mctl` output;
@@ -49,7 +52,7 @@ const HEADER_SAFE = /^[\t\x20-\x7e]*$/;
 /** Calls the daemon and returns its response untouched. Rejects when the daemon cannot be reached or does not answer in time. */
 export async function daemonCall<F extends DaemonFetch>(call: DaemonCall<F>): Promise<Awaited<ReturnType<F>>> {
   const token = call.token ?? (await readCliToken(call.env));
-  if (!HEADER_SAFE.test(token)) throw new Error(INVALID_TOKEN_MESSAGE);
+  if (!HEADER_SAFE.test(token)) throw new DaemonAnswerError(INVALID_TOKEN_MESSAGE);
   const body = call.body === undefined ? undefined : JSON.stringify(call.body);
   const init: DaemonFetchInit = {
     method: call.method ?? "GET",

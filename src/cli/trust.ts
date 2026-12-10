@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import type { DaemonEnv } from "../mod/daemon-link.ts";
-import { daemonCall, type DaemonFetchInit } from "./daemon-call.ts";
+import { daemonCall, DaemonAnswerError, type DaemonFetchInit } from "./daemon-call.ts";
 import { repoAllowlisted } from "../shared/allowlist.ts";
 import type { Exec } from "./claude-cli.ts";
 
@@ -48,9 +48,9 @@ const TRUST_PATH = "/api/workflows/trust";
 const CALL_TIMEOUT_MS = 5000;
 
 async function answer<T extends z.ZodType>(response: Awaited<ReturnType<TrustFetch>>, schema: T): Promise<z.infer<T>> {
-  if (!response.ok) throw new Error(`the daemon answered HTTP ${response.status}`);
+  if (!response.ok) throw new DaemonAnswerError(`the daemon answered HTTP ${response.status}`);
   const parsed = schema.safeParse(await response.json());
-  if (!parsed.success) throw new Error("the daemon returned a workflow configuration this mctl does not understand");
+  if (!parsed.success) throw new DaemonAnswerError("the daemon returned a workflow configuration this mctl does not understand");
   return parsed.data;
 }
 
@@ -69,17 +69,23 @@ async function changeTrust(deps: TrustDeps, body: { op: "grant"; repo: string; e
  * trees names that path, which stays right when the git directory lives elsewhere (`--separate-git-dir`),
  * where the parent of a directory called `.git` would be some unrelated folder.
  */
+/** The environment git runs in: the caller's, without the variables that relocate a repository (`GIT_DIR`, `GIT_WORK_TREE`, ...), so the path named is the path resolved. */
+function gitEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+}
+
 export async function resolveRepoRoot(exec: Exec, path: string): Promise<string | null> {
-  const top = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd: path, timeoutMs: 10_000 });
+  const env = gitEnv();
+  const top = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd: path, timeoutMs: 10_000, env });
   const toplevel = top.code === 0 ? top.stdout.trim() : "";
   // A bare repository has no working tree to trust.
   if (!toplevel) return null;
   // Only a linked worktree needs mapping to its main tree. `git worktree list` derives the main tree
   // from the git directory's location, which is wrong when that directory lives apart from the checkout.
-  const dirs = await exec("git", ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd: path, timeoutMs: 10_000 });
+  const dirs = await exec("git", ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd: path, timeoutMs: 10_000, env });
   const [gitDir, commonDir] = dirs.code === 0 ? dirs.stdout.trim().split("\n") : [];
   if (!gitDir || gitDir === commonDir) return toplevel;
-  const listed = await exec("git", ["worktree", "list", "--porcelain"], { cwd: path, timeoutMs: 10_000 });
+  const listed = await exec("git", ["worktree", "list", "--porcelain"], { cwd: path, timeoutMs: 10_000, env });
   if (listed.code !== 0) return toplevel;
   const [first] = listed.stdout.split(/\n\s*\n/);
   const main = first?.split("\n").find((line) => line.startsWith("worktree "))?.slice("worktree ".length).trim();
@@ -88,7 +94,7 @@ export async function resolveRepoRoot(exec: Exec, path: string): Promise<string 
   // lives apart from its checkout it can name an unrelated parent. Judge the candidate from the candidate
   // itself, never from this worktree's files (a linked branch may hold files the main tree lacks): it must
   // be its own checkout root, share this git directory, and hold the files its own index tracks.
-  const opts = { cwd: main, timeoutMs: 10_000 };
+  const opts = { cwd: main, timeoutMs: 10_000, env };
   const [candTop, candCommon, indexed, missing] = await Promise.all([
     exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], opts),
     exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], opts),
@@ -129,7 +135,7 @@ export async function grantWorkflowTrust(deps: TrustDeps, repoRoot: string, opti
   const result = await changeTrust(deps, { op: "grant", repo: repoRoot, enableLive: options.enableLive });
   // Never claim a grant the daemon's own answer does not hold.
   if (!repoAllowlisted(repoRoot, repoRoot, result.repoAllowlist) || (options.enableLive && !result.liveEnabled)) {
-    throw new Error(`the daemon did not keep the grant for ${repoRoot}; run the command again`);
+    throw new DaemonAnswerError(`the daemon did not keep the grant for ${repoRoot}; run the command again`);
   }
   const changes: string[] = [];
   if (result.liveChanged) changes.push("turned Live delivery on");

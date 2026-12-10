@@ -6,7 +6,7 @@ Source: `docs/plans/gemini-antigravity-migration/plan.md` (sections 5, 7, 8), `p
 Background jobs (Foreman, Personas, titling, digests, goal refinement) selected to run on Gemini `headless` run through `agy -p` on the operator's agy login. The `@google/genai` (`sdk`) transport is unchanged for API-key users.
 
 ## Entry criteria
-Phases 1 and 2 are merged. It runs concurrently with Phases 3 to 5.
+Phases 1 and 2 are merged. It runs concurrently with Phases 3 and 5.
 
 ## Scope
 - `src/server/llm/gemini.ts`: the `headless` transport id stays (`GEMINI_TRANSPORTS`, `src/shared/llm.ts:149`, append-only) and now runs `agy -p --output-format json --disable-telemetry`, with the prompt passed as the findings record. Parse the agy envelope. Map agy's auth, tier and capacity failures to the existing unauthenticated, provider-failure and capacity paths (`src/server/llm/provider-failure.ts`).

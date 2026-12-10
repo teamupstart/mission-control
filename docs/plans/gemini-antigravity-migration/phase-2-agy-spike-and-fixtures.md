@@ -38,7 +38,7 @@ The probe runs green against real agy (operator-present run; paste the command o
 The fixture, the fake, the contract test and the findings note are merged. Every "unknown until spike" row in the source plan's matrix has an answer in the findings note.
 
 ## Downstream handoff
-Phases 3 to 6 consume the fixture, the fake's script names and the findings note. Extend the fake; never rename its scripts. If agy changes shape later, re-record under a new `probe-<version>` file.
+Phases 3, 5 and 6 consume the fixture, the fake's script names and the findings note. Extend the fake; never rename its scripts. If agy changes shape later, re-record under a new `probe-<version>` file.
 
 ## Cross-phase audit
 If the findings disprove a later phase's route, for example no transcript file or no MCP exclusion, record the change in the findings note. The affected phase adapts and notes the deviation in its PR.

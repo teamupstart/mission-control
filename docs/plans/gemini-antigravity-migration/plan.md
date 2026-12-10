@@ -1,6 +1,6 @@
 # Gemini on Antigravity: migrating the Gemini harness from the Gemini CLI to `agy acp`
 
-Status: approved (revision 1, 2026-12-10); revision 2 records the review decisions and the phasing change in section 8. Storage: `docs/plans/gemini-antigravity-migration/plan.md`.
+Status: approved (revision 1, 2026-12-10); revision 2 records the review decisions and the phasing change in section 8; revision 3 folds the former Phase 4 into Phase 3 so no merge loses a capability (section 8). Storage: `docs/plans/gemini-antigravity-migration/plan.md`.
 Supersedes parts of `docs/plans/gemini-integration/plan.md` (listed in section 9).
 
 ## 1. Outcome
@@ -182,16 +182,16 @@ Each phase merges on its own behind `gemini-integration`. Effort is in non-test 
 
 Revision 2 change: the approved revision 1 had a separate Phase 7 that deleted the Gemini CLI paths after parity. With the hard flip (D10) that code is dead the moment its replacement merges, so each phase now deletes the Gemini CLI code it replaces, and the optional agy terminal runtime becomes Phase 7. This keeps cleanup with the behaviour it belongs to (phased-plan rule) and removes one merge unit. Details: `phased-plan.md`.
 
+Revision 3 change: the hard flip in Phase 3 removes the Gemini CLI session path, home overlay and chat-file usage reader. If Mission MCP, Resident servers, managed skills and token usage waited for later PRs, a flag-on Gemini session would lose them between merges. Phase 3 therefore carries them (the former Phase 4 and the token part of Phase 5), and Phase 5 keeps only additive work: quota, the quota-only rule for Google logins, and effort. Phase numbers 5 and 6 are kept so scheduled tasks and links stay valid; there is no Phase 4. Rule: no phase leaves a flag-on Gemini session worse than before it merged.
+
 ```mermaid
 flowchart LR
   P1[1 Diagnosis + agy detection] --> P3
-  P2[2 agy spike + recorded frames + fake-agy] --> P3[3 Engine flip to agy acp, deletes CLI session paths]
-  P3 --> P4[4 MCP, Residents, Ensembles, skills]
-  P3 --> P5[5 Usage, quota, effort]
+  P2[2 agy spike + recorded frames + fake-agy] --> P3[3 Engine flip at parity: agy acp with MCP, skills, usage]
+  P3 --> P5[5 Quota, pricing, effort]
   P1 --> P6[6 Offline agy -p transport]
   P2 --> P6
-  P4 -.-> P7[7 Optional agy terminal runtime]
-  P5 -.-> P7
+  P5 -.-> P7[7 Optional agy terminal runtime]
   P6 -.-> P7
 ```
 
@@ -199,13 +199,12 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Sign-in diagnosis and agy detection | none | S, ~150-250 | Gemini CLI `unsupported-account` kind and remedy; fail fast on non-JSON ACP stdout (T12b); headless exit 41 tagged unauthenticated; catalog hint copy; `agy` executable id, version and "signed in?" status in Setup (read-only `agy --version`, `agy usage --json`) | unit tests on the T4, T9, T12b and T2 captured errors; e2e: Setup shows agy and its status from a fake `agy`; flag-off e2e unchanged | revert; no state written |
 | 2 | Spike: agy frames and fake fixture | operator signed in to agy | S, ~200-350 (script and fixture) | `scripts/probe-antigravity.ts` records `initialize`, `session/new` with a stdio MCP server, one tiny prompt, a permission request, `set_mode`, `set_model`, `cancel`, `load`/`resume`, `fork`, `close`, the usage field, transcript location and `agy -p` envelope into `test/fixtures/antigravity/acp/probe-<version>.jsonl`; `e2e/fixtures/fake-agy.mjs`; a findings note that fills the "unknown until spike" rows and the minimum version (D16) | the probe runs green against real agy (operator-run, D7); contract test replays the fixture; the findings note updates this plan's matrix | revert; no product code |
-| 3 | Engine flip: Gemini runs on `agy acp` | 1, 2 | L, ~600-900 | spawn, version gate, `--disable-telemetry`; agy auth diagnosis; modes incl. `auto` and `autoReview` marking (D15); `set_model`; cancel, load, resume, fork, close; system-prompt append and new standing-instruction mechanism; live transcript from ACP + history reader per spike; terminal runtime removed for Gemini (D12); hard flip, no switch (D10); deletes `launch.ts`, `hooks.ts`, `home-overlay.ts`, `settings-path.ts`, the chat-file transcript reader, the `--acp` mode of `fake-gemini.mjs` and `scripts/probe-gemini-harness.ts`; `agy models` catalog (session model ids must match agy) | unit: driver against the recorded fixture; e2e on `fake-agy`: dispatch, stream, Inbox approval, interrupt, resume, plan mode, auto-approved marker, model picker; manual live checklist items 1-6 and 11 | revert restores the Gemini CLI engine and its deleted files |
-| 4 | Mission MCP, Residents, Ensembles, skills | 3 | M, ~300-500 | per-session `mcpServers` (D4); Resident isolation per spike; Ensemble participation; skills linked into agy's user skills directory (D17); remove the `gemini mcp add` integration and the `~/.gemini/skills` links | e2e: `request_input` through the Mission MCP tool on `fake-agy`; residents-gemini spec; skills panel; live items 7-9 | revert |
-| 5 | Usage, quota, effort | 3 | M, ~200-350 | ACP usage or transcript tokens into `usage_ledger` (D14); quota from `agy usage --json`; `--effort`; deletes the chat-file usage reader | unit: usage from fixture; ledger writer tests; e2e: usage panel; live item 10 | revert |
+| 3 | Engine flip at parity: Gemini runs on `agy acp` | 1, 2 | L, ~900-1,300 | spawn, version gate, `--disable-telemetry`; agy auth diagnosis; modes incl. `auto` and `autoReview` marking (D15); `set_model`; cancel, load, resume, fork, close; system-prompt append and new standing-instruction mechanism; live transcript from ACP + history reader per spike; terminal runtime removed for Gemini (D12); hard flip, no switch (D10); deletes `launch.ts`, `hooks.ts`, `home-overlay.ts`, `settings-path.ts`, the chat-file transcript reader, the `--acp` mode of `fake-gemini.mjs` and `scripts/probe-gemini-harness.ts`; `agy models` catalog (session model ids must match agy); carries every capability a flag-on session has today: per-session `mcpServers` for Mission MCP and Resident servers (D4) with the spike's isolation route or a notice, Ensemble participation, skills linked into agy's user skills directory (D17), removal of the `gemini mcp add` integration and owned `~/.gemini/skills` links, and per-turn tokens into `usage_ledger` (D14) with the chat-file usage reader deleted | unit: driver against the recorded fixture, `mcpServers` builder, skills reconcile, token extraction; e2e on `fake-agy`: dispatch, stream, Inbox approval, interrupt, resume, plan mode, auto-approved marker, model picker, `request_input` through Mission MCP, residents-gemini, skills panel, a usage row; manual live checklist items 1-10 and 11 (model) | revert restores the Gemini CLI engine and its deleted files |
+| 5 | Quota, pricing, effort | 3 | S-M, ~150-250 | quota from `agy usage --json` (D14); Google-login turns recorded quota-only, API-key and Vertex turns priced; `--effort` | unit: priced-or-quota rule, quota parser, effort mapping; e2e: usage panel shows quota, effort round-trips; live items 10 (quota) and 11 (effort) | revert; token rows from Phase 3 stay |
 | 6 | Offline `agy -p` transport | 1, 2 | S-M, ~200-300 | `headless` runs `agy -p --output-format json` with the prompt delivered as the spike records, telemetry off, tool lockdown via agy's permission flags; `sdk` unchanged; deletes the `gemini -p` path, the rest of `fake-gemini.mjs`, and retires the `gemini` executable id once Phase 3 has also merged (whichever of 3 and 6 lands second does it) | `test/llm-runner-contract.test.ts` for Gemini; settings-models-gemini spec; live item 12 | revert restores `gemini -p` |
-| 7 | Optional: agy terminal runtime | 4, 5, 6 | M | Not scheduled (D5) | | |
+| 7 | Optional: agy terminal runtime | 5, 6 | M | Not scheduled (D5) | | |
 
-Phases 4, 5 and 6 can run concurrently. Phases 1 and 2 are separate PRs (D18). Phase 2 needs the operator's agy login and spends a few tiny prompts (D7); it can run alongside Phase 1.
+Phases 5 and 6 can run concurrently, and Phase 6 can also run alongside Phase 3. Phases 1 and 2 are separate PRs (D18). Phase 2 needs the operator's agy login and spends a few tiny prompts (D7); it can run alongside Phase 1.
 
 ## 9. What this supersedes in `docs/plans/gemini-integration`
 
@@ -214,7 +213,7 @@ Phases 4, 5 and 6 can run concurrently. Phases 1 and 2 are separate PRs (D18). P
 | plan.md: target runtime `gemini --acp`; "Credentials & auth owned by Gemini CLI (`~/.gemini` Google OAuth)"; Antigravity out of scope | Sections 4 and 6 |
 | phase-1: terminal harness | D12 (removed in Phase 3); optional Phase 7 |
 | phase-2: ACP driver on `gemini --acp`, `GEMINI_CLI_HOME`, `--policy` | Phase 3 |
-| phase-3: `~/.gemini/settings.json` MCP registration, `~/.gemini/skills`, home overlay, chat-file usage | Phases 4 and 5 |
+| phase-3: `~/.gemini/settings.json` MCP registration, `~/.gemini/skills`, home overlay, chat-file usage | Phase 3 (quota and pricing in Phase 5) |
 | phase-4: `headless` = `gemini -p` | Phase 6 (`agy -p`); `sdk` transport unchanged |
 
 Still valid: the preview flag pattern, retained `<select>` options, `pickableAgentTypes`, `gemini-pricing.ts` and `provider-failure.ts` patterns.

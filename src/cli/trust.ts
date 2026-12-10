@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import type { DaemonEnv } from "../mod/daemon-link.ts";
@@ -86,11 +85,22 @@ export async function resolveRepoRoot(exec: Exec, path: string): Promise<string 
   const main = first?.split("\n").find((line) => line.startsWith("worktree "))?.slice("worktree ".length).trim();
   if (!main || first?.split("\n").includes("bare")) return toplevel;
   // Git derives the main tree from the git directory's location, so for a repository whose git directory
-  // lives apart from its checkout it can name an unrelated parent. Accept it only when a tracked file of
-  // this worktree is also present there; otherwise this worktree stands for itself (nothing is over-trusted).
-  const tracked = await exec("git", ["ls-files", "-z", "--full-name"], { cwd: toplevel, timeoutMs: 10_000 });
-  const sample = tracked.code === 0 ? tracked.stdout.split("\0").find(Boolean) : undefined;
-  return sample && existsSync(resolve(main, sample)) ? main : toplevel;
+  // lives apart from its checkout it can name an unrelated parent. Judge the candidate from the candidate
+  // itself, never from this worktree's files (a linked branch may hold files the main tree lacks): it must
+  // be its own checkout root, share this git directory, and hold the files its own index tracks.
+  const opts = { cwd: main, timeoutMs: 10_000 };
+  const [candTop, candCommon, indexed, missing] = await Promise.all([
+    exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], opts),
+    exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], opts),
+    exec("git", ["ls-files", "-z"], opts),
+    exec("git", ["ls-files", "-z", "--deleted"], opts),
+  ]);
+  const count = (out: string) => out.split("\0").filter(Boolean).length;
+  const genuine =
+    candTop.code === 0 && candTop.stdout.trim() === main &&
+    candCommon.code === 0 && candCommon.stdout.trim() === commonDir &&
+    indexed.code === 0 && missing.code === 0 && count(indexed.stdout) > 0 && count(missing.stdout) < count(indexed.stdout);
+  return genuine ? main : toplevel;
 }
 
 /** `path` resolved against `base` and then to its repository, so a relative argument and a subdirectory both work. */

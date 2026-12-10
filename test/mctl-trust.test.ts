@@ -282,6 +282,17 @@ test("setup's grant leaves Live delivery as the operator set it, and mctl trust 
   assert.equal(daemon.policy.liveEnabled, true, "the explicit grant does");
 }));
 
+test("a linked worktree whose files differ from the main checkout still resolves to it", withRepo(async ({ dir, repo }) => {
+  const worktree = join(dir, "diverged");
+  git(repo, "worktree", "add", "-q", worktree, "-b", "diverged");
+  // The branch drops the file the main tree has and adds one the main tree lacks, sorted first.
+  writeFileSync(join(worktree, "a-only-here.txt"), "y");
+  git(worktree, "add", "a-only-here.txt");
+  git(worktree, "rm", "-q", "tracked.txt");
+  git(worktree, "commit", "-q", "-m", "diverge");
+  assert.equal(await resolveRepoRoot(realExec, realpathSync(worktree)), repo, "trust is shared with the main checkout");
+}));
+
 test("a checkout whose git directory lives elsewhere resolves to the checkout, not the git directory's parent", withRepo(async ({ dir }) => {
   // `git init --separate-git-dir` leaves a `.git` file in the checkout and the real directory elsewhere,
   // here one literally named `.git` under an unrelated parent that must never be trusted.

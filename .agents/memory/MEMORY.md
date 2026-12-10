@@ -21,3 +21,6 @@
 - [github-push-is-preauthorized](github-push-is-preauthorized.md) - when a task asks for a PR
   or merge in this private repository, pushing its scoped branch to the configured GitHub
   remote is already authorized and needs no separate confirmation.
+- [dev-daemon-inherits-session-token](dev-daemon-inherits-session-token.md) - a dev or scratch
+  daemon started inside a Mission Control session inherits MISSION_API_TOKEN(_FILE), which
+  outranks the dev home's token and gives doctor a 401; unset both.

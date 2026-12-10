@@ -1,0 +1,109 @@
+import { z } from "zod";
+import { TOUR_DEMO_LABEL } from "./protocol.ts";
+import type { Task } from "./types.ts";
+
+/**
+ * Voice practice: a hands-on voice tour where the operator talks to a scripted agent.
+ *
+ * The practice agents are real tasks with real sessions, so every voice rule the operator
+ * practises is the router's own. What makes them practice agents is this module's identity:
+ * the label, the fixed title, and the intent marker a practice recipe writes. The daemon reads
+ * the same identity to launch the scripted player instead of a model, to keep a finished
+ * practice agent off the voice roster, and to refuse a typed practice line aimed at anyone else.
+ */
+
+/** The tour id the picker, the palette and the achievements tour window use. */
+export const VOICE_PRACTICE_TOUR_ID = "voice-practice" as const;
+
+/** Carried beside `tour-demo` by every practice task. */
+export const VOICE_PRACTICE_LABEL = "voice-practice";
+
+/**
+ * The two practice agents. `agent` answers, focuses and asks; `absent` starts, says hello and
+ * stops, so the roster lists a name that is not running for the resend step.
+ */
+export const VOICE_PRACTICE_ROLES = ["agent", "absent"] as const;
+export type VoicePracticeRole = (typeof VOICE_PRACTICE_ROLES)[number];
+
+/** The first line of every practice intent. The scripted player reads its role from it. */
+export const VOICE_PRACTICE_INTENT_PREFIX = "[Mission Control voice practice]";
+
+export const VOICE_PRACTICE_TITLES: Readonly<Record<VoicePracticeRole, string>> = {
+  agent: "Voice practice agent",
+  absent: "Voice practice agent (not running)",
+};
+
+/**
+ * Call signs in order of preference. The first is the one the practice copy is written for;
+ * the rest are used only when a real agent already answers to it.
+ */
+export const VOICE_PRACTICE_CALL_SIGNS: Readonly<Record<VoicePracticeRole, readonly string[]>> = {
+  agent: ["Echo", "Pixel", "Comet", "Juniper"],
+  absent: ["Nova", "Atlas", "Vega", "Orbit"],
+};
+
+const ROLE_LINE = /^role=(agent|absent)$/mu;
+
+/**
+ * The intent a practice recipe writes. The player reads `role=` and `name=` from the lines
+ * after the marker, so it can greet the operator by the call sign the roster gave it.
+ */
+export function voicePracticeIntent(role: VoicePracticeRole, name: string): string {
+  const body = role === "agent"
+    ? "You are the voice practice agent. A scripted player answers in your place; no model runs."
+    : "You are the practice agent that is not running. A scripted player says hello and stops.";
+  return `${VOICE_PRACTICE_INTENT_PREFIX}\nrole=${role}\nname=${name}\n\n${body}`;
+}
+
+/** The role a prompt declares, read the way the scripted player reads its first turn. */
+export function voicePracticeRoleOfIntent(intent: string): VoicePracticeRole | null {
+  if (!intent.startsWith(VOICE_PRACTICE_INTENT_PREFIX)) return null;
+  const role = ROLE_LINE.exec(intent)?.[1];
+  return role === "agent" || role === "absent" ? role : null;
+}
+
+/**
+ * Which practice agent a task is, or null when it is not one.
+ *
+ * All three marks must agree: the label, the fixed title for that role and the intent marker.
+ * A task that only borrowed the label, or only the title, is ordinary work.
+ */
+export function voicePracticeRole(task: Pick<Task, "labels" | "title" | "intent">): VoicePracticeRole | null {
+  if (!task.labels.includes(VOICE_PRACTICE_LABEL)) return null;
+  const role = voicePracticeRoleOfIntent(task.intent);
+  return role && task.title === VOICE_PRACTICE_TITLES[role] ? role : null;
+}
+
+/**
+ * Whether a task is a voice practice agent Mission Control itself created: the practice identity
+ * (`voicePracticeRole`) and the tour label every tour task carries.
+ */
+export function isVoicePracticeTask(task: Pick<Task, "labels" | "title" | "intent"> | null | undefined): boolean {
+  return !!task && task.labels.includes(TOUR_DEMO_LABEL) && voicePracticeRole(task) !== null;
+}
+
+/**
+ * The first call sign for `role` that no other agent answers to, or null when every one is taken.
+ * `taken` compares the way the roster compares names (`normalizeSpokenName`).
+ */
+export function pickVoicePracticeCallSign(role: VoicePracticeRole, taken: (name: string) => boolean): string | null {
+  return VOICE_PRACTICE_CALL_SIGNS[role].find(name => !taken(name)) ?? null;
+}
+
+/** The most a typed practice line may carry: a spoken message's length, not a document's. */
+export const VOICE_PRACTICE_TYPED_MAX = 500;
+
+/** `POST /api/voice/practice/utterance`: one line typed on the practice page instead of spoken. */
+export const VoicePracticeUtteranceSchema = z.object({
+  text: z.string().trim().min(1).max(VOICE_PRACTICE_TYPED_MAX),
+}).strict();
+
+/** `POST /api/tours/voice-practice/start`: the repository the practice agents open in. */
+export const VoicePracticeStartSchema = z.object({ repoRoot: z.string().min(1) }).strict();
+
+/** One practice agent as the start route reports it. */
+export interface VoicePracticeAgent {
+  role: VoicePracticeRole;
+  taskId: string;
+  callSign: string;
+}

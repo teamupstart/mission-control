@@ -218,6 +218,8 @@ import { SessionActionLibrary } from "./workflows/SessionActionLibrary.tsx";
 import { CommandLibrary } from "./workflows/CommandLibrary.tsx";
 import { WorkflowLibrary } from "./workflows/WorkflowLibrary.tsx";
 import { AppPageShell } from "./components/AppPageShell.tsx";
+import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
 import { ResidentsPage } from "./residents/ResidentsPage.tsx";
 import { isBuiltinResidentProfileId } from "@shared/residents.ts";
@@ -259,6 +261,7 @@ import {
   recordTourAnnouncements,
   startupTourDecision,
   withOwedAnnouncements,
+  announcementAwaitsFlags,
 } from "./tour/startup.ts";
 import {
   oweAnnouncement,
@@ -266,10 +269,10 @@ import {
   readOwedAnnouncements,
   settleOwedAnnouncements,
 } from "./tour/owed-announcements.ts";
-import type { TourEnding, TourId } from "./tour/contracts.ts";
+import { isPageTour, type GuidedTourId, type TourEnding, type TourId } from "./tour/contracts.ts";
 import { tourClosed, tourOpened } from "./achievements/tour-signal.ts";
 import { TOUR_DEFINITIONS } from "./tour/definitions.ts";
-import { tourEntry } from "./tour/entries.ts";
+import { availableTourEntries, PREVIEW_TOURS, tourEntry } from "./tour/entries.ts";
 import {
   SEE_WORK_TOUR,
   type SeeWorkTourNavigation,
@@ -373,7 +376,7 @@ interface TourSnapshot {
 /** The one active tour run. Which tour it is lives in `tourId`, never in a second state slot. */
 interface TourRun {
   id: string;
-  tourId: TourId;
+  tourId: GuidedTourId;
   snapshot: TourSnapshot;
   /** A resource the starting tour picked out for itself, such as a session to open on. */
   sessionId: string | null;
@@ -464,7 +467,9 @@ export function App(): React.JSX.Element {
     useWorkflowRoute(workflowDirty);
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
-  const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
+  // Voice practice rides the same flag: it exists only while voice does.
+  const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
+    && hasSnapshot && !spokenNames;
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
@@ -853,7 +858,7 @@ export function App(): React.JSX.Element {
   const workflowsTourPreviewStartedRef = useRef<string | null>(null);
   const tourSequence = useRef(0);
   const activeTourRef = useRef<TourRun | null>(null);
-  const tourBindingsRef = useRef<Record<TourId, TourBinding> | null>(null);
+  const tourBindingsRef = useRef<Record<GuidedTourId, TourBinding> | null>(null);
   const seeWorkTourPreviewTaskIdRef = useRef<string | null>(null);
   const seeWorkTourPreviewStartedRef = useRef<string | null>(null);
   const seeWorkTourTaskIdRef = useRef<string | null>(null);
@@ -1424,7 +1429,11 @@ export function App(): React.JSX.Element {
   const [guidedDispatch, setGuidedDispatch] = useGuidedDispatch();
   const { showToursOnStartup, announcedTours } = useUiConfig();
   const tourPreferenceHydrated = useUiConfigHydrated();
-  const catalog = useMemo(() => tourCatalog(), []);
+  // A tour that needs a preview (voice practice needs voice) is listed only while it is on.
+  const catalog = useMemo(
+    () => tourCatalog(availableTourEntries({ voice: spokenNames })),
+    [spokenNames],
+  );
   const announcedToursRef = useRef(announcedTours);
   announcedToursRef.current = announcedTours;
   /**
@@ -1485,7 +1494,10 @@ export function App(): React.JSX.Element {
     const featured = owedTourAnnouncement();
     setTourPickerFeatured(featured);
     if (featured) {
-      const recorded = recordTourAnnouncements(announcedToursRef.current);
+      const recorded = recordTourAnnouncements(
+        announcedToursRef.current,
+        catalog.map((entry) => entry.id),
+      );
       // Only debts that existed as this write began are its to settle: the operator can start
       // the tour from this very picker and leave it midway before the write lands, and that
       // newer dismissal must survive it.
@@ -1495,7 +1507,7 @@ export function App(): React.JSX.Element {
       });
     }
     setTourPickerOpen(true);
-  }, [owedTourAnnouncement]);
+  }, [catalog, owedTourAnnouncement]);
 
   const closeTourPicker = useCallback((): void => {
     setTourPickerOpen(false);
@@ -1781,7 +1793,7 @@ export function App(): React.JSX.Element {
    * Keyed by `TourId`, so a new tour cannot be registered without saying both, and the
    * generic start path below never learns which tour it is starting.
    */
-  const tourStarters = useMemo<Record<TourId, {
+  const tourStarters = useMemo<Record<GuidedTourId, {
     resource: () => string | null;
     begin: (run: TourRun) => void;
   }>>(() => ({
@@ -1819,6 +1831,12 @@ export function App(): React.JSX.Element {
     focus = paletteInvokerRef.current,
   ): boolean => {
     if (activeTourRef.current) return false;
+    // A page tour is its own page: Start opens it, and the page owns the run from there.
+    if (isPageTour(tourId)) {
+      if (!navigate(tourEntry(tourId).entryRoute)) return false;
+      startupTourHandled.current = true;
+      return true;
+    }
     const snapshot: TourSnapshot = { route, layout, selectedId, boardOpen, filter, lineDrawer };
     if (!navigate(tourEntry(tourId).entryRoute)) return false;
     const starter = tourStarters[tourId];
@@ -1843,7 +1861,13 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
-      hydrated: tourPreferenceHydrated,
+      // The flags arrive with the first snapshot. When the only tour owed sits behind a preview
+      // (voice practice), deciding before them would settle without announcing it.
+      hydrated: tourPreferenceHydrated && (hasSnapshot || !announcementAwaitsFlags(
+        withOwedAnnouncements(announcedToursRef.current, readOwedAnnouncements()),
+        catalog.map((entry) => entry.id),
+        PREVIEW_TOURS,
+      )),
       enabled: showToursOnStartup,
       // Read now rather than when this document loaded: an opening that waited behind another
       // dialog must not open past an opt-out for a debt another window has since settled.
@@ -1878,6 +1902,7 @@ export function App(): React.JSX.Element {
     activeTour,
     announcedTours,
     catalog,
+    hasSnapshot,
     openTourPicker,
     overlays.anyOpen,
     owedTourAnnouncement,
@@ -2523,6 +2548,8 @@ export function App(): React.JSX.Element {
   );
   // The fleet as filtered at the last render, for a voice focus deciding whether its target shows.
   const voiceFocusFleet = useRef<readonly Session[]>([]);
+  const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
+    && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
   // the tray popover are not dashboards: they never move for one.
   useVoiceFocusRequests(voiceHints && connected && route.page !== "voice-card" ? voiceWindowId : undefined, {
@@ -2533,8 +2560,11 @@ export function App(): React.JSX.Element {
       const block = messageBlockReason(session);
       return { canMessage: canMessage(session), blockReason: block ? composerUnavailableSentence(block) : null };
     },
-    navigateToFleet: () => navigate({ page: "fleet" }),
+    // On the voice practice page a focus on a practice agent stays there: the page's own box
+    // takes the caret (`VoicePracticePage`), so the step can watch it happen.
+    navigateToFleet: (sessionId) => practiceKeepsFocus(sessionId) || navigate({ page: "fleet" }),
     open: (sessionId, resident) => {
+      if (practiceKeepsFocus(sessionId)) return;
       // The detail pane shows a session only while the fleet filter admits it, or a resident in the
       // drawer. A filter that hides the target is cleared, as an inbox deep link clears it.
       const shown = voiceFocusFleet.current.some((s) => s.id === sessionId) || (resident && residentsInDrawer);
@@ -3987,7 +4017,7 @@ export function App(): React.JSX.Element {
    * driven and how it is cleaned up. `mount` closes over this render's runtime, so the
    * controller receives a fresh reading without generic App code touching it.
    */
-  const tourBindings: Record<TourId, TourBinding> = {
+  const tourBindings: Record<GuidedTourId, TourBinding> = {
     "see-work": {
       activeTaskId: seeWorkTourTaskId,
       activeRunId: null,
@@ -5738,6 +5768,14 @@ export function App(): React.JSX.Element {
           }
           achievements={route.page === "achievements" && achievementsFlag ? (
             <AchievementsPage {...(route.item ? { item: route.item } : {})} />
+          ) : null}
+          voice-practice={route.page === "voice-practice" && spokenNames ? (
+            <VoicePracticePage
+              voice={voice}
+              tasks={tasks}
+              onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
+              onExit={() => navigate({ page: "fleet" })}
+            />
           ) : null}
           shipped={
             // The Ship log owns its own `ExecutionPage` frame, unlike the two above: the

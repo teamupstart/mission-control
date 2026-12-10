@@ -1,0 +1,295 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ANNOUNCED_TOURS, TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
+import {
+  isVoicePracticeTask, pickVoicePracticeCallSign, VOICE_PRACTICE_CALL_SIGNS, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES,
+  voicePracticeIntent, voicePracticeRole, voicePracticeRoleOfIntent, VoicePracticeUtteranceSchema,
+} from "../src/shared/voice-practice.ts";
+import type { HeardEntry } from "../src/shared/voice-routing.ts";
+import { asyncInputAnswer } from "../src/shared/async-input.ts";
+import { wrapReviewEnvelope } from "../src/shared/review-message-envelope.ts";
+import { withRequestLine } from "../src/shared/voice-direct-answers.ts";
+import {
+  answeredReply, asksForQuestion, practiceIdentity, readPracticeTurn, receiptLine, replyTo,
+} from "../src/server/voice-practice/agent-script.ts";
+import { tourRecipeFor, SERVER_TOURS, VOICE_PRACTICE_RECIPES } from "../src/server/tours.ts";
+import {
+  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, readPracticeProgress, settlePracticeStep,
+  VOICE_PRACTICE_PROGRESS_KEY, writePracticeProgress, type PracticeObservation,
+} from "../src/web/lib/voice-practice.ts";
+import { VOICE_PRACTICE_STEPS } from "../src/web/tour/tours/voice-practice.ts";
+import { tourStageContent } from "../src/web/tour/content.ts";
+import { availableTourEntries, PREVIEW_TOURS, TOUR_ENTRIES, tourEntry } from "../src/web/tour/entries.ts";
+import { tourCatalog } from "../src/web/tour/catalog.ts";
+import { announcementAwaitsFlags, pendingTourAnnouncement, recordTourAnnouncements } from "../src/web/tour/startup.ts";
+import { isPageTour } from "../src/web/tour/contracts.ts";
+import { mkTask } from "./helpers/session-fixture.ts";
+import type { ReviewItem } from "../src/shared/types.ts";
+
+const practiceTask = (role: "agent" | "absent", name: string, over = {}) => mkTask({
+  id: `practice-${role}`, title: VOICE_PRACTICE_TITLES[role], intent: voicePracticeIntent(role, name),
+  labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], callSign: name, ...over,
+});
+
+// ---- identity ----
+
+test("a practice task is known by its label, title and intent marker together", () => {
+  const echo = practiceTask("agent", "Echo");
+  assert.equal(voicePracticeRole(echo), "agent");
+  assert.equal(isVoicePracticeTask(echo), true);
+  assert.equal(voicePracticeRole(practiceTask("absent", "Nova")), "absent");
+  assert.equal(voicePracticeRoleOfIntent(voicePracticeIntent("absent", "Nova")), "absent");
+  // Borrowing one mark is ordinary work.
+  assert.equal(voicePracticeRole({ ...echo, title: "Something else" }), null);
+  assert.equal(voicePracticeRole({ ...echo, labels: [TOUR_DEMO_LABEL] }), null);
+  assert.equal(voicePracticeRole({ ...echo, intent: "role=agent" }), null);
+  assert.equal(voicePracticeRole({ ...echo, title: VOICE_PRACTICE_TITLES.absent }), null, "the title must match the role");
+  // Without the tour label the daemon never treats it as its own.
+  assert.equal(isVoicePracticeTask({ ...echo, labels: [VOICE_PRACTICE_LABEL] }), false);
+  assert.equal(isVoicePracticeTask(null), false);
+});
+
+test("a call sign a real agent answers to is passed over for the next in its list", () => {
+  assert.equal(pickVoicePracticeCallSign("agent", () => false), "Echo");
+  assert.equal(pickVoicePracticeCallSign("absent", () => false), "Nova");
+  const taken = new Set(["echo", "pixel"]);
+  assert.equal(pickVoicePracticeCallSign("agent", (name) => taken.has(name.toLowerCase())), "Comet");
+  assert.equal(pickVoicePracticeCallSign("agent", () => true), null);
+  // The two lists never share a name, so the two agents never collide with each other.
+  assert.equal(VOICE_PRACTICE_CALL_SIGNS.agent.some((name) => VOICE_PRACTICE_CALL_SIGNS.absent.includes(name)), false);
+});
+
+test("a typed practice line is one trimmed line of at most 500 characters", () => {
+  assert.equal(VoicePracticeUtteranceSchema.parse({ text: "  Echo, hello " }).text, "Echo, hello");
+  assert.equal(VoicePracticeUtteranceSchema.safeParse({ text: "   " }).success, false);
+  assert.equal(VoicePracticeUtteranceSchema.safeParse({ text: "x".repeat(501) }).success, false);
+  assert.equal(VoicePracticeUtteranceSchema.safeParse({ text: "hi", extra: 1 }).success, false);
+});
+
+test("the server's practice recipes identify only their own role's task", () => {
+  const tour = SERVER_TOURS["voice-practice"]!;
+  assert.equal(tourRecipeFor(tour, practiceTask("agent", "Echo")), VOICE_PRACTICE_RECIPES.agent);
+  assert.equal(tourRecipeFor(tour, practiceTask("absent", "Nova")), VOICE_PRACTICE_RECIPES.absent);
+  assert.equal(tourRecipeFor(tour, mkTask({ labels: [TOUR_DEMO_LABEL] })), null);
+  for (const recipe of Object.values(VOICE_PRACTICE_RECIPES)) {
+    assert.equal(recipe.create.kind, "chat");
+    assert.equal(recipe.create.backlog, false, "a practice agent launches as it is created");
+    assert.deepEqual(recipe.create.labels, [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL]);
+  }
+});
+
+// ---- the scripted agent ----
+
+test("the scripted agent reads its role and name from the intent it was launched with", () => {
+  assert.deepEqual(practiceIdentity(voicePracticeIntent("agent", "Pixel")), { role: "agent", name: "Pixel" });
+  assert.deepEqual(practiceIdentity(`preamble\n\n${voicePracticeIntent("absent", "Vega")}`), { role: "absent", name: "Vega" });
+  assert.equal(practiceIdentity("an ordinary prompt"), null);
+});
+
+test("a spoken turn is read as the operator's words, its request id and whether it answers a question", () => {
+  const spoken = withRequestLine("what time is it on the moon?\n\nYour open questions: none", "voice:abc", { explicit: true });
+  assert.deepEqual(readPracticeTurn(spoken), { words: "what time is it on the moon?", requestId: "voice:abc", answer: false });
+  assert.deepEqual(readPracticeTurn("hello"), { words: "hello", requestId: null, answer: false });
+  const review = {
+    id: "r1", createdAt: Date.now(), body: "This is a practice question.", title: "Which colour?", meanwhile: "",
+    status: "approved", kind: "input", response: "Answered:\nWhich colour should the practice button be?\n→ Blue",
+  } as unknown as ReviewItem;
+  const answer = readPracticeTurn(asyncInputAnswer(review));
+  assert.equal(answer.answer, true);
+  assert.equal(answeredReply(answer.words), "Thanks, you picked Blue.");
+  // As the outbox delivers it: under the review envelope's marker line.
+  const id = "43d75648-8c94-46e7-a3bf-1c4200c934ba";
+  const delivered = readPracticeTurn(wrapReviewEnvelope("answer", [id], asyncInputAnswer(review)));
+  assert.equal(delivered.answer, true);
+  assert.doesNotMatch(delivered.words, /mission-control:answer/);
+  assert.equal(answeredReply(delivered.words), "Thanks, you picked Blue.");
+});
+
+test("the scripted agent answers questions, asks when asked, and appends the receipt it is given", () => {
+  assert.equal(asksForQuestion("ask me a question"), true);
+  assert.equal(asksForQuestion("check the build"), false);
+  assert.match(replyTo("what time is it on the moon?").takeaway, /forty-two/);
+  assert.deepEqual(replyTo("check the build"), { written: "I heard: \"check the build\"", takeaway: "I heard: check the build" });
+  // The answer's question text comes before `Answered:`; only the selection decides.
+  assert.equal(answeredReply("Question: Red or Blue?\n\nAnswered:\n→ Red"), "Thanks, you picked Red.");
+  assert.equal(answeredReply("no selection"), "Thanks, I got your answer.");
+  assert.equal(receiptLine("Done. After the complete written answer, add a blank line and this final line: [mission-control:final receipt=x]"),
+    "[mission-control:final receipt=x]");
+  assert.equal(receiptLine("Recorded."), null);
+});
+
+// ---- progress ----
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() { return values.size; },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => { values.delete(key); },
+    setItem: (key, value) => { values.set(key, value); },
+  };
+}
+
+test("progress resumes at the first step neither passed nor skipped, and reset clears it", () => {
+  const storage = memoryStorage();
+  assert.deepEqual(readPracticeProgress(storage), FRESH_PRACTICE_PROGRESS);
+  assert.equal(currentPracticeStep(FRESH_PRACTICE_PROGRESS), "address");
+  let progress = settlePracticeStep(FRESH_PRACTICE_PROGRESS, "address", "passed");
+  progress = settlePracticeStep(progress, "cancel", "skipped");
+  writePracticeProgress(storage, progress);
+  const read = readPracticeProgress(storage);
+  assert.deepEqual(read, { passed: ["address"], skipped: ["cancel"], finished: false });
+  assert.equal(currentPracticeStep(read), "focus");
+  // Passing a skipped step takes it off the skipped list; skipping a passed one changes nothing.
+  assert.deepEqual(settlePracticeStep(read, "cancel", "passed").skipped, []);
+  assert.equal(settlePracticeStep(read, "address", "skipped"), read);
+  writePracticeProgress(storage, FRESH_PRACTICE_PROGRESS);
+  assert.equal(storage.getItem(VOICE_PRACTICE_PROGRESS_KEY), null, "a fresh start leaves nothing saved");
+  // Anything unreadable is a fresh start, and unknown step ids are dropped.
+  storage.setItem(VOICE_PRACTICE_PROGRESS_KEY, "{not json");
+  assert.deepEqual(readPracticeProgress(storage), FRESH_PRACTICE_PROGRESS);
+  storage.setItem(VOICE_PRACTICE_PROGRESS_KEY, JSON.stringify({ passed: ["address", "warp"], skipped: "no", finished: true }));
+  assert.deepEqual(readPracticeProgress(storage), { passed: ["address"], skipped: [], finished: true });
+  const all = VOICE_PRACTICE_STEPS.reduce((at, step) => settlePracticeStep(at, step, "passed"), FRESH_PRACTICE_PROGRESS);
+  assert.equal(currentPracticeStep(all), null);
+});
+
+// ---- step checks ----
+
+const AGENT = "task-echo";
+const ABSENT = "task-nova";
+let sequence = 0;
+function heard(over: Partial<HeardEntry>): HeardEntry {
+  sequence += 1;
+  return { id: `h${sequence}`, time: 100, text: "", outcome: "ignored", rule: "no-name", matchedName: null, pauseMs: null, detail: "", ...over };
+}
+const toEcho = (over: Partial<HeardEntry> = {}) => heard({ matchedKey: `task:${AGENT}`, matchedName: "Echo", rule: "exact", outcome: "sent", ...over });
+const observe = (entries: HeardEntry[], over: Partial<PracticeObservation> = {}): PracticeObservation => ({
+  since: 50, heard: entries, agentTaskId: AGENT, absentTaskId: ABSENT, focusedAt: null, draftSentAt: null, repliedAt: null, ...over,
+});
+
+test("address passes once a message to the practice agent is delivered, not while it counts down", () => {
+  assert.deepEqual(checkPracticeStep("address", observe([toEcho({ outcome: "pending" })])),
+    { passed: false, miss: null, misses: 0, waiting: "The card is counting down." });
+  assert.equal(checkPracticeStep("address", observe([toEcho()])).passed, true);
+  // Heard before the step opened does not count.
+  assert.equal(checkPracticeStep("address", observe([toEcho({ time: 10 })])).passed, false);
+  const miss = heard({ text: "Eco, hello", outcome: "ignored", rule: "no-name" });
+  const check = checkPracticeStep("address", observe([miss]));
+  assert.equal(check.passed, false);
+  assert.equal(!check.passed && check.miss, miss);
+});
+
+test("cancel needs a spoken cancel and a cancelled message to the agent", () => {
+  assert.equal(checkPracticeStep("cancel", observe([toEcho({ outcome: "cancelled" })])).passed, false);
+  assert.equal(checkPracticeStep("cancel", observe([
+    heard({ rule: "cancel", outcome: "control" }), toEcho({ outcome: "cancelled" }),
+  ])).passed, true);
+  const late = checkPracticeStep("cancel", observe([toEcho()]));
+  assert.match(!late.passed ? late.waiting ?? "" : "", /sent before the cancel/);
+});
+
+test("focus passes when the practice box took a voice focus and a draft was sent from it afterwards", () => {
+  assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 60 })).passed, false);
+  assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 60, draftSentAt: 55 })).passed, false);
+  assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 60, draftSentAt: 70 })).passed, true);
+  assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 40, draftSentAt: 70 })).passed, false, "a focus before the step");
+});
+
+test("reply waits for the agent's written answer to the delivered question", () => {
+  const asked = toEcho({ time: 100 });
+  assert.equal(checkPracticeStep("reply", observe([asked], { repliedAt: 90 })).passed, false);
+  assert.equal(checkPracticeStep("reply", observe([asked], { repliedAt: 120 })).passed, true);
+});
+
+test("resend passes on a delivered resend to the agent after the absent agent missed it", () => {
+  const lost = heard({ matchedKey: `task:${ABSENT}`, matchedName: "Nova", rule: "exact", outcome: "not-running" });
+  const waiting = checkPracticeStep("resend", observe([lost]));
+  assert.deepEqual(waiting, { passed: false, miss: null, misses: 0, waiting: "Nobody received that. Now send it on." },
+    "the lost message is the step's own first half, not a miss");
+  const resent = toEcho({ rule: "resend", resendOf: { id: lost.id, heardAt: lost.time, words: "check the build" } });
+  assert.equal(checkPracticeStep("resend", observe([resent, lost])).passed, true);
+  // Anywhere else, a message to the absent agent is a miss.
+  const elsewhere = checkPracticeStep("address", observe([lost]));
+  assert.equal(!elsewhere.passed && elsewhere.misses, 1);
+});
+
+test("separator passes when one capture delivered two parts to the agent", () => {
+  const one = toEcho({ id: "cap:1" });
+  const two = toEcho({ id: "cap:2" });
+  assert.equal(checkPracticeStep("separator", observe([one])).passed, false);
+  assert.equal(checkPracticeStep("separator", observe([toEcho({ id: "a:1" }), toEcho({ id: "b:2" })])).passed, false);
+  assert.equal(checkPracticeStep("separator", observe([two, one])).passed, true);
+});
+
+test("question passes on a delivered voice answer to the agent's question", () => {
+  const asked = toEcho({ text: "Echo, ask me a question" });
+  assert.match((() => { const check = checkPracticeStep("question", observe([asked])); return !check.passed ? check.waiting ?? "" : ""; })(), /question card/);
+  assert.equal(checkPracticeStep("question", observe([toEcho({ rule: "voice-answer", outcome: "pending" })])).passed, false);
+  assert.equal(checkPracticeStep("question", observe([toEcho({ rule: "voice-answer" }), asked])).passed, true);
+});
+
+test("Recently heard and the closing step pass only on the operator's say-so", () => {
+  for (const step of ["heard", "settings"] as const) assert.equal(checkPracticeStep(step, observe([toEcho()])).passed, false);
+});
+
+test("misses count what went nowhere or to someone else, never the step's own progress", () => {
+  const entries = [
+    heard({ outcome: "ignored" }), heard({ outcome: "unsure", rule: "phonetic" }),
+    heard({ matchedKey: "task:someone-real", matchedName: "Steve", outcome: "sent" }), toEcho({ outcome: "pending" }),
+  ];
+  const check = checkPracticeStep("address", observe(entries));
+  assert.equal(!check.passed && check.misses, 3);
+});
+
+// ---- copy and tour registration ----
+
+test("every practice step has authored copy, and placeholders fill in with this run's names", () => {
+  for (const step of VOICE_PRACTICE_STEPS) assert.ok(tourStageContent("voice-practice", step).title, step);
+  const names = { agent: "Pixel", absent: "Vega", separator: "pineapple" };
+  const separator = tourStageContent("voice-practice", "separator").details![0]!.description;
+  assert.equal(practiceCopy(separator, names), "Pixel, one, pineapple, Pixel, two");
+  assert.equal(practiceCopy("{agent} and {absent} and {unknown}", names), "Pixel and Vega and {unknown}");
+});
+
+test("voice practice is a page tour, listed only while voice is on", () => {
+  assert.equal(isPageTour("voice-practice"), true);
+  assert.equal(isPageTour("residents"), false);
+  assert.deepEqual(tourEntry("voice-practice").entryRoute, { page: "voice-practice" });
+  const off = availableTourEntries({ voice: false }).map((entry) => entry.id);
+  const on = availableTourEntries({ voice: true }).map((entry) => entry.id);
+  assert.equal(off.includes("voice-practice"), false);
+  assert.deepEqual(on, TOUR_ENTRIES.map((entry) => entry.id));
+  assert.equal(tourCatalog(availableTourEntries({ voice: true })).find((entry) => entry.id === "voice-practice")?.stopCount,
+    VOICE_PRACTICE_STEPS.length);
+});
+
+test("the login picker announces voice practice, and keeps it owed while voice is off", () => {
+  assert.ok((ANNOUNCED_TOURS as readonly string[]).includes("voice-practice"));
+  const on = availableTourEntries({ voice: true }).map((entry) => entry.id);
+  const off = availableTourEntries({ voice: false }).map((entry) => entry.id);
+  // The newest announcement wins.
+  assert.equal(pendingTourAnnouncement([], on), "voice-practice");
+  assert.equal(pendingTourAnnouncement(["voice-practice"], on), "residents");
+  // With voice off the picker announces residents and records only what it could show.
+  assert.equal(pendingTourAnnouncement([], off), "residents");
+  const recorded = recordTourAnnouncements([], off);
+  assert.deepEqual(recorded, ["residents"]);
+  assert.equal(pendingTourAnnouncement(recorded, on), "voice-practice", "turning voice on later still announces it");
+  assert.equal(pendingTourAnnouncement(recordTourAnnouncements(recorded, on), on), null);
+});
+
+test("the startup picker waits for the flags only when the one tour owed needs a preview", () => {
+  assert.deepEqual(PREVIEW_TOURS, ["voice-practice"]);
+  const offered = availableTourEntries({ voice: false }).map((entry) => entry.id);
+  // Residents is owed and offered whatever the flags say: decide at once, as before.
+  assert.equal(announcementAwaitsFlags([], offered, PREVIEW_TOURS), false);
+  // Only voice practice is owed, and voice may yet turn out to be on: wait for the snapshot.
+  assert.equal(announcementAwaitsFlags(["residents"], offered, PREVIEW_TOURS), true);
+  // Once the catalog offers it, it is simply owed.
+  assert.equal(announcementAwaitsFlags(["residents"], [...offered, "voice-practice"], PREVIEW_TOURS), false);
+  // A fresh profile owes nothing, so nothing waits.
+  assert.equal(announcementAwaitsFlags([...ANNOUNCED_TOURS], offered, PREVIEW_TOURS), false);
+});

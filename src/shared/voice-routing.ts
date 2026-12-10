@@ -82,6 +82,8 @@ export interface HeardEntry {
   resentBy?: ResentBy;
   /** Memory only, on a resend command: the message it resends. */
   resendOf?: ResendOf;
+  /** Typed on the voice practice page rather than heard. Routed the same way, among practice agents only. */
+  typed?: true;
 }
 
 export function voiceCardCanExpire(card: VoiceCard): boolean {

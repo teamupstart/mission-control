@@ -1013,6 +1013,100 @@ spellings and hit rate are still to be recorded here, with the date, models and 
 run. Phrases the grammar misses route as before, and the heard log shows them, so the grammar can
 be widened from real data.
 
+## Voice practice
+
+Voice practice is a hands-on tour of everything voice does with an agent, on a page of its own at
+`#/voice/practice`. Start it from **Explore Mission Control**, from Settings > Help & tours, or
+with **Start Practice voice** in the palette. The page asks for one thing at a time:
+
+1. **Say the name first.** "Echo, hello".
+2. **Cancel before it sends.** "Echo, test", then "cancel" while its card counts down.
+3. **Focus, then dictate.** "focus Echo" puts the caret in the page's message box, then a short
+   spoken draft is typed there and Return sends it.
+4. **Hear the answer.** "Echo, what time is it on the moon? Answer aloud." Echo's written answer
+   appears on the page. With [Direct spoken answers](#direct-spoken-answers-preview) and Speak
+   replies aloud on, you also hear it.
+5. **Rescue a lost message.** "Nova, check the build" reaches nobody, then "send that to Echo"
+   [resends it](#resending-a-lost-message).
+6. **See what voice heard.** Recently heard is shown on the page. **I found it** goes on.
+7. **Two messages in one breath.** "Echo, one, bagel, Echo, two", with the
+   separator word from Settings > Voice. In Push-to-talk the page says to skip this step.
+8. **Answer a question.** "Echo, ask me a question" files a real question card, and
+   "Echo, option B" [answers it](#answer-a-question-by-voice).
+9. **Make it yours.** A pointer to Settings > Voice and to call signs. **Finish** closes the
+   practice agents.
+
+### The practice agents
+
+Opening the page launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
+labels, a fixed title for their role, and an intent that starts with
+`[Mission Control voice practice]`. All three marks must agree (`voicePracticeRole` in
+`src/shared/voice-practice.ts`). They run on the Claude Agent SDK runtime, but the binary the SDK
+starts is `dist/server/voice-practice-agent.mjs` (`src/server/voice-practice/agent.ts`), a scripted
+player that speaks the same stream-json protocol and answers with fixed sentences
+(`agent-script.ts`). No model runs and nothing the operator says costs tokens. The question card
+and the spoken reply go through Mission Control's own MCP server, started from the `--mcp-config`
+the SDK passes, so they are the real ones. The player writes its transcript where Claude Code
+would, under `~/.claude/projects/` in the daemon's home, so the dashboard reads it like any other
+session's.
+
+**Echo** answers, focuses and asks. **Nova** says hello and is then stopped by the daemon, so the
+roster lists a name that is not running for the resend step. The daemon stops Nova's session once
+its launch is recorded and its greeting has ended, the way the operator's Stop does. A player that
+left on its own could beat the dispatcher's bookkeeping, and a launch that ends before it is
+recorded is a failed launch with no session, which the roster would not list. A chat whose agent
+went away settles as `failed`, and Nova does too.
+
+The names are Echo and Nova unless a real agent already answers to one; the next of Pixel, Comet
+and Juniper, or of Atlas, Vega and Orbit, is used instead, and the page's copy uses the names the
+start route returned. A practice agent the practice closed (`done` or `cancelled`) leaves the
+roster at once rather than after the day a stopped agent's name is normally kept.
+
+### Steps, progress and typed lines
+
+A step passes on what the router itself recorded in Recently heard: a delivered message to Echo,
+a cancelled one beside a spoken cancel, a resend of the message Nova missed, two delivered parts
+of one capture, a delivered voice answer. Focus passes when the page's box takes the caret and a
+draft is sent from it, and the reply step also waits for Echo's answer in its transcript. See what
+voice heard and Make it yours are confirmed with a button. After three misses on a step, or while
+voice cannot hear (off, not listening or muted), **Skip** appears. Progress is kept in this
+browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
+clears it. Coming back to the page launches the agents again and resumes at the first step neither
+passed nor skipped.
+
+**Type instead**, and the typing box that is always shown while voice cannot hear, sends a line
+to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
+but against a roster of the practice agents only, so a typed line never reaches a real agent, and
+a typed cancel reaches only a practice agent's card. Recently heard marks those entries **typed**.
+The route answers 409 when voice is off, when no practice agent is running, or for a typed cancel
+with nothing of the practice's own to cancel.
+
+"focus Echo" on the practice page keeps the page and puts the caret in its box instead of opening
+the fleet.
+
+### Starting and stopping
+
+`POST /api/tours/voice-practice/start { repoRoot }` closes whatever an earlier run left open,
+picks the call signs and creates both tasks. The page sends the repository of the first task that
+has one, or else the first repository Mission Control knows. `POST /api/tours/voice-practice/stop`
+closes every practice agent still open: Finish, **Exit practice**, leaving the page and closing
+the window (with `keepalive`) all send it. Stop is not behind the voice flag, so turning voice off
+never strands a running practice.
+
+Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
+[recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
+is off the page, its picker row, palette row and Settings > Help & tours row are gone,
+`#/voice/practice` lands on the fleet, and the start route answers 404. Voice practice is listed in
+`ANNOUNCED_TOURS`, so a profile saved before it shipped sees the startup picker once with
+**Practice voice** featured. While voice is off the announcement stays owed, and it is made the
+first time the picker opens with voice on. Opening the page opens the
+[achievements tour window](achievements.md#the-tour-window), and Finish counts toward Tour guide.
+
+`test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
+step's check; `test/voice-practice-http.test.ts` the typed route and the roster; and
+`e2e/specs/voice-practice.spec.ts` every step spoken through the fixture listener, the typed
+fallback with resume, and the startup announcement.
+
 ## Turning voice on
 
 Switch **Voice addressing** on in **Settings > Feature flags**. The Setup panel re-reads the
@@ -1968,6 +2062,8 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
   configured backend it answers 409 `model_unavailable` with the `reason`.
 - `DELETE /api/voice/model/download` cancels a running download, removes what it wrote, and returns
   `{ model }` as the disk now reads.
+- `POST /api/voice/practice/utterance { text }` routes one typed line among the voice practice
+  agents only. See [Voice practice](#voice-practice).
 
 Token routes live under `/voice/` and check `x-harness-token`, as the hook ingest does:
 

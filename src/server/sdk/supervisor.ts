@@ -7,6 +7,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -596,8 +597,10 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
+      const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
       handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
@@ -1800,8 +1803,10 @@ export class SdkSupervisor {
       const residentStateDir = await residentStateForTask(row.taskId);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
+      const scriptedAgent = voicePracticeLaunch(task);
       const handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         namedEnvironment,
         cwd: row.cwd,
         stateHome,

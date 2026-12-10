@@ -127,8 +127,16 @@ export async function startClaudeQuery(
     // The vendor query deliberately exposes no PID. Its supported local-spawn seam
     // lets the owning driver supply exact lifetime evidence without guessing by cwd
     // or replacing the SDK's stdin, abort, or process-cleanup protocol.
+    const scripted = "scriptedRuntime" in params ? params.scriptedRuntime : undefined;
+    const script = params.options.pathToClaudeCodeExecutable;
     options.spawnClaudeCodeProcess = ({ command: executable, args, cwd, env, signal }) => {
-      const child = spawnSdkChild(executable, args, { cwd, env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
+      // A scripted player (the voice practice agent) runs on the daemon's own binary. The SDK
+      // may name the script itself or a `node` it chose with the script first; either way the
+      // runtime is ours and the script leads the arguments.
+      const launch = scripted
+        ? { command: scripted.command, args: [script, ...(args[0] === script ? args.slice(1) : args)], env: { ...env, ...scripted.env } }
+        : { command: executable, args, env };
+      const child = spawnSdkChild(launch.command, launch.args, { cwd, env: launch.env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
       recoveryProcessId = child.pid ?? null;
       children.push({ child, closed: new Promise<void>(resolve => child.once("close", () => resolve())) });
       child.stderr.setEncoding("utf8");

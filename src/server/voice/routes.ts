@@ -56,6 +56,8 @@ import { getTask } from "../db.ts";
 import { checkToken } from "../auth.ts";
 import { disabledFeatureResponse, featureEnabled, requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
+import { VoicePracticeUtteranceSchema } from "@shared/voice-practice.ts";
+import { randomUUID } from "node:crypto";
 import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
@@ -517,6 +519,8 @@ export function registerVoiceUtteranceRoutes(
   publish: (card: VoiceCard) => void,
   decider: VoiceDecider = defaultVoiceDecider(),
   questions?: VoiceQuestions,
+  /** Which tasks are voice practice agents, for the typed practice route. */
+  practiceTask: (taskId: string) => boolean = () => false,
 ): VoiceRouter {
   const gate = requireFeature(VOICE_FLAG);
   // The confirmation line spoken last, so the next voice focus says a different one.
@@ -661,6 +665,22 @@ export function registerVoiceUtteranceRoutes(
       if (claimed) c.header("x-voice-dictation", "1");
     }
     return c.json({ accepted: true });
+  });
+  // Voice practice's typed fallback: a line the operator typed because voice cannot listen,
+  // routed by the same router as speech, among the practice agents alone (`acceptTyped`).
+  app.post("/api/voice/practice/utterance", gate, limitBody, async (c) => {
+    const parsed = await parseBody(c, VoicePracticeUtteranceSchema);
+    if (!parsed.ok) return parsed.res;
+    const state = voiceStateStore.routingState();
+    const roster = state.roster.filter(target => target.taskId !== null && practiceTask(target.taskId));
+    if (!roster.length) return c.json({ accepted: false, error: "No practice agent is running. Start voice practice again." }, 409);
+    if (state.mode === "off") return c.json({ accepted: false, error: "Voice is off. Turn it on in Settings > Voice." }, 409);
+    const text = parsed.data.text;
+    const accepted = await router.acceptTyped({ id: `typed-${randomUUID()}`, text, words: [], capturedAt: Date.now(),
+      backend: state.backend ?? "sherpa-onnx" }, roster);
+    // The one refusal past the mode: a typed cancel aimed at a message for a real agent.
+    if (!accepted) return c.json({ accepted: false, error: "A typed cancel only reaches the practice agents' own messages." }, 409);
+    return c.json({ accepted });
   });
   app.post("/voice/utterances", gate, limitBody, async (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);

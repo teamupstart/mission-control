@@ -70,7 +70,8 @@ import {
 import type { Persona } from "@shared/workflow.ts";
 import { piManagedRuntimeReady } from "@shared/pi-managed-runtime.ts";
 import { deriveTitle as deriveTaskTitle } from "@shared/title.ts";
-import { WORKTREES_DIR, envVar } from "./config.ts";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
+import { WORKTREES_DIR, envVar, voicePracticeAgentPath } from "./config.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { resolveAgentBin } from "./harness/index.ts";
 import { askChannelContribution, systemPromptAppendArgs } from "./ask-channel.ts";
@@ -663,13 +664,16 @@ export class Dispatcher {
       // any worktree exists. A toggle flipped mid-batch still reaches the next session.
       // A kind that fixes its runtime (a resident is always the Agent SDK) takes that answer;
       // every other kind asks the harness's configured runtime.
-      const runtime = taskKindForcedRuntime(task.kind)
+      // A voice practice agent is a scripted player on the Agent SDK runtime whatever Claude is
+      // configured to run on, and needs no `claude` binary at all (`voice-practice/launch.ts`).
+      const practice = isVoicePracticeTask(task);
+      const runtime = practice ? "sdk" : taskKindForcedRuntime(task.kind)
         ?? (this.deps.resolveRuntime ?? resolveDispatchRuntime)(task.agent);
       const missionTools = capabilitiesFor(task.agent).missionTools;
       // oxlint-disable-next-line repository/agent-comparison -- Managed Pi is the only runtime that uses this launch path.
       const piManagedRuntime = task.agent === "pi" && runtime === "sdk";
       const configured = resolveAgentBin(task.agent);
-      const agentBin = await resolveBinPath(configured);
+      const agentBin = practice ? voicePracticeAgentPath() : await resolveBinPath(configured);
       // Installed extensions supply the input tools on both runtimes.
       const toolsAvailability = missionMcp || missionTools?.mechanism === "installed-extension"
         ? await missionToolsAvailability(task.agent, this.deps.piExtensionInstalled)

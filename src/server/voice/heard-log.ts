@@ -117,7 +117,7 @@ export class VoiceHeardLog implements HeardLogSink {
         .get() as { heard_at: number; id: string } | undefined;
       // The same capture recorded again, as after a restart forgot its id, keeps its first row.
       const { changes } = d.prepare(`INSERT OR IGNORE INTO voice_heard_log (${COLUMNS}, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(entry.id, entry.time, mode ?? this.options.mode(),
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(entry.id, entry.time, entry.typed ? null : mode ?? this.options.mode(),
         entry.text, ...changing(entry), closest?.name ?? null, closest?.position ?? null, closest?.match ?? null,
         closest?.referenceName ? 1 : 0, this.now());
       // Saved below the newest row, the capture lands among rows a reader may already hold.

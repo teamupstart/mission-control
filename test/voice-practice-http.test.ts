@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { act, app, cards, home, name, queued, readHeard, registry, roster, say } from "./helpers/voice-http.ts";
+import { mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
+import { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } from "../src/shared/voice-practice.ts";
+import type { HeardEntry } from "../src/shared/voice-routing.ts";
+
+// Voice practice's typed fallback (docs/voice.md, "Voice practice"): a typed line goes through the
+// daemon's own router, marked typed in Recently heard, and reaches the practice agents only. The
+// hello fixture's Steve, Will and Bill stand in for the operator's real agents.
+
+const { computeVoiceRoster } = await import("../src/server/voice/names.ts");
+
+const echo = { ...name("Echo") };
+const practiceTask = mkTask({
+  id: "Echo", title: VOICE_PRACTICE_TITLES.agent, intent: voicePracticeIntent("agent", "Echo"),
+  labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], callSign: "Echo", status: "running", sessionId: echo.sessionId, kind: "chat",
+});
+registry.upsertTask(practiceTask);
+registry.registerSdkSession({ id: echo.sessionId!, agent: "claude", name: "Echo", cwd: home, agentSessionId: echo.key });
+
+const typeLine = (text: string) => app.request("/api/voice/practice/utterance", {
+  method: "POST", headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ text }),
+});
+
+async function newestTyped(text: string): Promise<HeardEntry> {
+  const entry = (await readHeard()).find((heard) => heard.typed && heard.text === text);
+  assert.ok(entry, `"${text}" is in Recently heard`);
+  return entry;
+}
+
+test("with no practice agent on the roster, a typed line is refused", async () => {
+  const response = await typeLine("Echo, hello");
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /No practice agent is running/);
+});
+
+test("a typed line routes like speech among the practice agents, and is marked typed", async (t) => {
+  roster.push(echo);
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+
+  const sent = await typeLine("Echo, hello");
+  assert.equal(sent.status, 200);
+  assert.deepEqual(await sent.json(), { accepted: true });
+  const hello = await newestTyped("Echo, hello");
+  assert.deepEqual([hello.matchedName, hello.rule, hello.typed], ["Echo", "exact", true]);
+  await act(hello.id, "send-now");
+  assert.ok(queued("Echo").includes("hello"), "the words reach the practice agent's outbox");
+
+  // A real agent's name is not on the practice roster: nothing reaches Steve.
+  const before = queued("Steve").length;
+  assert.equal((await typeLine("Steve, check the build")).status, 200);
+  const elsewhere = await newestTyped("Steve, check the build");
+  assert.equal(elsewhere.outcome, "ignored");
+  assert.equal(elsewhere.matchedKey, undefined);
+  assert.equal(queued("Steve").length, before);
+});
+
+test("a typed cancel cancels a practice message, never a real agent's", async (t) => {
+  roster.push(echo);
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+
+  await say("Steve, check the build", "real");
+  assert.equal(cards.findLast((card) => card.id === "real")?.state, "pending");
+  const refused = await typeLine("cancel");
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /practice agents' own messages/);
+  assert.equal(cards.findLast((card) => card.id === "real")?.state, "pending", "the real message still counts down");
+  await act("real", "cancel");
+
+  await typeLine("Echo, check the build");
+  const practice = await newestTyped("Echo, check the build");
+  assert.equal((await typeLine("cancel")).status, 200);
+  assert.equal(cards.findLast((card) => card.id === practice.id)?.state, "cancelled");
+  const cancel = await newestTyped("cancel");
+  assert.deepEqual([cancel.rule, cancel.outcome], ["cancel", "control"]);
+});
+
+test("a typed line split at the separator word sends two practice messages", async (t) => {
+  roster.push(echo);
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+  assert.equal((await typeLine("Echo, first message, bagel, Echo, second message")).status, 200);
+  const parts = (await readHeard()).filter((heard) => heard.typed && /:\d+$/u.test(heard.id) && heard.matchedName === "Echo");
+  assert.equal(new Set(parts.map((heard) => heard.id.replace(/:\d+$/u, ""))).size, 1, "both parts come from one capture");
+  assert.deepEqual(parts.map((heard) => heard.id.slice(-2)).sort(), [":1", ":2"]);
+});
+
+test("a practice agent the practice closed leaves the roster at once, unlike a finished task", () => {
+  const done = { ...practiceTask, status: "done" as const, completedAt: 1_000, sessionId: null };
+  const ordinary = mkTask({ id: "t-done", callSign: "Otto", status: "done", completedAt: 1_000, dispatchedAt: 10, sessionId: null });
+  const { roster: listed } = computeVoiceRoster({
+    profiles: [], runs: [], tasks: [done, ordinary], liveSessions: [], now: 2_000, stoppedAt: () => 0,
+  });
+  assert.deepEqual(listed.map((entry) => entry.name), ["Otto"]);
+  // While it is open, a stopped practice agent stays listed as not running: the resend step needs it.
+  const stopped = { ...practiceTask, id: "Nova", callSign: "Nova", status: "running" as const, dispatchedAt: 10, sessionId: "sdk:Nova" };
+  const live = computeVoiceRoster({
+    profiles: [], runs: [], tasks: [stopped],
+    liveSessions: [mkSession({ id: "sdk:Echo", state: "idle", task: mkTaskSummary({ id: "Echo" }) })],
+    now: 2_000, stoppedAt: () => 1_500,
+  });
+  assert.deepEqual(live.roster.map((entry) => [entry.name, entry.state]), [["Nova", "not-running"]]);
+  // A session that ended settles its chat as failed. The practice has not closed it, so it stays.
+  const ended = { ...stopped, status: "failed" as const, completedAt: 1_500 };
+  const gone = computeVoiceRoster({ profiles: [], runs: [], tasks: [ended], liveSessions: [], now: 2_000, stoppedAt: () => 1_500 });
+  assert.deepEqual(gone.roster.map((entry) => [entry.name, entry.state]), [["Nova", "not-running"]]);
+  const cancelled = { ...stopped, status: "cancelled" as const, completedAt: 1_500 };
+  const closed = computeVoiceRoster({ profiles: [], runs: [], tasks: [cancelled], liveSessions: [], now: 2_000, stoppedAt: () => 1_500 });
+  assert.deepEqual(closed.roster, []);
+});

@@ -59,6 +59,8 @@ interface SeparatedCapture {
   expiresAtHostUs: number;
   /** Finished or cleared: a retry routes nothing. The parts and roster are released. */
   retired: boolean;
+  /** A typed voice practice line rather than speech: its parts are marked typed in Recently heard. */
+  typed?: boolean;
   /** The routing attempt still running. A retry that overlaps it shares its result. */
   inFlight?: Promise<boolean>;
 }
@@ -829,6 +831,41 @@ export class VoiceRouter {
   }
 
   /**
+   * A typed line from voice practice, routed exactly as speech would be but only among
+   * `roster`, the practice agents: the typed fallback can never reach a real agent.
+   *
+   * It needs no listener and no capture grant, because nothing was heard: the operator typed
+   * it on the practice page because voice is off or cannot listen. The separator word splits it
+   * as it would split Always-on speech, so the separator step can be practised by typing. A bare
+   * "cancel" acts only when the newest open card is addressed to a practice agent; otherwise it
+   * would cancel real work the operator never meant to touch.
+   */
+  async acceptTyped(utterance: VoiceUtterance, roster: SpokenName[]): Promise<boolean> {
+    const { mode, separatorWord } = this.state();
+    if (mode === "off") return false;
+    const { id, capturedAt } = utterance;
+    if (this.open.has(id) || this.delivering.has(id) || this.recentIds.has(id)) return true;
+    const time = { openedAt: capturedAt };
+    const keys = new Set(roster.map(target => target.key));
+    if (routeUtterance(utterance, { roster, unsureCards: [], priorPickNames: [] }).kind === "control") {
+      const newest = [...this.open.values()].filter(item => item.card.state === "pending").at(-1);
+      if (newest && !newest.card.parts.every(part => part.target && keys.has(part.target.key))) return false;
+    }
+    const separated = separatorWord
+      ? splitAtSeparator(utterance.text, utterance.words, separatorWord, {
+        leadingAddress: roster.some(name => normalizeSeparatorWord(name.name) === normalizeSeparatorWord(separatorWord)),
+      }) : null;
+    if (separated) {
+      const hostNowUs = this.hostNowUs();
+      const split: SeparatedCapture = { parts: separated, time, roster: roster.map(target => ({ ...target })), routed: 0,
+        retired: false, typed: true, expiresAtHostUs: hostNowUs + (SEPARATED_RETRY_MS + MAX_CAPTURE_CLOCK_SKEW_MS) * 1000 };
+      this.separatedCaptures.set(id, split);
+      return this.routeSeparated(utterance, split);
+    }
+    return this.route(utterance, time, undefined, { roster, typed: true });
+  }
+
+  /**
    * Route each part of a separated capture as its own utterance, in spoken order. A part keeps
    * its own Recently heard entry, card, confirmation and Cancel. Part IDs are `<capture>:<n>`;
    * `:` cannot appear in a listener's capture ID, so they never collide with another capture.
@@ -929,7 +966,8 @@ export class VoiceRouter {
       if (index >= split.routed) {
         const routed = await this.route({ ...utterance, id: partId, text: part.text, words: part.words,
           capturedAt: index === 0 ? capturedAt : Math.round(at.openedAt) }, at,
-        index === 0 ? split.captureKey : undefined, { roster: split.roster, cancelTarget: index > 0 ? preceding ?? null : undefined, heldSends, mode: "always-on" });
+        index === 0 ? split.captureKey : undefined, { roster: split.roster, cancelTarget: index > 0 ? preceding ?? null : undefined, heldSends,
+          ...(split.typed ? { typed: true } : { mode: "always-on" as const }) });
         // A clear while this part routed ends the capture, even when the part was refused:
         // keeping it for a retry would let the cleared capture open cards in the new lifetime.
         if (lifetime.aborted || split.retired) return this.retireSeparated(id, split);
@@ -954,7 +992,7 @@ export class VoiceRouter {
    */
   private async route(utterance: VoiceUtterance, time: ActionTime, captureKey?: string,
     options: { localHold?: boolean; roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void;
-      mode?: HeardCaptureMode } = {}): Promise<boolean> {
+      mode?: HeardCaptureMode; typed?: boolean } = {}): Promise<boolean> {
     const state = this.state();
     const roster = options.roster ?? state.roster;
     const { id, capturedAt } = utterance;
@@ -997,6 +1035,7 @@ export class VoiceRouter {
     }
     this.rememberUtterance(id);
     const entry: HeardEntry = { id, time: capturedAt, text: utterance.text, outcome: "ignored",
+      ...(options.typed ? { typed: true as const } : {}),
       rule: decision.kind, matchedName: null, pauseMs: null, detail: "",
       // A near miss on the first word drops nothing, so it records no prefix.
       ...("prefix" in decision && decision.prefix && { prefix: decision.prefix }) };

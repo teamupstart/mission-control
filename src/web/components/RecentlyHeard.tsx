@@ -75,6 +75,7 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   if (compact) return <li className="rh-pop-row">
     <span className={`rh-pop-icon is-${tone}`} aria-label={outcomes[outcome]}>{tone === "routed" ? "✓" : tone === "cancel" || outcome === "ignored" ? "×" : "·"}</span>
     <q>{text}</q><time>{ago}</time>
+    {entry.typed && <span className="rh-typed">typed</span>}
     {dropped && <span className="rh-pop-dropped">{dropped}</span>}
     {resend && <span className="rh-pop-resend">{resend}</span>}
     <span className="rh-pop-reason">{tone === "routed" && matchedName ? <>To {name}</> : outcomes[outcome]} · {miss && matchedName
@@ -84,6 +85,7 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   return <tr>
     <td className="rh-mono">{ago}</td>
     <td>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}
+      {entry.typed && <span className="rh-typed">typed</span>}
       {dropped && <div className="rh-dropped">{dropped}</div>}
       {entry.resendOf && <div className="rh-resend">{resend}</div>}</td>
     <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : rule === "focus" && voiceFocusedBySound(detail) ? ", by sound" : ""}</>

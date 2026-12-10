@@ -1710,6 +1710,12 @@ test("a read condition clears on the next successful read, while a rejected fina
   fixture.scan();
   fixture.scan();
   assert.equal(await code(signed), "receipt-missing", "later progress does not erase why the last final was refused");
+  // A passing read condition can neither replace that code nor, once it clears, erase it.
+  scanWrittenReplies(registry({ sessionIds: () => ["another-session"].values() }), () => {});
+  scanWrittenReplies(registry({ operatorReplyIdentity: () => "a-relaunched-episode" }), () => {});
+  assert.equal(await code(signed), "receipt-missing");
+  fixture.scan();
+  assert.equal(await code(signed), "receipt-missing");
   fixture.append({ type: "assistant", uuid: signed + "-final", parentUuid: signed + "-progress-0", message: { role: "assistant", stop_reason: "end_turn",
     content: "Done.\n\n" + finalReceiptLine(receipt) } });
   fixture.scan();

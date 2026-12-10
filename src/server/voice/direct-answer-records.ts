@@ -210,7 +210,8 @@ export type OnWrittenFinal = (sessionId: string, requestId: string, evidence: Wr
  * - A read condition (`READ_BLOCKERS`) describes the scan failing to reach or read the
  *   transcript. The next read of the row that succeeds clears it, so it names a current cause.
  * - A final outcome (the rest) describes a final the scan saw and could not accept. It stays
- *   until a later final settles the row, because the row then waits for another final.
+ *   until a later final settles the row, because the row then waits for another final. A later
+ *   read condition never replaces it; a later final outcome does.
  * Settlement clears either kind. No code means no blocker was recorded, not that the row is
  * still watched: an unstaged row stops being watched without a code when it loses its turn.
  * `shared-turn` covers every final that could not be attributed to this request alone,
@@ -230,9 +231,13 @@ function clearReadBlocker(requestId: string): void {
     WHERE request_id = ? AND settle_blocker IN (SELECT value FROM json_each(?))`).run(requestId, JSON.stringify(READ_BLOCKERS));
 }
 
+/** SQL guard: a read condition never replaces a final outcome, which only a later final may clear. */
+const READ_CODE_MAY_WRITE = `(settle_blocker IS NULL OR settle_blocker IN (SELECT value FROM json_each('${JSON.stringify(READ_BLOCKERS)}')))`;
+
 function recordBlocker(requestId: string, code: SettleBlocker): void {
+  const guard = READ_BLOCKERS.includes(code) ? `AND ${READ_CODE_MAY_WRITE}` : "";
   openDb().prepare(`UPDATE operator_request_deliveries SET settle_blocker = ?, settle_blocker_at = ?
-    WHERE request_id = ? AND final_record_id IS NULL AND settle_blocker IS NOT ?`).run(code, Date.now(), requestId, code);
+    WHERE request_id = ? AND final_record_id IS NULL AND settle_blocker IS NOT ? ${guard}`).run(code, Date.now(), requestId, code);
 }
 
 /** An unstaged request stays watched for its own final this long after delivery (D7). */
@@ -279,7 +284,7 @@ export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getS
   const sessions = JSON.stringify(Array.from(registry.sessionIds()));
   const d = openDb();
   d.prepare(`UPDATE operator_request_deliveries SET settle_blocker = 'session-gone', settle_blocker_at = ?
-    WHERE staged_at >= ? AND final_record_id IS NULL AND settle_blocker IS NOT 'session-gone'
+    WHERE staged_at >= ? AND final_record_id IS NULL AND settle_blocker IS NOT 'session-gone' AND ${READ_CODE_MAY_WRITE}
       AND session_id NOT IN (SELECT value FROM json_each(?)) AND ${pendingDelivery}`).run(now, now - SESSION_GONE_WINDOW_MS, sessions);
   if (sessions === "[]") return;
   // An unstaged request stays watched while its native turn holds it alone, for its own

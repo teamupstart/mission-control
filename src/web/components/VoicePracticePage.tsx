@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { launchFailureOutcome } from "@shared/launch-failure.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { Task, TranscriptMessage } from "@shared/types.ts";
-import { VOICE_MODE_LABEL, type VoiceState } from "@shared/voice.ts";
+import { VOICE_MODE_LABEL, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
 import { parseWrittenReply } from "@shared/voice-direct-answers.ts";
 import { VOICE_PRACTICE_TOUR_ID, voicePracticeRole, type VoicePracticeAgent } from "@shared/voice-practice.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
 import { VOICE_SEPARATOR_DEFAULT } from "@shared/voice-separator.ts";
 import { tourClosed, tourOpened } from "../achievements/tour-signal.ts";
-import { api, fetchRecentlyHeard, fetchRepos, fetchTranscriptTail, fetchVoiceConfig } from "../lib/api.ts";
+import { api, fetchRecentlyHeard, fetchReposAnswer, fetchTranscriptTail, VOICE_PRACTICE_REQUEST_MS } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
 import {
   checkPracticeStep, CONFIRMED_PRACTICE_STEPS, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, practiceReplies,
@@ -94,8 +95,10 @@ function missSentence(entry: HeardEntry, names: PracticeNames): string {
   return "That did not do what this step asks.";
 }
 
-export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }: {
+export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettings, onExit }: {
   voice: VoiceState | null;
+  /** Settings > Voice as App reads it while this page is open, so an edit in another window shows here. Null until read. */
+  voiceConfig: VoiceConfig | null;
   tasks: readonly Task[];
   onOpenVoiceSettings: () => void;
   onExit: () => void;
@@ -110,8 +113,9 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
   const active = shown !== null;
   const [run, setRun] = useState<Run>({ state: "starting" });
   const [heard, setHeard] = useState<readonly HeardEntry[]>([]);
-  const [separator, setSeparator] = useState(VOICE_SEPARATOR_DEFAULT);
-  const [cancelWindow, setCancelWindow] = useState<{ enabled: boolean; seconds: number } | null>(null);
+  // The separator word and the cancel window, as Settings > Voice has them; null until read.
+  const separator = voiceConfig?.separatorWord ?? null;
+  const cancelWindow = voiceConfig?.cancelWindow ?? null;
   const [transcript, setTranscript] = useState<readonly TranscriptMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [draftError, setDraftError] = useState<string | null>(null);
@@ -124,6 +128,8 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
   const finished = useRef(false);
   /** The agents this page's run launched: the only ones its cleanup closes. */
   const launched = useRef<readonly VoicePracticeAgent[] | null>(null);
+  /** This page's run (`newRunId`), for a stop sent outside the effect that started it. */
+  const runRef = useRef<string | null>(null);
   const [closure, setClosure] = useState<Closure>({ state: "closed" });
 
   // The repository the other tours open in: a task's, else the first one Mission Control knows.
@@ -139,11 +145,21 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
     if (!active) return;
     let gone = false;
     const runId = newRunId();
+    runRef.current = runId;
+    // Listing repositories is bounded too, and leaving stops it, so it never holds up the stops queued behind it.
+    const listing = new AbortController();
     finished.current = false;
     setRun({ state: "starting" });
     void inOrder(async () => {
-      const repoRoot = repoHintRef.current ?? (await fetchRepos())[0] ?? null;
+      const listed = repoHintRef.current
+        ? null
+        : await fetchReposAnswer({ signal: AbortSignal.any([listing.signal, AbortSignal.timeout(VOICE_PRACTICE_REQUEST_MS)]) });
+      const repoRoot = repoHintRef.current ?? listed?.repos[0] ?? null;
       if (gone) return;
+      if (listed?.outcome === "failed") {
+        setRun({ state: "failed", error: "Mission Control could not list your repositories for the practice agents. Leave the page and come back to try again." });
+        return;
+      }
       if (!repoRoot) {
         setRun({ state: "failed", error: "No git repository is available for the practice agents. Add one in Dispatch, then come back." });
         return;
@@ -165,6 +181,7 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
     window.addEventListener("pagehide", unload);
     return () => {
       gone = true;
+      listing.abort();
       window.removeEventListener("pagehide", unload);
       setClosure({ state: "closing" });
       void inOrder(async () => {
@@ -180,17 +197,6 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
     };
   }, [active]);
 
-  // The separator word and the cancel window, as Settings > Voice has them.
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetchVoiceConfig(controller.signal).then((read) => {
-      if (!read) return;
-      setSeparator(read.config.separatorWord);
-      setCancelWindow(read.config.cancelWindow);
-    }).catch(() => {});
-    return () => controller.abort();
-  }, []);
-
   const agents = run.state === "ready" ? run.agents : [];
   const agent = agents.find((entry) => entry.role === "agent") ?? null;
   const absent = agents.find((entry) => entry.role === "absent") ?? null;
@@ -199,7 +205,25 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
   const agentRoster = agent ? voice?.roster.find((row) => row.taskId === agent.taskId) ?? null : null;
   const absentRoster = absent ? voice?.roster.find((row) => row.taskId === absent.taskId) ?? null : null;
   const agentReady = agentRoster?.state === "running";
-  const names: PracticeNames = { agent: agent?.callSign ?? "Echo", absent: absent?.callSign ?? "Nova", separator };
+  // The separator step shows its line only once the word is read, so the default here is never shown as the setting.
+  const names: PracticeNames = { agent: agent?.callSign ?? "Echo", absent: absent?.callSign ?? "Nova", separator: separator ?? VOICE_SEPARATOR_DEFAULT };
+
+  // A launch that failed before its session started never joins the fleet: say why rather than
+  // wait for it, and stop the run so the agent that did launch is closed too.
+  const launchFailed = run.state === "ready"
+    ? run.agents.map((entry) => ({ entry, task: tasks.find((task) => task.id === entry.taskId) }))
+      .find(({ task }) => task !== undefined && launchFailureOutcome(task) !== null) ?? null
+    : null;
+  const launchError = launchFailed
+    ? `${launchFailed.entry.callSign} could not start: ${launchFailed.task?.error ?? "its launch failed"}.`
+    : null;
+  useEffect(() => {
+    if (!launchError) return;
+    setRun({ state: "failed", error: launchError });
+    const runId = runRef.current;
+    const taskIds = (launched.current ?? []).map((entry) => entry.taskId);
+    if (runId) void inOrder(() => api.stopVoicePractice(taskIds, runId));
+  }, [launchError]);
 
   // What voice heard, read as Recently heard reads it.
   useEffect(() => {
@@ -408,9 +432,12 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
           <p className="vp-note">The cancel window is off in Settings &gt; Voice, so messages send at once and there is nothing to cancel. Turn it on, or skip this step.</p>
         )}
         {shown === "separator" && pushToTalk && (
-          <p className="vp-note">You are in Push-to-talk, where {separator} is an ordinary word. Skip this step, or type the line below.</p>
+          <p className="vp-note">You are in Push-to-talk, where {separator ?? "the separator word"} is an ordinary word. Skip this step, or type the line below.</p>
         )}
-        {say.length > 0 && (
+        {shown === "separator" && separator === null && (
+          <p className="vp-status" role="status">Reading your separator word from Settings &gt; Voice…</p>
+        )}
+        {say.length > 0 && !(shown === "separator" && separator === null) && (
           <ul className="vp-say" aria-label="What to say">
             {say.map((line) => (
               <li key={line.label}><span>{line.label}</span><q>{practiceCopy(line.description, names)}</q></li>

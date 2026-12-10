@@ -1293,9 +1293,9 @@ export async function fetchRepos(options: { rescan?: boolean } = {}): Promise<st
  */
 export type RepoReadOutcome = "answered" | "held" | "failed" | "dropped";
 
-/** `fetchRepos`, with how the read ended. Never throws. */
+/** `fetchRepos`, with how the read ended. Never throws; a read that `signal` stops ends as a failed one. */
 export async function fetchReposAnswer(
-  options: { rescan?: boolean } = {},
+  options: { rescan?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ repos: string[]; outcome: RepoReadOutcome }> {
   // Captured before the request: one sent before the directories changed answers for the
   // directories that were, and is dropped rather than cached or returned.
@@ -1308,7 +1308,7 @@ export async function fetchReposAnswer(
       ? { repos: held(), outcome: "dropped" }
       : { repos: held(), outcome: lastRepos ? "held" : "failed" };
   try {
-    const res = await actionFetch(options.rescan ? "/api/repos?rescan=1" : "/api/repos");
+    const res = await actionFetch(options.rescan ? "/api/repos?rescan=1" : "/api/repos", options.signal ? { signal: options.signal } : {});
     if (!res.ok || generation !== repoCacheGeneration) return failure();
     const data = (await res.json()) as unknown;
     if (!Array.isArray(data) || generation !== repoCacheGeneration) return failure();
@@ -1420,10 +1420,11 @@ const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
 
 /**
- * How long voice practice waits for start or stop. Either may wait on the daemon closing up to two
- * earlier agents, 10 seconds each (`PRACTICE_STOP_WAIT_MS` in `routes.ts`), so this leaves room.
+ * How long voice practice waits for start or stop, and for the repository list a start needs.
+ * Start and stop may wait on the daemon closing up to two earlier agents, 10 seconds each
+ * (`PRACTICE_STOP_WAIT_MS` in `routes.ts`), so this leaves room.
  */
-const VOICE_PRACTICE_REQUEST_MS = 60_000;
+export const VOICE_PRACTICE_REQUEST_MS = 60_000;
 
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);

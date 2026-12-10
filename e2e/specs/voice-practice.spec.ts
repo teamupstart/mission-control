@@ -300,6 +300,34 @@ test("a start whose answer never arrives still closes the agents it launched, an
   for (const body of stops) expect(body).toEqual({ runId: expect.any(String) });
 });
 
+test("the separator step shows the word Settings > Voice has, and follows a change made in another window", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  await resumeAt(page, "separator");
+  await openFromPalette(page);
+  await expect(heading(page, "Two messages in one breath")).toBeVisible();
+  const say = page.getByRole("list", { name: "What to say" });
+  await expect(say).toContainText("Echo, one, bagel, Echo, two");
+  await expect(page.getByText(/^Reading your separator word/)).toBeHidden();
+  // Another window changes the word: the page follows it without a reload.
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { separatorWord: "waffle" } })).ok()).toBe(true);
+  await expect(say).toContainText("Echo, one, waffle, Echo, two", { timeout: 15_000 });
+  await evidence(page, "7-separator-follows-settings");
+});
+
+test.describe("with a practice player that is not built", () => {
+  test.use({ daemonEnv: { MISSION_VOICE_PRACTICE_AGENT: "/nonexistent/voice-practice-agent.mjs" } });
+
+  test("a launch that fails after start answered says why instead of waiting, and closes the run", async ({ dashboard: page, daemon }) => {
+    await setupCards(page, daemon, 1);
+    await openFromPalette(page);
+    await expect(page.getByRole("alert")).toContainText(/(Echo|Nova) could not start: .*not built/, { timeout: 60_000 });
+    await expect(page.getByText(/^Waiting for Echo to join the fleet/)).toBeHidden();
+    const open = async () => (await practiceTasks(daemon)).filter((task) => !["done", "cancelled"].includes(task.status));
+    await expect.poll(async () => (await open()).length, { timeout: 30_000 }).toBe(0);
+    await evidence(page, "8-launch-failed");
+  });
+});
+
 test("the login picker advertises voice practice to a profile that predates it, and Start opens the page", async ({ page, daemon }) => {
   await enableVoice(daemon);
   // A record an older build wrote: it saw the residents announcement and opted out of the picker.

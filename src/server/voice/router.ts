@@ -400,7 +400,10 @@ export function resolveVoiceDecision(
 export class VoiceRouter {
   readonly forms = new VoicePlanForms();
   private readonly inboxRequests = new Map<string, { claimed: boolean; timer: NodeJS.Timeout; finish(result: InboxActionResult): void }>();
-  /** Live focus requests by id: at most one per dashboard window, so bounded by the connected windows. */
+  /**
+   * Live focus requests by id: at most one per dashboard window, and one more for a practice agent
+   * (`requestFocus`), so bounded by the connected windows.
+   */
   private readonly focusRequests = new Map<string, FocusRequest>();
   readonly openCards = new VoiceOpenCards(() => {
     for (const item of this.open.values()) {
@@ -886,8 +889,8 @@ export class VoiceRouter {
    *
    * Every rule that could act on an existing card or question is scoped to the practice agents'
    * own (`practiceOwned`, `practiceMessage`): Cancel, a recipient or question pick, a "no, ..."
-   * correction, an unaddressed "reply", the "Focus which?" a focus replaces and the message a resend
-   * sends on. A bare "cancel" with no practice card to cancel, while a real agent's
+   * correction, an unaddressed "reply", the "Focus which?" card and focus request a focus replaces,
+   * and the message a resend sends on. A bare "cancel" with no practice card to cancel, while a real agent's
    * message is pending, is refused rather than recorded, so the operator learns why it did nothing.
    */
   async acceptTyped(utterance: VoiceUtterance, roster: SpokenName[]): Promise<TypedPracticeResult> {
@@ -1382,7 +1385,11 @@ export class VoiceRouter {
     }
     // A later focus replaces an older one in this window, and any "Focus which?" still asking. A
     // typed practice focus replaces only the practice agents' own (`practiceOwned`).
-    for (const older of this.focusRequests.values()) if (older.windowId === windowId) this.settleFocus(older, "replaced");
+    for (const older of this.focusRequests.values()) {
+      if (older.windowId !== windowId) continue;
+      if (options.practice && !options.practice.has(older.target.key)) continue;
+      this.settleFocus(older, "replaced");
+    }
     for (const item of this.open.values()) {
       if (!item.focusPick || item.card.id === entry.id) continue;
       if (options.practice && !practiceOwned(item.card, options.practice)) continue;

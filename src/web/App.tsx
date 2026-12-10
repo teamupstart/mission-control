@@ -502,7 +502,8 @@ export function App(): React.JSX.Element {
     [residentRuns, residentProfiles],
   );
   // Call signs and reference names are voice's names: they name an agent only while it is on.
-  const voiceConfig = useVoiceConfig(spokenNames && route.page === "settings" && route.category === "voice");
+  // Read while Settings > Voice or voice practice is open: practice shows the separator word and cancel window.
+  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || route.page === "voice-practice"));
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
   const alertScope = useMemo(
@@ -5771,6 +5772,7 @@ export function App(): React.JSX.Element {
           voice-practice={route.page === "voice-practice" && spokenNames ? (
             <VoicePracticePage
               voice={voice}
+              voiceConfig={voiceConfig.config}
               tasks={tasks}
               onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
               onExit={() => navigate({ page: "fleet" })}

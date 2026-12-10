@@ -10891,10 +10891,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * stop it sends as it closes names the run. A stop that comes before the start has launched
    * anything abandons it, and the start then launches nothing; one that comes after closes what the
    * run launched, and keeps any it could not close for the next stop. A stop can even overtake its
-   * start, so a run it does not know is kept as abandoned. Only the newest `PRACTICE_RUNS_KEPT`
-   * settled runs are kept: every start closes all practice agents anyway, so an older run's record
-   * has nothing left to close. A run whose start is still under way is never dropped, or a stop
-   * could miss it and the start would launch after the stop had answered.
+   * start, so a run it does not know is kept as abandoned. A run ID starts once: a repeat would
+   * replace the record its page's stop reads. Past the newest `PRACTICE_RUNS_KEPT` runs, a record is
+   * dropped once nothing it launched is still open: every start closes all practice agents anyway.
+   * A run whose start is still under way, or with an agent still to close, is never dropped, or a
+   * stop that names only the run could miss it.
    */
   interface PracticeRun { taskIds: readonly string[] | null; abandoned: boolean; starting: boolean }
   const practiceRuns = new Map<string, PracticeRun>();
@@ -10904,9 +10905,28 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     practiceRuns.set(runId, run);
     for (const [kept, record] of practiceRuns) {
       if (practiceRuns.size <= PRACTICE_RUNS_KEPT) break;
-      if (!record.starting) practiceRuns.delete(kept);
+      if (!record.starting && !record.taskIds?.some(practiceAgentOpen)) practiceRuns.delete(kept);
     }
   };
+
+  /**
+   * The live session a practice agent runs in: the one bound to its task, or one its launch has
+   * registered and not bound yet, which a stop that overtakes the launch would otherwise miss.
+   */
+  function practiceSession(task: Task): Session | null {
+    const bound = registry.getTask(task.id)?.sessionId ?? task.sessionId;
+    const session = bound
+      ? registry.getSession(bound)
+      : registry.liveSessions().find((candidate) => registry.sdkLaunchTaskId(candidate.id) === task.id);
+    return session && session.state !== "exited" ? session : null;
+  }
+
+  /** Whether a practice agent is still open: its task not closed, or a session of its still running. */
+  function practiceAgentOpen(taskId: string): boolean {
+    const task = registry.getTask(taskId);
+    if (!task) return false;
+    return (task.status !== "done" && task.status !== "cancelled") || practiceSession(task) !== null;
+  }
 
   /**
    * Close the voice practice agents still open: every one for a start, which sweeps up what an
@@ -10922,22 +10942,30 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (only && !only.has(task.id)) continue;
       const recipe = tourRecipeFor(tour, task);
       if (!recipe) continue;
-      let error: string | null;
+      let error: string | null = null;
+      let closing = false;
       if (task.status !== "done" && task.status !== "cancelled") {
         // A practice agent whose session ended is `failed` but still on the roster: close it too.
         const result = await closeTourTask(task, recipe);
         if (result.status === 404) continue;
-        error = result.status === 200 ? null : String(result.body.error ?? "the session could not be closed");
-      } else {
-        // Closing records the outcome before it stops the session, so an earlier close whose stop
-        // failed left a done task with its session still running. Stop that session again.
-        const session = task.sessionId ? registry.getSession(task.sessionId) : null;
-        if (!session || session.state === "exited") continue;
-        const stopped = session.state === "stopping" ? { ok: true } : await closeTourSession(session);
-        error = stopped.ok ? null : stopped.error ?? "the session could not be closed";
+        closing = true;
+        if (result.status !== 200) error = String(result.body.error ?? "the session could not be closed");
       }
-      // An accepted stop is not yet an ended session: a drain that fails restores it.
-      if (error === null) error = await practiceSessionEnded(registry.getTask(task.id)?.sessionId ?? task.sessionId);
+      // Closing records the outcome before it stops the session, so an earlier close whose stop
+      // failed left a done task with its session still running. A launch still under way can also
+      // have registered its session without binding it, so closing the task stopped nothing. Stop
+      // either one.
+      const session = error === null ? practiceSession(task) : null;
+      if (session) {
+        closing = true;
+        if (session.state !== "stopping") {
+          const stopped = await closeTourSession(session);
+          if (!stopped.ok) error = stopped.error ?? "the session could not be closed";
+        }
+        // An accepted stop is not yet an ended session: a drain that fails restores it.
+        if (error === null) error = await practiceSessionEnded(session.id);
+      }
+      if (!closing) continue;
       if (error === null) closed += 1;
       else failed.push({ taskId: task.id, callSign: task.callSign ?? null, error });
     }
@@ -11022,17 +11050,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, VoicePracticeStartSchema);
     if (!parsed.ok) return parsed.res;
     const { runId } = parsed.data;
-    const pageLeft = () => c.json({ ok: false, error: "The practice page closed before its agents started." }, 409);
+    const pageLeft = () => {
+      if (runId) practiceRuns.delete(runId);
+      return c.json({ ok: false, error: "The practice page closed before its agents started." }, 409);
+    };
+    const known = runId ? practiceRuns.get(runId) : undefined;
     // The page that minted this run has already left: its stop overtook this start.
-    if (runId && practiceRuns.get(runId)?.abandoned) {
-      practiceRuns.delete(runId);
-      return pageLeft();
-    }
+    if (known?.abandoned && !known.starting) return pageLeft();
+    if (known) return c.json({ ok: false, error: "This practice run has already started." }, 409);
     const run: PracticeRun = { taskIds: null, abandoned: false, starting: true };
     if (runId) keepPracticeRun(runId, run);
     try {
       const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
       if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, 400);
+      // A page that left meanwhile sweeps nothing: another window may have started a run since.
+      if (run.abandoned) return pageLeft();
       const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
       // A leftover agent still running keeps its call sign, so launching beside it would give the
       // operator two agents answering to one name. Refuse until it is closed.
@@ -11045,10 +11077,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         }, 409);
       }
       // The last wait before anything launches: from here to the answer, no stop can come between.
-      if (run.abandoned) {
-        if (runId) practiceRuns.delete(runId);
-        return pageLeft();
-      }
+      if (run.abandoned) return pageLeft();
       const taken = new Set(voiceStateStore.state().roster
         .filter((entry) => !(entry.taskId && isVoicePracticeTask(registry.getTask(entry.taskId))))
         .map((entry) => normalizeSpokenName(entry.name)));

@@ -1079,7 +1079,8 @@ to `POST /api/voice/practice/utterance { text }`. The line goes through the same
 but against a roster of the practice agents only, so a typed line never reaches a real agent.
 Every rule that acts on an existing card or question is scoped the same way: a typed cancel, a
 recipient or question pick, a "no, ..." correction, an unaddressed "reply" and the "Focus which?"
-card a focus replaces touch only a card whose agents are all practice agents. A typed resend sends
+card a focus replaces touch only a card whose agents are all practice agents. A typed focus
+replaces only a practice agent's pending focus request, never a real agent's. A typed resend sends
 on only the practice's own words: a typed line, or a message whose every part was for a practice
 agent. Recently heard marks those entries **typed**, and a typed
 line's capture ID (`typed:<uuid>`, which no listener capture can carry) keeps the mark on the
@@ -1101,16 +1102,22 @@ launched: Finish, **Exit practice**, leaving the page and closing the window (wi
 send it, so a page closing in one window leaves alone a run another window started since. A page
 that closes before its start answers knows only its run: a stop that arrives while the start is
 still under way, or even before it, makes that start launch nothing, and one that arrives after
-closes what the run launched. A run keeps any agent a stop could not close, so a retry that names
-only the run still reaches it. The page waits at most a minute for either route, and a start that
-fails or never answers is followed at once by a stop for its run, since the daemon may have
-launched agents whose IDs the page never received. Only an empty body closes every practice agent;
+closes what the run launched. A start whose page has left sweeps nothing, so it never closes a run
+another window started meanwhile, and a `runId` starts only once: a repeat answers 409. A run keeps
+any agent a stop could not close, and its record outlives newer runs until that agent closes, so a
+retry that names only the run still reaches it. The page waits at most a minute for either route,
+or to list repositories, and a start that fails or never answers is followed at once by a stop for
+its run, since the daemon may have launched agents whose IDs the page never received. A launch
+that fails after start answered (the player is not built, say) is shown on the page in place of
+"Waiting for Echo to join the fleet", and the page stops its run, so the other agent is closed too. Only an empty body closes every practice agent;
 a body that cannot be read or parsed answers 400. Stop is not behind the voice flag, so turning
 voice off never strands a running practice.
 
 Closing records the task's outcome before it stops the session, so a stop that fails leaves a done
 task whose session still runs. Both routes count that agent as still open and try its session
-again. Stop answers `{ ok: true, closed }` with `closed` counting only the agents it closed, or 500
+again. A launch still under way can have registered its embedded session before binding it to the
+task; both routes find that session through its launch and stop it as well. Before the session
+registers, the dispatcher stops it itself when it finds the task already closed. Stop answers `{ ok: true, closed }` with `closed` counting only the agents it closed, or 500
 with `closed`, a `failed` list of `{ taskId, callSign, error }` and a server log line for each
 agent it could not close. Start refuses with 409 while an earlier agent cannot be closed and names
 it, because a new agent beside it would share its call sign.

@@ -255,6 +255,35 @@ test("a page's stop closes only the agents it names, leaving another window's ne
 const startRun = (app: Rig["app"], runId: string) => post(app, "/api/tours/voice-practice/start", { repoRoot, runId });
 const stopRun = (app: Rig["app"], runId: string) => post(app, "/api/tours/voice-practice/stop", { runId });
 
+/**
+ * Resolves once `sessionId` is stopping: a start's sweep has reached it and, with the drain gate
+ * set, is held there. Subscribe before sending the start, so the transition cannot be missed.
+ */
+function whenStopping(registry: Rig["registry"], sessionId: string, timeoutMs = 15_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (error?: Error) => {
+      clearTimeout(timer);
+      unsubscribe();
+      if (error) reject(error);
+      else resolve();
+    };
+    const check = () => { if (registry.getSession(sessionId)?.state === "stopping") settle(); };
+    const timer = setTimeout(() => settle(new Error(`the start never reached its sweep of ${sessionId}`)), timeoutMs);
+    const unsubscribe = registry.subscribe(check);
+    check();
+  });
+}
+
+/** Hold every accepted stop's drain until the returned release is called. */
+function holdDrains(drainGate: Rig["drainGate"]): () => void {
+  let release!: () => void;
+  drainGate.value = new Promise<void>((resolve) => { release = resolve; });
+  return () => {
+    drainGate.value = null;
+    release();
+  };
+}
+
 test("a stop that names only the page's run closes what its start launched, and one that overtakes its start launches nothing", async () => {
   const { app, registry, created } = rig();
   const started = await startRun(app, "run-a");
@@ -274,16 +303,15 @@ test("a stop that names only the page's run closes what its start launched, and 
 test("a page that leaves while its start is still sweeping an earlier run launches nothing", async () => {
   const { app, registry, created, drainGate } = rig();
   earlierEcho(registry);
-  let release!: () => void;
-  drainGate.value = new Promise<void>((resolve) => { release = resolve; });
+  const release = holdDrains(drainGate);
+  const sweeping = whenStopping(registry, "sdk:earlier-echo");
   const starting = startRun(app, "leaving");
-  for (let turn = 0; registry.getSession("sdk:earlier-echo")?.state !== "stopping"; turn++) {
-    assert.ok(turn < 1_000, "the start reaches its sweep");
-    await new Promise((resolve) => setImmediate(resolve));
+  try {
+    await sweeping;
+    assert.deepEqual(await (await stopRun(app, "leaving")).json(), { ok: true, closed: 0 }, "nothing of this run exists yet");
+  } finally {
+    release();
   }
-  assert.deepEqual(await (await stopRun(app, "leaving")).json(), { ok: true, closed: 0 }, "nothing of this run exists yet");
-  drainGate.value = null;
-  release();
   const refused = await starting;
   assert.equal(refused.status, 409);
   assert.match((await refused.json() as { error: string }).error, /closed before its agents started/);
@@ -294,20 +322,73 @@ test("a page that leaves while its start is still sweeping an earlier run launch
 test("a start still under way keeps its run however many other runs arrive, so its page's stop still reaches it", async () => {
   const { app, registry, created, drainGate } = rig();
   earlierEcho(registry);
-  let release!: () => void;
-  drainGate.value = new Promise<void>((resolve) => { release = resolve; });
+  const release = holdDrains(drainGate);
+  const sweeping = whenStopping(registry, "sdk:earlier-echo");
   const starting = startRun(app, "held");
-  for (let turn = 0; registry.getSession("sdk:earlier-echo")?.state !== "stopping"; turn++) {
-    assert.ok(turn < 1_000, "the start reaches its sweep");
-    await new Promise((resolve) => setImmediate(resolve));
+  try {
+    await sweeping;
+    // More pages that left before they started than the daemon keeps runs for.
+    for (let other = 0; other < 40; other++) assert.equal((await stopRun(app, `other-${other}`)).status, 200);
+    assert.deepEqual(await (await stopRun(app, "held")).json(), { ok: true, closed: 0 });
+  } finally {
+    release();
   }
-  // More pages that left before they started than the daemon keeps runs for.
-  for (let other = 0; other < 40; other++) assert.equal((await stopRun(app, `other-${other}`)).status, 200);
-  assert.deepEqual(await (await stopRun(app, "held")).json(), { ok: true, closed: 0 });
-  drainGate.value = null;
-  release();
   assert.equal((await starting).status, 409);
   assert.equal(created.length, 0, "the stopped run launched nothing");
+});
+
+test("a run ID starts once: a repeat sent while it starts changes nothing its page's stop reads", async () => {
+  const { app, registry, created, drainGate } = rig();
+  earlierEcho(registry);
+  const release = holdDrains(drainGate);
+  const sweeping = whenStopping(registry, "sdk:earlier-echo");
+  const starting = startRun(app, "twice");
+  try {
+    await sweeping;
+    const repeat = await startRun(app, "twice");
+    assert.equal(repeat.status, 409);
+    assert.match((await repeat.json() as { error: string }).error, /already started/);
+    assert.deepEqual(await (await stopRun(app, "twice")).json(), { ok: true, closed: 0 });
+  } finally {
+    release();
+  }
+  assert.equal((await starting).status, 409, "the stop reached the first start");
+  assert.equal(created.length, 0, "neither start launched anything");
+
+  const done = await startRun(app, "once");
+  assert.equal(done.status, 200);
+  assert.equal((await startRun(app, "once")).status, 409, "a run that already launched is not started again");
+  assert.equal(created.length, 2);
+});
+
+test("a page that leaves while its start reads the repository sweeps nothing, so another window's run keeps its agents", async () => {
+  const { app, registry, created } = rig();
+  // Another window's run, which a start sweeps as an earlier one.
+  earlierEcho(registry);
+  const starting = startRun(app, "early");
+  // The start now holds its run and waits on git, which answers in milliseconds; the stop below is
+  // handled in-process well before that.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await (await stopRun(app, "early")).json(), { ok: true, closed: 0 });
+  const refused = await starting;
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json() as { error: string }).error, /closed before its agents started/);
+  assert.equal(created.length, 0);
+  assert.notEqual(registry.getSession("sdk:earlier-echo")?.state, "exited", "the other window's agent is still running");
+  assert.equal(registry.getTask("earlier-echo")?.status, "running");
+});
+
+test("a stop closes a session the launch registered but has not bound to its task yet", async () => {
+  const { app, registry } = rig();
+  const { agents } = await (await startRun(app, "launching")).json() as { agents: { taskId: string; callSign: string }[] };
+  const echo = agents.find((agent) => agent.callSign === "Echo")!;
+  // The dispatcher is mid-launch: the task is still dispatching and names no session, but the
+  // supervisor has registered the one it started for it.
+  registry.upsertTask({ ...registry.getTask(echo.taskId)!, status: "dispatching", sessionId: null });
+  const session = registry.registerSdkSession({ id: "sdk:launching-echo", agent: "claude", name: "Echo", cwd: repoRoot, taskId: echo.taskId });
+  assert.deepEqual(await (await stopRun(app, "launching")).json(), { ok: true, closed: 2 });
+  assert.equal(registry.getSession(session.id)?.state ?? "exited", "exited", "the unbound session was stopped");
+  assert.equal(registry.getTask(echo.taskId)?.status, "done");
 });
 
 test("a run keeps the agents a stop could not close, so a retry that names only the run closes them", async (t) => {
@@ -322,6 +403,8 @@ test("a run keeps the agents a stop could not close, so a retry that names only 
   const failed = await stopRun(app, "stuck");
   assert.equal(failed.status, 500);
   assert.deepEqual((await failed.json() as { failed: { taskId: string }[] }).failed.map((agent) => agent.taskId), [echo.taskId]);
+  // More pages that left before they started than the daemon keeps runs for: the stuck run outlives them.
+  for (let other = 0; other < 40; other++) assert.equal((await stopRun(app, `other-${other}`)).status, 200);
 
   stopAccepted.value = true;
   assert.deepEqual(await (await stopRun(app, "stuck")).json(), { ok: true, closed: 1 });

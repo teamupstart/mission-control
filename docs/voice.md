@@ -1356,6 +1356,7 @@ the utterance and the word is ordinary speech.
 | Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
 | Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
 | Always say the agent's call sign (preview) | Spoken replies | `spokenReplies.sayCallSign` | off |
+| Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
 
@@ -1604,7 +1605,8 @@ An eligible answer plays at most once. It uses the responder's takeaway of up to
 two sentences and 25 words, or “My reply is ready.” if the takeaway is missing,
 unsafe, or over budget. With [**Always say the agent's call sign**](#saying-the-call-sign-preview)
 on, the speaker's call sign comes first. The source mute, Voice mute, call detection, **Speak replies
-aloud**, and availability of that speaker's downloaded voice all apply at handoff.
+aloud**, and availability of that speaker's downloaded voice all apply at handoff. An answer that a
+detected call silences is [held for after the call](#holding-spoken-replies-during-a-call-preview).
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
 
@@ -1697,7 +1699,9 @@ question topic or report title is said only when it is short plain text; one wit
 "token", a sensitive identifier label such as "SSN", "account number" or "date of birth", or a run
 of six or more digits uses generic words instead ("I published a report in your inbox."). **Private inbox announcements** (off at first) always uses the generic words,
 since titles and topics can otherwise be heard by people nearby. Form choices, answers, report
-bodies and attachments are never read. Spoken words stay out of storage and logs. The daemon's
+bodies and attachments are never read. Spoken words stay out of storage and logs, except a line
+[held during a call](#holding-spoken-replies-during-a-call-preview), which is stored until it is
+cleared so it can be read and played after the call. The daemon's
 `voice_announcements` table stores claimed logical keys, claim timestamps and, for audio handed
 to a listener, handoff timestamps.
 
@@ -1717,7 +1721,8 @@ samples.
 session; a resident's session shows and mutes its resident, which the resident editor also
 offers. A mute applies at once to lines waiting and playing, and lasts across launches. Manual
 mute, a detected call (even with call auto-mute off), turning Speak replies aloud or the preview
-off, or turning a switch off stops a line that is playing and drops what waits. While the
+off, or turning a switch off stops a line that is playing and drops what waits. A detected call
+keeps those lines instead while [**Hold spoken replies during calls**](#holding-spoken-replies-during-a-call-preview) is on. While the
 push-to-talk key is held a new line waits instead of starting, including one whose audio was
 being prepared when the key went down, and plays when the key is released if it is still fresh
 and eligible; releasing the key never stops a line. **Stop
@@ -1804,6 +1809,81 @@ are never stored or logged.
 
 The choice is made when a line's audio is prepared. Turning the switch on or off applies from the
 next line and never stops a line that is already prepared or playing.
+
+### Holding spoken replies during a call (preview)
+
+**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits under
+**During a call** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+preview is on. With it on, nothing speaks while a call is detected: no session, resident or
+Mission Control voice. Every line a session or resident would have said is kept in a list to play
+after the call. With it off, a call behaves as it did before the list existed: session and
+resident lines and focus confirmations are dropped, a routing question stays silent only while
+**Auto-mute on calls** is on, and **Play sample** still plays.
+
+The call is the one the desktop shell already detects for **Auto-mute on calls**: another app
+holding the microphone. Mission Control does not tell one calling app from another, so the panel
+says "Call detected". The hold follows the detection whatever **Auto-mute on calls** says; that
+switch decides only whether listening turns off too.
+
+**What is held.** Every producer's line: direct answers and their fallback, Work started,
+Completion acknowledgment, inbox question and decision form announcements, and report
+announcements. A line already playing when the call starts stops through the listener's stop
+handshake and is held whole; lines waiting behind it are held too. A line its producer would no
+longer speak (stale, muted, switched off, over the spoken-line budget) is not held, and nothing is
+held while you have muted Voice, since mute drops every line. Each line
+keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
+length:
+
+| Kind | Held for |
+| --- | --- |
+| Done | The final reply to a task |
+| Update | Work started, or a new report in the inbox |
+| Reply | The final reply to a question or anything else |
+| Needs you | A question or decision form waiting in the inbox, shown with a red chip |
+
+Routing questions and focus confirmations are not held: the routing question stays on its card,
+and **Play sample** answers "A call is in progress. Play a sample after it ends."
+
+**The tray and the panel.** While the call holds lines the menu bar title reads "4 held", and
+after the call "4 to play". The tray menu adds **Held Replies: 4 held** (or **to play**), which
+opens the tray popover with the held list above Recently heard. The same list shows at the top
+of **Settings > Voice > Recently heard**. During the call the panel says **Voice playback held**,
+"Held since 12:41 - 4 replies, about 0:28 to play", and "Auto-listening is also off" when listening
+is auto-muted; the play buttons are disabled. A call with nothing held shows the banner during the
+call and nothing after it.
+
+**After the call nothing plays on its own.** The panel says **Call ended** and offers:
+
+- **Play** on a line: plays it in its speaker's voice, with the call sign first when **Always say
+  the agent's call sign** is on.
+- **Play all**: plays every unread line oldest first, one after another. **Stop** ends it.
+- **Mark read**: takes every line out of the count without playing it.
+- **Clear all**: empties the list.
+
+A line played to the end leaves the count and stays listed as read; a line stopped or cut off
+stays unread. Played and read lines are removed when the next call starts. Playing is refused
+during a call, while Voice is muted, while Speak replies aloud is off, or while the speaker's voice
+is not ready, and the panel says why.
+
+**Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
+read is removed first, then the oldest unread line, and the panel says how many were dropped. The
+list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
+`voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
+words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
+starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
+since no panel or route can then show or clear it; so does a daemon that starts with either off. A
+session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+because it is what stores the words.
+
+`GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`
+takes `{ ids? }` (all unread lines when absent) and answers 409 with a `reason` when it cannot
+play. `POST /api/voice/held/stop`, `POST /api/voice/held/read` (`{ ids? }`) and
+`DELETE /api/voice/held` each answer with the list. All of them answer 404 while the preview is
+off. The voice state carries `callHold`: `active`, `since`, `unread`, `total`, `dropped`,
+`playing`, `playError` and a `revision` that advances on every change, so a panel reads the list
+again only when it changed. `src/server/voice/call-holds.ts` owns the list, and the voice state
+(`src/server/voice/state.ts`) decides when a line is held and plays it back through the speech
+manager.
 
 ### Signed Mac playback checklist
 

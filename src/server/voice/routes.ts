@@ -369,6 +369,8 @@ export function registerVoiceRoutes(
   });
 
   app.post("/api/voice/speech/audition", gate, c => {
+    // A call that holds spoken lines holds Mission Control's own voice as well.
+    if (store.holdingForCall()) return c.json({ error: "call_active", reason: "A call is in progress. Play a sample after it ends." }, 409);
     const state = store.state();
     if (!state.speech.voice) return c.json({ reason: state.speech.reason }, 409);
     const text = askSentence(state.roster.slice(0, 2).map(v => v.name)) ?? "Steve or Stephen?";

@@ -567,9 +567,10 @@ and [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/c
 ### Task worktree retention
 
 **Settings > Worktrees > Task worktree retention** stores `worktrees.taskRetentionDays` in the
-daemon-owned configuration. It defaults to **7 days** and accepts whole days from **7 to 90**.
+daemon-owned configuration. It defaults to **7 days** and accepts whole days from **1 to 90**.
 Invalid writes are rejected, out-of-range numeric stored values are clamped, and missing or
-nonnumeric stored values use 7. The daemon adopts changes without a restart and recomputes
+nonnumeric stored values use 7. A short window brings the deadline of uncommitted and unpushed work
+closer; a shortened window still leaves at least six hours of grace after the next observation. The daemon adopts changes without a restart and recomputes
 deadlines on successful observation. The observation cadence is independent of
 `MISSION_WORKTREE_SWEEP_MS`.
 

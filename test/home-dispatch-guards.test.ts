@@ -149,10 +149,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
   // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
   // schema error (no new route).
+  // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
+  // POST /voice/listener/dropped, which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 538);
+  assert.equal(others.length, 540);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f34bb0ad4e2ecc89590ddf78196304fdb5936559f5112f7f85a7156445368220");
+    "31d4c03d471954e1cd125b13bf4f80f279bb79a84e762cc0a5ae87933ceffe0d");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -37,6 +37,13 @@ interface SpeechDeps {
    */
   holdAnnouncements?(): boolean;
   /**
+   * Dictation the listener has not posted yet: whether any is open (an open hold, or a released one
+   * still decoding or posting), how many captures hold it, and the released holds the daemon still
+   * accepts. Every spoken line waits while `open` holds and starts at `resume()`, so playback can
+   * never cut off a message being dictated.
+   */
+  dictation?(): { open: boolean; openCount: number; draining: number; countdown?: boolean };
+  /**
    * The call sign to say before a speaker's line, or null for none: null unless the operator
    * turned on "Always say the agent's call sign" and the speaker has a name on the roster.
    */
@@ -120,6 +127,8 @@ interface Playback {
    * prepared or playing; it applies from the next line.
    */
   callSign?: string | null;
+  /** When this line first waited for open dictation, for the handoff log line. */
+  dictationWaitFrom?: number;
 }
 
 const MAX_PENDING_JOBS = 2;
@@ -193,6 +202,16 @@ export class VoiceSpeechManager {
     for (const { job } of this.items().reverse()) if (!purpose || job.purpose === purpose) this.stop(job.id);
   }
   get held() { return this.items().some(i => i.hold); }
+  /**
+   * The talk key went down while a line holds the speaker: stop that line, through the listener's
+   * stop handshake, so the microphone can open for the press. Lines still waiting keep their place.
+   * Returns whether any line held the speaker.
+   */
+  interruptForPress(): boolean {
+    const holding = this.items().filter(item => item.hold);
+    for (const { job } of holding) this.stop(job.id);
+    return holding.length > 0;
+  }
   launchExited(instance: string) {
     return this.ledger.exitRecorded(announcementName(instance));
   }
@@ -235,7 +254,10 @@ export class VoiceSpeechManager {
     if (this.items().some(i => i.handoff && time >= playbackInterval(i.handoff, wall, monotonic).from)) return "while-speaking";
     // At millisecond precision the first captured frame and the playback confirmation
     // can share a timestamp. Only a valid capture grant issued at that boundary counts.
-    if (this.history.some(h => time >= h.from && (time < h.until || (time === h.until && (h.ambiguous || grantTime !== time))))) return "while-speaking";
+    // A capture granted after a line ended opened its microphone after that line stopped, so none of
+    // its audio is the line, even when clock skew dates its first frame a moment earlier.
+    if (this.history.some(h => (h.ambiguous || grantTime === undefined || grantTime < h.until) && time >= h.from &&
+      (time < h.until || (time === h.until && (h.ambiguous || grantTime !== time))))) return "while-speaking";
     return this.awaitingRestartGrant || time <= this.discardedThrough ? "stale" : null;
   }
   private holds() { return this.items().flatMap(item => item.hold ? [item.hold] : []); }
@@ -403,6 +425,13 @@ export class VoiceSpeechManager {
     return true;
   }
 
+  /** Whether open dictation holds this line back, noting when it first did. */
+  private awaitDictation(item: Playback): boolean {
+    if (!this.deps.dictation?.().open) return false;
+    item.dictationWaitFrom ??= this.deps.now();
+    return true;
+  }
+
   /** Start the first waiting line once nothing holds playback back (a released talk key). */
   resume() {
     const first = this.jobs.values().next().value;
@@ -415,7 +444,7 @@ export class VoiceSpeechManager {
     const announcement = item.announcement;
     announcement?.refreshPolicy?.();
     if (announcement && !announcement.valid()) return this.finish(item, "stopped");
-    if (announcement && this.deps.holdAnnouncements?.()) {
+    if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // Not started: it keeps its claim and its place, and `resume` tries again on release.
       item.started = false;
       return;
@@ -466,9 +495,9 @@ export class VoiceSpeechManager {
   private handOff(item: Playback, deadline: number) {
     const { job, announcement } = item;
     if (this.deps.now() >= deadline) return this.finish(item, "failed");
-    if (announcement && this.deps.holdAnnouncements?.()) {
-      // The talk key went down during synthesis. Nothing was handed off: wait for `resume`, which
-      // prepares again (the synthesizer's cache makes that cheap) and rechecks every policy.
+    if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
+      // The talk key went down, or dictation opened, during synthesis. Nothing was handed off: wait
+      // for `resume`, which prepares again (the synthesizer's cache makes that cheap) and rechecks every policy.
       this.clear(item);
       delete item.wav;
       job.durationMs = null;
@@ -498,6 +527,15 @@ export class VoiceSpeechManager {
       return this.finish(item, "failed");
     }
     job.holder = current.instance;
+    const dictation = this.deps.dictation?.();
+    if (item.dictationWaitFrom !== undefined || dictation?.openCount) {
+      // Never the words: only how long the line waited and what dictation was still open.
+      console.warn(`[voice] speech handoff waited for dictation purpose=${job.purpose} ` +
+        `waitedMs=${item.dictationWaitFrom === undefined ? 0 : this.deps.now() - item.dictationWaitFrom} ` +
+        `dictationOpen=${dictation?.openCount ?? 0} draining=${dictation?.draining ?? 0}` +
+        (dictation?.countdown ? " countdown=true" : "") +
+        (dictation?.openCount ? " waitExpired=true" : ""));
+    }
     item.handoff = this.handoffClock(false);
     job.state = "ready";
     this.armPlayback(item, VOICE_SPEECH_START_LIMIT_MS);

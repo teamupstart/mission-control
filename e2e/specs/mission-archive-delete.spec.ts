@@ -322,3 +322,37 @@ test("cancel, a failed delete, a failed archived read, and another window's dele
   await expect(missions.getByRole("button", { name: "← Live missions" })).toHaveCount(0);
   await expect(missions.getByRole("button", { name: /^Archived/ })).toBeVisible();
 });
+
+/**
+ * Unarchive selects the mission before its live row arrives, and holds that selection
+ * through the gap. If another window deletes it in that gap, the row never arrives: the
+ * hold must end and fall back to a mission that exists, not leave an empty detail.
+ */
+test("a restored selection whose mission is deleted in the gap falls back to a live mission", async ({
+  dashboard,
+  daemon,
+}) => {
+  const audit = await seedMission(daemon, AUDIT);
+  await seedMission(daemon, SWEEP);
+  await api(daemon, `/api/schedules/${audit.id}/archive`, {});
+
+  await dashboard.getByRole("button", { name: "Recurring missions" }).click();
+  const missions = dashboard.getByRole("dialog", { name: "Recurring missions" });
+  const rail = missions.locator(".rm-catalog-rows");
+  const row = (name: string) => rail.getByRole("button", { name: new RegExp(`^${name}`) });
+  await missions.getByRole("button", { name: /^Archived/ }).click();
+  await row(AUDIT).click();
+
+  // The daemon unarchives (its upsert reaches the page), then another window deletes the
+  // mission, and only then does this window's unarchive response land.
+  await dashboard.route("**/api/schedules/*/unarchive", async (route) => {
+    const response = await route.fetch();
+    await api(daemon, `/api/schedules/${audit.id}/delete`, { confirm: true });
+    await expect(row(AUDIT)).toHaveCount(0);
+    await route.fulfill({ response });
+  });
+  await missions.getByRole("button", { name: "Unarchive" }).click();
+
+  await expect(row(SWEEP)).toHaveAttribute("aria-current", "true", { timeout: 10_000 });
+  await expect(missions.locator(".rm-detail-actions").getByRole("button", { name: "Resume" })).toBeVisible();
+});

@@ -47,6 +47,8 @@ import {
  * saying "Missions", routing to screens called "Occurrence preview" and "Run history".
  */
 
+/** How long a just-saved or just-unarchived selection waits for its live row. */
+const AWAIT_LIVE_ROW_MS = 5_000;
 const NO_SCHEDULES: MissionSchedule[] = [];
 
 type Screen =
@@ -129,6 +131,13 @@ export function RecurringMissionsPanel({
   // A mission this panel just saved or unarchived, selected before its live row arrives: the
   // HTTP answer can beat the `schedule_upsert`, and the selection must survive that gap.
   const [awaitingId, setAwaitingId] = useState<string | null>(null);
+  // The hold is bounded: if the row never arrives (another window deleted or archived it in
+  // the gap), the selection falls back to the top of the list instead of an empty detail.
+  useEffect(() => {
+    if (awaitingId === null) return;
+    const timer = setTimeout(() => setAwaitingId(null), AWAIT_LIVE_ROW_MS);
+    return () => clearTimeout(timer);
+  }, [awaitingId]);
   // Archive or Delete awaiting the operator's confirmation, and its in-flight state.
   const [pendingAction, setPendingAction] = useState<null | {
     kind: "archive" | "delete";

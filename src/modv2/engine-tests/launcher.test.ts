@@ -470,3 +470,33 @@ test("a description holding an attached image is refused: nothing is filed and t
   expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
   await ui.unmount();
 });
+
+test("turning the preview off refuses a pending confirm, and turning it back on does not revive the proposal", async ($, on) => {
+  // The world answers every registration from this object, so changing it is the operator changing the flag.
+  const registration = { ...REGISTRATION };
+  const { clock, seen } = world(on, registration, { text: "" }, MID_SESSION);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(seen.tools).toEqual(["start_dispatch"]);
+  await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix" });
+  await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
+  await clock.settle();
+
+  registration.launcherMenu = false;
+  registration.offerLauncher = false;
+  // A fresh registration is what the daemon's new answer reaches the launcher through.
+  await $.command.run(DISPATCH(""));
+  await clock.settle();
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1" }))).toMatch(/preview is turned off/);
+  expect(resultText(await $.tool.run({ tool: TOOL, brief: "another", kind: "bugfix" }))).toMatch(/preview is turned off/);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+
+  registration.launcherMenu = true;
+  registration.offerLauncher = true;
+  await $.command.run(DISPATCH(""));
+  await clock.settle();
+  // The proposal made before the flag went off is gone: it needs a new proposal and a new reply.
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1" }))).toMatch(/not the latest proposal/);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+});

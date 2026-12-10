@@ -129,9 +129,11 @@ export function ScheduleCatalog({
       {archivedView && archivedFailed && !archivedLoading && (
         <p className="rm-banner rm-banner-attention" role="alert">
           Archived missions could not be loaded.{" "}
-          <button className="btn" onClick={onRetryArchived}>
-            Retry
-          </button>
+          <Tooltip label="Load the archived missions again">
+            <button className="btn" onClick={onRetryArchived}>
+              Retry
+            </button>
+          </Tooltip>
         </p>
       )}
 

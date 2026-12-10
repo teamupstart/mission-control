@@ -1,4 +1,4 @@
-import { LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
@@ -45,6 +45,7 @@ function StateChip({ label, tone = "neutral" }: { label: string; tone?: string }
 
 const ACTION_VERBS: Record<WorktreeActionRequest["action"], string> = {
   return: "Return",
+  rebuildLayer: "Rebuild layer",
   prune: "Prune",
   reconcile: "Reconcile",
   recover: "Recover",
@@ -241,6 +242,28 @@ function QuarantineDetail({ slot, reason }: { slot: NativeWorktreeSlotView; reas
   );
 }
 
+/**
+ * What a slot keeps between leases under Lease-owned slot state. Every other ignored file is
+ * deleted when its lease returns.
+ */
+function PreparedLayer({ slot }: { slot: NativeWorktreeSlotView }): React.JSX.Element {
+  const label = `Prepared layer of slot ${slot.ordinal}`;
+  if (!slot.preparedLayer) {
+    return <div className="wt-owner wt-layer" role="group" aria-label={label}><span>layer</span> Not recorded. The next lease runs setup and the claim and records it.</div>;
+  }
+  if (slot.preparedLayer.length === 0) {
+    return <div className="wt-owner wt-layer" role="group" aria-label={label}><span>layer</span> Empty. Every ignored file leaves with its lease.</div>;
+  }
+  return (
+    <div className="wt-owner wt-layer">
+      <span>layer</span>
+      <ul aria-label={label}>
+        {slot.preparedLayer.map((path) => <li key={path}><code>{path}</code></li>)}
+      </ul>
+    </div>
+  );
+}
+
 function SlotCard({
   slot,
   pending,
@@ -260,6 +283,7 @@ function SlotCard({
 }): React.JSX.Element {
   const copy = useCopyFeedback({ resetOn: slot.path });
   const terminals = useTerminalTargets();
+  const leaseOwned = useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID);
   const [openError, setOpenError] = useState<string | null>(null);
   const [terminalId, setTerminalId] = useState<TerminalBackendId | null>(null);
   const terminal = terminals.targets?.find((target) => target.id === terminalId && target.unavailable === null)
@@ -322,6 +346,7 @@ function SlotCard({
         <div><dt>Disk</dt><dd>{bytes(slot.diskBytes)}</dd></div>
       </dl>
       {slot.owner && <p className="wt-owner"><span>{slot.owner.kind}</span> {slot.owner.label}</p>}
+      {leaseOwned && <PreparedLayer slot={slot} />}
       {slot.owner?.cleanupDueAt != null && <p className="wt-diagnostic">Automatic cleanup due: <time dateTime={new Date(slot.owner.cleanupDueAt).toISOString()}>{new Date(slot.owner.cleanupDueAt).toLocaleString()}</time></p>}
       {slot.processes.reason && <p className="wt-diagnostic">{slot.processes.reason}</p>}
       {slot.quarantineReason
@@ -363,6 +388,13 @@ function SlotCard({
         {!pending && slot.actions.includes("recover") && (
           <Tooltip label="Preview all safety checks before returning this quarantined slot to warm capacity">
             <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "recover", slotId: slot.id }, event.currentTarget)}>Recover</button>
+          </Tooltip>
+        )}
+        {!pending && leaseOwned && slot.actions.includes("rebuildLayer") && (
+          <Tooltip label="Preview removing this slot's prepared layer so its next lease runs setup and the dependency claim again">
+            <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "rebuildLayer", slotId: slot.id }, event.currentTarget)}>
+              Rebuild layer
+            </button>
           </Tooltip>
         )}
         {!pending && slot.actions.includes("destroy") && (
@@ -613,6 +645,7 @@ function dialogTitle(request: WorktreeActionRequest): string {
     return `Prune ${count} dead ${count === 1 ? "registration" : "registrations"}`;
   }
   if (request.action === "removeEmptyOrdinals") return "Remove empty slot folders";
+  if (request.action === "rebuildLayer") return "Rebuild prepared layer";
   if (request.action === "destroy" && request.target.kind === "slots") {
     const count = request.target.slotIds.length;
     return `Destroy ${count} selected ${count === 1 ? "worktree" : "worktrees"}`;

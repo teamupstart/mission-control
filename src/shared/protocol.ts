@@ -4052,6 +4052,7 @@ const WorktreeOwnerTargetSchema = z
 export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recover"), slotId: WorktreeStableIdSchema }).strict(),
   z.object({ action: z.literal("return"), slotId: WorktreeStableIdSchema }).strict(),
+  z.object({ action: z.literal("rebuildLayer"), slotId: WorktreeStableIdSchema }).strict(),
   z
     .object({
       action: z.literal("prune"),

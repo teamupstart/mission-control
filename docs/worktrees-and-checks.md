@@ -1691,7 +1691,67 @@ failure instead, the run blocks and says so, and it clears once the lease is rec
 command's own exit code is kept in the reason, so you can still tell "the build failed and then
 cleanup broke" from "the build passed and then cleanup broke".
 
+## Lease-owned slot state (preview)
+
+Turn on **Lease-owned slot state** (`lease-owned-slot-state`) under **Settings > Feature flags**.
+While it is on, a native pool slot keeps only its **prepared layer** between leases, and every
+other ignored entry leaves with the lease that made it. It takes precedence over **Sweep ignored
+worktree files** for native slots: their returns and acquisitions run neither the sweep, its
+evidence batches and report-only mode, nor the legacy Go scan. Disposable Git checkouts keep the
+[ignored file sweep](#ignored-file-sweep) either way. Turning the flag off restores the sweep at
+the next acquire or return; the flag is read at the start of each one.
+
+A slot holds two kinds of ignored content:
+
+- **The prepared layer.** What the pool's **Setup argv** and dependency claim produced, recorded
+  by path once both succeed, plus any ignored path that a saved **Preserved dependency paths** glob
+  names, such as `.next/cache` inside an ignored `.next`. It is kept while the claim fingerprint
+  matches and is never walked.
+- **Lease output.** Every other ignored entry, from task, manual and check leases alike: build
+  output such as `dist` and `.next`, caches such as `.yarn`, a dependency install a check command
+  ran itself, and any `.evidence` folder. It is deleted as whole entries, as Git collapses them,
+  when the lease returns, and again before a reused slot is handed to its next lease. Only an entry
+  that holds a layer path is opened, one directory at a time along that path.
+
+Return and acquisition therefore take time in proportion to the number of entries Git lists,
+never to the number of files inside them. A check whose command runs `yarn install --immutable`
+and recreates a 141,000-file `node_modules` and a `.yarn` cache returns its slot available on
+every attempt. A new dependency package never needs a marker or an allowlist.
+
+Each lease runs these steps in order: the previous lease's output is deleted, the layer is checked,
+the slot's ignored entries are listed, setup and the claim run, and the entries are listed again.
+The new layer is the previous layer that still exists, plus what appeared between the two
+listings, plus the paths matching **Preserved dependency paths**. Anything already in the slot
+before the first listing is never recorded as layer.
+
+The layer repairs itself without a person:
+
+| What happens | What the pool does |
+| --- | --- |
+| A lease changes the lockfile or another fingerprint path | Tracked files are reset at return, and the next lease's claim sees a different fingerprint and reinstalls. |
+| A recorded layer path is missing | Every layer path is removed and the record cleared before the claim runs, so the claim installs from scratch and its output becomes the new layer. |
+| The claim fails | The layer is removed and its record cleared. The lease is granted with the claim warning, and the next lease installs from scratch. A failed claim never quarantines the slot. |
+| The record is unknown, as on every slot the first time after the flag is turned on | Every ignored entry is lease output, setup runs again, the claim runs whatever the fingerprint says, and a fresh layer is recorded. Each slot installs cold once. |
+
+A lease that edits a file inside the layer without changing a fingerprint path leaves that edit for
+the next lease with the same fingerprint. **Rebuild layer** clears it.
+
+Settings > Worktrees lists each slot's layer while the flag is on. **Rebuild layer**, on an
+available slot holding no lease, previews and then removes the layer and clears its record, so
+the slot's next lease runs setup and the claim again. It is never required.
+
+Before deleting anything, the pool checks each entry with `lstat`. An entry on another volume, or a
+symbolic link where a directory holding a layer path should be, holds the slot as a `state`
+quarantine with nothing deleted. A deletion that leaves lease output behind is an `observation`
+quarantine, which reconciliation recovers once every check passes. A symbolic link entry is
+removed as a link and its target is never followed. With the flag on, a finished task's
+completion archive covers its tracked and untracked work as before, never its ignored files, and
+exempts no untracked dependency path.
+
 ## Ignored file sweep
+
+The sweep below is how native slots behave while **Lease-owned slot state** is off, and how
+disposable Git checkouts behave either way.
 
 **Sweep ignored worktree files** is on by default. An existing explicit off choice stays off. Turn the sweep off under **Settings > Feature flags > Advanced** to use the legacy Go scan and its package pins. On native lease return and before a reused check slot resets, the sweep uses Git to list ignored entries with `ls-files --others --ignored --exclude-standard --directory -z`.
 

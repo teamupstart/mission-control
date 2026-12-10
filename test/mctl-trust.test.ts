@@ -282,6 +282,19 @@ test("setup's grant leaves Live delivery as the operator set it, and mctl trust 
   assert.equal(daemon.policy.liveEnabled, true, "the explicit grant does");
 }));
 
+test("a linked worktree resolves to the main checkout however many files the main checkout tracks", withRepo(async ({ dir, repo }) => {
+  // Enough long tracked paths that a full listing would pass execFile's 1 MiB default buffer.
+  const bulk = join(repo, "bulk");
+  mkdirSync(bulk);
+  const longName = "x".repeat(120);
+  for (let i = 0; i < 9000; i++) writeFileSync(join(bulk, longName + String(i) + ".txt"), "");
+  git(repo, "add", "bulk");
+  git(repo, "commit", "-q", "-m", "bulk");
+  const worktree = join(dir, "big-linked");
+  git(repo, "worktree", "add", "-q", worktree, "-b", "big-linked");
+  assert.equal(await resolveRepoRoot(realExec, realpathSync(worktree)), repo);
+}));
+
 test("a linked worktree whose files differ from the main checkout still resolves to it", withRepo(async ({ dir, repo }) => {
   const worktree = join(dir, "diverged");
   git(repo, "worktree", "add", "-q", worktree, "-b", "diverged");

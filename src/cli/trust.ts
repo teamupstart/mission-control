@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import type { DaemonEnv } from "../mod/daemon-link.ts";
@@ -93,19 +94,19 @@ export async function resolveRepoRoot(exec: Exec, path: string): Promise<string 
   // Git derives the main tree from the git directory's location, so for a repository whose git directory
   // lives apart from its checkout it can name an unrelated parent. Judge the candidate from the candidate
   // itself, never from this worktree's files (a linked branch may hold files the main tree lacks): it must
-  // be its own checkout root, share this git directory, and hold the files its own index tracks.
+  // be its own checkout root, share this git directory, and hold something its own HEAD tracks at the top
+  // level. Only the top level is listed, so the output stays small however many files the repository tracks.
   const opts = { cwd: main, timeoutMs: 10_000, env };
-  const [candTop, candCommon, indexed, missing] = await Promise.all([
+  const [candTop, candCommon, headTree] = await Promise.all([
     exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], opts),
     exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], opts),
-    exec("git", ["ls-files", "-z"], opts),
-    exec("git", ["ls-files", "-z", "--deleted"], opts),
+    exec("git", ["ls-tree", "-z", "--name-only", "HEAD"], opts),
   ]);
-  const count = (out: string) => out.split("\0").filter(Boolean).length;
+  const names = headTree.code === 0 ? headTree.stdout.split("\0").filter(Boolean) : [];
   const genuine =
     candTop.code === 0 && candTop.stdout.trim() === main &&
     candCommon.code === 0 && candCommon.stdout.trim() === commonDir &&
-    indexed.code === 0 && missing.code === 0 && count(indexed.stdout) > 0 && count(missing.stdout) < count(indexed.stdout);
+    names.some((name) => existsSync(resolve(main, name)));
   return genuine ? main : toplevel;
 }
 

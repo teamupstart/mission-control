@@ -3,10 +3,7 @@ import { once } from "node:events";
 import { closeSync, constants, fchmodSync, openSync } from "node:fs";
 import { nativePlanFiles } from "../../src/server/plans/native.ts";
 
-/**
- * Lock the private directory `guard`, then leave a spawned child as the lock's only holder, as a
- * just-spawned child briefly can. The returned function releases it and is safe to call twice.
- */
+/** Lock `guard` and leave a spawned child as its only holder; the returned release is safe to call twice. */
 export async function holdInheritedLock(guard: string): Promise<() => Promise<void>> {
   const fd = openSync(guard, constants.O_RDONLY | constants.O_DIRECTORY);
   try {

@@ -975,6 +975,12 @@ export interface SdkLaunchOptions {
    */
   extraDirs: readonly string[];
   /**
+   * This session's private skill folder (`skills/session-bundle.ts`), for a driver whose harness
+   * delivers it through an SDK option (`SessionSkillsSpec.delivery.sdk.kind === "sdk-option"`).
+   * Absent or null delivers none, which is every launch while `session-scoped-skills` is off.
+   */
+  sessionSkillsDir?: string | null;
+  /**
    * The operator's REPOSITORY STANDING INSTRUCTIONS, for the harnesses whose embedded
    * driver has a channel for text that is not a conversation turn - Claude's
    * `systemPrompt.append`, Codex's `developerInstructions`.

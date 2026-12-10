@@ -69,13 +69,18 @@ function resolve(action: SessionAction, resolved: RequiredSkillCommand): GrillFi
     : { ok: false, message: refusal(resolved.message) };
 }
 
+/** The skill the Grill action invokes: its own requirement, or the shipped Grill skill. */
+export function grillSkillId(action: SessionAction): string {
+  return action.requiredSkillId ?? GRILL_SKILL;
+}
+
 /** The launch-time half: a fresh dispatch, whose conversation does not exist yet. */
 export function grillFirstForAgent(
   agent: AgentType,
   action: SessionAction,
   resolveSkill: typeof skillInvocationForAgent = skillInvocationForAgent,
 ): GrillFirstResolution {
-  return resolve(action, resolveSkill(agent, action.requiredSkillId ?? GRILL_SKILL));
+  return resolve(action, resolveSkill(agent, grillSkillId(action)));
 }
 
 /** The assignment half: a live session, measured against its skills reload watermark. */
@@ -84,7 +89,7 @@ export function grillFirstForSession(
   action: SessionAction,
   resolveSkill: typeof requiredSkillCommand = requiredSkillCommand,
 ): GrillFirstResolution {
-  return resolve(action, resolveSkill(session, action.requiredSkillId ?? GRILL_SKILL));
+  return resolve(action, resolveSkill(session, grillSkillId(action)));
 }
 
 /**

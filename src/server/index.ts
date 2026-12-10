@@ -124,6 +124,7 @@ import { reconcileSkills } from "./skills/config.ts";
 import { setPreviewHarnessGate } from "./skills/reconcile.ts";
 import { pendingPlanWriteWarnings } from "./plans/store.ts";
 import { startSkillsReloader } from "./skills/reload.ts";
+import { releaseSessionBundles, setSessionBundleLiveness, sweepSessionBundles } from "./skills/session-bundle.ts";
 import { startTaskSourceSweeper } from "./task-sources/sweeper.ts";
 import {
   makeWritebackEnqueuer,
@@ -900,6 +901,26 @@ const stopHeadlessPruner = startHeadlessPruner(() =>
 // native pool exists because persisted legacy check rows remain domain-owned resources.
 worktrees.startMaintenance(() => checkLeases.reclaimLeaked(checkRuntime.groupRecovery));
 const stopSkillsReloader = startSkillsReloader(registry);
+// Session skill folders (`skills/session-bundle.ts`): an embedded session's folder lives while
+// the registry holds it, and goes when it leaves - through `session_remove`, never a second
+// eviction path. Folders whose owner is gone, from a crash or an earlier daemon, are swept once
+// the first discovery pass has said which sessions exist.
+setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
+const stopSessionBundleRelease = registry.subscribe((event) => {
+  if (event.type !== "session_remove") return;
+  try {
+    releaseSessionBundles(event.id);
+  } catch (err) {
+    console.error("[skills] could not release a session skill folder:", err);
+  }
+});
+registry.onSessionsObserved(() => {
+  try {
+    sweepSessionBundles();
+  } catch (err) {
+    console.error("[skills] could not sweep session skill folders:", err);
+  }
+});
 // Pulls work INTO the backlog from systems that already hold it. In the daemon because
 // ingest writes to the DB and the daemon is the only writer; needs none of the reload
 // loop's pane gate because it never types (see src/shared/task-source.ts).
@@ -1453,6 +1474,7 @@ async function shutdown(): Promise<void> {
   await tasks.stop();
   await worktrees.stop();
   stopSkillsReloader();
+  stopSessionBundleRelease();
   stopTaskSources();
   // Awaited, unlike its siblings: an in-flight tick may be mid-`gh` on a row it has
   // not settled yet, and exiting there would deliver that row again on the next boot.

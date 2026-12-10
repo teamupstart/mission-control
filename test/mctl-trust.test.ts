@@ -293,6 +293,18 @@ test("a linked worktree whose files differ from the main checkout still resolves
   assert.equal(await resolveRepoRoot(realExec, realpathSync(worktree)), repo, "trust is shared with the main checkout");
 }));
 
+test("a malformed token is named without printing it", withRepo(async ({ repo }) => {
+  const secret = "leaky-token-value";
+  const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
+  const { io, text } = cli(daemon, repo);
+  io.env = { ...io.env, MISSION_API_TOKEN: `${secret}\nsecond line` };
+  assert.notEqual(await runCli(["trust", "grant"], io), 0);
+  const { out, err } = text();
+  assert.ok(!(out + err).includes(secret), "the credential is never printed");
+  assert.match(out + err, /token contains characters a header cannot carry/);
+  assert.equal(daemon.changes().length, 0);
+}));
+
 test("a checkout whose git directory lives elsewhere resolves to the checkout, not the git directory's parent", withRepo(async ({ dir }) => {
   // `git init --separate-git-dir` leaves a `.git` file in the checkout and the real directory elsewhere,
   // here one literally named `.git` under an unrelated parent that must never be trusted.

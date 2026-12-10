@@ -1,7 +1,7 @@
 // The one authenticated call `mctl` makes to the daemon: status, trust, doctor and the flag step all use it.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { daemonCall, type DaemonFetchInit } from "../src/cli/daemon-call.ts";
+import { daemonCall, INVALID_TOKEN_MESSAGE, type DaemonFetchInit } from "../src/cli/daemon-call.ts";
 
 function recorder() {
   const seen: Array<{ url: string; init: DaemonFetchInit }> = [];
@@ -36,4 +36,16 @@ test("a daemon that cannot be reached rejects, for the caller to word", async ()
     daemonCall({ env: { MISSION_API_TOKEN: "t" }, fetch: async () => { throw new Error("ECONNREFUSED"); }, path: "/p", timeoutMs: 10 }),
     /ECONNREFUSED/,
   );
+});
+
+test("a token a header cannot carry is refused before any request, without echoing it", async () => {
+  const secret = "s3cret-token-value";
+  for (const bad of [`${secret}\nsecond line`, `${secret}\r\nx-evil: 1`, `${secret}\u0000`, `${secret}\u00e9`]) {
+    const { seen, fetch } = recorder();
+    await assert.rejects(
+      daemonCall({ env: { MISSION_API_TOKEN: bad }, fetch, path: "/p", timeoutMs: 10 }),
+      (error: Error) => error.message === INVALID_TOKEN_MESSAGE && !error.message.includes(secret),
+    );
+    assert.equal(seen.length, 0, "nothing is sent");
+  }
 });

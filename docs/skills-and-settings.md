@@ -257,6 +257,69 @@ Three things worth knowing before you switch one on:
   `skills` capability; the count is the reload-readiness contract, and they are
   deliberately different questions.
 
+### Session-scoped skills (preview)
+
+The **Session-scoped skills** preview flag (`session-scoped-skills`, Settings > Feature flags)
+gives each Claude session Mission Control launches or resumes, on the terminal or the Agent
+SDK, its enabled skills from a private folder of its own. The machine-wide links above stay
+exactly as they are in this release; the flag adds the per-session folder beside them. The
+plan is [Session-scoped skills](plans/session-scoped-skills/plan.md); Pi, Gemini CLI, Codex
+and the switch that turns the machine-wide links off follow in later releases.
+
+- **The folder.** `<state>/session-skills/<key>/claude/.claude/skills/mission-<id>/`, under the
+  daemon's state home, holding **copies** of the enabled catalog skills. Nothing is written
+  into a checkout or worktree. A `manifest.json` beside it records the skills it holds and the
+  skills generation they were last changed at. Each skill is copied aside and published by
+  rename, so a running session never reads half a skill.
+- **How it reaches the session.** Terminal launches and resumes add
+  `--add-dir <folder>/claude`; SDK launches, relaunches and restores pass the same folder in
+  `additionalDirectories`. Claude Code loads that folder's `.claude/skills` under the skills'
+  own names, so `/<name>` and `/reload-skills` are unchanged. Measured against Claude Code
+  2.1.341: a skill added to or removed from the folder is picked up live, and `/reload-skills`
+  re-reads it too.
+- **Trust.** A real terminal asks "Adding a new directory ... Is this a directory you created
+  or one you trust?" for every `--add-dir` folder a session has not worked in, with "No, start
+  without it" preselected. It does not ask when an ancestor is a trusted project, so before a
+  terminal launch that carries a folder Mission Control records
+  `projects["<state>/session-skills"].hasTrustDialogAccepted: true` in Claude Code's user config
+  (`~/.claude.json`, or under `CLAUDE_CONFIG_DIR`), once. When `CLAUDE_CONFIG_DIR` is a saved
+  agent environment name, the record goes to the location that selection resolves to for the
+  launched agent (the daemon's value, else the login shell's); if the login shell cannot be read,
+  the launch carries no folder rather than guess. A launch that does not forward the agent
+  environment (an unmanaged or resident resume, a resident dispatch) records it in the default
+  location. Known gap: a `CLAUDE_CONFIG_DIR` set only in the pane's own environment, different
+  from the daemon's, is invisible to the daemon before launch, so that session's Claude asks the
+  trust question once. The operator approved this record for
+  the preview. Mission Control never answers the dialog itself. If the record cannot be written
+  (no Claude config yet, or the write fails), the terminal launch starts without its folder and
+  logs why, so an unattended session never waits on the question; it keeps what the global links
+  deliver. The SDK runs without a terminal, where Claude Code asks no trust question.
+- **No skill loads twice.** A skill is left out of the folder while one of our `mission-` or
+  `fleet-` links for it, in a folder that harness reads (`sessionSkills.readsGlobalSkillsOf` in
+  `src/shared/harness-capabilities.ts`), points at this build's copy of the skill and that copy
+  holds a `SKILL.md`. While the links exist, most folders are therefore empty; a skill whose link
+  is missing, dangling or pointed elsewhere is copied in instead.
+- **Toggles.** A Skills change updates every live session's folder after the links are
+  reconciled. A folder that moved bumps the skills generation like a link change does, so the
+  reload loop owes those sessions `/reload-skills` exactly as before.
+- **Lifetime.** A terminal session's folder belongs to its launch's private state home and lives
+  as long as that home, which the launch wrapper removes only after the agent exits, across
+  daemon restarts. An SDK session's folder is keyed by its session id and is removed when the
+  session leaves (`session_remove`). Folders whose owner is gone are swept when the daemon's
+  first discovery pass completes, on each new launch, and on each toggle.
+- **Required skills.** A launch's required skill (Plan, Pull Request, Retro, Grill me first) is
+  checked against the catalog while the preview is on. Once the launch has prepared its folder, a
+  launch whose turn one names a skill (a plan's skills, Grill me first's) is refused when the
+  folder could not be delivered and no global link provides that skill, rather than started with
+  an instruction it cannot follow. A folder its launch did not carry is never left on disk, so
+  discovery cannot tie a session to it. Before typing a skill invocation into a live session, the
+  gate accepts a skill the session's folder holds **or** one a global link delivers to it, and
+  refuses only when neither does.
+
+Turning the flag off stops new launches from getting a folder; a running session keeps the one it
+started with until it ends. With the flag off, launches, links and the gates are exactly what
+they were before.
+
 ### The daemon is no longer strictly reactive
 
 **Read this before adding another autonomous writer.** Until skills shipped, the daemon

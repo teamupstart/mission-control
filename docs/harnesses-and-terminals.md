@@ -543,6 +543,19 @@ dispatch ladder rather than the whole of it: a task kind can name its own harnes
 effort, and those sit one tier above these. See [Which model
 wins](dispatch-and-backlog.md#default-model).
 
+## Session skill delivery
+
+`HARNESS_CAPABILITIES.sessionSkills` says how a harness receives a private per-session skill
+folder behind the `session-scoped-skills` preview flag (see
+[Session-scoped skills](skills-and-settings.md#session-scoped-skills-preview)). It is declared
+only when every runtime the harness has is covered, and launchers read it rather than naming
+an agent.
+
+| Harness | Terminal | Agent SDK | Reads global links of | Measured |
+| --- | --- | --- | --- | --- |
+| Claude | `--add-dir <folder>/claude` on launch and resume, plus a one-time folder-trust record for the folder root | `additionalDirectories` on launch, relaunch and restore | Claude (`~/.claude/skills`) | 2.1.341: skills load under their own names; additions and removals are picked up live and by `/reload-skills` |
+| Codex, Pi, Gemini CLI | `null`: machine-wide links only, for now | | | |
+
 ## Resident skill isolation
 
 `HARNESS_CAPABILITIES.skillSelection` is distinct from the existing `skills` capability for

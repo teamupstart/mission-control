@@ -110,6 +110,7 @@ follow the dashboard's feature and build gates.
 | `foreman-skip-review-artifact-wrapup` | 2 | Protected | Clearing `skipReviewArtifactWrapup` expands the tasks eligible for automatic shipping. |
 | `foreman-ship-recovery-minutes` | 2 | Read/write | Foreman config `shipRecoveryMinutes` |
 | `foreman-episodes` | 3 | Status | Foreman decision history |
+| `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` preview. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |

@@ -132,3 +132,21 @@ With the flag on, **Settings > Feature flags** shows an expandable **mctl setup*
 Green means ready, amber means not set up (including a Foreman service that is not installed), and grey means unknown or waiting on an earlier row. The header says Ready only when every row is green, so install the Foreman service in Settings > Setup to reach it. The header says `N to fix` or `Ready`. **Run full setup** runs the same steps as `mctl setup`, and **Check again** reads every row again; both refresh every row when they finish. A failed action shows its message in its own row.
 
 When the `mctl` command is installed but `~/.local/bin` is not on your PATH, the row stays amber (`Not on PATH`) and shows the line to add to `~/.zprofile`, with a Copy button. Mission Control does not edit the file; paste the line, then press Check again. When everything is green, open a new Claude Code session, or run `/reload-plugins` in one that is already open.
+
+## Developing headless mode
+
+`npm run dev:headless-mode` runs headless mode from a checkout beside the installed app, with no Electron shell or dashboard. It starts a daemon on port 7417 with its state in `.dev-state/` (gitignored), the v2 mod's watch build, and Foreman with autopilot switched on, then opens the selected agent in the directory you ran it from. Leaving the agent stops the stack. The daemon and Foreman restart when their source changes, and the logs are in `.dev-state/logs/`.
+
+Choose the agent with its flag:
+
+```sh
+npm run dev:headless-mode -- --claude
+```
+
+`--claude` opens Claude with the v2 mod loaded, and it is the default when no agent flag is given. The agents the stack can open are the entries of `LAUNCHERS` in `scripts/dev-headless-mode.mjs`, and `--help` lists them. Naming two different agents is refused before anything builds.
+
+Before the agent opens, the stack runs the real `mctl setup` against the dev daemon, from the directory the agent opens in, so it takes every step an installed machine does: the flag, trust for that repository, the mod and doctor. The one difference is the mod. `MISSION_MOD_PLUGIN_DIR` names the folder Claude loads with `--plugin-dir`, so the mod step and doctor check that build (`mod-dev`) and install nothing; your own user-scope mod is left as it is. A failed step is printed and the stack still starts.
+
+The state is kept between runs, so tasks you create are still there next time. `npm run dev:headless-mode -- --fresh` starts from an empty fleet. Any other argument is passed to the agent, as in `npm run dev:headless-mode -- --claude --resume`. After a second `--`, every remaining argument is the agent's, including words the script would otherwise take, as in `npm run dev:headless-mode -- --claude -- --fresh`. `MISSION_CLAUDE_BIN` names a different Claude binary.
+
+Claude reaches the dev daemon through `MISSION_PORT` and `MISSION_HOME`, which the mod, the hook script and the `mission-control` MCP server all read, so the hooks and MCP server already in your Claude configuration report to it. The dev daemon leaves your own `~/.claude` alone: skills and the Pi extension stay inside its state home, and `CLAUDE_SETTINGS_PATH` sends its telemetry settings to `.dev-state/claude-settings.json`. Foreman's autopilot is live, so an enabled backlog task launches a real agent session.

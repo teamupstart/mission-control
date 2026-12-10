@@ -242,3 +242,83 @@ test("a mission with run history offers Archive and Delete without scrolling, an
   await expect(missions.getByRole("button", { name: "Unarchive" })).toBeVisible();
   await shoot(dashboard, `11-${phase}-archived-found`);
 });
+
+/**
+ * The confirmation's other answers, and the Archived list's other failure modes: Cancel
+ * changes nothing; a delete the daemon refuses keeps the dialog open with the error and
+ * succeeds on retry; an Archived read that fails says so and offers Retry instead of claiming
+ * there are no archived missions; a delete from another window leaves this one's Archived
+ * list and count; and a mission created while Archived is open lands in the live list.
+ */
+test("cancel, a failed delete, a failed archived read, and another window's delete all leave the panel truthful", async ({
+  dashboard,
+  daemon,
+}) => {
+  const audit = await seedMission(daemon, AUDIT);
+  const sweep = await seedMission(daemon, SWEEP);
+
+  await dashboard.getByRole("button", { name: "Recurring missions" }).click();
+  const missions = dashboard.getByRole("dialog", { name: "Recurring missions" });
+  const rail = missions.locator(".rm-catalog-rows");
+  const row = (name: string) => rail.getByRole("button", { name: new RegExp(`^${name}`) });
+  const header = missions.locator(".rm-detail-actions");
+  await row(AUDIT).click();
+
+  // Cancel writes nothing.
+  await header.getByRole("button", { name: "Delete", exact: true }).click();
+  const confirm = missions.getByRole("alertdialog", { name: `Delete “${AUDIT}” permanently?` });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(row(AUDIT)).toBeVisible();
+  expect((await api<StoredSchedule[]>(daemon, "/api/schedules")).map((s) => s.id)).toContain(audit.id);
+
+  // A refused delete keeps the dialog and says why; the retry goes through.
+  await dashboard.route("**/api/schedules/*/delete", (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "disk is full" }) }),
+  );
+  await header.getByRole("button", { name: "Delete", exact: true }).click();
+  await confirm.getByRole("button", { name: "Delete mission" }).click();
+  await expect(confirm.getByRole("alert")).toContainText("disk is full");
+  await expect(row(AUDIT)).toBeVisible();
+  expect((await api<StoredSchedule[]>(daemon, "/api/schedules")).map((s) => s.id)).toContain(audit.id);
+  await shoot(dashboard, "06-delete-failed", confirm);
+  await dashboard.unroute("**/api/schedules/*/delete");
+  await confirm.getByRole("button", { name: "Delete mission" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(row(AUDIT)).toHaveCount(0);
+
+  // An Archived read that fails is reported with a Retry, never as an empty list.
+  await api(daemon, `/api/schedules/${sweep.id}/archive`, {});
+  await expect(row(SWEEP)).toHaveCount(0);
+  await dashboard.route("**/api/schedules/archived", (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) }),
+  );
+  await missions.getByRole("button", { name: /^Archived/ }).click();
+  const failure = missions.getByRole("alert").filter({ hasText: "Archived missions could not be loaded." });
+  await expect(failure).toBeVisible();
+  await expect(missions.getByText("No archived missions.")).toHaveCount(0);
+  await shoot(dashboard, "07-archived-load-failed", failure);
+  await dashboard.unroute("**/api/schedules/archived");
+  await failure.getByRole("button", { name: "Retry" }).click();
+  await expect(failure).toHaveCount(0);
+  await expect(row(SWEEP)).toBeVisible();
+
+  // Another window deletes the archived mission: this panel drops it too.
+  await api(daemon, `/api/schedules/${sweep.id}/delete`, { confirm: true });
+  await expect(row(SWEEP)).toHaveCount(0);
+  await expect(missions.getByText("No archived missions.")).toBeVisible();
+
+  // A mission created while Archived is open is shown, selected, in the live list.
+  const created = "Fresh mission";
+  await missions.getByRole("button", { name: "Create mission" }).click();
+  await dashboard.getByPlaceholder("e.g. Dependency audit").fill(created);
+  await dashboard.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+  await dashboard.keyboard.press("Escape");
+  await dashboard.getByPlaceholder("e.g. Run dependency audit and update unsafe packages").fill("Fresh task");
+  await dashboard.getByPlaceholder("What should the agent do each run?").fill("Do the fresh thing.");
+  await dashboard.getByRole("button", { name: "Save paused" }).click();
+  await expect(row(created)).toBeVisible();
+  await expect(row(created)).toHaveAttribute("aria-current", "true");
+  await expect(missions.getByRole("button", { name: "← Live missions" })).toHaveCount(0);
+  await expect(missions.getByRole("button", { name: /^Archived/ })).toBeVisible();
+});

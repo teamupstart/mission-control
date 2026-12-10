@@ -3,7 +3,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../db.ts";
 import { AGENT_TYPES, TASK_KINDS, THINKING_LEVELS } from "@shared/types.ts";
 import { TASK_PRIORITIES, normalizeLabels, taskKindAllowsSchedule } from "@shared/task.ts";
-import { TERMINAL_TASK_STATUSES } from "@shared/task-status.ts";
 import {
   SCHEDULE_COMPLETION_POLICIES,
   SCHEDULE_DECISION_KINDS,
@@ -866,7 +865,7 @@ export function unarchiveSchedule(id: string, at: number): MissionSchedule | nul
 }
 
 export interface DeleteScheduleResult {
-  /** Occurrence rows kept because a task they filed is still open. */
+  /** Occurrence rows kept because the task they filed still exists. */
   retainedOccurrences: number;
   removedOccurrences: number;
   removedRevisions: number;
@@ -875,12 +874,15 @@ export interface DeleteScheduleResult {
 /**
  * Delete: remove the schedule, its revisions and its run history, in one transaction.
  *
- * The one exception is the ledger a still-open task needs. A task filed by this mission and
- * not yet terminal keeps its occurrence row and the revision that row names, because
+ * The one exception is the ledger a filed task needs. Every task this mission filed that
+ * still exists keeps its occurrence row and the revision that row names, because
  * `completionPolicyForOccurrence` reads the completion policy the task was FILED under
  * through exactly that pair - delete them and an auto-on-conclusion run would silently fall
- * back to manual and never close itself. Nothing else reads those rows once the schedule is
- * gone: history and the catalog both start from `mission_schedules`, so they are invisible.
+ * back to manual and never close itself. That includes terminal tasks: a failed or cancelled
+ * one can be rescheduled, and a `done` one that Foreman concluded from idleness can be
+ * reopened, so no status means the task will never run again. Nothing else reads those rows
+ * once the schedule is gone: history and the catalog both start from `mission_schedules`, so
+ * they are invisible.
  *
  * A reservation that never produced its task (`claimed`, no task row) is deleted with the
  * rest: the schedule is gone, so recovery would only have cancelled it.
@@ -892,7 +894,6 @@ export interface DeleteScheduleResult {
  */
 export function deleteSchedule(id: string): DeleteScheduleResult | null {
   const d = openDb();
-  const terminal = TERMINAL_TASK_STATUSES.map((s) => `'${s}'`).join(",");
   return inTransaction(d, () => {
     const exists = d.prepare(`SELECT 1 FROM mission_schedules WHERE id = ?`).get(id);
     if (!exists) return null;
@@ -900,11 +901,7 @@ export function deleteSchedule(id: string): DeleteScheduleResult | null {
       .prepare(
         `DELETE FROM mission_schedule_occurrences
           WHERE schedule_id = ?
-            AND NOT EXISTS (
-              SELECT 1 FROM tasks t
-               WHERE t.id = mission_schedule_occurrences.task_id
-                 AND t.status NOT IN (${terminal})
-            )`,
+            AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = mission_schedule_occurrences.task_id)`,
       )
       .run(id);
     const revisions = d

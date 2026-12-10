@@ -783,3 +783,28 @@ test("the panel confirms Archive and Delete in one place, naming what each remov
   assert.match(panel, /with its run history kept/);
   assert.match(panel, /role="alertdialog"/);
 });
+
+test("a failed Archived read says so with a Retry, and never claims the list is empty", () => {
+  const render = (archivedFailed: boolean) => renderToStaticMarkup(
+    createElement(ScheduleCatalog, {
+      schedules: [],
+      selectedId: null,
+      onSelect: () => {},
+      connected: true,
+      hasSnapshot: true,
+      filter: "archived",
+      onFilterChange: () => {},
+      archivedCount: null,
+      archivedFailed,
+      onRetryArchived: () => {},
+      onRequestArchive: () => {},
+    }),
+  );
+  const failed = render(true);
+  assert.match(failed, /role="alert"[^>]*>Archived missions could not be loaded\./);
+  assert.match(failed, />Retry<\/button>/);
+  assert.doesNotMatch(failed, /No archived missions\./);
+  const empty = render(false);
+  assert.match(empty, /No archived missions\./);
+  assert.doesNotMatch(empty, /could not be loaded/);
+});

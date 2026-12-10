@@ -51,6 +51,8 @@ export function ScheduleCatalog({
   onFilterChange,
   archivedCount,
   archivedLoading = false,
+  archivedFailed = false,
+  onRetryArchived,
   onRequestArchive,
 }: {
   /** The live catalog, or the archived list while `filter` is `archived`. */
@@ -65,6 +67,10 @@ export function ScheduleCatalog({
   archivedCount: number | null;
   /** The archived list is being fetched. */
   archivedLoading?: boolean;
+  /** The last archived read failed; what is shown, if anything, is the last good list. */
+  archivedFailed?: boolean;
+  /** Read the archived list again. */
+  onRetryArchived?: () => void;
   /** Ask the panel to confirm and archive one live mission. */
   onRequestArchive: (schedule: MissionSchedule) => void;
 }): React.JSX.Element {
@@ -120,9 +126,19 @@ export function ScheduleCatalog({
         </p>
       )}
 
+      {archivedView && archivedFailed && !archivedLoading && (
+        <p className="rm-banner rm-banner-attention" role="alert">
+          Archived missions could not be loaded.{" "}
+          <button className="btn" onClick={onRetryArchived}>
+            Retry
+          </button>
+        </p>
+      )}
+
       {archivedView && archivedLoading && schedules.length === 0 ? (
         <p className="rm-empty">Loading archived missions…</p>
-      ) : archivedView && schedules.length === 0 ? (
+      ) : archivedView && archivedFailed && schedules.length === 0 ? null : archivedView &&
+        schedules.length === 0 ? (
         <p className="rm-empty">No archived missions.</p>
       ) : !hasSnapshot && schedules.length === 0 ? (
         <p className="rm-empty">Loading catalog…</p>

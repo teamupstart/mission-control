@@ -372,6 +372,23 @@ test("delete requires confirm:true and is 404 for a missing schedule", async () 
   assert.equal((await post(`/api/schedules/no-such/delete`, { confirm: true })).status, 404);
 });
 
+test("delete answers only the operator: a request with an agent's marks is refused", async () => {
+  resetCatalog();
+  const schedule = await createSchedule();
+  for (const marks of <Record<string, string>[]>[
+    { "x-harness-token": "any" },
+    { "x-mission-operation-actor": "agent" },
+    { origin: "https://example.com" },
+  ]) {
+    const res = await app.request(`/api/schedules/${schedule.id}/delete`, {
+      method: "POST", headers: { ...authed, ...marks }, body: JSON.stringify({ confirm: true }),
+    });
+    assert.equal(res.status, 403, JSON.stringify(marks));
+  }
+  assert.ok(store.getSchedule(schedule.id), "a refused delete removes nothing");
+  assert.equal((await post(`/api/schedules/${schedule.id}/delete`, { confirm: true })).status, 200);
+});
+
 test("delete emits schedule_remove after the durable delete; filed tasks keep working", async () => {
   resetCatalog();
   const schedule = await createSchedule({ enabled: false });
@@ -392,7 +409,7 @@ test("delete emits schedule_remove after the durable delete; filed tasks keep wo
   assert.equal(res.status, 200);
   const body = (await res.json()) as { id: string; deleted: boolean; retainedOccurrences: number };
   assert.equal(body.deleted, true);
-  assert.equal(body.retainedOccurrences, 1, "the open run's ledger row is kept");
+  assert.equal(body.retainedOccurrences, 1, "the filed run's ledger row is kept");
   assert.deepEqual(seen, [{ type: "schedule_remove", durable: true }]);
   assert.ok(!registry.snapshot().schedules.some((s) => s.id === schedule.id));
 

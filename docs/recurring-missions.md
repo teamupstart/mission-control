@@ -88,8 +88,8 @@ The default policies are `skip-active`, `coalesce-latest` and `manual` completio
 Creation returns the saved schedule id, canonical definition and `nextRunAt`. It does not
 launch an agent. Due runs enter the backlog and remain subject to Foreman's usual launch
 controls. The existing one-hour minimum interval, five-field cron, time-zone validation,
-catch-up and overlap rules all apply. Edit and unarchive in **Missions**; pause, resume,
-archive and delete there or through the tools above.
+catch-up and overlap rules all apply. Pause, resume and archive in **Missions** or through
+the tools above. Edit, unarchive and delete only in **Missions**.
 An older daemon requires an update or restart before
 these tools work.
 
@@ -109,18 +109,27 @@ started from the rail or from the detail header:
   touched: they keep their status, their worktrees and their provenance chip, and their deep
   link into the mission opens a "This mission was deleted." state.
 
-One part of the ledger outlives a delete. A run whose task is still open (not `done`,
-`cancelled` or `failed`) keeps its occurrence row and the revision it was filed under, because
-the [completion policy](#when-a-run-finishes-but-its-task-does-not) that task was filed with
-is read through exactly that pair. Removing them would silently turn an
-`auto-on-conclusion` run into a manual one. Those rows are unreachable once the mission is
-gone: history and the catalog both start from the mission itself.
+One part of the ledger outlives a delete. A run whose task still exists keeps its occurrence
+row and the revision it was filed under, because the
+[completion policy](#when-a-run-finishes-but-its-task-does-not) that task was filed with is
+read through exactly that pair. Removing them would silently turn an `auto-on-conclusion` run
+into a manual one. That holds for finished tasks too: a failed or cancelled task can be
+rescheduled, and a `done` task that Foreman concluded from idleness can reopen. Only runs
+whose task was deleted, or that never produced one, are removed. The kept rows are unreachable
+once the mission is gone: history and the catalog both start from the mission itself.
 
 A delete is safe against a run being filed at the same moment. It takes the same per-mission
 lock the scheduler and Run now hold while they decide, claim and file a task, so a run already
 in progress finishes first and its task survives the delete as an ordinary filed task. A tick
 that read the mission as due re-reads it after the delete and files nothing, and the claim
-transaction itself refuses a mission that no longer exists.
+transaction itself refuses a mission that no longer exists. A queued tick always acts on the
+mission as it re-read it, so an archive, unarchive and resume in the meantime cannot file a
+run for an instant before the resume. Unarchive takes the same lock, so a run that archive
+caught mid-filing is cancelled before the mission comes back.
+
+Delete answers only the operator. A request that carries an agent's marks (the daemon token, a
+signed agent credential, an agent-labelled operation or another origin's page) is refused with
+403, the same test that guards the operator's inbox controls.
 
 ### The spine
 
@@ -184,7 +193,8 @@ definition, so the browser cannot preview a cadence the save route would refuse.
 is **live over the existing SSE stream** - a top-level `schedules` collection in the
 snapshot, plus `schedule_upsert` / `schedule_remove` events - so it never polls; occurrence
 history is the one page-oriented read, fetched on demand. Archiving and deleting both emit a
-removal from the live catalog *after* the durable write, and the archived schedule stays
+removal from the live catalog *after* the durable write (deleting an archived mission emits it
+too, so every open panel refreshes its Archived list), and the archived schedule stays
 reachable through its history route so a generated task can still deep-link to it. The
 archived list is the other on-demand read. The MCP aliases under `/mcp/schedules/:id/`
 (`set-enabled`, `archive`) share these handlers and require the MCP token. The plan is

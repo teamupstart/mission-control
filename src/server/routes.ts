@@ -11482,7 +11482,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Delete is permanent and works on a live or an archived mission. The service serializes
   // it with the scheduler and emits `schedule_remove` only after the durable delete. Tasks
   // the mission filed are untouched; a deep link from one then finds no schedule (404).
+  // It is the operator's alone, by the test the inbox's operator-only controls use: a request
+  // carrying an agent's marks is refused before anything is read or removed.
   const deleteScheduleRoute = async (c: Context) => {
+    if (reviewOperatorActor(c) !== "human") {
+      return c.json({ error: "Only the operator can delete a recurring mission" }, 403);
+    }
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, DeleteScheduleSchema);

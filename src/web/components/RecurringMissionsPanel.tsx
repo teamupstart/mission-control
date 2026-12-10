@@ -125,6 +125,10 @@ export function RecurringMissionsPanel({
   const [filter, setFilter] = useState<ScheduleCatalogFilter>("all");
   const [archived, setArchived] = useState<MissionSchedule[] | null>(null);
   const [archivedLoading, setArchivedLoading] = useState(false);
+  const [archivedFailed, setArchivedFailed] = useState(false);
+  // A mission this panel just saved or unarchived, selected before its live row arrives: the
+  // HTTP answer can beat the `schedule_upsert`, and the selection must survive that gap.
+  const [awaitingId, setAwaitingId] = useState<string | null>(null);
   // Archive or Delete awaiting the operator's confirmation, and its in-flight state.
   const [pendingAction, setPendingAction] = useState<null | {
     kind: "archive" | "delete";
@@ -139,10 +143,11 @@ export function RecurringMissionsPanel({
   // clicked or focused while it waits for an answer.
   const sealed = confirmDiscard !== null || pendingAction !== null;
 
-  // The archived list is read on demand. It is refreshed when the live catalog gains or
-  // loses a mission (an archive or unarchive, from here or anywhere else, moves one between
-  // the two lists) so the Archived count and list never lag the live rail.
-  const liveIds = useMemo(() => schedules.map((schedule) => schedule.id).join(","), [schedules]);
+  // The archived list is read on demand. It is refreshed whenever the live catalog changes
+  // and whenever the Archived view opens. An archive or unarchive, from here or anywhere
+  // else, moves a mission between the two lists, and deleting an archived mission elsewhere
+  // still sends `schedule_remove`, which hands this panel a new catalog. So the Archived
+  // count and list never lag another window.
   const archivedRequest = useRef(0);
   const refreshArchived = useCallback(async () => {
     const stamp = ++archivedRequest.current;
@@ -150,11 +155,16 @@ export function RecurringMissionsPanel({
     const list = await fetchArchivedSchedules();
     if (stamp !== archivedRequest.current) return;
     setArchivedLoading(false);
+    // A failed read keeps the last good list, and says so rather than claiming emptiness.
+    setArchivedFailed(list === null);
     if (list) setArchived(list);
   }, []);
   useEffect(() => {
     void refreshArchived();
-  }, [liveIds, refreshArchived]);
+  }, [schedules, refreshArchived]);
+  useEffect(() => {
+    if (archivedView) void refreshArchived();
+  }, [archivedView, refreshArchived]);
 
   const railSchedules = useMemo(
     () => (archivedView ? (archived ?? NO_SCHEDULES) : schedules),
@@ -169,9 +179,14 @@ export function RecurringMissionsPanel({
   // if it still exists, otherwise fall to the top of the sorted list (or nothing).
   useEffect(() => {
     if (screen.kind !== "catalog") return;
-    if (selectedId && railSchedules.some((s) => s.id === selectedId)) return;
+    if (selectedId && railSchedules.some((s) => s.id === selectedId)) {
+      if (selectedId === awaitingId) setAwaitingId(null);
+      return;
+    }
+    // Hold a just-saved or just-unarchived selection until its live row arrives.
+    if (selectedId !== null && selectedId === awaitingId && !archivedView) return;
     setSelectedId(sortedRail[0]?.id ?? null);
-  }, [railSchedules, sortedRail, selectedId, screen.kind]);
+  }, [railSchedules, sortedRail, selectedId, screen.kind, awaitingId, archivedView]);
 
   useEffect(() => {
     if (pendingAction) cancelActionRef.current?.focus();
@@ -229,6 +244,7 @@ export function RecurringMissionsPanel({
     // Back in the live list, paused: show it there, selected, so Resume is one click away.
     setArchived((prev) => prev?.filter((entry) => entry.id !== schedule.id) ?? prev);
     setFilter("all");
+    setAwaitingId(schedule.id);
     setSelectedId(schedule.id);
     void refreshArchived();
   }
@@ -354,6 +370,8 @@ export function RecurringMissionsPanel({
               }}
               archivedCount={archived?.length ?? null}
               archivedLoading={archivedLoading}
+              archivedFailed={archivedFailed}
+              onRetryArchived={() => void refreshArchived()}
               onRequestArchive={(schedule) => requestAction("archive", schedule)}
             />
             {selectedSchedule && archivedView ? (
@@ -418,7 +436,13 @@ export function RecurringMissionsPanel({
               workflowSummaries={workflowSummaries}
               onDirtyChange={setEditorDirty}
               onBusyChange={setEditorBusy}
-              onSaved={(saved) => toCatalog(saved.id)}
+              onSaved={(saved) => {
+                // A saved mission is live: show it in the live list even if the editor was
+                // opened from Archived, and keep it selected until its row arrives.
+                setFilter("all");
+                setAwaitingId(saved.id);
+                toCatalog(saved.id);
+              }}
               onCancel={handleBack}
             />
           ))}

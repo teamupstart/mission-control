@@ -1439,24 +1439,30 @@ test("unarchive returns a mission to the live catalog paused, owing nothing", as
   assert.equal(await h.manager.unarchive("no-such-schedule"), null);
 });
 
-test("delete removes the mission and its history, but keeps the ledger an open run needs", async () => {
+test("delete removes the mission and its history, but keeps the ledger every filed task needs", async () => {
   const h = harness("delete-history");
   const created = ok(
     await h.manager.create(definition({ completionPolicy: "auto-on-conclusion", overlapPolicy: "allow" })),
   ).schedule;
-  // Two runs: the first finishes, the second is still open in the backlog.
-  const finished = ok(await h.manager.runNow(created.id)).occurrence;
-  h.clock.now = T0 + 60_000;
+  // Four runs: one open in the backlog, one failed, one done, and one whose task was deleted.
   const open = ok(await h.manager.runNow(created.id)).occurrence;
+  h.clock.now = T0 + 60_000;
+  const failed = ok(await h.manager.runNow(created.id)).occurrence;
+  h.clock.now = T0 + 120_000;
+  const finished = ok(await h.manager.runNow(created.id)).occurrence;
+  h.clock.now = T0 + 180_000;
+  const gone = ok(await h.manager.runNow(created.id)).occurrence;
+  setTaskStatus(failed.taskId!, "failed");
   setTaskStatus(finished.taskId!, "done");
-  // An edit mints a second revision that no open run was filed under.
+  assert.ok(db.deleteTask(gone.taskId!));
+  // An edit mints a second revision that no run was filed under.
   ok(await h.manager.update(created.id, definition({ name: "Renamed sweep", overlapPolicy: "allow" })));
-  assert.deepEqual(ledgerRowsFor(created.id), { occurrences: 2, revisions: 2 });
+  assert.deepEqual(ledgerRowsFor(created.id), { occurrences: 4, revisions: 2 });
 
   const result = await h.manager.delete(created.id);
   assert.ok(result);
-  assert.equal(result.removedOccurrences, 1);
-  assert.equal(result.retainedOccurrences, 1);
+  assert.equal(result.removedOccurrences, 1, "only the run whose task no longer exists");
+  assert.equal(result.retainedOccurrences, 3);
   assert.equal(result.removedRevisions, 1);
   assert.equal(h.removed.at(-1), created.id, "the live catalog hears schedule_remove");
 
@@ -1466,13 +1472,15 @@ test("delete removes the mission and its history, but keeps the ledger an open r
   assert.ok(!h.manager.list().some((s) => s.id === created.id));
   assert.ok(!h.manager.listArchived().some((s) => s.id === created.id));
 
-  // Both tasks it filed still exist with their provenance, and the OPEN one still finishes
-  // under the completion policy it was filed with - the reason its ledger row was kept.
-  const filed = tasksFor(created.id);
-  assert.equal(filed.length, 2);
-  assert.equal(store.completionPolicyForOccurrence(open.id), "auto-on-conclusion");
-  assert.equal(store.completionPolicyForOccurrence(finished.id), null, "finished history is gone");
-  assert.deepEqual(ledgerRowsFor(created.id), { occurrences: 1, revisions: 1 });
+  // Every surviving task keeps its provenance and still finishes under the policy it was
+  // filed with: the open one, the failed one a reschedule can return to the backlog, and
+  // the done one an inferred completion can reopen.
+  assert.equal(tasksFor(created.id).length, 3);
+  for (const occurrence of [open, failed, finished]) {
+    assert.equal(store.completionPolicyForOccurrence(occurrence.id), "auto-on-conclusion");
+  }
+  assert.equal(store.completionPolicyForOccurrence(gone.id), null, "no task, no ledger");
+  assert.deepEqual(ledgerRowsFor(created.id), { occurrences: 3, revisions: 1 });
 
   assert.equal(await h.manager.delete(created.id), null, "a second delete finds nothing");
 });
@@ -1583,4 +1591,49 @@ test("a tick queued behind a delete re-reads the schedule and files nothing", as
   assert.equal(summary.failed, 0);
   assert.ok(!events.includes("unreadable-revision"), "the stale snapshot is not acted on");
   assert.equal(tasksFor(created.id).length, 1, "only the Run now that was in flight");
+});
+
+test("a tick ticks the schedule it re-read, not the snapshot it queued with", async () => {
+  let blockFire = false;
+  let releaseFire!: () => void;
+  let fireStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    fireStarted = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    releaseFire = resolve;
+  });
+  const h = harness("tick-fresh-row", {
+    resolveRepoRoot: async (path) => {
+      if (blockFire) {
+        blockFire = false;
+        fireStarted();
+        await held;
+      }
+      return { ok: true, repoRoot: path };
+    },
+  });
+  // Two due missions: the tick files the 09:00 one first and holds there, while the 09:05
+  // one waits in the same pass with the cursor it was read with.
+  const first = ok(await h.manager.create(definition({ overlapPolicy: "allow" }))).schedule;
+  const second = ok(
+    await h.manager.create(definition({ name: "Second sweep", expression: "5 9 * * *", overlapPolicy: "allow" })),
+  ).schedule;
+  h.clock.now = NINE + 10 * 60_000;
+  blockFire = true;
+  const tick = h.manager.tick();
+  await started;
+
+  // Meanwhile the second mission is archived, brought back and resumed. Resume anchors at
+  // now, so it owes nothing until tomorrow's 09:05.
+  await h.manager.archive(second.id);
+  assert.ok(await h.manager.unarchive(second.id));
+  const resumed = ok(await h.manager.setEnabled(second.id, true)).schedule;
+  assert.ok(resumed.nextRunAt !== null && resumed.nextRunAt > h.clock.now);
+
+  releaseFire();
+  const summary = await tick;
+  assert.equal(summary.created, 1, "only the first mission's run");
+  assert.equal(tasksFor(first.id).length, 1);
+  assert.equal(tasksFor(second.id).length, 0, "no run for an instant before the resume");
 });

@@ -531,13 +531,20 @@ export class ScheduleManager implements ScheduleService {
    * Bring an archived schedule back to the live catalog, paused. It returns paused on
    * purpose: archive cleared whatever state it had, and a mission coming back must not
    * start filing work until somebody presses Resume, which anchors at the resume instant.
+   *
+   * Taken under the per-schedule lock, unlike archive: a claim being filed when archive
+   * committed re-reads the schedule before it files, sees the archive flag and cancels. An
+   * unarchive that slipped in during that wait would clear the flag and let the old claim
+   * file a task after the mission came back paused, so it waits for the claim to settle.
    */
   async unarchive(id: string): Promise<MissionSchedule | null> {
-    const schedule = store.unarchiveSchedule(id, this.now());
-    if (!schedule) return null;
-    this.notifySchedule(schedule);
-    this.log("unarchived", { schedule: id });
-    return schedule;
+    return this.withScheduleLock(id, async () => {
+      const schedule = store.unarchiveSchedule(id, this.now());
+      if (!schedule) return null;
+      this.notifySchedule(schedule);
+      this.log("unarchived", { schedule: id });
+      return schedule;
+    });
   }
 
   /**
@@ -766,12 +773,13 @@ export class ScheduleManager implements ScheduleService {
       summary.schedules++;
       try {
         await this.withScheduleLock(schedule.id, async () => {
-          // Re-read inside the lock: a delete or archive may have committed while this
-          // tick waited for it, and the snapshot above would otherwise go on to look up
-          // revisions for a schedule that no longer runs.
+          // Re-read inside the lock and tick the fresh row, never the snapshot: a delete,
+          // archive, pause, or an archive-unarchive-resume may have committed while this tick
+          // waited, and the snapshot's cursor would then file an instant before the resume.
           const current = store.getSchedule(schedule.id, now);
-          if (!current || current.archivedAt !== null) return;
-          await this.tickSchedule(schedule, now, summary);
+          if (!current || current.archivedAt !== null || !current.enabled) return;
+          if (current.nextRunAt === null || current.nextRunAt > now) return;
+          await this.tickSchedule(current, now, summary);
         });
       } catch (err) {
         // Contained per schedule: one mission with an unreadable template must not stop

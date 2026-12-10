@@ -93,7 +93,7 @@ test("doctor with a plugin dir swaps the installed-mod checks for mod-dev and ke
     assert.deepEqual(dev.map((c) => c.name), [
       "claude", "daemon", "flag", "token",
       "mods-version", "mods-user-switch", "mods-managed-policy", "mods-sideload-policy", "mods-stale-env", "mods-traffic",
-      "mod-dev", "foreman-launch-agent",
+      "mod-dev", "keys", "foreman-launch-agent",
     ]);
     assert.equal(dev.find((c) => c.name === "mod-dev")?.status, "ok");
     assert.equal(dev.find((c) => c.name === "daemon")?.status, "ok");

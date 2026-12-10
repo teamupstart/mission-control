@@ -420,3 +420,53 @@ test("a prompt a notification delivers is never taken as the open chip's descrip
   expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
   await ui.unmount();
 });
+
+test("a refusal puts the description back before what the person typed while it was pending", async ($, on) => {
+  const holds = { "/dispatch/drafts/d1/confirm": gate() };
+  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "refused");
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await holds["/dispatch/drafts/d1/confirm"].reached;
+  // The box is open for typing while the daemon answers: the person starts their next message.
+  prompt.text = "also check the lint job";
+  holds["/dispatch/drafts/d1/confirm"].release();
+  await clock.settle();
+  expect(prompt.text).toBe("the retry test flakes on CI\nalso check the lint job");
+  await ui.unmount();
+});
+
+test("a refusal does not double a description the person already typed back", async ($, on) => {
+  const holds = { "/dispatch/drafts/d1/confirm": gate() };
+  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "refused");
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await holds["/dispatch/drafts/d1/confirm"].reached;
+  prompt.text = "the retry test flakes on CI";
+  holds["/dispatch/drafts/d1/confirm"].release();
+  await clock.settle();
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  await ui.unmount();
+});
+
+test("a description holding an attached image is refused: nothing is filed and the chip stays open", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  const answer = await send($, prompt, "the layout broke, see [Image #1]");
+  await clock.settle();
+  expect(answer.drop).toBe("A task description is text only. Remove the attached image, then press Enter.");
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
+  await ui.unmount();
+});

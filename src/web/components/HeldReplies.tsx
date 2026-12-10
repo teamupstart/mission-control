@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { VoiceMode } from "@shared/voice.ts";
 import { residentSpokenNameKey, type SpokenName } from "@shared/voice-names.ts";
 import { RESIDENT_MARKER_COLOR_IDS, type ResidentMarkerColorId } from "@shared/residents.ts";
 import { HELD_LINE_KIND_LABELS, playLength, type CallHoldList, type CallHoldSummary, type HeldLine } from "@shared/voice-call-holds.ts";
 import { api, fetchHeldReplies } from "../lib/api.ts";
+import { acceptHeldList } from "../lib/held-replies.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -64,10 +65,11 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
   const [error, setError] = useState<{ message: string; revision: number | null; source: string | null } | null>(null);
   const shown = !!summary && (summary.active || summary.total > 0);
   const revision = summary?.revision;
-  // Responses can land out of order: never let an older list replace a newer one. A restarted
-  // daemon counts from zero again under a new source, and its list always replaces the old one.
-  const accept = (next: CallHoldList) => setList(current =>
-    current && current.summary.source === next.summary.source && current.summary.revision > next.summary.revision ? current : next);
+  // Only the daemon the voice state names is believed, newest revision first (`acceptHeldList`).
+  // Read through a ref, so an answer that lands later is judged by the state at that moment.
+  const liveSource = useRef(summary?.source);
+  liveSource.current = summary?.source;
+  const accept = (next: CallHoldList) => setList(current => acceptHeldList(current, next, liveSource.current));
   useEffect(() => {
     if (!shown) return;
     const controller = new AbortController();

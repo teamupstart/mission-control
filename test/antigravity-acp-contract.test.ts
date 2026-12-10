@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -359,11 +359,11 @@ class FakeAgy {
   private readonly exited: Promise<void>;
   onRequest: (frame: Frame) => unknown = () => ({ outcome: { outcome: "cancelled" } });
 
-  constructor(home: string, cwd: string) {
+  constructor(home: string, cwd: string, env: NodeJS.ProcessEnv = {}) {
     this.child = spawn(process.execPath, [FAKE_AGY, "acp", "--disable-telemetry", "--gemini-dir", join(home, ".gemini")], {
       cwd,
       stdio: ["pipe", "pipe", "inherit"],
-      env: { ...process.env, MC_E2E_RECORD_DIR: "" },
+      env: { ...process.env, MC_E2E_RECORD_DIR: "", ...env },
     });
     this.exited = new Promise((resolve) => {
       const gone = (reason: string) => {
@@ -489,6 +489,75 @@ test("fake-agy answers with the recorded shapes and runs AGY_ASK, SLOWLY and loa
     await fake.close();
   }
 });
+
+// A stand-in for the Mission Control MCP server AGY_MCP starts: it answers initialize and
+// tools/call ("ok"), answers initialize with an error ("error"), or never answers ("silent").
+// It records its pid so the test can check the fake stopped it. Like a real server it exits when
+// its stdin closes, except "silent", which only a kill stops.
+const STUB_MCP = `import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const [mode, pidFile] = process.argv.slice(2);
+writeFileSync(pidFile, String(process.pid));
+const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
+const input = createInterface({ input: process.stdin });
+if (mode !== "silent") input.on("close", () => process.exit(0));
+input.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id === undefined || mode === "silent") return;
+  if (msg.method === "initialize") {
+    if (mode === "error") send({ id: msg.id, error: { code: -32603, message: "stub refused initialize" } });
+    else send({ id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1" } } });
+  } else if (msg.method === "tools/call") {
+    send({ id: msg.id, result: { content: [{ type: "text", text: "stub answered v2" }] } });
+  }
+});
+setInterval(() => {}, 1000);
+`;
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+for (const [mode, expected] of [
+  ["ok", /^request_input answered: stub answered v2/],
+  ["error", /^request_input answered: The Mission Control MCP server failed to start: stub refused initialize\./],
+  ["silent", /^request_input answered: The Mission Control MCP server failed to start: no initialize reply within 300 ms\./],
+] as const) {
+  test(`fake-agy AGY_MCP with an MCP server that ${mode === "ok" ? "answers" : mode === "error" ? "refuses initialize" : "never answers"} ends the turn and stops the server`, async () => {
+    const home = tempDir("fake-agy-mcp-home-");
+    const work = tempDir("fake-agy-mcp-work-");
+    const stub = join(home, "stub-mcp.mjs");
+    const pidFile = join(home, "stub.pid");
+    writeFileSync(stub, STUB_MCP);
+    const fake = new FakeAgy(home, work, { FAKE_AGY_MCP_INIT_TIMEOUT_MS: "300" });
+    try {
+      const mcpServers = [{ name: "mission-control", command: process.execPath, args: [stub, mode, pidFile], env: [] }];
+      const { sessionId } = (await fake.request("session/new", { cwd: work, mcpServers, additionalDirectories: [] })).result as AcpNewSessionResponse;
+      const before = fake.frames.length;
+      const turn = (await fake.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "AGY_MCP" }] }, 5_000)).result as AcpPromptResponse;
+      assert.equal(turn.stopReason, "end_turn");
+      const replyText = fake.frames
+        .slice(before)
+        .map((f) => (f.params as AcpSessionNotification | undefined)?.update)
+        .filter((u): u is Extract<AcpSessionUpdate, { sessionUpdate: "agent_message_chunk" }> => u?.sessionUpdate === "agent_message_chunk")
+        .map((u) => (u.content.type === "text" ? u.content.text : ""))
+        .join("");
+      assert.match(replyText, expected);
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      for (let i = 0; i < 100 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      const stopped = !alive(pid);
+      if (!stopped) process.kill(pid, "SIGKILL");
+      assert.ok(stopped, "the fake stopped the MCP server when the tool call ended");
+    } finally {
+      await fake.close();
+    }
+  });
+}
 
 test("fake-agy -p answers with the recorded print-mode envelope", async () => {
   const work = tempDir("fake-agy-print-");

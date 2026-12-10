@@ -47,6 +47,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 type Dir = "out" | "in" | "stderr" | "cli" | "file" | "check";
 
@@ -756,7 +757,7 @@ function finish(args: Args, root: string, version: string): void {
  * replacing is allowed, otherwise a hard link, which fails rather than replace a file that
  * appeared since startup. A failed write never leaves a partial fixture behind.
  */
-function publish(target: string, body: string, overwrite: boolean): void {
+export function publish(target: string, body: string, overwrite: boolean): void {
   mkdirSync(dirname(target), { recursive: true });
   const temp = `${target}.${process.pid}.tmp`;
   try {
@@ -768,7 +769,10 @@ function publish(target: string, body: string, overwrite: boolean): void {
   }
 }
 
-main().catch((err: unknown) => {
-  process.stderr.write(`probe-antigravity: ${err instanceof Error ? err.stack : String(err)}\n`);
-  process.exitCode = 1;
-});
+// Run only as a script, so a test can import `publish` without starting a probe.
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch((err: unknown) => {
+    process.stderr.write(`probe-antigravity: ${err instanceof Error ? err.stack : String(err)}\n`);
+    process.exitCode = 1;
+  });
+}

@@ -13,6 +13,7 @@ import { api } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { Markdown } from "./Markdown.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * The session's Intent tab (`editable-intent` preview): the intent the session is judged
@@ -168,17 +169,19 @@ function IntentDocument({
             </span>
           )}
           {!editing && (
-            <button
-              type="button"
-              className="btn intent-edit-open"
-              disabled={busy}
-              onClick={() => {
-                setError(null);
-                setEditBase({ version: goal.objectiveVersion, objective: goal.objective ?? "" });
-              }}
-            >
-              Edit
-            </button>
+            <Tooltip label="Open the intent in a box to edit it">
+              <button
+                type="button"
+                className="btn intent-edit-open"
+                disabled={busy}
+                onClick={() => {
+                  setError(null);
+                  setEditBase({ version: goal.objectiveVersion, objective: goal.objective ?? "" });
+                }}
+              >
+                Edit
+              </button>
+            </Tooltip>
           )}
         </header>
         {editBase ? (
@@ -209,9 +212,11 @@ function IntentDocument({
                 ? "A new instruction is being reconciled with this intent. Automatic wrap-up waits for it."
                 : "The last instruction did not clearly change this intent. Automatic wrap-up waits for you."}
             </span>
-            <button type="button" className="btn" disabled={busy} onClick={() => void accept()}>
-              Accept intent as is
-            </button>
+            <Tooltip label="Record the operator's confirmation of this intent, so automatic wrap-up can go on">
+              <button type="button" className="btn" disabled={busy} onClick={() => void accept()}>
+                Accept intent as is
+              </button>
+            </Tooltip>
           </div>
         )}
         {error && (
@@ -310,9 +315,11 @@ function IntentEditor({
             {baseVersion}. Saving this draft will be refused; copy what you need and start again
             from the new text.
           </span>
-          <button type="button" className="btn" disabled={busy} onClick={onRestart}>
-            Start from version {latestVersion}
-          </button>
+          <Tooltip label="Close this draft and edit the newest version instead">
+            <button type="button" className="btn" disabled={busy} onClick={onRestart}>
+              Start from version {latestVersion}
+            </button>
+          </Tooltip>
         </div>
       )}
       {liftsHold && (
@@ -322,17 +329,21 @@ function IntentEditor({
         </p>
       )}
       <div className="intent-editor-actions">
-        <button
-          type="button"
-          className="btn btn-send"
-          disabled={busy || unchanged || trimmed === ""}
-          onClick={() => void onSave(trimmed)}
-        >
-          Save intent
-        </button>
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={onCancel}>
-          Cancel
-        </button>
+        <Tooltip label="Save the text as a new version of the intent and send the session an intent notice">
+          <button
+            type="button"
+            className="btn btn-send"
+            disabled={busy || unchanged || trimmed === ""}
+            onClick={() => void onSave(trimmed)}
+          >
+            Save intent
+          </button>
+        </Tooltip>
+        <Tooltip label="Close the Edit box without saving">
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+        </Tooltip>
       </div>
     </div>
   );
@@ -383,19 +394,23 @@ function IntentHistory({
                   {actorLabel(change)}, {relativeTime(change.createdAt)}
                 </span>
                 {change.previousObjective !== null && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    aria-expanded={open === change.id}
-                    onClick={() => setOpen(open === change.id ? null : change.id)}
-                  >
-                    Diff
-                  </button>
+                  <Tooltip label="Show the lines this change removed and added">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      aria-expanded={open === change.id}
+                      onClick={() => setOpen(open === change.id ? null : change.id)}
+                    >
+                      Diff
+                    </button>
+                  </Tooltip>
                 )}
                 {revertable?.id === change.id && (
-                  <button type="button" className="btn" disabled={busy} onClick={() => onRevert(change)}>
-                    Revert
-                  </button>
+                  <Tooltip label="Restore the text from before this change, as a new version">
+                    <button type="button" className="btn" disabled={busy} onClick={() => onRevert(change)}>
+                      Revert
+                    </button>
+                  </Tooltip>
                 )}
               </div>
               {holdBlocksRevert?.id === change.id && (

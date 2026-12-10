@@ -206,9 +206,11 @@ function IntentLink({
       {(resolving || relationship === "unclear") && (
         <p className="fd-intent-brief-note">Automatic wrap-up is paused until you accept or edit it.</p>
       )}
-      <button type="button" className="fd-intent-accept" onClick={onOpenIntent}>
-        Open the Intent tab
-      </button>
+      <Tooltip label="Show the whole intent, its history and the Edit box">
+        <button type="button" className="fd-intent-accept" onClick={onOpenIntent}>
+          Open the Intent tab
+        </button>
+      </Tooltip>
     </section>
   );
 }

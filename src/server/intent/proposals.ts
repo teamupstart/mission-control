@@ -283,16 +283,21 @@ export const INTENT_ANSWER_ERRORS = {
 } as const;
 
 /** The stop-asking grant and its log row, written with the answer (plan section 5). */
-function grantWrite(registry: Registry, p: IntentProposalRecord, by: "human" | "mctl", surface: IntentSurface, now: number): (() => void) | null {
+/**
+ * The stop-asking grant an answer carries. `goal` is the Goal the answer writes, not the registry's:
+ * the grant persists inside the answer's transaction, before its publish, so the registry still holds
+ * the version the answer replaces. Stamping from it would log an Accept's grant one version back.
+ */
+function grantWrite(registry: Registry, p: IntentProposalRecord, by: "human" | "mctl", surface: IntentSurface,
+  goal: SessionGoal, now: number): (() => void) | null {
   if (!p.taskId || p.source === "foreman" || !registry.getTask(p.taskId)) return null;
   const taskId = p.taskId;
   return () => {
     if (!insertIntentStopAsking(taskId, by, surface, p.reviewId, now)) return;
-    const goal = registry.getGoal(p.sessionId);
     insertSessionIntentChange({
       noteKey: p.noteKey, sessionId: p.sessionId, taskId,
-      objectiveVersion: goal?.objectiveVersion ?? p.objectiveVersion, previousVersion: goal?.objectiveVersion ?? p.objectiveVersion,
-      objective: goal?.objective ?? "", previousObjective: goal?.objective ?? null,
+      objectiveVersion: goal.objectiveVersion, previousVersion: goal.objectiveVersion,
+      objective: goal.objective ?? "", previousObjective: goal.objective,
       origin: "stop_asking_granted", source: p.source, actor: by, surface, clicked: true,
       instruction: null, reviewId: p.reviewId, revertedChangeId: null, createdAt: now,
     });
@@ -399,7 +404,7 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
         operatorConfirmed: true,
       }, now);
   if (!prepared) return refused(409, INTENT_ANSWER_ERRORS.stale);
-  const grant = resolution.stopAskingIntent === true ? grantWrite(registry, p, actor, surface, now) : null;
+  const grant = resolution.stopAskingIntent === true ? grantWrite(registry, p, actor, surface, prepared.goal, now) : null;
   // A holder, not a `let`: TypeScript cannot see the callback assign it and would narrow it to null.
   const written: { change: SessionIntentChange | null } = { change: null };
   const response = applies ? `Accepted a new intent (version ${prepared.goal.objectiveVersion}).` : "Kept the current intent.";

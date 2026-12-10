@@ -37,7 +37,7 @@ The planning session's pull request has merged, publishing `docs/plans/session-s
 5. Claude terminal: when `sessionDelivery("claude")` holds, materialize before spawn and add `--add-dir <bundle>/claude` through the capability, on both fresh launch and resume.
 6. Claude SDK: add the bundle path to `additionalDirectories` on launch, relaunch (`sdk.ts:1895`) and restore (`src/server/sdk/supervisor.ts:1803`). Cover resident runs through the same option.
 7. On toggle (`applySkillsConfig`, `src/server/skills/config.ts`), call `updateLiveBundles` before the reload generation bumps. `reloadTargets` consults the session's manifest generation for sessions under `sessionDelivery`.
-8. Required-skill gate: under `sessionDelivery`, `installProblem` answers "can the catalog provide this skill" for a launch and "does this session's manifest hold it" for a live session.
+8. Required-skill gate: under `sessionDelivery`, `installProblem` answers "can the catalog provide this skill" for a launch. For a live session it accepts the skill when **either** source delivers it: the session's manifest holds it, **or** the duplicate rule left it out because one of our global links for it exists in a folder that harness reads. Reuse the duplicate rule's own check for the second branch, so the gate and the bundle can never disagree. The gate rejects only when neither source provides the skill. During the preview rollout, global links still exist and bundles are often empty, so a manifest-only check would wrongly fail Plan, Pull Request and Retro gates.
 9. Probe once on a real `claude` terminal that `/reload-skills` re-reads an `--add-dir` skill folder: add a throwaway skill, run the local slash command, no prompt. Record the result in the PR. If it does not, mark Claude's terminal runtime as next-launch only in the capability, and note it.
 
 ## Compatibility
@@ -46,7 +46,7 @@ With the flag off, behaviour is byte-identical: no bundle, no extra argument, th
 
 ## Tests and verification
 
-- Unit tests (`test/`): bundle copy and isolation from the catalog, atomic update, manifest, duplicate rule, removal on `session_remove`, startup sweep, predicates, the gate under both deliveries, and reload targets.
+- Unit tests (`test/`): bundle copy and isolation from the catalog, atomic update, manifest, duplicate rule, removal on `session_remove`, startup sweep, predicates, the gate under both deliveries, and reload targets. The gate tests cover three live-session cases: the skill is in the manifest; the skill is absent from the manifest but globally linked (accepted); the skill is in neither (rejected).
 - `e2e/fixtures/fake-claude.mjs` records its argv. A spec turns the flag on, launches a Claude session, and asserts `--add-dir` and the bundle contents. A second case removes the global link fixture and asserts the bundle holds the skill.
 - Run `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, `npm run smoke`, the new spec under `npm run test:e2e`, and the existing `skills-*` tests.
 
@@ -62,3 +62,4 @@ Phases 2 and 3 rely on the slot, the bundle API, the predicates and the duplicat
 
 - Defines every contract in `phased-plan.md`.
 - Adopts finding F1 (keep the SDK reload path) in place of the source plan's `reloadSkills()` step.
+- Revision 3: the live-session gate accepts a skill that the manifest holds or that a global link delivers (the duplicate rule's check). A manifest-only gate would reject skills during the preview, while global links remain and bundles leave them out. Contract 7 in `phased-plan.md` and section 6 of `plan.md` say the same. Phase 4 needs no change: it adds each skill to the bundle before removing its link, so one source always satisfies the gate.

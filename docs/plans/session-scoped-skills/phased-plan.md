@@ -57,7 +57,7 @@ Owned by Phase 1 and not changed later without amending this file:
 4. **Capability slot** `sessionSkills: SessionSkillsSpec | null` on `HarnessCapabilities`. A harness declares it only when every runtime it has can receive a bundle. Launchers read the slot and never compare agent names.
 5. **Predicates** `sessionDelivery(agent)` and `globalDelivery(agent)` in `src/server/skills/`. Phase 1 defines them reading the flag and the slot, with the global switch treated as false. Phase 4 adds the switch input without changing the signatures.
 6. **Lifecycle:** materialize before launch and resume; update on toggle; delete on `session_remove` through `Registry.subscribe`; sweep orphans at daemon start.
-7. **Required-skill gate:** under `sessionDelivery`, `installProblem` answers from the catalog (launch) and the bundle manifest (live session).
+7. **Required-skill gate:** under `sessionDelivery`, `installProblem` answers from the catalog at launch. For a live session it accepts a skill that the bundle manifest holds **or** that one of our global links delivers in a folder that harness reads, using the duplicate rule's own check. It rejects only when neither source provides the skill.
 
 Owned by Phase 4: the `globalInstall` setting in `SkillsConfig`, the reconciler's removal under the predicates, and the one-time notice marker.
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Revision 1 approved on 2026-12-10. The operator then chose a phased implementation plan; the implementation units are in [`phased-plan.md`](phased-plan.md), which consolidates the logical steps below into five merge units. The operator settled the behaviour in three rounds of questions before drafting; every answer is recorded under [Decisions](#decisions).
+Revision 1 approved on 2026-12-10. Revision 3 corrects the live-session required-skill gate (section 6) to accept a skill delivered by either the bundle or a global link. The operator then chose a phased implementation plan; the implementation units are in [`phased-plan.md`](phased-plan.md), which consolidates the logical steps below into five merge units. The operator settled the behaviour in three rounds of questions before drafting; every answer is recorded under [Decisions](#decisions).
 
 ## Problem
 
@@ -144,7 +144,7 @@ In `src/server/skills/` (shared by reconcile, launch, gate and Settings):
 
 ### 6. Required-skill gates
 
-`skillInvocationForAgent` and `requiredSkillCommand` (`src/server/skills/invoke.ts:58`, `:107`) consult `installProblem`, which checks global links today. Under `sessionDelivery` the launch-time question becomes "can the catalog materialize this skill" and the live-session question becomes "does this session's bundle manifest hold it at a generation the session has reloaded". Plan, Pull Request and Retro gates keep failing closed.
+`skillInvocationForAgent` and `requiredSkillCommand` (`src/server/skills/invoke.ts:58`, `:107`) consult `installProblem`, which checks global links today. Under `sessionDelivery` the launch-time question becomes "can the catalog materialize this skill" and the live-session question becomes "does this session receive it from either source". That means the bundle manifest holds it at a generation the session has reloaded, or the duplicate rule left it out because one of our global links for it exists in a folder that harness reads. Checking the manifest alone would reject globally delivered skills during the preview rollout. Plan, Pull Request and Retro gates keep failing closed when neither source provides the skill.
 
 ### 7. Global link cleanup and notice (D7, D8)
 

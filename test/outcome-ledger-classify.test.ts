@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TASK_KINDS } from "../src/shared/types.ts";
-import { classifyCompletion, type ClassifyInput } from "../src/server/outcome-ledger/classify.ts";
+import { classifyCompletion, REPORT_SETTLEMENT, type ClassifyInput } from "../src/server/outcome-ledger/classify.ts";
+import { RETRO_REPORT_RESULTS } from "../src/shared/outcome-ledger.ts";
 import { retroSummary } from "../src/server/retro-worthiness.ts";
 
 // The ledger's classification (plan 4.2): its exclusions, then the same worthiness rule the
@@ -47,4 +48,24 @@ test("every other task kind gets a row", () => {
   for (const kind of TASK_KINDS.filter((k) => k !== "resident")) {
     assert.equal(classifyCompletion({ ...base, kind }).record, true, kind);
   }
+});
+
+test("a waiting retro report settles the row from its result, ahead of the evidence, keeping the evidence's reasons", () => {
+  const expected = {
+    committed: ["lesson", "committed"],
+    "none-approved": ["no-lesson", "none-approved"],
+    dismissed: ["dismissed", "dismissed"],
+    "nothing-to-propose": ["no-lesson", "nothing-to-propose"],
+  } as const;
+  for (const result of RETRO_REPORT_RESULTS) {
+    assert.deepEqual(REPORT_SETTLEMENT[result], { outcome: expected[result][0], reason: expected[result][1] }, result);
+    assert.deepEqual(classifyCompletion({ ...base, corrections: true, report: result }), {
+      record: true, outcome: expected[result][0], reason: expected[result][1], retroReasons: ["corrections"],
+    }, result);
+    assert.deepEqual(classifyCompletion({ ...base, report: result }), {
+      record: true, outcome: expected[result][0], reason: expected[result][1], retroReasons: [],
+    }, `${result} on a clean run`);
+  }
+  // The exclusions still come first.
+  assert.deepEqual(classifyCompletion({ ...base, kind: "resident", report: "committed" }), { record: false, skip: "resident" });
 });

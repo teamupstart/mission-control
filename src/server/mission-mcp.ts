@@ -24,7 +24,7 @@ import { SUBMIT_ENSEMBLE_RESULT_TOOL } from "./ensembles/submission-tool.ts";
 import { PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL } from "./plans/tools.ts";
 import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "./scouts/submission-tool.ts";
 import { SUBMIT_WORKFLOW_EVIDENCE_TOOL } from "./workflows/evidence-tool.ts";
-import { COMPLETE_RETRO_NO_CHANGE_TOOL } from "./retro-tool.ts";
+import { COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL } from "./retro-tool.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_FILE_ENV,
   PIPELINE_CALLER_CREDENTIAL_TTL_MS,
@@ -110,6 +110,7 @@ export const MISSION_MCP_TOOLS = [
   SUBMIT_SCOUT_ARTIFACTS_TOOL,
   SUBMIT_WORKFLOW_EVIDENCE_TOOL,
   COMPLETE_RETRO_NO_CHANGE_TOOL,
+  REPORT_RETRO_OUTCOME_TOOL,
   "schedule_next_iteration",
   "get_resident_instructions",
   "propose_resident_instruction_changes",
@@ -204,13 +205,18 @@ export function kindMissionMcpRequirement(
   return { tools: [...tools] };
 }
 
-/** Add the tools named by the operator input guidance to MCP-client launches. */
+/**
+ * Add the tools named by the operator input guidance to MCP-client launches, and the retro's
+ * report tool beside them: any session can be given a retro, which asks with
+ * `request_plan_decisions` and ends by calling `report_retro_outcome`. The report tool is not an
+ * operator input tool, so the Codex input-routing check (`OPERATOR_INPUT_TOOLS`) does not require it.
+ */
 export function withOperatorInputTools(
   requirement: MissionMcpRequirement | null,
   mechanism: "mcp-client" | "installed-extension" | null | undefined,
 ): MissionMcpRequirement | null {
   if (mechanism !== "mcp-client") return requirement;
-  return { tools: [...new Set([...OPERATOR_INPUT_TOOLS, ...(requirement?.tools ?? [])])] };
+  return { tools: [...new Set([...OPERATOR_INPUT_TOOLS, REPORT_RETRO_OUTCOME_TOOL, ...(requirement?.tools ?? [])])] };
 }
 
 /**

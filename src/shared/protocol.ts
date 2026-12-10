@@ -284,7 +284,7 @@ const harnessEffortSchema = (agent: (typeof AGENT_TYPES)[number]) =>
 export const HOOK_PR_URLS_MAX = 100;
 
 /** Terminal env the hook / MCP client captures, used to bind an event to a session. */
-const EnvSchema = z
+export const EnvSchema = z
   .object({
     tmuxPane: z.string().optional(),
     weztermPane: z.string().optional(),
@@ -502,6 +502,8 @@ export const SendTextSchema = z.object({
   answerAloud: z.boolean().optional(),
   /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
   answerCommand: z.boolean().optional(),
+  /** The queued row this draft was recalled from. A recalled spoken message stays a voice request. */
+  recalledTurnId: z.string().min(1).max(256).optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -6457,6 +6459,8 @@ export const InjectPromptSchema = z.object({
   answerAloud: z.boolean().optional(),
   /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
   answerCommand: z.boolean().optional(),
+  /** The queued row this draft was recalled from. A recalled spoken message stays a voice request. */
+  recalledTurnId: z.string().min(1).max(256).optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see

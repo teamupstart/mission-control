@@ -78,6 +78,9 @@ import {
 import { unref } from "./util/timers.ts";
 
 const DEFAULT_IDLE_SETTLE_MS = 1_500;
+/** How long, and how many, recalled spoken rows can still be sent back as voice requests. */
+export const RECALLED_SPOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+export const RECALLED_SPOKEN_LIMIT = 200;
 /** Why a queued after-work prompt was not delivered: task shaping was off when its turn came. */
 export const AFTER_WORK_FLAG_OFF = "Task shaping was turned off before the prompt was delivered.";
 /** Why an after-work turn was refused: a later launch of its task replaced the launch it was for. */
@@ -315,6 +318,13 @@ export class PendingTurnManager {
   private readonly resetPreserve = new Map<string, Set<string>>();
   private readonly knownKeys = new Map<string, string>();
   private readonly steerScans = new Map<string, SteerReceiptScan>();
+  /**
+   * Spoken rows recalled into a composer, by their old turn id: the conversation each was queued
+   * for and when it was recalled. Sending the recalled draft, edited or not, is still the
+   * operator's voice request (`submitRecalled`). Tab-scoped like the draft that holds the id, so
+   * a restart forgets them and the draft goes out typed.
+   */
+  private readonly recalledSpoken = new Map<string, { noteKey: string; at: number }>();
   private steerTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribe: (() => void) | null = null;
   private started = false;
@@ -457,6 +467,29 @@ export class PendingTurnManager {
 
   submitSpoken(sessionId: string, words: string, utteranceId: string, onQueued?: (turnId: string) => void): PendingTurnSubmitResult {
     return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, utteranceId, onQueued, true);
+  }
+
+  /**
+   * The operator's composer send of a draft recalled from `recalledTurnId`. A recalled spoken
+   * message stays the operator's voice request, edited or not (the operator's decision), and goes
+   * back out under a fresh capture id because a capture id enters the outbox once. Another
+   * conversation's row, a typed row, or one this daemon no longer remembers is a typed send.
+   */
+  submitRecalled(sessionId: string, text: string, recalledTurnId: string, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
+    let recalled = this.recalledSpoken.get(recalledTurnId);
+    // Expiry is judged here too: pruning runs only when a later recall is stored.
+    if (recalled && this.deps.now() - recalled.at > RECALLED_SPOKEN_TTL_MS) {
+      this.recalledSpoken.delete(recalledTurnId);
+      recalled = undefined;
+    }
+    const session = this.registry.getSession(sessionId);
+    if (!recalled || !session || recalled.noteKey !== noteKeyFor(session)) {
+      return this.submit(sessionId, text, true, answerAloud, answerCommand);
+    }
+    // Spent the moment the outbox row commits, before the registry refresh that follows it can
+    // throw: a retried send of the same draft must not queue a second voice row.
+    return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, this.deps.id(),
+      () => { this.recalledSpoken.delete(recalledTurnId); }, true, answerAloud, answerCommand);
   }
 
   /**
@@ -618,10 +651,26 @@ export class PendingTurnManager {
     const heldVoiceTurn = this.registry.voiceRouter?.isHeldTurn(id) && featureEnabled("voice");
     const recalled = recallPendingTurn(key, id, revision, heldVoiceTurn);
     if (recalled) {
-      if (recalled.spokenWords !== undefined) this.registry.voiceRouter?.settleSpoken(recalled.id, "cancelled");
+      if (recalled.spokenWords !== undefined) {
+        this.rememberRecalledSpoken(recalled.id, key);
+        this.registry.voiceRouter?.settleSpoken(recalled.id, "cancelled");
+      }
       this.registry.refreshPendingTurns(key);
     }
     return recalled;
+  }
+
+  private rememberRecalledSpoken(id: string, noteKey: string): void {
+    const now = this.deps.now();
+    for (const [turnId, entry] of this.recalledSpoken) {
+      if (now - entry.at > RECALLED_SPOKEN_TTL_MS) this.recalledSpoken.delete(turnId);
+    }
+    this.recalledSpoken.set(id, { noteKey, at: now });
+    // Oldest first: a Map iterates in insertion order.
+    for (const turnId of this.recalledSpoken.keys()) {
+      if (this.recalledSpoken.size <= RECALLED_SPOKEN_LIMIT) break;
+      this.recalledSpoken.delete(turnId);
+    }
   }
 
   expedite(sessionId: string, id: string, revision: number, action: "steer" | "interrupt"): boolean {
@@ -772,6 +821,13 @@ export class PendingTurnManager {
     const previousKey = this.knownKeys.get(session.id);
     this.knownKeys.set(session.id, key);
     if (previousKey !== key) followSpokenConversationKey(session.id, previousKey ?? session.id, key);
+    // A recall made before the session's first native binding follows that binding, as the spoken
+    // ledger does. A later key change is a new conversation, and its old recalls stay behind.
+    if ((previousKey ?? session.id) === session.id && key !== session.id) {
+      for (const recalled of this.recalledSpoken.values()) {
+        if (recalled.noteKey === session.id) recalled.noteKey = key;
+      }
+    }
     if (previousKey && previousKey !== key) {
       this.registry.moveSteeredTurns(previousKey, key);
       // Review deliveries follow a session id becoming its native key, never a `/clear`.

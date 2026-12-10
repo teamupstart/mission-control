@@ -7,7 +7,7 @@ import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flag
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
-import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent } from "@shared/voice-practice.ts";
+import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
 import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
@@ -2428,7 +2428,7 @@ export const api = {
   startVoicePractice: (repoRoot: string) =>
     post<ActionResult & { agents?: VoicePracticeAgent[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, { repoRoot }),
   /** Close every voice practice agent still open. */
-  stopVoicePractice: () => post<ActionResult & { closed?: number }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`),
+  stopVoicePractice: () => post<ActionResult & { closed?: number; failed?: VoicePracticeLeftover[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`),
   /**
    * The practice page's typed fallback: route one typed line the way a heard one is routed, among
    * the practice agents only. `accepted` is false when voice is off.

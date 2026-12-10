@@ -424,6 +424,7 @@ import {
   voicePracticeIntent,
   VoicePracticeStartSchema,
   type VoicePracticeAgent,
+  type VoicePracticeLeftover,
 } from "@shared/voice-practice.ts";
 import { normalizeSpokenName } from "@shared/voice-names.ts";
 import { voiceStateStore } from "./voice/state.ts";
@@ -750,6 +751,7 @@ import {
   writeHold,
   validateSessionName,
   validateSessionNameAgainstTasks,
+  type ActionResult,
 } from "./actions.ts";
 import { driverClearFor, resetSession } from "./reset.ts";
 import { buildReport, renderReportMarkdown } from "./report.ts";
@@ -10874,28 +10876,41 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, ...manager.seedTourDemoRun() });
   });
 
-  // A tour's single terminal path for every task it created. A live demo follows
-  // CompleteModal's ordering: record the outcome, then stop the session. An Exit during
-  // provisioning has no session to stop, so cancellation first closes that race.
   // Voice practice: launch its two scripted agents. The operator talks to the first and
   // practises resending to the second, which stops as soon as it has said hello. Practice agents
   // an earlier run left open are closed first, so their call signs are free again, and each new
   // agent takes the first practice call sign no real agent answers to.
   /**
    * Close every voice practice agent still open: the page's Finish, Exit and leave, and a start
-   * that finds what an earlier run left behind. Returns how many it closed.
+   * that finds what an earlier run left behind. `closed` counts only the agents this call closed;
+   * an agent already gone counts in neither. `failed` names each one still open, with why.
    */
-  async function closeVoicePractice(): Promise<number> {
+  async function closeVoicePractice(): Promise<{ closed: number; failed: VoicePracticeLeftover[] }> {
     const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
     let closed = 0;
+    const failed: VoicePracticeLeftover[] = [];
     for (const task of registry.listTasks()) {
-      // A practice agent whose session ended is `failed` but still on the roster: close it too.
-      const recipe = task.status !== "done" && task.status !== "cancelled" ? tourRecipeFor(tour, task) : null;
+      const recipe = tourRecipeFor(tour, task);
       if (!recipe) continue;
-      await closeTourTask(task, recipe);
-      closed += 1;
+      let error: string | null;
+      if (task.status !== "done" && task.status !== "cancelled") {
+        // A practice agent whose session ended is `failed` but still on the roster: close it too.
+        const result = await closeTourTask(task, recipe);
+        if (result.status === 404) continue;
+        error = result.status === 200 ? null : String(result.body.error ?? "the session could not be closed");
+      } else {
+        // Closing records the outcome before it stops the session, so an earlier close whose stop
+        // failed left a done task with its session still running. Stop that session again; one
+        // already stopping is on its way out.
+        const session = task.sessionId ? registry.getSession(task.sessionId) : null;
+        if (!session || session.state === "exited" || session.state === "stopping") continue;
+        const stopped = await closeTourSession(session);
+        error = stopped.ok ? null : stopped.error ?? "the session could not be closed";
+      }
+      if (error === null) closed += 1;
+      else failed.push({ taskId: task.id, callSign: task.callSign ?? null, error });
     }
-    return closed;
+    return { closed, failed };
   }
 
   /**
@@ -10941,7 +10956,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
     if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, 400);
     const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
-    await closeVoicePractice();
+    // A leftover agent still running keeps its call sign, so launching beside it would give the
+    // operator two agents answering to one name. Refuse until it is closed.
+    const leftover = (await closeVoicePractice()).failed[0];
+    if (leftover) {
+      const name = leftover.callSign ?? "A practice agent";
+      return c.json({
+        ok: false,
+        error: `${name} from an earlier practice run could not be closed (${leftover.error}). Stop its session, then start practice again.`,
+      }, 409);
+    }
     const taken = new Set(voiceStateStore.state().roster
       .filter((entry) => !(entry.taskId && isVoicePracticeTask(registry.getTask(entry.taskId))))
       .map((entry) => normalizeSpokenName(entry.name)));
@@ -10978,10 +11002,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // can still send it with `keepalive`. Not gated on the voice flag: turning voice off must not
   // strand agents a practice run already launched.
   app.post(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, async (c) => {
-    const closed = await closeVoicePractice();
-    return c.json({ ok: true, closed });
+    const { closed, failed } = await closeVoicePractice();
+    if (failed.length === 0) return c.json({ ok: true, closed });
+    // The page sends this as it closes and cannot show an answer, so the log is what keeps it.
+    for (const agent of failed) {
+      console.warn(`[voice-practice] could not close ${agent.callSign ?? agent.taskId}: ${agent.error}`);
+    }
+    const names = failed.map((agent) => agent.callSign ?? agent.taskId).join(", ");
+    return c.json({ ok: false, closed, failed, error: `Could not close ${names}.` }, 500);
   });
 
+  // A tour's single terminal path for every task it created. A live demo follows
+  // CompleteModal's ordering: record the outcome, then stop the session. An Exit during
+  // provisioning has no session to stop, so cancellation first closes that race.
   app.post("/api/tours/:tourId/tasks/:id/complete", async (c) => {
     const tour = serverTour(c.req.param("tourId"));
     if (!tour) return c.json({ ok: false, error: "no such tour" }, 404);
@@ -11022,27 +11055,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!completed) return { status: 404, body: { ok: false, error: "no such task" } };
     session ??= completed.sessionId ? registry.getSession(completed.sessionId) : null;
     if (session) {
-      // A finished SDK handle can disappear just before this request reaches the supervisor,
-      // while its registry projection is still inside the normal exit linger. Confirm that
-      // absence through the supervisor, then feed the ordinary driver exit event back through
-      // Registry so session_remove still comes from its one supported eviction path.
-      if (session.runtime === "sdk" && sdkSessions?.handleFor(session.id) === null) {
-        registry.applyDriverEvent(session.id, {
-          kind: "exited",
-          reason: "tour cleanup found no live embedded driver",
-          resumable: false,
-        });
-      } else {
-        const stopped = await requestSessionStop(session, sdkSessions, undefined, pauses);
-        if (!stopped.ok) {
-          return {
-            status: 500,
-            body: { ok: false, error: `task marked done, but the session could not be closed: ${stopped.error ?? "failed"}`, task: completed },
-          };
-        }
+      const stopped = await closeTourSession(session);
+      if (!stopped.ok) {
+        return {
+          status: 500,
+          body: { ok: false, error: `task marked done, but the session could not be closed: ${stopped.error ?? "failed"}`, task: completed },
+        };
       }
     }
     return { status: 200, body: { ok: true, task: completed, ...(resourceWarning ? { warning: resourceWarning } : {}) } };
+  }
+
+  /** Stop the session of a task a tour has closed. */
+  async function closeTourSession(session: Session): Promise<ActionResult> {
+    // A finished SDK handle can disappear just before this request reaches the supervisor,
+    // while its registry projection is still inside the normal exit linger. Confirm that
+    // absence through the supervisor, then feed the ordinary driver exit event back through
+    // Registry so session_remove still comes from its one supported eviction path.
+    if (session.runtime === "sdk" && sdkSessions?.handleFor(session.id) === null) {
+      registry.applyDriverEvent(session.id, {
+        kind: "exited",
+        reason: "tour cleanup found no live embedded driver",
+        resumable: false,
+      });
+      return { ok: true };
+    }
+    return requestSessionStop(session, sdkSessions, undefined, pauses);
   }
 
   /**

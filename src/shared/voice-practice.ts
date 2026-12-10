@@ -107,3 +107,10 @@ export interface VoicePracticeAgent {
   taskId: string;
   callSign: string;
 }
+
+/** A practice agent that `POST /api/tours/voice-practice/stop` could not close, and why. */
+export interface VoicePracticeLeftover {
+  taskId: string;
+  callSign: string | null;
+  error: string;
+}

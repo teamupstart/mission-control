@@ -4,6 +4,7 @@ import { spawnSdkChild } from "../../sdk/spawn-child.ts";
 import { agentSubprocessEnv, dropTerminalIdentityEnv } from "../../agent-subprocess-env.ts";
 import { locateExecutable } from "../../executables/locator.ts";
 import { readClaudeAuthProblem } from "./auth-diagnosis.ts";
+import type { ScriptedAgentLaunch } from "../types.ts";
 import type {
   ClaudeSdkDeps,
   ClaudeSdkOneShotDeps,
@@ -82,6 +83,36 @@ async function startQuery(params: StartQueryParams): Promise<ClaudeSdkQuery> {
   return startClaudeQuery(params, query);
 }
 
+/** What the SDK's local spawn hook was asked to run, or runs instead. */
+export interface SdkSpawnCommand {
+  command: string;
+  args: string[];
+  env: Record<string, string | undefined>;
+}
+
+/**
+ * The command the SDK's local spawn hook runs: exactly what the SDK asked for, except for a
+ * scripted player (the voice practice agent). That runs on the daemon's own binary with the
+ * script first, because a `node` the SDK picked from PATH may not exist inside the packaged app.
+ *
+ * The SDK hands a `.mjs` CLI path to a runtime it chose, as `node [runtime flags] script ...`,
+ * and any other path as the command itself. Both shapes keep only what follows the script, so
+ * the script appears once and no SDK-chosen runtime flag reaches the daemon's binary.
+ * `test/claude-sdk-process.test.ts` pins the shape the installed SDK actually produces.
+ */
+export function sdkSpawnCommand(
+  requested: { command: string; args: readonly string[]; env: Record<string, string | undefined> },
+  scripted: { script: string; runtime: ScriptedAgentLaunch["runtime"] } | undefined,
+): SdkSpawnCommand {
+  if (!scripted) return { command: requested.command, args: [...requested.args], env: requested.env };
+  const at = requested.command === scripted.script ? -1 : requested.args.indexOf(scripted.script);
+  return {
+    command: scripted.runtime.command,
+    args: [scripted.script, ...requested.args.slice(at + 1)],
+    env: { ...requested.env, ...scripted.runtime.env },
+  };
+}
+
 /** The vendor constructor receives the same tracked child-spawn boundary for every session. */
 export async function startClaudeQuery(
   params: StartQueryParams,
@@ -130,12 +161,7 @@ export async function startClaudeQuery(
     const scripted = "scriptedRuntime" in params ? params.scriptedRuntime : undefined;
     const script = params.options.pathToClaudeCodeExecutable;
     options.spawnClaudeCodeProcess = ({ command: executable, args, cwd, env, signal }) => {
-      // A scripted player (the voice practice agent) runs on the daemon's own binary. The SDK
-      // may name the script itself or a `node` it chose with the script first; either way the
-      // runtime is ours and the script leads the arguments.
-      const launch = scripted
-        ? { command: scripted.command, args: [script, ...(args[0] === script ? args.slice(1) : args)], env: { ...env, ...scripted.env } }
-        : { command: executable, args, env };
+      const launch = sdkSpawnCommand({ command: executable, args, env }, scripted && { script, runtime: scripted });
       const child = spawnSdkChild(launch.command, launch.args, { cwd, env: launch.env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
       recoveryProcessId = child.pid ?? null;
       children.push({ child, closed: new Promise<void>(resolve => child.once("close", () => resolve())) });

@@ -1645,13 +1645,13 @@ export const DispatchSchema = z
   });
 export type Dispatch = z.infer<typeof DispatchSchema>;
 
-/** The exact brief rendered in Dispatch and enforced by the temporary tour endpoint. */
 /**
  * The label every task a tour creates carries. A tour's own work never counts toward anything the
  * operator earns: the achievements tracker excludes tasks and sessions with this label.
  */
 export const TOUR_DEMO_LABEL = "tour-demo";
 
+/** The exact brief rendered in Dispatch and enforced by the temporary tour endpoint. */
 export const SEE_WORK_TOUR_DEMO_INTENT = [
   "[Mission Control See the work tour demo]",
   "This is a temporary, read-only product-tour demonstration. Do not edit files, run a workflow, send messages, answer reviews, enable Foreman, grant Trust, change settings, commit, push, or create a pull request.",

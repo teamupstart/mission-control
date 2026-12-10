@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { before, beforeEach, test } from "node:test";
+
+import type { Task } from "../src/shared/types.ts";
+import type { SpokenName } from "../src/shared/voice-names.ts";
+import type { SdkSupervisor } from "../src/server/sdk/supervisor.ts";
+import type { CreateTaskInput, TaskManager } from "../src/server/tasks.ts";
+import { mkTask } from "./helpers/session-fixture.ts";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// Voice practice's start and stop routes (docs/voice.md, "Starting and stopping"): the call sign
+// a real agent holds is skipped, a start that cannot launch both agents closes the one it did
+// launch, and an earlier agent that could not be closed is reported by stop and refused by start.
+
+before(() => ensureNativeStateLockAddon());
+
+process.env.MISSION_HOME = tempDir("mission-voice-practice-start-");
+const { buildApp } = await import("../src/server/routes.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { voiceStateStore } = await import("../src/server/voice/state.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
+const { VOICE_PRACTICE_CALL_SIGNS, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } =
+  await import("../src/shared/voice-practice.ts");
+
+applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+
+const repoRoot = tempDir("voice-practice-repo-");
+execFileSync("git", ["init", "-q", repoRoot]);
+
+/** A real agent answering to `name`, as the voice roster lists it. */
+const realAgent = (name: string): SpokenName => ({
+  key: `task:real-${name}`, name, kind: "session", taskId: `real-${name}`, sessionId: `sdk:real-${name}`,
+  role: "", colorId: null, agent: "claude", state: "running",
+});
+
+let roster: SpokenName[] = [];
+voiceStateStore.useRoster(() => roster);
+
+interface Rig {
+  registry: InstanceType<typeof Registry>;
+  app: ReturnType<typeof buildApp>;
+  created: CreateTaskInput[];
+  /** Throw from `create` on this call (counting from 0). */
+  failCreate: { at: number };
+  /** Whether the fake supervisor accepts a stop. */
+  stopAccepted: { value: boolean };
+}
+
+function rig(): Rig {
+  const registry = new Registry();
+  const created: CreateTaskInput[] = [];
+  const failCreate = { at: Number.POSITIVE_INFINITY };
+  const stopAccepted = { value: true };
+  const update = (id: string, patch: Partial<Task>): Task | undefined => {
+    const task = registry.getTask(id);
+    if (!task) return undefined;
+    const next = { ...task, ...patch };
+    registry.upsertTask(next);
+    return next;
+  };
+  const tasks = {
+    create(input: CreateTaskInput) {
+      if (created.length === failCreate.at) throw new Error("the task store refused the write");
+      created.push(input);
+      const task = mkTask({
+        id: `practice-${created.length}`, title: input.title, intent: input.intent, kind: input.kind,
+        labels: input.labels ?? [], callSign: input.callSign ?? null, repoRoot: input.repoRoot, status: "backlog",
+      });
+      registry.upsertTask(task);
+      return task;
+    },
+    get: (id: string) => registry.getTask(id),
+    async cancel(id: string) {
+      update(id, { status: "cancelled" });
+      return { ok: true as const };
+    },
+    async complete(id: string, outcome: string) {
+      return update(id, { status: "done", outcome });
+    },
+  } as unknown as TaskManager;
+  const sdkSessions = {
+    handleFor: () => ({}),
+    // The supervisor's own first step: an accepted stop marks the session stopping.
+    requestStop: (id: string) => stopAccepted.value && registry.markSessionStopping(id) !== null,
+  } as unknown as SdkSupervisor;
+  const app = buildApp({ registry, reviews: {} as never, tasks, queues: {} as never, sdkSessions });
+  return { registry, app, created, failCreate, stopAccepted };
+}
+
+const post = (app: Rig["app"], path: string, body?: unknown) => app.request(path, {
+  method: "POST",
+  headers: { host: "127.0.0.1:7317", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+});
+const start = (app: Rig["app"]) => post(app, "/api/tours/voice-practice/start", { repoRoot });
+const stop = (app: Rig["app"]) => post(app, "/api/tours/voice-practice/stop");
+
+/** A practice Echo an earlier run launched, still running in an embedded session. */
+function earlierEcho(registry: Rig["registry"]): Task {
+  const session = registry.registerSdkSession({ id: "sdk:earlier-echo", agent: "claude", name: "Echo", cwd: repoRoot });
+  const task = mkTask({
+    id: "earlier-echo", title: VOICE_PRACTICE_TITLES.agent, intent: voicePracticeIntent("agent", "Echo"),
+    labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], callSign: "Echo", kind: "chat", status: "running", sessionId: session.id,
+  });
+  registry.upsertTask(task);
+  return task;
+}
+
+beforeEach(() => {
+  roster = [];
+});
+
+test("start launches Echo and Nova, skipping a call sign a real agent already answers to", async () => {
+  const { app, created } = rig();
+  roster = [realAgent("Echo")];
+  const response = await start(app);
+  assert.equal(response.status, 200);
+  const body = await response.json() as { agents: { role: string; callSign: string }[] };
+  assert.deepEqual(body.agents.map((agent) => [agent.role, agent.callSign]), [["agent", "Pixel"], ["absent", "Nova"]]);
+  assert.deepEqual(created.map((input) => input.callSign), ["Pixel", "Nova"]);
+});
+
+test("start refuses with 409 and creates nothing when every practice call sign is taken", async () => {
+  const { app, created } = rig();
+  roster = VOICE_PRACTICE_CALL_SIGNS.agent.map(realAgent);
+  const response = await start(app);
+  assert.equal(response.status, 409);
+  assert.match((await response.json() as { error: string }).error, /Every practice call sign is already taken/);
+  assert.deepEqual(created, []);
+});
+
+test("a start that cannot pick the second call sign closes the agent it already launched", async () => {
+  const { app, created, registry } = rig();
+  roster = VOICE_PRACTICE_CALL_SIGNS.absent.map(realAgent);
+  const response = await start(app);
+  assert.equal(response.status, 409);
+  assert.deepEqual(created.map((input) => input.callSign), ["Echo"]);
+  const echo = registry.getTask("practice-1");
+  assert.equal(echo?.status, "done", "the launched agent was cancelled, then closed with the recipe's outcome");
+  assert.ok(echo?.outcome);
+});
+
+test("a start whose second create throws answers 500 and closes the first agent", async () => {
+  const { app, created, failCreate, registry } = rig();
+  failCreate.at = 1;
+  const response = await start(app);
+  assert.equal(response.status, 500);
+  assert.match((await response.json() as { error: string }).error, /the task store refused the write/);
+  assert.equal(created.length, 1);
+  assert.equal(registry.getTask("practice-1")?.status, "done");
+});
+
+test("stop counts only the agents it closed", async () => {
+  const { app, registry } = rig();
+  earlierEcho(registry);
+  const response = await stop(app);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, closed: 1 });
+  assert.equal(registry.getTask("earlier-echo")?.status, "done");
+
+  const again = await stop(app);
+  assert.deepEqual(await again.json(), { ok: true, closed: 0 }, "nothing is left to close");
+});
+
+test("an agent whose session will not stop is reported by stop and blocks the next start until it stops", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const { app, created, registry, stopAccepted } = rig();
+  earlierEcho(registry);
+  stopAccepted.value = false;
+
+  const stopped = await stop(app);
+  assert.equal(stopped.status, 500);
+  const body = await stopped.json() as { ok: boolean; closed: number; failed: { taskId: string; callSign: string; error: string }[]; error: string };
+  assert.equal(body.ok, false);
+  assert.equal(body.closed, 0);
+  assert.deepEqual(body.failed.map((agent) => [agent.taskId, agent.callSign]), [["earlier-echo", "Echo"]]);
+  assert.match(body.failed[0]!.error, /session could not be closed/);
+  assert.match(body.error, /Could not close Echo/);
+  assert.equal(warn.mock.callCount(), 1, "the failure is logged, since the closing page cannot show it");
+  // Closing recorded the outcome before the stop failed: the task is done, its session still runs.
+  assert.equal(registry.getTask("earlier-echo")?.status, "done");
+  assert.notEqual(registry.getSession("sdk:earlier-echo")?.state, "exited");
+
+  const refused = await start(app);
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json() as { error: string }).error, /^Echo from an earlier practice run could not be closed/);
+  assert.equal(created.length, 0, "no second Echo launches beside the one still running");
+
+  stopAccepted.value = true;
+  const started = await start(app);
+  assert.equal(started.status, 200);
+  assert.deepEqual(created.map((input) => input.callSign), ["Echo", "Nova"]);
+});

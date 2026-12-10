@@ -1093,6 +1093,13 @@ closes every practice agent still open: Finish, **Exit practice**, leaving the p
 the window (with `keepalive`) all send it. Stop is not behind the voice flag, so turning voice off
 never strands a running practice.
 
+Closing records the task's outcome before it stops the session, so a stop that fails leaves a done
+task whose session still runs. Both routes count that agent as still open and try its session
+again. Stop answers `{ ok: true, closed }` with `closed` counting only the agents it closed, or 500
+with `closed`, a `failed` list of `{ taskId, callSign, error }` and a server log line for each
+agent it could not close. Start refuses with 409 while an earlier agent cannot be closed and names
+it, because a new agent beside it would share its call sign.
+
 Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
 [recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
 is off the page, its picker row, palette row and Settings > Help & tours row are gone,
@@ -1103,7 +1110,10 @@ first time the picker opens with voice on. Opening the page opens the
 [achievements tour window](achievements.md#the-tour-window), and Finish counts toward Tour guide.
 
 `test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
-step's check; `test/voice-practice-http.test.ts` the typed route and the roster; and
+step's check; `test/voice-practice-http.test.ts` the typed route and the roster;
+`test/voice-practice-start.test.ts` the start and stop routes; `test/voice-practice-launch.test.ts`
+the scripted player's launch command, with the dispatcher, supervisor and real SDK transport cases
+beside their own tests; and
 `e2e/specs/voice-practice.spec.ts` every step spoken through the fixture listener, the typed
 fallback with resume, and the startup announcement.
 

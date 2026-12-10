@@ -156,10 +156,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
+  // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
+  // which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 548);
+  assert.equal(others.length, 553);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "d05e509e17f81d30e90445625d9989ed89874d96fc3b120942726c320fc03e47");
+    "353316579f137b70cb03a54174495f87b482af88297ef38fa38c45dc99567a83");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -1420,6 +1420,39 @@ test("the daemon never reports a hold it authorized through key-up", t => {
   assert.deepEqual(notSent, [], "a captured hold is the listener's to report");
 });
 
+// The listener's first poll can authorize a press that was already down. Only the poll computes that,
+// so it must publish the cleared block, or the indicator keeps reading Not listening.
+test("a directive poll that authorizes a held press clears Not listening, and publishes only when the block changes", t => {
+  const h = harness({ config: { listeningMode: "push-to-talk" }, flags: new Set([...ALL_FLAGS, "voice-local-holds"]) });
+  t.after(() => h.store.reset());
+  h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3" });
+  const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+    capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+  const idle = h.published.length;
+  h.store.refreshHoldBlock();
+  assert.equal(h.published.length, idle, "no hold, no publish");
+
+  h.advance(2);
+  const press = h.hostNowUs();
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press });
+  assert.equal(h.published.at(-1)?.pushToTalkBlocked, "listener", "no listener has polled yet");
+
+  // The poll, as the directive route serves it: compute, then refresh.
+  const state = h.store.state();
+  assert.equal(h.store.directiveFor(undefined, state).capture, true);
+  const beforeRefresh = h.published.length;
+  h.store.refreshHoldBlock(state);
+  assert.equal(h.published.length, beforeRefresh + 1);
+  assert.equal(h.published.at(-1)?.mode, "push-to-talk");
+  assert.equal(h.published.at(-1)?.pushToTalkBlocked, undefined, "the authorized press reads Listening while held");
+
+  // Later polls for the same hold change nothing and publish nothing.
+  h.store.directiveFor(undefined, h.store.state());
+  h.store.refreshHoldBlock();
+  assert.equal(h.published.length, beforeRefresh + 1);
+});
+
 // An older desktop still gates its pipe press on the published value, as main's call gate did. Were it
 // the saved setting (true by default), that desktop would withhold a call hold this daemon authorizes.
 test("the published local hold policy never tells an older desktop to withhold a hold during a call", t => {

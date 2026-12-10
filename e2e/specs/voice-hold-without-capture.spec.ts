@@ -37,7 +37,7 @@ async function dedicatedPushToTalk(page: Page, daemon: DaemonHandle) {
   await page.goto(daemon.baseURL);
   const status = page.locator(".app > .vi-status-line");
   await expect(status).toContainText("Waiting for hotkey");
-  return { status, shortcut, stop: () => { shortcut.stop(); listener.stop(); } };
+  return { status, shortcut, listener, stop: () => { shortcut.stop(); listener.stop(); } };
 }
 
 test("a dedicated hold during a call is captured, as the status line says, with call auto-mute saved on", async ({ daemon, dashboard: page }) => {
@@ -125,6 +125,30 @@ test("a press the desktop could not hand to the listener says Not listening, and
     // The next press reaches the listener and is listening again.
     await shortcut.set(true);
     await expect(status).toContainText("Listening while held");
+    await shortcut.set(false);
+  } finally {
+    stop();
+  }
+});
+
+test("a hold pressed before the listener's first poll says Not listening, then Listening while held once the poll authorizes it", async ({ daemon, dashboard: page }) => {
+  const { status, shortcut, listener, stop } = await dedicatedPushToTalk(page, daemon);
+  try {
+    // Pause the periodic hello and shortcut report (both stay live well past this test), so that
+    // only the poll itself can move the status line.
+    listener.stop();
+    shortcut.stop();
+    // The fixture listener has said hello but has not polled: no directive covers this press yet.
+    await shortcut.set(true);
+    await expect(status).toContainText("Not listening");
+    await expect(status).toContainText(VOICE_HOLD_BLOCK_TEXT.listener.now);
+
+    // Its first poll authorizes the press that is already down; the status line follows without another key event.
+    expect((await listenerDirective(daemon)).capture).toBe(true);
+    await expect(status).toContainText("Listening while held", { timeout: 3000 });
+    await expect(status).toContainText("Release to finish");
+    await expect(status).not.toContainText("Not listening");
+    await capture(status, "first-poll-listening");
     await shortcut.set(false);
   } finally {
     stop();

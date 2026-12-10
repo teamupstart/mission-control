@@ -710,6 +710,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     await until(() => peer.drops.length === 1, "no-speech report");
     assert.deepEqual({ ...peer.drops[0], holdMs: 0 }, { reason: "no-speech", released: true, holdMs: 0, phrases: 0, revision });
     assert.ok(peer.drops[0]!.holdMs >= 600, "the hold's length is reported");
+    // The report and the log line travel separately: wait for the line, as the tests above do.
+    await until(() => peer.diagnostics.some(line => line.includes("event=no-speech")), "no-speech line");
     assert.match(peer.diagnostics.find(line => line.includes("event=no-speech")) ?? "",
       new RegExp(`^Voice listener dictation event=no-speech reason=no-speech revision=${revision} holdMs=\\d+ phrases=0 released=true$`, "u"));
     assert.deepEqual(peer.posted, []);

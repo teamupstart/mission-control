@@ -473,6 +473,7 @@ export function registerVoiceRoutes(
       if (served === "unavailable") return c.json({ error: "capture_grant_unavailable", capture: false, speak: null }, 503);
       if (served === "exited") return c.json({ error: "listener_exited", capture: false, speak: null }, 409);
       if (served === false) return c.json({ error: "capture_process_unverified", capture: false, speak: null }, 409);
+      store.refreshHoldBlock(state);
     }
     if (!c.req.raw.signal.aborted) {
       const check = store.pendingOnsetCheck(c.req.header(VOICE_LISTENER_ID_HEADER), next.localHold?.grant, true);

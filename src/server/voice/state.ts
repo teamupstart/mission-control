@@ -1139,11 +1139,7 @@ export class VoiceStateStore {
       this.scheduleUnheardHold(previous, endedUs);
     }
     if (!holding) return;
-    // No directive computed since the listener's hello means none was served to cover this press.
-    // A direct hold opens only on the desktop's pipe edge, so a press the desktop could not hand over
-    // is not captured even under a directive that authorizes it.
-    const undelivered = !!state.localHoldPolicy && this.undeliveredPress === press;
-    const reason = (computed ? this.captureBlock : "listener") ?? (undelivered ? "listener" : undefined);
+    const reason = this.holdReason(state, computed);
     if (!reason) {
       this.holdBlock = undefined;
       return;
@@ -1153,6 +1149,28 @@ export class VoiceStateStore {
     }
     this.holdBlock = { press, reason };
     return reason;
+  }
+
+  /** Why the press now down captures nothing, if it does not. */
+  private holdReason(state: VoiceState, computed: boolean): VoiceHoldBlock | undefined {
+    const press = this.report?.keyChangedHostUs ?? null;
+    if (!state.pushToTalkSession || state.mode !== "push-to-talk" || press === null) return;
+    // No directive computed since the listener's hello means none was served to cover this press.
+    // A direct hold opens only on the desktop's pipe edge, so a press the desktop could not hand over
+    // is not captured even under a directive that authorizes it.
+    const undelivered = !!state.localHoldPolicy && this.undeliveredPress === press;
+    return (computed ? this.captureBlock : "listener") ?? (undelivered ? "listener" : undefined);
+  }
+
+  /**
+   * A directive poll can change what the daemon authorizes for the held press with nothing else
+   * publishing, such as the listener's first poll after a press. Publish only when it changes the
+   * hold's block, so an authorized press stops reading Not listening.
+   */
+  refreshHoldBlock(state = this.state()): void {
+    const press = this.report?.keyChangedHostUs ?? null;
+    const published = this.holdBlock?.press === press ? this.holdBlock.reason : undefined;
+    if (this.holdReason(state, !!this.lastDirective) !== published) this.publish();
   }
 
   private scheduleUnheardHold(hold: { press: number; reason: VoiceHoldBlock }, endedUs: number): void {

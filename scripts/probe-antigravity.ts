@@ -33,10 +33,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -760,8 +762,14 @@ function finish(args: Args, root: string, version: string): void {
 export function publish(target: string, body: string, overwrite: boolean): void {
   mkdirSync(dirname(target), { recursive: true });
   const temp = `${target}.${process.pid}.tmp`;
+  // Created exclusively before any cleanup applies: a temp file someone else holds is theirs.
+  const fd = openSync(temp, "wx");
   try {
-    writeFileSync(temp, body, { encoding: "utf8", flag: "wx" });
+    try {
+      writeFileSync(fd, body, "utf8");
+    } finally {
+      closeSync(fd);
+    }
     if (overwrite) renameSync(temp, target);
     else linkSync(temp, target);
   } finally {

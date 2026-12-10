@@ -38,10 +38,13 @@ test("a write that fails before publication leaves the existing recording untouc
   const dir = tempDir("probe-publish-failed-");
   const target = join(dir, "probe-9.9.9.jsonl");
   writeFileSync(target, "kept\n");
-  // The temporary file's name is taken, so the exclusive write fails before anything is published.
-  writeFileSync(`${target}.${process.pid}.tmp`, "someone else's\n");
+  // The temporary file's name is taken, so the exclusive create fails before anything is
+  // published, and the file this call did not create is left alone.
+  const taken = `${target}.${process.pid}.tmp`;
+  writeFileSync(taken, "someone else's\n");
   assert.throws(() => publish(target, "new\n", true), { code: "EEXIST" });
   assert.equal(readFileSync(target, "utf8"), "kept\n");
+  assert.equal(readFileSync(taken, "utf8"), "someone else's\n");
   // A target whose directory is a file cannot be written at all.
   const blocked = join(target, "probe.jsonl");
   assert.throws(() => publish(blocked, "new\n", true));

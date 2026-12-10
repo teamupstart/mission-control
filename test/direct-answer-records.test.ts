@@ -1661,3 +1661,56 @@ test("each reason the scan gives up on a pending row is recorded as one metadata
   });
   assert.equal((await deliveryRow("unsigned")).final_evidence, "receipt");
 });
+
+test("a read condition clears on the next successful read, while a rejected final's code stays until a final settles", async t => {
+  const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { finalReceiptLine } = await import("../src/shared/voice-direct-answers.ts");
+  const fixture = await nativeReplyFixture("claude");
+  const read = fixture.transcript.read as Required<Pick<typeof fixture.transcript.read, "replyEvidenceAfter">>;
+  const registry = (over: object = {}) => ({ sessionIds: () => [fixture.session.id].values(),
+    getSession: (id: string) => id === fixture.session.id ? fixture.session : undefined, operatorReplyIdentity: () => fixture.identity, ...over });
+  const progress = (id: string, n: number) => fixture.append({ type: "assistant", uuid: id + "-progress-" + n, parentUuid: n ? id + "-progress-" + (n - 1) : id + "-request",
+    message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "call-" + n, name: "Bash" }] } });
+  const code = async (id: string) => (await deliveryRow(id)).settle_blocker;
+
+  const id = "recovers";
+  const prompt = fixture.deliver(id);
+  fixture.append({ type: "user", uuid: id + "-request", parentUuid: null, message: { role: "user", content: prompt } });
+  assert.deepEqual({ ...fixture.stage(id) }, { instruction: "ordinary", receipt: null });
+  fixture.scan();
+  // The session is briefly absent, then answers as another conversation, then a read fails:
+  // each condition passes, and the next good read of the row clears it.
+  scanWrittenReplies(registry({ sessionIds: () => ["another-session"].values() }), () => {});
+  assert.equal(await code(id), "session-gone");
+  fixture.scan();
+  assert.equal(await code(id), null, "the session is back and its transcript was read");
+  scanWrittenReplies(registry({ operatorReplyIdentity: () => "a-relaunched-episode" }), () => {});
+  assert.equal(await code(id), "identity-changed");
+  fixture.scan();
+  assert.equal(await code(id), null);
+  progress(id, 0);
+  const failing = t.mock.method(read, "replyEvidenceAfter", () => { throw new Error("unreadable"); });
+  fixture.scan();
+  failing.mock.restore();
+  assert.equal(await code(id), "scan-error");
+  fixture.scan();
+  assert.equal(await code(id), null, "the page that failed was read on the next tick");
+
+  // A final the scan rejected keeps its code while the row waits for another final.
+  const signed = "signed";
+  const signedPrompt = fixture.deliver(signed);
+  fixture.append({ type: "user", uuid: signed + "-request", parentUuid: null, message: { role: "user", content: signedPrompt } });
+  const receipt = stageWrittenReply(fixture.session.id, fixture.identity, { requestId: signed, final: true, kind: "information" })!.receipt!;
+  fixture.append({ type: "assistant", uuid: signed + "-unsigned", parentUuid: signed + "-request", message: { role: "assistant", stop_reason: "end_turn", content: "Done." } });
+  fixture.scan();
+  assert.equal(await code(signed), "receipt-missing");
+  progress(signed, 0);
+  fixture.scan();
+  fixture.scan();
+  assert.equal(await code(signed), "receipt-missing", "later progress does not erase why the last final was refused");
+  fixture.append({ type: "assistant", uuid: signed + "-final", parentUuid: signed + "-progress-0", message: { role: "assistant", stop_reason: "end_turn",
+    content: "Done.\n\n" + finalReceiptLine(receipt) } });
+  fixture.scan();
+  assert.equal(await code(signed), null);
+  assert.equal((await deliveryRow(signed)).final_evidence, "receipt");
+});

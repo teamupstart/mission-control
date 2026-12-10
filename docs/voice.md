@@ -1504,29 +1504,32 @@ A staged reply can stay unconfirmed for an expected reason, and its line then st
 - The session ended before the final.
 - A relaunch changed the conversation that may answer.
 
-The periodic scan records why it last gave up on a pending delivery as a code in
+The periodic scan records why it is not confirming a pending delivery as a code in
 `operator_request_deliveries.settle_blocker`, with its time in `settle_blocker_at`. It writes a
-code only when it changes and clears it when the delivery is confirmed. A delivery with no code
-and no confirmed final is still in progress. Each confirmed final also records how it was
+code only when it changes. A read condition means the scan could not reach or read the
+transcript; the next successful read of that delivery clears it, so the code names a current
+cause. A final outcome means the scan saw a final and could not accept it; it stays until a later
+final confirms the delivery. Confirmation clears every code. A delivery with no code and no
+confirmed final is still in progress. Each confirmed final also records how it was
 attributed in `final_evidence`: `receipt`, `exact-prose`, `parent-chain`, `turn-only` or
 `unstaged-single-input`. The codes and the evidence kinds are metadata only and never hold
 request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
 `src/server/voice/direct-answer-records.ts` own both lists.
 
-| Code | Meaning |
-| --- | --- |
-| `session-gone` | The session left the registry. Recorded only for replies staged in the last 24 hours. |
-| `identity-changed` | The session now answers as a different conversation, as after a relaunch. |
-| `transcript-unavailable` | The transcript could not be located or identified. |
-| `file-replaced` | The transcript file was replaced since the scan began reading it. |
-| `transcript-shrunk` | The transcript is shorter than the position the scan had reached. |
-| `page-misaligned` | A read did not line up with the scan position or the file changed during it. |
-| `oversized-abandoned` | A record too large to read in one pass could not be finished. |
-| `receipt-missing` | A final arrived without the receipt the reply was issued. |
-| `prose-mismatch` | The final's prose differs from the exact prose the agent proposed. |
-| `shared-turn` | The final could not be attributed to this request alone, including one final that carries several receipts. |
-| `cancelled` | The turn was interrupted or replaced before the final. |
-| `scan-error` | Reading the transcript failed. |
+| Code | Kind | Meaning |
+| --- | --- | --- |
+| `session-gone` | Read condition | The session left the registry. Recorded only for replies staged in the last 24 hours. |
+| `identity-changed` | Read condition | The session now answers as a different conversation, as after a relaunch. |
+| `transcript-unavailable` | Read condition | The transcript could not be located or identified. |
+| `file-replaced` | Read condition | The transcript file was replaced since the scan began reading it. |
+| `transcript-shrunk` | Read condition | The transcript is shorter than the position the scan had reached. |
+| `page-misaligned` | Read condition | A read did not line up with the scan position or the file changed during it. |
+| `oversized-abandoned` | Read condition | A record too large to read in one pass could not be finished. |
+| `scan-error` | Read condition | Reading the transcript failed. |
+| `receipt-missing` | Final outcome | A final arrived without the receipt the reply was issued. |
+| `prose-mismatch` | Final outcome | The final's prose differs from the exact prose the agent proposed. |
+| `shared-turn` | Final outcome | The final could not be attributed to this request alone, including one final that carries several receipts. |
+| `cancelled` | Final outcome | The turn was interrupted or replaced before the final. |
 
 ### Spoken inbox announcements (preview)
 

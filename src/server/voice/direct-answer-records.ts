@@ -203,13 +203,27 @@ export interface WrittenFinal { recordId: string; text: string }
 export type OnWrittenFinal = (sessionId: string, requestId: string, evidence: WrittenFinalEvidence, final: WrittenFinal) => void;
 
 /**
- * Why the periodic scan last gave up on a pending row, persisted as `settle_blocker`. Metadata
- * only: never transcript text, request words or a takeaway. Cleared when the row settles; a
- * row with no code and no final is still in progress. `shared-turn` covers every final that
- * could not be attributed to this request alone, including one final carrying several receipts.
+ * Why the periodic scan is not settling a pending row, persisted as `settle_blocker`. Metadata
+ * only: never transcript text, request words or a takeaway. Two kinds:
+ * - A read condition (`READ_BLOCKERS`) describes the scan failing to reach or read the
+ *   transcript. The next read of the row that succeeds clears it, so it names a current cause.
+ * - A final outcome (the rest) describes a final the scan saw and could not accept. It stays
+ *   until a later final settles the row, because the row then waits for another final.
+ * Settlement clears either kind; a row with no code and no final is still in progress.
+ * `shared-turn` covers every final that could not be attributed to this request alone,
+ * including one final carrying several receipts.
  */
 export type SettleBlocker = "session-gone" | "identity-changed" | "transcript-unavailable" | "file-replaced" | "transcript-shrunk"
   | "page-misaligned" | "oversized-abandoned" | "receipt-missing" | "prose-mismatch" | "shared-turn" | "cancelled" | "scan-error";
+
+const READ_BLOCKERS: readonly SettleBlocker[] = ["session-gone", "identity-changed", "transcript-unavailable",
+  "file-replaced", "transcript-shrunk", "page-misaligned", "oversized-abandoned", "scan-error"];
+
+/** A read of the row succeeded: a read condition recorded earlier no longer holds. */
+function clearReadBlocker(requestId: string): void {
+  openDb().prepare(`UPDATE operator_request_deliveries SET settle_blocker = NULL, settle_blocker_at = NULL
+    WHERE request_id = ? AND settle_blocker IN (SELECT value FROM json_each(?))`).run(requestId, JSON.stringify(READ_BLOCKERS));
+}
 
 function recordBlocker(requestId: string, code: SettleBlocker): void {
   openDb().prepare(`UPDATE operator_request_deliveries SET settle_blocker = ?, settle_blocker_at = ?
@@ -317,7 +331,10 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     return cursor?.startsWith("turn:") ? "turn-only" : null;
   };
   if (snapshot.size < offset) return blocked("transcript-shrunk");
-  if (snapshot.size === offset) return binding();
+  if (snapshot.size === offset) {
+    if (onFinal) clearReadBlocker(row.request_id);
+    return binding();
+  }
   let page;
   if (!transcript.read.replyEvidenceAfter) return blocked("transcript-unavailable");
   try { page = readReplyPage(row.request_id, transcript, offset, snapshot); }
@@ -325,6 +342,8 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
   if (page === "searching") return "more";
   const after = transcript.read.snapshot?.(transcript.path);
   if (page.start !== offset || after?.fileId !== snapshot.fileId || (page.partialTailEnd ?? page.end) > after.size) return blocked("page-misaligned");
+  // The transcript was reached and read through a stable boundary.
+  if (onFinal) clearReadBlocker(row.request_id);
   if (page.skippedRecord) cursor = null;
   let seen = !!row.request_seen;
   let turnId = row.native_turn_id;

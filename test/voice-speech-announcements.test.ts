@@ -647,11 +647,16 @@ test("every admitted announcement settles exactly once with how it ended", async
   const withdrawn = await played("withdrawn");
   assert.equal(manager.withdrawUnplayed("withdrawn"), true);
   manager.event(withdrawn.id, instance, "ended", "stopped");
+  // A policy recheck retires a handed-off line as a stop, since the listener may be playing it,
+  // and a line still waiting for synthesis as a drop.
   let valid = true;
-  const retired = await played("revalidated", { valid: () => valid });
+  const retired = await played("revalidated-handed-off", { valid: () => valid });
+  const waiting = manager.open("announcement", "", null, settled("revalidated-waiting", { valid: () => valid }))!;
   valid = false;
   manager.revalidate();
   manager.event(retired.id, instance, "ended", "stopped");
+  assert.equal(waiting.state, "stopped");
+  await finishSynthesis();
   // A refused admission (the key is already claimed) is never told: the producer owns that.
   assert.equal(manager.open("announcement", "", null, settled("finished")), null);
   // A listener that reports twice cannot settle twice.
@@ -659,7 +664,8 @@ test("every admitted announcement settles exactly once with how it ended", async
 
   assert.deepEqual(Object.fromEntries(outcomes), {
     "finished": ["finished"], "listener-stop": ["stopped"], "timed-out": ["timed-out"], "refused-handoff": ["stopped"],
-    "stop-before-handoff": ["stopped"], "withdrawn": ["dropped"], "revalidated": ["dropped"],
+    "stop-before-handoff": ["stopped"], "withdrawn": ["dropped"], "revalidated-handed-off": ["stopped"],
+    "revalidated-waiting": ["dropped"],
   });
 });
 
@@ -681,5 +687,6 @@ test("synthesis failure, eviction under queue pressure and disposal settle their
   assert.ok(manager.open("announcement", "", null, job("throws", "supertonic-3/F1", { settled: () => { throw new Error("producer"); } })));
   manager.dispose();
   assert.deepEqual(outcomes.map(([key, outcome]) => key + ":" + outcome).sort(),
-    ["active:dropped", "waiting-1:dropped", "waiting-2:dropped", "waiting-3:dropped", "waiting-4:dropped"]);
+    ["active:stopped", "waiting-1:dropped", "waiting-2:dropped", "waiting-3:dropped", "waiting-4:dropped"],
+    "disposing a handed-off line is a stop; lines never handed off are drops");
 });

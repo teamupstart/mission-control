@@ -91,12 +91,16 @@ export interface AnnouncementJob {
    * Told exactly once per admitted announcement how it ended, when the manager lets go of it:
    * - `finished`: the listener reported the line ended and no stop was requested. Nothing else
    *   is `finished`, so a line cut short, never handed off or never confirmed is not.
-   * - `stopped`: stopped before or during playback (Stop, a policy check before handoff,
-   *   a refused handoff, an over-budget line).
+   * - `stopped`: stopped before or during playback (Stop, a talk-key press, a policy check
+   *   before handoff, a refused handoff, an over-budget line, or a handed-off line retired by
+   *   `revalidate` or discarded by `dispose`).
    * - `failed`: synthesis, the preparation deadline, the listener or its hold ledger failed.
    * - `timed-out`: the listener never started or never ended the line in time.
-   * - `dropped`: never heard by the manager's own choice: evicted under queue pressure, withdrawn
-   *   unplayed, retired by `revalidate`, or discarded when the manager is disposed.
+   * - `dropped`: retired by the manager before any listener could play any of it: evicted from
+   *   the queue under pressure, withdrawn while certainly unplayed (`withdrawUnplayed`), or
+   *   retired by `revalidate` or discarded by `dispose` before it was handed to a listener. A line
+   *   already handed off that either of those two ends settles as `stopped`, because some of it
+   *   may have been heard; `dropped` never describes audio that may have played.
    * `open` returning null means the job was never admitted and this is never called; the
    * producer treats that refusal as `dropped` itself. Must not throw; an error is ignored.
    */
@@ -433,7 +437,8 @@ export class VoiceSpeechManager {
       // Handed-off audio cannot be rebuilt: stop it if its words no longer match policy.
       const stale = item.hold && spokenLine(announcement, item.callSign ?? null) !== item.job.text;
       if (!announcement.valid(item.delivered) || stale) {
-        item.dropped = true;
+        // Once handed off, the listener may be playing it: that is a stop, not a drop.
+        if (!item.hold) item.dropped = true;
         this.stop(item.job.id);
       }
     }
@@ -677,7 +682,7 @@ export class VoiceSpeechManager {
     for (const item of this.items()) {
       this.clear(item);
       item.synthesis?.abort();
-      this.settle(item, "dropped");
+      this.settle(item, item.hold ? "stopped" : "dropped");
     }
     this.jobs.clear();
     this.synth.stop();

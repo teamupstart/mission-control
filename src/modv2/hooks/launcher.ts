@@ -76,6 +76,8 @@ const rows = launcherMenuRows();
 let toolRegistered = false;
 /** The daemon's latest answer: the flag is on. The tool stays registered for the session, but only works while this holds. */
 let toolEnabled = false;
+/** The text the launcher put in the box itself (`/mission-dispatch {kind} {words}`, a restored refusal): Enter files it even when it reads as a slash command. */
+let prefilled: string | null = null;
 /** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
 let pending: PendingProposal | null = null;
 let proposals = 0;
@@ -122,6 +124,7 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   factsKind = null;
   factsFailedKind = null;
   pending = null;
+  prefilled = null;
   await syncPicker($);
 }
 
@@ -166,6 +169,7 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
         if (wiring) void confirmDraft(wiring.fetcher, wiring.session, effect.draftId, "cancel").catch(() => undefined);
         break;
       case "fillPrompt":
+        prefilled = effect.text.trim();
         void restorePrompt($, effect.text);
         break;
       case "clearPrompt":
@@ -367,8 +371,18 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
 export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boolean> {
   const decision = decideKey(state, e, rows);
   if (!decision) return false;
-  if (decision.whenPromptEmpty && (await $.prompt.read()).text !== "") return false;
+  if (decision.whenPromptEmpty) {
+    const typed = (await $.prompt.read()).text;
+    // Back from a chip leaves its description in the box: the menu's keys still work over exactly that.
+    const kept = state.phase === "menu" ? state.draft : undefined;
+    if (typed !== "" && typed !== kept) return false;
+  }
   let event = decision.event;
+  if (event?.type === "cancel" && state.phase === "chip" && !state.picker && state.from !== undefined) {
+    // Going back keeps the description in the box, and the menu remembers it is there.
+    const text = (await $.prompt.read().catch(() => null))?.text ?? "";
+    if (text.trim() !== "") event = { type: "cancel", draft: text };
+  }
   if (decision.withPromptText && event?.type === "submit") {
     const { text } = await $.prompt.read();
     // An attached image cannot travel with a description: the key is taken, the box left as it is.
@@ -376,8 +390,9 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
       $.ui.toast(IMAGE_REFUSED);
       return true;
     }
-    if (!takesPromptText(text)) return false;
-    event = { ...event, words: text };
+    // Text the launcher itself put in the box is the description even if it reads as a command.
+    if (!takesPromptText(text) && text.trim() !== prefilled) return false;
+    event = { ...event, words: text, composer: text };
   }
   if (event) await launcherEvent($, event);
   return decision.take;
@@ -394,7 +409,9 @@ export async function launcherSubmit($: EngineInterface, text: string): Promise<
   if (state.phase === "chip" && state.origin === "menu") {
     // A description is text only: an attachment cannot travel with it, so nothing is filed.
     if (hasImageChip(text)) return { drop: IMAGE_REFUSED };
-    await launcherEvent($, { type: "submit", words: text });
+    // `text` is the expanded description; the box still holds the collapsed form, which is what cleanup must match.
+    const composer = (await $.prompt.read().catch(() => null))?.text;
+    await launcherEvent($, { type: "submit", words: text, ...(composer === undefined ? {} : { composer }) });
     // Read again: the submit moved the state on.
     const after: LauncherState = state;
     return { drop: after.phase === "chip" && after.error ? after.error : CHIP_TAKEN };

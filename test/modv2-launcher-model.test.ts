@@ -313,3 +313,23 @@ test("Task details cannot take the keyboard over a pasted block or an attached i
   assert.equal(pickerBlockedByDraft("[Pasted text #1 +40 lines]"), true);
   assert.equal(pickerBlockedByDraft("see [Image #1]"), true);
 });
+
+test("Esc back from a chip remembers the description the box still holds, and arrows keep it", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
+  const back = run(chip, { type: "cancel", draft: "the retry test flakes" }).state;
+  const kept = { kind: "bugfix", repo: null, afterWork: null, when: "now" };
+  assert.deepEqual(back, { phase: "menu", highlight: 1, kept, draft: "the retry test flakes" });
+  const moved = run(back, { type: "arrow", delta: 1, rowCount: 6 }).state;
+  assert.equal(moved.phase === "menu" && moved.draft, "the retry test flakes", "moving the highlight keeps the draft");
+  assert.deepEqual(run(chip, { type: "cancel", draft: "" }).state, { phase: "menu", highlight: 1, kept }, "an empty box leaves nothing to remember");
+});
+
+test("a collapsed paste is cleared by what the box held, while the expanded text is what gets filed", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
+  const collapsed = "[Pasted text #1 +40 lines]";
+  const sent = run(chip, { type: "submit", words: "the whole pasted brief", composer: collapsed });
+  assert.deepEqual(sent.effects[0], { type: "clearPrompt", text: collapsed });
+  assert.equal(sent.effects[1]?.type === "file" && sent.effects[1].words, "the whole pasted brief");
+  const filed = run(sent.state, { type: "filed", line: "Filed" });
+  assert.deepEqual(filed.effects.find((e) => e.type === "clearPrompt"), { type: "clearPrompt", text: collapsed });
+});

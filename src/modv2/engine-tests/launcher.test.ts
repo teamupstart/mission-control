@@ -188,6 +188,23 @@ test("a task row opens its chip, and the prompt becomes its description and file
   await ui.unmount();
 });
 
+test("a collapsed paste is filed in full and the box that held it is emptied", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+
+  // The box shows the collapsed block; the submission carries the whole text.
+  prompt.text = "[Pasted text #1 +40 lines]";
+  await $.prompt.submit({ text: "the whole pasted brief, all forty lines", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ words: "the whole pasted brief, all forty lines" });
+  expect(prompt.text).toBe("");
+  await ui.unmount();
+});
+
 test("a filing empties the prompt at once and shows each step until the daemon has the task", async ($, on) => {
   const holds = { "/dispatch/drafts": gate(), "/dispatch/drafts/d1/confirm": gate() };
   const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);

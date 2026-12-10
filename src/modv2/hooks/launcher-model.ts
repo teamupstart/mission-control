@@ -38,9 +38,10 @@ export type LauncherState =
   | { phase: "waiting" }
   /**
    * The first menu. `highlight` is the row Enter picks, from 0. `kept` is the task a chip held when
-   * Esc came back here from it, so picking a kind again keeps the choices already made.
+   * Esc came back here from it, so picking a kind again keeps the choices already made. `draft` is the
+   * description the box still holds from that chip: it stays there, and the menu's keys work over it.
    */
-  | { phase: "menu"; highlight: number; kept?: TaskProposal }
+  | { phase: "menu"; highlight: number; kept?: TaskProposal; draft?: string }
   /**
    * The task chip, with the picker card open or not. `error` is the last refusal, shown on the chip.
    * `from` is the menu row the chip was picked from: Esc goes back to it, as v1's Back does. `draftId`
@@ -52,7 +53,7 @@ export type LauncherState =
    * `progress` is the step under way once the daemon has the draft (`Starting ...`); absent while
    * the description is still on its way to it.
    */
-  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string; progress?: string; from?: number; draftId?: string };
+  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string; composer?: string; progress?: string; from?: number; draftId?: string };
 
 export type Origin = "menu" | "tool";
 
@@ -82,9 +83,12 @@ export type LauncherEvent =
   | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when">> }
   | { type: "openPicker" }
   /** Esc: the picker closes first, then the chip (back to the menu, for a chip picked there). */
-  | { type: "cancel" }
-  /** Enter on the chip. `words` is the prompt's text. */
-  | { type: "submit"; words: string }
+  | { type: "cancel"; draft?: string }
+  /**
+   * Enter on the chip. `words` is the description. `composer` is what the box held when it was sent, when
+   * that differs from `words` (a collapsed paste is only expanded on submission): cleanup compares to it.
+   */
+  | { type: "submit"; words: string; composer?: string }
   /** The daemon has the draft and is confirming it; `line` says what it is doing now. */
   | { type: "progress"; line: string }
   /** The daemon filed the task; `line` is the receipt the person (and, for a tool filing, Claude) is told. */
@@ -162,7 +166,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (state.phase !== "menu" || event.rowCount <= 0) return stay(state);
       const highlight = (state.highlight + event.delta + event.rowCount) % event.rowCount;
       // Only the highlight moves: the choices a chip left on the menu stay.
-      return stay({ phase: "menu", highlight, ...(state.kept === undefined ? {} : { kept: state.kept }) });
+      return stay({ phase: "menu", highlight, ...(state.kept === undefined ? {} : { kept: state.kept }), ...(state.draft === undefined ? {} : { draft: state.draft }) });
     }
 
     case "pick": {
@@ -200,7 +204,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     case "cancel":
       if (state.phase === "chip" && state.picker) return stay({ ...state, picker: false });
       // Back: a chip picked from the menu returns to it, on its row, with its choices kept.
-      if (state.phase === "chip" && state.from !== undefined) return { state: { phase: "menu", highlight: state.from, kept: state.task }, effects: dropping(state.draftId) };
+      if (state.phase === "chip" && state.from !== undefined) return { state: { phase: "menu", highlight: state.from, kept: state.task, ...(event.draft ? { draft: event.draft } : {}) }, effects: dropping(state.draftId) };
       if (state.phase === "chip") return { state: HIDDEN, effects: dropping(state.draftId) };
       if (state.phase === "menu") return stay(HIDDEN);
       return stay(state);
@@ -211,9 +215,9 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (words === "") return stay({ ...state, error: EMPTY_DESCRIPTION_HINT });
       const file: LauncherEffect = { type: "file", task: state.task, words, ...carried(undefined, state.draftId) };
       return {
-        state: { phase: "filing", origin: state.origin, task: state.task, words, ...carried(state.from, state.draftId) },
+        state: { phase: "filing", origin: state.origin, task: state.task, words, ...(event.composer === undefined ? {} : { composer: event.composer }), ...carried(state.from, state.draftId) },
         // The words came from the prompt, which empties now; a refusal puts them back.
-        effects: [{ type: "clearPrompt", text: words }, file],
+        effects: [{ type: "clearPrompt", text: event.composer ?? words }, file],
       };
     }
 
@@ -226,7 +230,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       return {
         state: HIDDEN,
         effects: [
-          ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.words }, { type: "log" as const, text: event.line }] : []),
+          ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.composer ?? state.words }, { type: "log" as const, text: event.line }] : []),
           { type: "toast", text: event.line },
         ],
       };

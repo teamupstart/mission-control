@@ -3345,7 +3345,8 @@ button.wf-run-version:focus-visible {
   color: var(--muted);
 }
 
-.wf-run-card-body p {
+.wf-run-card-body p,
+.wf-run-review-summary p {
   font-size: 12px;
   line-height: 1.5;
 }

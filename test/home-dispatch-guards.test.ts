@@ -156,10 +156,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
+  // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
+  // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
+  // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
+  // GET /api/ui/config's default body adds the `replies` inbox category, on.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 548);
+  assert.equal(others.length, 555);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "d05e509e17f81d30e90445625d9989ed89874d96fc3b120942726c320fc03e47");
+    "e164761b6f7076d07ab1b6d06ec94b7bfd666f54c9422322ac7da5781d9e6908");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -1486,10 +1486,13 @@ own behalf sit in the path too. Any record that descends from the request contin
 person's input breaks it, for example a steer, a background task's notice or a peer agent's
 message. So do a compaction boundary and a record from another branch.
 
-A request whose agent never called `spoken_reply` is still confirmed when its native turn held
-only that request, for up to a day after delivery. Nothing is spoken for it, because the agent
-gave no reply kind. A steered or shared turn, an interruption and a cancel never confirm this
-way.
+A request whose agent never called `spoken_reply` can still be confirmed, silently. Only the
+daemon's once-a-second scan confirms it, and only while the request owns its native turn: the
+Claude or Pi parent chain still descends from it, or the Codex turn holds no other input. The
+final must be one the scan would accept for a staged reply on that same ownership, and it must
+arrive within a day of delivery. The scan stops watching the request when its turn ends, when
+another input joins the turn, when the chain is lost or when the request is cancelled. Nothing is
+spoken for it, because the agent gave no reply kind.
 
 A staged reply can stay unconfirmed for an expected reason, and its line then stays silent:
 
@@ -1498,10 +1501,32 @@ A staged reply can stay unconfirmed for an expected reason, and its line then st
 - One final carried the receipts of several requests, so it could not answer each alone.
 - You interrupted the turn before the final.
 - The final was written to a replaced transcript file.
-- The session ended before the final, or a relaunch changed the conversation that may answer.
+- The session ended before the final.
+- A relaunch changed the conversation that may answer.
 
-The daemon records the latest reason on the delivery as a code, and records how each confirmed
-final was attributed. Both are metadata only and never hold request or reply text.
+The periodic scan records why it last gave up on a pending delivery as a code in
+`operator_request_deliveries.settle_blocker`, with its time in `settle_blocker_at`. It writes a
+code only when it changes and clears it when the delivery is confirmed. A delivery with no code
+and no confirmed final is still in progress. Each confirmed final also records how it was
+attributed in `final_evidence`: `receipt`, `exact-prose`, `parent-chain`, `turn-only` or
+`unstaged-single-input`. The codes and the evidence kinds are metadata only and never hold
+request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
+`src/server/voice/direct-answer-records.ts` own both lists.
+
+| Code | Meaning |
+| --- | --- |
+| `session-gone` | The session left the registry. Recorded only for replies staged in the last 24 hours. |
+| `identity-changed` | The session now answers as a different conversation, as after a relaunch. |
+| `transcript-unavailable` | The transcript could not be located or identified. |
+| `file-replaced` | The transcript file was replaced since the scan began reading it. |
+| `transcript-shrunk` | The transcript is shorter than the position the scan had reached. |
+| `page-misaligned` | A read did not line up with the scan position or the file changed during it. |
+| `oversized-abandoned` | A record too large to read in one pass could not be finished. |
+| `receipt-missing` | A final arrived without the receipt the reply was issued. |
+| `prose-mismatch` | The final's prose differs from the exact prose the agent proposed. |
+| `shared-turn` | The final could not be attributed to this request alone, including one final that carries several receipts. |
+| `cancelled` | The turn was interrupted or replaced before the final. |
+| `scan-error` | Reading the transcript failed. |
 
 ### Spoken inbox announcements (preview)
 

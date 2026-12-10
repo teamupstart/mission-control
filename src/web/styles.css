@@ -44088,6 +44088,31 @@ body.foreman-sidecar-open .modal-backdrop {
   background: color-mix(in oklab, var(--find) 40%, transparent);
   color: inherit;
 }
+/* The task text a search matched on a card whose title does not show the match. Two lines at
+   most on the board card, so a long intent never pushes the card's controls out of reach. */
+.bl-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  padding-right: 20px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.bl-excerpt-where {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+  opacity: 0.8;
+}
+.bl-excerpt .bl-hit,
+.line-bl-excerpt .bl-hit {
+  color: var(--fg);
+}
 
 /* Stop for a running dependency claim, on the slot card and on the waiting task's card. */
 .claim-stop {

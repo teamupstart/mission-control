@@ -249,6 +249,31 @@ test("a step this voice setup cannot do offers Skip, and a Finish that cannot cl
   }
 });
 
+test("a page that closes while its start is under way still closes the agents that start launched", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  let runId: string | undefined;
+  let launched!: () => void;
+  const started = new Promise<void>((resolve) => { launched = resolve; });
+  let leave!: () => void;
+  const left = new Promise<void>((resolve) => { leave = resolve; });
+  // The daemon launches the agents, but the page is gone before it reads which ones.
+  await page.route("**/api/tours/voice-practice/start", async (route) => {
+    runId = (route.request().postDataJSON() as { runId?: string }).runId;
+    const response = await route.fetch();
+    launched();
+    await left;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await openFromPalette(page);
+  await started;
+  expect(runId).toEqual(expect.any(String));
+  const open = async () => (await practiceTasks(daemon)).filter((task) => !["done", "cancelled"].includes(task.status));
+  expect((await open()).map((task) => task.callSign).sort()).toEqual(["Echo", "Nova"]);
+  await page.goto("about:blank");
+  leave();
+  await expect.poll(async () => (await open()).length, { timeout: 30_000 }).toBe(0);
+});
+
 test("the login picker advertises voice practice to a profile that predates it, and Start opens the page", async ({ page, daemon }) => {
   await enableVoice(daemon);
   // A record an older build wrote: it saw the residents announcement and opted out of the picker.

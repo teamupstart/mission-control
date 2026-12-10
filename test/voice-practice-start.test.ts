@@ -50,6 +50,8 @@ interface Rig {
   stopAccepted: { value: boolean };
   /** Whether an accepted stop's drain fails, as the supervisor's does when the driver will not end. */
   drainFails: { value: boolean };
+  /** While set, an accepted stop's drain waits for it: a start's sweep is held mid-way. */
+  drainGate: { value: Promise<void> | null };
 }
 
 function rig(): Rig {
@@ -58,6 +60,7 @@ function rig(): Rig {
   const failCreate = { at: Number.POSITIVE_INFINITY };
   const stopAccepted = { value: true };
   const drainFails = { value: false };
+  const drainGate: Rig["drainGate"] = { value: null };
   const update = (id: string, patch: Partial<Task>): Task | undefined => {
     const task = registry.getTask(id);
     if (!task) return undefined;
@@ -91,6 +94,7 @@ function rig(): Rig {
     requestStop: (id: string) => stopAccepted.value && registry.markSessionStopping(id) !== null,
     // The drain an accepted stop started. A failed one restores the session, as the supervisor does.
     async stop(id: string) {
+      if (drainGate.value) await drainGate.value;
       if (drainFails.value) {
         registry.restoreSessionAfterStopFailure(id, { state: "idle", stateConfirmed: true, activity: null, lastActivity: Date.now() });
         throw new Error("the driver did not end");
@@ -99,7 +103,7 @@ function rig(): Rig {
     },
   } as unknown as SdkSupervisor;
   const app = buildApp({ registry, reviews: {} as never, tasks, queues: {} as never, sdkSessions });
-  return { registry, app, created, failCreate, stopAccepted, drainFails };
+  return { registry, app, created, failCreate, stopAccepted, drainFails, drainGate };
 }
 
 const post = (app: Rig["app"], path: string, body?: unknown) => app.request(path, {
@@ -235,10 +239,54 @@ test("a page's stop closes only the agents it names, leaving another window's ne
   assert.deepEqual(await scoped.json(), { ok: true, closed: 1 });
   assert.equal(registry.getTask("first-echo")?.status, "done");
   assert.equal(registry.getTask("second-echo")?.status, "running");
-  // A body naming something else is refused before anything closes.
+  // A body naming something else is refused before anything closes, and so is one that cannot be
+  // parsed: neither is taken for the bodiless sweep.
   assert.equal((await post(app, "/api/tours/voice-practice/stop", { taskIds: [] })).status, 400);
+  const garbled = await app.request("/api/tours/voice-practice/stop", {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" }, body: "{\"taskIds\": [",
+  });
+  assert.equal(garbled.status, 400);
   assert.equal(registry.getTask("second-echo")?.status, "running");
   // Without a body, every practice agent still open closes.
   assert.deepEqual(await (await stop(app)).json(), { ok: true, closed: 1 });
   assert.equal(registry.getTask("second-echo")?.status, "done");
+});
+
+const startRun = (app: Rig["app"], runId: string) => post(app, "/api/tours/voice-practice/start", { repoRoot, runId });
+const stopRun = (app: Rig["app"], runId: string) => post(app, "/api/tours/voice-practice/stop", { runId });
+
+test("a stop that names only the page's run closes what its start launched, and one that overtakes its start launches nothing", async () => {
+  const { app, registry, created } = rig();
+  const started = await startRun(app, "run-a");
+  const { agents } = await started.json() as { agents: { taskId: string }[] };
+  assert.equal(agents.length, 2);
+  // The page left before it read the answer, so it knows only its run.
+  assert.deepEqual(await (await stopRun(app, "run-a")).json(), { ok: true, closed: 2 });
+  for (const agent of agents) assert.equal(registry.getTask(agent.taskId)?.status, "done");
+
+  assert.deepEqual(await (await stopRun(app, "run-b")).json(), { ok: true, closed: 0 });
+  const refused = await startRun(app, "run-b");
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json() as { error: string }).error, /closed before its agents started/);
+  assert.equal(created.length, 2, "the overtaken start launched nothing");
+});
+
+test("a page that leaves while its start is still sweeping an earlier run launches nothing", async () => {
+  const { app, registry, created, drainGate } = rig();
+  earlierEcho(registry);
+  let release!: () => void;
+  drainGate.value = new Promise<void>((resolve) => { release = resolve; });
+  const starting = startRun(app, "leaving");
+  for (let turn = 0; registry.getSession("sdk:earlier-echo")?.state !== "stopping"; turn++) {
+    assert.ok(turn < 1_000, "the start reaches its sweep");
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(await (await stopRun(app, "leaving")).json(), { ok: true, closed: 0 }, "nothing of this run exists yet");
+  drainGate.value = null;
+  release();
+  const refused = await starting;
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json() as { error: string }).error, /closed before its agents started/);
+  assert.equal(created.length, 0);
+  assert.equal(registry.getSession("sdk:earlier-echo")?.state, "exited", "the sweep still closed the earlier run");
 });

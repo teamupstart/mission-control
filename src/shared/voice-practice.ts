@@ -99,14 +99,21 @@ export const VoicePracticeUtteranceSchema = z.object({
 }).strict();
 
 /** `POST /api/tours/voice-practice/start`: the repository the practice agents open in. */
-export const VoicePracticeStartSchema = z.object({ repoRoot: z.string().min(1) }).strict();
+/**
+ * A practice page's run: an ID the page mints for each start, so the stop it sends as it closes
+ * reaches the agents that start launched even when the page never received their IDs.
+ */
+const VoicePracticeRunIdSchema = z.string().min(1).max(128);
+
+export const VoicePracticeStartSchema = z.object({ repoRoot: z.string().min(1), runId: VoicePracticeRunIdSchema.optional() }).strict();
 
 /**
- * `POST /api/tours/voice-practice/stop`: the practice agents the closing page launched. Absent
- * (an empty body), every practice agent is closed.
+ * `POST /api/tours/voice-practice/stop`: the practice agents the closing page launched, by task
+ * ID, by its run, or both. With neither (an empty body), every practice agent is closed.
  */
 export const VoicePracticeStopSchema = z.object({
   taskIds: z.array(z.string().min(1).max(128)).min(1).max(VOICE_PRACTICE_ROLES.length * 4).optional(),
+  runId: VoicePracticeRunIdSchema.optional(),
 }).strict();
 
 /** One practice agent as the start route reports it. */

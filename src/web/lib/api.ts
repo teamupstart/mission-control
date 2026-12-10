@@ -2425,11 +2425,13 @@ export const api = {
    * Launch voice practice's two agents in `repoRoot`, closing any an earlier run left open. The
    * call signs are the daemon's choice: the first of each fixed list no real agent answers to.
    */
-  startVoicePractice: (repoRoot: string) =>
-    post<ActionResult & { agents?: VoicePracticeAgent[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, { repoRoot }),
-  /** Close the practice agents a page launched (`taskIds`), or every one still open. */
-  stopVoicePractice: (taskIds?: readonly string[]) => post<ActionResult & { closed?: number; failed?: VoicePracticeLeftover[] }>(
-    `/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, taskIds?.length ? { taskIds } : undefined),
+  /** Launch the practice agents for the page's run (`runId`), which its stop names when it leaves. */
+  startVoicePractice: (repoRoot: string, runId?: string) =>
+    post<ActionResult & { agents?: VoicePracticeAgent[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, { repoRoot, ...(runId ? { runId } : {}) }),
+  /** Close the practice agents a page launched (`taskIds`, its `runId`), or with neither every one still open. */
+  stopVoicePractice: (taskIds?: readonly string[], runId?: string) => post<ActionResult & { closed?: number; failed?: VoicePracticeLeftover[] }>(
+    `/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, taskIds?.length || runId
+      ? { ...(taskIds?.length ? { taskIds } : {}), ...(runId ? { runId } : {}) } : undefined),
   /**
    * The practice page's typed fallback: route one typed line the way a heard one is routed, among
    * the practice agents only. `accepted` is false when voice is off.

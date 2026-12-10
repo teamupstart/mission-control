@@ -1078,8 +1078,10 @@ passed nor skipped.
 to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
 but against a roster of the practice agents only, so a typed line never reaches a real agent.
 Every rule that acts on an existing card or question is scoped the same way: a typed cancel, a
-recipient or question pick, a "no, ..." correction and an unaddressed "reply" touch only a card
-whose agents are all practice agents. Recently heard marks those entries **typed**, and a typed
+recipient or question pick, a "no, ..." correction, an unaddressed "reply" and the "Focus which?"
+card a focus replaces touch only a card whose agents are all practice agents. A typed resend sends
+on only the practice's own words: a typed line, or a message whose every part was for a practice
+agent. Recently heard marks those entries **typed**, and a typed
 line's capture ID (`typed:<uuid>`, which no listener capture can carry) keeps the mark on the
 stored row. The route answers 409 when voice is off, when no practice agent is running, when the
 voice cards are full, or for a typed cancel with a real agent's message pending and nothing of the
@@ -1091,12 +1093,17 @@ the fleet.
 
 ### Starting and stopping
 
-`POST /api/tours/voice-practice/start { repoRoot }` closes whatever an earlier run left open,
-picks the call signs and creates both tasks. The page sends the repository of the first task that
-has one, or else the first repository Mission Control knows. `POST /api/tours/voice-practice/stop`
-closes every practice agent still open: Finish, **Exit practice**, leaving the page and closing
-the window (with `keepalive`) all send it. Stop is not behind the voice flag, so turning voice off
-never strands a running practice.
+`POST /api/tours/voice-practice/start { repoRoot, runId }` closes whatever an earlier run left
+open, picks the call signs and creates both tasks. The page sends the repository of the first task
+that has one, or else the first repository Mission Control knows, and a `runId` it mints for each
+start. `POST /api/tours/voice-practice/stop { taskIds, runId }` closes the agents that page's run
+launched: Finish, **Exit practice**, leaving the page and closing the window (with `keepalive`) all
+send it, so a page closing in one window leaves alone a run another window started since. A page
+that closes before its start answers knows only its run: a stop that arrives while the start is
+still under way, or even before it, makes that start launch nothing, and one that arrives after
+closes what the run launched. Only an empty body closes every practice agent; a body that cannot
+be read or parsed answers 400. Stop is not behind the voice flag, so turning voice off never
+strands a running practice.
 
 Closing records the task's outcome before it stops the session, so a stop that fails leaves a done
 task whose session still runs. Both routes count that agent as still open and try its session

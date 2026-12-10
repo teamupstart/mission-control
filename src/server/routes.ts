@@ -10885,6 +10885,25 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const PRACTICE_STOP_WAIT_MS = 10_000;
   /** How soon Nova's stop is tried again after a refusal. */
   const PRACTICE_STOP_RETRY_MS = 2_000;
+  /**
+   * Voice practice runs, by the ID each page mints for its start (`VoicePracticeStartSchema`). A
+   * page that leaves while its start is still under way never receives its agents' IDs, so the
+   * stop it sends as it closes names the run. A stop that comes before the start has launched
+   * anything abandons it, and the start then launches nothing; one that comes after closes what the
+   * run launched. A stop can even overtake its start, so a run it does not know is kept as
+   * abandoned. Only the newest `PRACTICE_RUNS_KEPT` are kept: every start closes all practice
+   * agents anyway, so an older run's record has nothing left to close.
+   */
+  const practiceRuns = new Map<string, { taskIds: readonly string[] | null; abandoned: boolean }>();
+  const PRACTICE_RUNS_KEPT = 32;
+  const keepPracticeRun = (runId: string, run: { taskIds: readonly string[] | null; abandoned: boolean }) => {
+    practiceRuns.delete(runId);
+    practiceRuns.set(runId, run);
+    for (const oldest of practiceRuns.keys()) {
+      if (practiceRuns.size <= PRACTICE_RUNS_KEPT) break;
+      practiceRuns.delete(oldest);
+    }
+  };
 
   /**
    * Close the voice practice agents still open: every one for a start, which sweeps up what an
@@ -10999,6 +11018,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (disabled) return disabled;
     const parsed = await parseBody(c, VoicePracticeStartSchema);
     if (!parsed.ok) return parsed.res;
+    const { runId } = parsed.data;
+    const pageLeft = () => c.json({ ok: false, error: "The practice page closed before its agents started." }, 409);
+    // The page that minted this run has already left: its stop overtook this start.
+    if (runId && practiceRuns.get(runId)?.abandoned) {
+      practiceRuns.delete(runId);
+      return pageLeft();
+    }
+    const run = { taskIds: null as readonly string[] | null, abandoned: false };
+    if (runId) keepPracticeRun(runId, run);
     const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
     if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, 400);
     const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
@@ -11011,6 +11039,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ok: false,
         error: `${name} from an earlier practice run could not be closed (${leftover.error}). Stop its session, then start practice again.`,
       }, 409);
+    }
+    // The last wait before anything launches: from here to the answer, no stop can come between.
+    if (run.abandoned) {
+      if (runId) practiceRuns.delete(runId);
+      return pageLeft();
     }
     const taken = new Set(voiceStateStore.state().roster
       .filter((entry) => !(entry.taskId && isVoicePracticeTask(registry.getTask(entry.taskId))))
@@ -11041,18 +11074,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return abandon(error instanceof Error ? error.message : String(error), 500);
       }
     }
+    run.taskIds = agents.map((agent) => agent.taskId);
     return c.json({ ok: true, agents });
   });
 
   // Finish, Exit and leaving the practice page all end here, naming the agents that page launched
-  // (`taskIds`), so a page closing in one window leaves alone a run another window started since.
-  // Without a body it closes every practice agent. A page that is closing sends it with
-  // `keepalive`. Not gated on the voice flag: turning voice off must not strand agents a practice
-  // run already launched.
+  // (`taskIds`) and its run (`runId`, see `practiceRuns`), so a page closing in one window leaves
+  // alone a run another window started since. Only an empty body closes every practice agent: a
+  // body that cannot be read or parsed is refused rather than taken for that sweep. A page that is
+  // closing sends it with `keepalive`. Not gated on the voice flag: turning voice off must not
+  // strand agents a practice run already launched.
   app.post(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, async (c) => {
-    const parsed = await parseBody(c, VoicePracticeStopSchema);
+    const parsed = await parseBody(c, VoicePracticeStopSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
-    const { closed, failed } = await closeVoicePractice(parsed.data.taskIds && new Set(parsed.data.taskIds));
+    const { taskIds, runId } = parsed.data;
+    const only = taskIds || runId ? new Set<string>(taskIds) : undefined;
+    if (runId) {
+      const run = practiceRuns.get(runId);
+      if (run?.taskIds) {
+        for (const id of run.taskIds) only!.add(id);
+        practiceRuns.delete(runId);
+      } else if (run) {
+        // Its start is still under way: it sees the page has gone and launches nothing.
+        run.abandoned = true;
+      } else {
+        keepPracticeRun(runId, { taskIds: null, abandoned: true });
+      }
+    }
+    const { closed, failed } = await closeVoicePractice(only);
     if (failed.length === 0) return c.json({ ok: true, closed });
     // The page sends this as it closes and cannot show an answer, so the log is what keeps it.
     for (const agent of failed) {

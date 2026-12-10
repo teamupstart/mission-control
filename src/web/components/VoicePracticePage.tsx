@@ -40,10 +40,20 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
 }
 
 /** Close this page's practice agents as it unloads. A plain fetch, because only `keepalive` survives the unload. */
-function stopOnUnload(taskIds: readonly string[]): void {
+/**
+ * Stop a closing page's run. It names the run as well as the agents it knows: a page that closes
+ * while its start is still under way has no agent IDs yet, and the daemon closes what that run
+ * launches (`practiceRuns` in `routes.ts`).
+ */
+function stopOnUnload(runId: string, taskIds: readonly string[]): void {
   void fetch(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, {
-    method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ taskIds }),
+    method: "POST", keepalive: true, headers: { "content-type": "application/json" },
+    body: JSON.stringify({ runId, ...(taskIds.length ? { taskIds } : {}) }),
   }).catch(() => {});
+}
+
+function newRunId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 function storage(): Storage | null {
@@ -128,6 +138,7 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
   useEffect(() => {
     if (!active) return;
     let gone = false;
+    const runId = newRunId();
     finished.current = false;
     setRun({ state: "starting" });
     void inOrder(async () => {
@@ -137,7 +148,7 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
         setRun({ state: "failed", error: "No git repository is available for the practice agents. Add one in Dispatch, then come back." });
         return;
       }
-      const started = await api.startVoicePractice(repoRoot);
+      const started = await api.startVoicePractice(repoRoot, runId);
       // Kept even when the page has gone meanwhile: the cleanup queued behind this start closes them.
       if (started.ok && started.agents) launched.current = started.agents;
       if (gone) return;
@@ -148,10 +159,7 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
       setRun({ state: "ready", agents: started.agents });
       tourOpened(VOICE_PRACTICE_TOUR_ID);
     });
-    const unload = () => {
-      const agents = launched.current;
-      if (agents) stopOnUnload(agents.map((agent) => agent.taskId));
-    };
+    const unload = () => stopOnUnload(runId, (launched.current ?? []).map((agent) => agent.taskId));
     window.addEventListener("pagehide", unload);
     return () => {
       gone = true;
@@ -162,7 +170,7 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
         launched.current = null;
         if (!agents) return { ok: true };
         const taskIds = agents.map((agent) => agent.taskId);
-        const stopped = await api.stopVoicePractice(taskIds);
+        const stopped = await api.stopVoicePractice(taskIds, runId);
         return stopped.ok ? stopped : { ...stopped, taskIds };
       }).then((stopped) => setClosure(stopped.ok ? { state: "closed" }
         : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds: "taskIds" in stopped ? stopped.taskIds : [] }));

@@ -319,13 +319,20 @@ function splitPickOptions(firstKey: string, splits: VoiceSplitPoint[], prefix: s
 
 /**
  * Whether every agent a card involves is a voice practice agent (`practice` holds their roster
- * keys). A typed practice line acts only on such cards, so it can never cancel, pick, correct or
- * reply on behalf of a real agent's message or question.
+ * keys). A typed practice line acts only on such cards, so it can never cancel, pick, correct,
+ * reply to, focus over or resend a real agent's message or question.
  */
 function practiceOwned(card: VoiceCard, practice: ReadonlySet<string>): boolean {
   const agents = [...card.parts.map(part => part.target), ...card.candidates.map(row => row.target)]
     .filter((target): target is SpokenName => !!target);
   return agents.length > 0 && agents.every(target => practice.has(target.key));
+}
+
+/** Whether a heard message is the practice agents' own: typed, or every part for a practice agent. */
+function practiceMessage(heard: HeardEntry, practice: ReadonlySet<string>): boolean {
+  if (heard.typed) return true;
+  const parts = heard.message?.parts ?? [];
+  return parts.length > 0 && parts.every(part => part.recipientKey !== undefined && practice.has(part.recipientKey));
 }
 
 function agentRow(target: SpokenName): VoiceCard["candidates"][number] {
@@ -864,8 +871,9 @@ export class VoiceRouter {
    * as it would split Always-on speech, so the separator step can be practised by typing.
    *
    * Every rule that could act on an existing card or question is scoped to the practice agents'
-   * own (`practiceOwned`): Cancel, a recipient or question pick, a "no, ..." correction and an
-   * unaddressed "reply". A bare "cancel" with no practice card to cancel, while a real agent's
+   * own (`practiceOwned`, `practiceMessage`): Cancel, a recipient or question pick, a "no, ..."
+   * correction, an unaddressed "reply", the "Focus which?" a focus replaces and the message a resend
+   * sends on. A bare "cancel" with no practice card to cancel, while a real agent's
    * message is pending, is refused rather than recorded, so the operator learns why it did nothing.
    */
   async acceptTyped(utterance: VoiceUtterance, roster: SpokenName[]): Promise<TypedPracticeResult> {
@@ -1037,7 +1045,7 @@ export class VoiceRouter {
     // the model step, the inbox commands or the push-to-talk recipient picker.
     const verb = parseVoiceVerbCommand(utterance.text, roster);
     if (verb) return this.routeFocus(utterance, verb, time, { localHold: options.localHold, mode: options.mode, onCapacity: options.onCapacity,
-      heldSends: options.heldSends, typed: options.typed });
+      heldSends: options.heldSends, typed: options.typed, practice: options.practice });
     const unsureCards = this.picksLostThrough && offsetUs(time, this.picksLostThrough) <= 0 ? [] : Array.from(this.open.values())
       .filter(item => (item.card.state === "unsure" || item.card.state === "resolving") &&
         offsetUs(item.time, time) <= 0 && (!item.choicesOfferedAt || offsetUs(item.choicesOfferedAt, time) <= 0) &&
@@ -1061,9 +1069,12 @@ export class VoiceRouter {
       roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
       prefixRecovery: state.prefixRecovery === true, localHold: options.localHold === true });
     // A resend's source is chosen once, before the command is recorded: recording it can push the
-    // oldest entry out of the 50-entry list, and that entry may be the source.
+    // oldest entry out of the 50-entry list, and that entry may be the source. A typed practice
+    // resend takes its source only from the practice agents' messages: a typed line, or one whose
+    // every part was for a practice agent. Resending a real message would also close its card.
     const resendPick = decision.kind === "resend" && decision.recipient.kind !== "none"
-      ? resendSource(this.heard.list(), { id, time: capturedAt }, this.heard.historyStart) : undefined;
+      ? resendSource(options.practice ? this.heard.list().filter(heard => practiceMessage(heard, options.practice!)) : this.heard.list(),
+        { id, time: capturedAt }, this.heard.historyStart) : undefined;
     // An unsure card reserves its delivery slot so it can still be picked at capacity. A resend
     // card takes one too, unless it only refuses or replaces its source's own unsure card.
     const opensCard = decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest" ||
@@ -1286,7 +1297,7 @@ export class VoiceRouter {
    */
   private routeFocus(utterance: VoiceUtterance, parse: VoiceFocusParse, time: ActionTime,
     options: { localHold?: boolean; mode?: HeardCaptureMode; owner?: string; dictation?: FocusDictation; onCapacity?: () => void; heldSends?: Set<string>;
-      typed?: boolean }): boolean {
+      typed?: boolean; practice?: ReadonlySet<string> }): boolean {
     const { id, capturedAt, text } = utterance;
     const { match } = parse;
     // A full set of cards refuses the capture before anything is recorded, so a retry can open it.
@@ -1315,7 +1326,8 @@ export class VoiceRouter {
       return true;
     }
     recordMatchedName(entry, match.target);
-    this.requestFocus(entry, match.target, { bySound: match.kind === "phonetic", picked: false, owner: options.owner, dictation: options.dictation });
+    this.requestFocus(entry, match.target, { bySound: match.kind === "phonetic", picked: false, owner: options.owner, dictation: options.dictation,
+      practice: options.practice });
     return true;
   }
 
@@ -1340,7 +1352,7 @@ export class VoiceRouter {
    * timer: 5 seconds for the claim, then 5 for the result. The utterance request never waits on it.
    */
   private requestFocus(entry: HeardEntry, captured: SpokenName,
-    options: { bySound: boolean; picked: boolean; owner?: string; dictation?: FocusDictation }): void {
+    options: { bySound: boolean; picked: boolean; owner?: string; dictation?: FocusDictation; practice?: ReadonlySet<string> }): void {
     // A pick can come after the roster moved on: read the agent as it stands now.
     const target = this.state().roster.find(row => row.key === captured.key) ?? captured;
     recordMatchedName(entry, target);
@@ -1354,9 +1366,14 @@ export class VoiceRouter {
       if (options.dictation && options.owner) this.dictateBack(options.owner, options.dictation);
       return;
     }
-    // A later focus replaces an older one in this window, and any "Focus which?" still asking.
+    // A later focus replaces an older one in this window, and any "Focus which?" still asking. A
+    // typed practice focus replaces only the practice agents' own (`practiceOwned`).
     for (const older of this.focusRequests.values()) if (older.windowId === windowId) this.settleFocus(older, "replaced");
-    for (const item of this.open.values()) if (item.focusPick && item.card.id !== entry.id) this.cancel(item.card.id, "Replaced by a later focus.");
+    for (const item of this.open.values()) {
+      if (!item.focusPick || item.card.id === entry.id) continue;
+      if (options.practice && !practiceOwned(item.card, options.practice)) continue;
+      this.cancel(item.card.id, "Replaced by a later focus.");
+    }
     const dictation = options.dictation && windowId === options.owner ? options.dictation : undefined;
     // The phrase belongs to its field's window. A focus sent anywhere else leaves it to be typed now.
     if (options.dictation && !dictation && options.owner) this.dictateBack(options.owner, options.dictation);

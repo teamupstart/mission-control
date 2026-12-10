@@ -349,3 +349,13 @@ test("the live preview of a phrase that could still be switch to or swap to is n
   assert.deepEqual(h.dictated.map(d => d.text), ["Um,", "switch the", "switch the build to main"]);
   h.router.speechFinished("cap-1");
 });
+
+test("a typed practice focus never replaces a real agent's Focus which? card", async () => {
+  const h = harness({ roster: [agent("Steve"), agent("Luna"), agent("Stevie"), agent("Echo")] });
+  const { key } = await h.say("focus Steven");
+  assert.equal(h.cards.at(-1)!.reason, "focus-unsure");
+  const typed = { id: "typed:focus", text: "focus Echo", capturedAt: Date.now(), backend: "fluidaudio" as const, words: [] };
+  assert.equal(await h.router.acceptTyped(typed, [agent("Echo")]), "accepted");
+  assert.equal(h.events.at(-1)?.sessionId, "s:Echo", "the practice agent is focused");
+  assert.equal(h.cards.findLast(card => card.id === key)?.state, "unsure", "the real Focus which? still asks");
+});

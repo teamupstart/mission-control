@@ -105,6 +105,30 @@ test("a typed name never picks the recipient of a real agent's unsure message", 
   await act("real-picker", "cancel");
 });
 
+test("a typed resend never sends on a real agent's message, only the practice agents' own", async (t) => {
+  roster.push(echo);
+  // Two real agents answer to Steve, so a message for Steve asks "Who is this for?".
+  const will = roster.find((row) => row.name === "Will")!;
+  will.name = "Steve";
+  t.after(() => { roster.splice(roster.indexOf(echo), 1); will.name = "Will"; });
+  await say("Steve, check the build", "real-resend");
+  await registry.voiceRouter!.resolution("real-resend");
+  assert.equal(cards.findLast((card) => card.id === "real-resend")?.state, "unsure");
+  assert.equal((await typeLine("send that to Echo")).status, 200);
+  const refused = (await readHeard()).find((heard) => heard.typed && heard.text === "send that to Echo");
+  assert.equal(refused?.resendOf, undefined, "the real message is not the typed resend's source");
+  assert.equal(cards.findLast((card) => card.id === "real-resend")?.state, "unsure", "the real recipient card still asks");
+  await act("real-resend", "cancel");
+
+  // A typed line nobody received is the practice's own, and a typed resend sends it on.
+  await typeLine("Nova, check the build");
+  const lost = await newestTyped("Nova, check the build");
+  await typeLine("send that to Echo, please");
+  const resend = await newestTyped("send that to Echo, please");
+  assert.equal(resend.resendOf?.id, lost.id);
+  await act(resend.id, "cancel");
+});
+
 test("a typed correction never changes a real agent's answer", async (t) => {
   roster.push(echo);
   t.after(() => { roster.splice(roster.indexOf(echo), 1); });

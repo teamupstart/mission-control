@@ -24,13 +24,20 @@ const STOP_GRACE_MS = 5_000;
 const MOD_BUILD_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const STALE_GUARD_MS = 30_000;
+/**
+ * Every log the run writes, by name. `runStep` and `startChild` open a log only through `logPath`,
+ * which refuses a name not listed here, and the symlink guard covers exactly this list. So a new
+ * build step or child has to be added here to start at all, and is guarded the moment it is.
+ */
+export const LOG_NAMES = ["build-native", "build-modv2", "server", "modv2", "foreman"];
 /** Every file under the state home that this run writes through, so none may be a symlink. */
-const SCRATCH_WRITE_PATHS = [
-  "logs",
-  "token",
-  "claude-settings.json",
-  ...["build-native", "build-modv2", "server", "modv2", "foreman"].map((name) => join("logs", `${name}.log`)),
-];
+export const SCRATCH_WRITE_PATHS = ["logs", "token", "claude-settings.json", ...LOG_NAMES.map((name) => join("logs", `${name}.log`))];
+
+/** The log file for a registered log name under `logsDir`. */
+export function logPath(logsDir, name) {
+  if (!LOG_NAMES.includes(name)) throw new Error(`no log is registered for "${name}"; add it to LOG_NAMES so the scratch-state guard covers it`);
+  return join(logsDir, `${name}.log`);
+}
 
 /**
  * The agents the stack can open, keyed by the flag that selects one (`--claude`). Each entry names
@@ -252,6 +259,14 @@ function pidAlive(pid) {
  * Returns the function that releases it.
  */
 export function acquireRunLock(lockDir, isAlive = pidAlive) {
+  // The lock and its recovery guard are written through like the scratch state, so neither may be a
+  // symlink: a checked-out branch can carry one, and reading the holder through it would trust a
+  // directory outside the checkout.
+  for (const path of [lockDir, `${lockDir}.recover`]) {
+    let stat = null;
+    try { stat = lstatSync(path); } catch { /* absent is the normal case */ }
+    if (stat?.isSymbolicLink()) throw new Error(`refusing to use ${path}: it is a symlink. Remove it and run again.`);
+  }
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       mkdirSync(lockDir);
@@ -322,17 +337,18 @@ function portFree(port) {
   });
 }
 
-/** Runs a build step to completion with its output in `log`, and stops the run if it fails. */
-function runStep(name, command, args, opts) {
-  const fd = openSync(opts.log, "w");
+/** Runs a build step to completion with its output in its registered log, and stops the run if it fails. */
+export function runStep(name, command, args, opts) {
+  const log = logPath(opts.logsDir, name);
+  const fd = openSync(log, "w");
   const result = spawnSync(command, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", fd, fd] });
   closeSync(fd);
-  if (result.status !== 0) throw new Error(`${name} failed; see ${opts.log}`);
+  if (result.status !== 0) throw new Error(`${name} failed; see ${log}`);
 }
 
 /** Starts a long-running child in its own process group, so it can be stopped with everything it started. */
 export function startChild(name, command, args, opts) {
-  const fd = openSync(join(opts.logsDir, `${name}.log`), "w");
+  const fd = openSync(logPath(opts.logsDir, name), "w");
   const child = spawn(command, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", fd, fd], detached: true });
   closeSync(fd);
   // A command that cannot start emits `error` and never `exit`, so it has to be reported here.
@@ -461,9 +477,9 @@ async function main() {
   const env = stackEnv(process.env, port, paths);
   const tsx = join(repoRoot, "node_modules", ".bin", "tsx");
   say("building the native addon and the v2 mod");
-  runStep("build:native", "npm", ["run", "build:native"], { cwd: repoRoot, env, log: join(paths.logsDir, "build-native.log") });
+  runStep("build-native", "npm", ["run", "build:native"], { cwd: repoRoot, env, logsDir: paths.logsDir });
   // Built once before Claude opens, so `--plugin-dir` names a folder that exists; the watcher keeps it current.
-  runStep("build:modv2", process.execPath, ["--import", "tsx", "scripts/build-modv2.ts"], { cwd: repoRoot, env, log: join(paths.logsDir, "build-modv2.log") });
+  runStep("build-modv2", process.execPath, ["--import", "tsx", "scripts/build-modv2.ts"], { cwd: repoRoot, env, logsDir: paths.logsDir });
 
   const children = [];
   let stopping = null;
@@ -483,7 +499,7 @@ async function main() {
   children.push(startChild("modv2", process.execPath, ["--import", "tsx", "scripts/build-modv2.ts", "--watch"], childOpts));
 
   say(`waiting for the daemon on port ${port}`);
-  const health = await waitForHealth(port, join(paths.logsDir, "server.log"));
+  const health = await waitForHealth(port, logPath(paths.logsDir, "server"));
   if (!daemonBelongsToRun(health?.pid, server.child.pid)) {
     throw new Error(`the daemon answering on port ${port} (pid ${health?.pid}) is not this run's. Another Mission Control took the port first; stop it and run again.`);
   }
@@ -492,8 +508,8 @@ async function main() {
   // the mod (checked in place, never installed) and doctor. Run where the agent will open, because the
   // trust step trusts the repository it runs from. A failed step is reported and the stack goes on.
   const cwd = process.env.INIT_CWD || process.cwd();
-  if (!(await waitForModBuild(join(paths.logsDir, "modv2.log")))) {
-    say(`the mod's watch build has not published yet (see ${join(paths.logsDir, "modv2.log")}); setup may report it missing`);
+  if (!(await waitForModBuild(logPath(paths.logsDir, "modv2")))) {
+    say(`the mod's watch build has not published yet (see ${logPath(paths.logsDir, "modv2")}); setup may report it missing`);
   }
   say("running mctl setup");
   const setup = setupCommand(repoRoot);
@@ -515,7 +531,7 @@ async function main() {
   say(`daemon   http://127.0.0.1:${port}  (state ${STATE_DIR_NAME}/)`);
   say(foremanLeads
     ? "foreman  running, autopilot on: enabled backlog tasks launch real agents"
-    : `foreman  not leading yet; the banner shows "Foreman stopped" until it does (see ${join(paths.logsDir, "foreman.log")})`);
+    : `foreman  not leading yet; the banner shows "Foreman stopped" until it does (see ${logPath(paths.logsDir, "foreman")})`);
   say(`logs     ${paths.logsDir}`);
   const launcher = LAUNCHERS[agent];
   say(`opening ${launcher.label} in ${cwd}`);

@@ -43,3 +43,7 @@ export interface StartedChild { name: string; child: import("node:child_process"
 export function startChild(name: string, command: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; logsDir: string; onError?: (name: string, error: Error) => void }): StartedChild;
 export function stopAll(children: StartedChild[]): Promise<void>;
 export function childErrorHandler(hooks: { say: (line: string) => void; stop: () => Promise<void>; exit: (code: number) => void }): (name: string, error: Error) => void;
+export const LOG_NAMES: readonly string[];
+export const SCRATCH_WRITE_PATHS: readonly string[];
+export function logPath(logsDir: string, name: string): string;
+export function runStep(name: string, command: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; logsDir: string }): void;

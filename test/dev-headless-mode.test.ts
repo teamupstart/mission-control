@@ -7,14 +7,18 @@ import {
   DEFAULT_AGENT,
   DEV_PORT,
   LAUNCHERS,
+  LOG_NAMES,
+  SCRATCH_WRITE_PATHS,
   acquireRunLock,
   assertScratchHome,
   assertScratchInCheckout,
   childErrorHandler,
   daemonBelongsToRun,
   launcherUnavailableError,
+  logPath,
   nestedLaunchError,
   processGroupOf,
+  runStep,
   claudeCommand,
   claudeEnv,
   devPaths,
@@ -198,6 +202,53 @@ test("a symlink at a path the run writes through is refused, even inside a real 
   symlinkSync(outside, join(home, "claude-settings.json"));
   assert.throws(() => assertScratchInCheckout(repo, home), /claude-settings\.json: it is a symlink/);
   assert.equal(readFileSync(outside, "utf8"), "keep");
+});
+
+test("every path the run writes through is guarded, because the guard and the log openers read one registry", () => {
+  assert.deepEqual([...LOG_NAMES], ["build-native", "build-modv2", "server", "modv2", "foreman"]);
+  for (const name of LOG_NAMES) assert.ok(SCRATCH_WRITE_PATHS.includes(join("logs", `${name}.log`)), `${name} is guarded`);
+
+  const outside = join(tempDir("dev-registry-outside-"), "precious.txt");
+  writeFileSync(outside, "keep");
+  for (const target of SCRATCH_WRITE_PATHS) {
+    const repo = tempDir("dev-registry-repo-");
+    const home = join(repo, ".dev-state");
+    mkdirSync(join(home, "logs"), { recursive: true });
+    if (target !== "logs") symlinkSync(outside, join(home, target));
+    else {
+      rmSync(join(home, "logs"), { recursive: true });
+      symlinkSync(tempDir("dev-registry-dir-"), join(home, "logs"));
+    }
+    assert.throws(() => assertScratchInCheckout(repo, home), /it is a symlink/, target);
+  }
+  assert.equal(readFileSync(outside, "utf8"), "keep");
+});
+
+test("a log can only be opened by a registered name, so a new step cannot slip past the guard", () => {
+  const logsDir = tempDir("dev-logname-");
+  assert.equal(logPath(logsDir, "server"), join(logsDir, "server.log"));
+  assert.throws(() => logPath(logsDir, "indexer"), /no log is registered for "indexer".*LOG_NAMES/);
+  const opts = { cwd: logsDir, env: process.env, logsDir };
+  assert.throws(() => startChild("indexer", process.execPath, ["-e", ""], opts), /no log is registered/);
+  assert.throws(() => runStep("indexer", process.execPath, ["-e", ""], opts), /no log is registered/);
+  assert.equal(existsSync(join(logsDir, "indexer.log")), false, "nothing was opened");
+  runStep("build-native", process.execPath, ["-e", "console.log('built')"], opts);
+  assert.equal(readFileSync(join(logsDir, "build-native.log"), "utf8").trim(), "built");
+  assert.throws(() => runStep("build-modv2", process.execPath, ["-e", "process.exit(3)"], opts), /build-modv2 failed; see .*build-modv2\.log/);
+});
+
+test("a run lock or recovery guard that is a symlink is refused before anything is read or written", () => {
+  const base = tempDir("dev-lock-symlink-");
+  const elsewhere = tempDir("dev-lock-elsewhere-");
+  writeFileSync(join(elsewhere, "pid"), "999999");
+  const lockDir = join(base, ".dev-state.lock");
+  symlinkSync(elsewhere, lockDir);
+  assert.throws(() => acquireRunLock(lockDir, () => false), /refusing to use .*\.dev-state\.lock: it is a symlink/);
+  rmSync(lockDir);
+  symlinkSync(join(base, "nowhere"), `${lockDir}.recover`);
+  assert.throws(() => acquireRunLock(lockDir, () => false), /\.recover: it is a symlink/);
+  assert.equal(existsSync(lockDir), false, "no lock was created");
+  assert.equal(readFileSync(join(elsewhere, "pid"), "utf8"), "999999", "the directory behind the link is untouched");
 });
 
 test("an agent that cannot start is reported before anything builds, with how to point at it", () => {

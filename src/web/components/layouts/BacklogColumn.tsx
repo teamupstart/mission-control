@@ -47,6 +47,7 @@ import {
   BacklogFilterEmpty,
   BacklogFilterStrip,
   HighlightedTitle,
+  TaskTextExcerpt,
   backlogShownCount,
   useBacklogFilter,
 } from "../BacklogFilterControls.tsx";
@@ -1014,6 +1015,9 @@ function BacklogCard({
           <HighlightedTitle text={task.title} query={highlight} />
         </button>
       </Tooltip>
+      {/* A search also reaches the task text, which this card shows only in the tooltip
+          above, so a card kept for a word its title lacks shows where the word is. */}
+      <TaskTextExcerpt task={task} query={highlight} className="bl-excerpt" />
       <span className="bl-marks">
         {/* The enable/disable switch sits with the priority picker rather than with the
             launch button because it is triage, not execution: both say how this item

@@ -206,7 +206,10 @@ the session that did the work reaches `published`: the merge is stamped first, a
 merge-driven completion attaches the report just after it. Every evaluation runs off the path
 that queued it, so neither the merge stamp nor the completion waits for git. A sweep at daemon
 start and every ten minutes evaluates up to 50 lessons whose carrying pull request has merged, so
-a merge recorded while the daemon was down, or an evaluation that was lost, still publishes.
+a merge recorded while the daemon was down, or an evaluation that was lost, still publishes. The
+sweep rotates: a lesson left waiting (no readable merge commit yet) goes to the back, so lessons
+that wait cannot hold the batch while others go unread. A merge stamp or an attachment
+evaluates every lesson it names, never capped, even when it arrives beside a pending sweep.
 
 To publish, the ledger takes the merge commit merge tracking recorded beside `merged_at`
 (`merge_commit_sha`, which the pull request poller now asks `gh` for), or the Inspector's

@@ -132,6 +132,30 @@ test("rewriting a merged binding or session episode for the same episode keeps i
     "the old episode keeps it on its historical row");
 });
 
+test("a task bound to an episode after its merge was stamped takes the session episode's merge commit", () => {
+  const d = openDb();
+  d.prepare(`INSERT INTO session_work_episodes (session_id, episode_id, agent_session_id, branch, pr_url, started_at, updated_at)
+    VALUES ('sess-late', 'ep-late', 'agent', 'feat/x', ?, 1, 1)`).run(URL);
+  // Merged before any task owned the episode: only the session episode is stamped.
+  assert.equal(markWorkEpisodeMerged("sess-late", "ep-late", URL, 1_000, SHA), true);
+  const episode = sessionWorkEpisodeFor("sess-late")!;
+  const sessionSha = (d.prepare("SELECT merge_commit_sha AS s FROM session_work_episodes WHERE session_id = 'sess-late'").get() as { s: string | null }).s;
+  assert.deepEqual([episode.mergedAt, sessionSha], [1_000, SHA]);
+  // The registry binds the task from the session episode, `mergedAt` and all; the binding type
+  // carries no sha, so the write takes it from the session episode.
+  bindTaskWorkEpisode({
+    taskId: "task-late", episodeId: "ep-late", sessionId: "sess-late", agentSessionId: "agent", branch: "feat/x", prUrl: URL,
+    prHeadSha: null, mergedAt: episode.mergedAt, boundAt: 5, updatedAt: 5,
+  });
+  assert.deepEqual(episodePullRequest("task-late", "ep-late", null), { prUrl: URL, mergedAt: 1_000, mergeCommitSha: SHA });
+  // An unmerged binding written for the same session episode takes none.
+  bindTaskWorkEpisode({
+    taskId: "task-late-open", episodeId: "ep-late-open", sessionId: "sess-late-open", agentSessionId: "agent", branch: "feat/x", prUrl: URL,
+    prHeadSha: null, mergedAt: null, boundAt: 5, updatedAt: 5,
+  });
+  assert.equal(episodePullRequest("task-late-open", "ep-late-open", null)?.mergeCommitSha, null);
+});
+
 test("the upgrade to schema 123 marks the lesson rows recorded before approval keys, once", () => {
   const d = openDb();
   d.prepare(`INSERT INTO task_outcomes (id, task_id, completed_at, repo_root, task_title, task_kind, outcome, reason, recorded_at, updated_at)

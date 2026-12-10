@@ -42,7 +42,7 @@ import {
 
 /** How often the restart-safe sweep runs. */
 export const LESSON_SWEEP_INTERVAL_MS = 10 * 60_000;
-/** The most lessons one evaluation reads. */
+/** The most lessons one sweep reads. A targeted evaluation reads every lesson it names. */
 export const LESSON_SWEEP_LIMIT = 50;
 /** How long after its merge a lesson waits for a readable merge commit before giving up. */
 export const MERGE_COMMIT_WAIT_MS = 7 * 24 * 60 * 60_000;
@@ -104,8 +104,9 @@ export interface PublicationResult {
 
 /**
  * Evaluate the `committed`, unpublished lessons the filter names whose carrying pull request
- * has merged, at most `LESSON_SWEEP_LIMIT`, oldest first. A lesson whose pull request is open,
- * or closed unmerged, is not evaluated and stays `committed`.
+ * has merged: every one a targeted filter names, or for the sweep (an empty filter) at most
+ * `LESSON_SWEEP_LIMIT`, rotating so that lessons left waiting go to the back. A lesson whose pull
+ * request is open, or closed unmerged, is not evaluated and stays `committed`.
  *
  * - With no merge commit known yet (neither merge tracking nor the Inspector has one), the lesson
  *   waits for the sweep; a week after the merge it records `merge commit unknown` and is no longer
@@ -124,26 +125,50 @@ export async function evaluateLessonPublication(filter: PublicationFilter = {}, 
   const wantedOutcomes = new Set(filter.outcomeIds ?? []);
   const sweep = filter.prUrls === undefined && filter.outcomeIds === undefined;
 
-  const due: Array<{ lesson: PublicationCandidate; carrier: EpisodePullRequest & { mergedAt: number } }> = [];
+  let due: Array<{ lesson: PublicationCandidate; carrier: EpisodePullRequest & { mergedAt: number } }> = [];
   for (const lesson of unpublishedLessons()) {
     if (SETTLED_PUBLICATION_PROBLEMS.some((problem) => hasProblem(lesson.receiptProblem, problem))) continue;
     const carrier = carryingPullRequest(lesson);
     if (!carrier || carrier.mergedAt === null) continue;
     if (!sweep && !wantedOutcomes.has(lesson.outcomeId) && !wantedPrs.has(pullRequestKey(carrier.prUrl))) continue;
     due.push({ lesson, carrier: { ...carrier, mergedAt: carrier.mergedAt } });
-    if (due.length >= LESSON_SWEEP_LIMIT) break;
+  }
+  // A targeted evaluation (a merge stamp, an attachment) reads every lesson it names. The sweep
+  // reads at most `LESSON_SWEEP_LIMIT`, those that waited longest ago first (a lesson never seen
+  // waiting counts as waiting at 0, and ties keep oldest-first order). A lesson left waiting goes
+  // to the back, so lessons that keep waiting for a week cannot hold the batch, and every merged
+  // lesson is read within a few sweeps however many wait ahead of it.
+  if (sweep) {
+    // The sweep sees every candidate, so it also forgets lessons that are no longer waiting.
+    const live = new Set(due.map(({ lesson }) => lessonKey(lesson)));
+    for (const key of lastWaitedAt.keys()) if (!live.has(key)) lastWaitedAt.delete(key);
+    due = due
+      .map((entry, order) => ({ entry, order, waited: lastWaitedAt.get(lessonKey(entry.lesson)) ?? 0 }))
+      .sort((a, b) => a.waited - b.waited || a.order - b.order)
+      .slice(0, LESSON_SWEEP_LIMIT)
+      .map(({ entry }) => entry);
   }
 
   for (const { lesson, carrier } of due) {
+    let outcome: keyof PublicationResult;
     try {
-      const outcome = await evaluateOne(lesson, carrier, now);
-      result[outcome] += 1;
+      outcome = await evaluateOne(lesson, carrier, now);
     } catch (error) {
-      result.waiting += 1;
+      outcome = "waiting";
       console.error("[outcome-ledger] could not evaluate the publication of", lesson.path, "in", lesson.repoRoot, error);
     }
+    result[outcome] += 1;
+    if (outcome === "waiting") lastWaitedAt.set(lessonKey(lesson), now);
+    else lastWaitedAt.delete(lessonKey(lesson));
   }
   return result;
+}
+
+/** When each lesson last came out of an evaluation still waiting: the sweep's rotation order. */
+const lastWaitedAt = new Map<string, number>();
+
+function lessonKey(lesson: Pick<PublicationCandidate, "outcomeId" | "repoRoot" | "path">): string {
+  return `${lesson.outcomeId}\0${lesson.repoRoot}\0${lesson.path}`;
 }
 
 async function evaluateOne(
@@ -227,13 +252,19 @@ function schedule(): void {
   scheduled = true;
   setImmediate(() => {
     scheduled = false;
-    const filter: PublicationFilter = pending.sweep
-      ? {}
-      : { prUrls: [...pending.prUrls], outcomeIds: [...pending.outcomeIds] };
+    // Targeted requests run first and in full, then the capped sweep, so a merge stamp queued
+    // beside a sweep is never folded into the sweep's batch and cut off by its limit.
+    const targeted: PublicationFilter | null = pending.prUrls.size > 0 || pending.outcomeIds.size > 0
+      ? { prUrls: [...pending.prUrls], outcomeIds: [...pending.outcomeIds] }
+      : null;
+    const sweep = pending.sweep;
     pending.sweep = false;
     pending.prUrls.clear();
     pending.outcomeIds.clear();
-    running = evaluateLessonPublication(filter)
+    running = (async () => {
+      if (targeted) await evaluateLessonPublication(targeted);
+      if (sweep) await evaluateLessonPublication();
+    })()
       .then(() => undefined, (error: unknown) => console.error("[outcome-ledger] lesson publication failed:", error))
       .finally(() => {
         running = null;

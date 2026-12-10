@@ -30,7 +30,7 @@ const { LessonPageSchema, TaskOutcomeResponseSchema } = await import("../src/sha
 const { setLiveRetroCorrections } = await import("../src/server/outcome-ledger/evidence.ts");
 const { listLessons, listTaskOutcomes } = await import("../src/server/outcome-ledger/read.ts");
 const { insertReportLessons, insertRetroReport, insertTaskOutcome } = await import("../src/server/outcome-ledger/store.ts");
-const { drainLessonPublication, evaluateLessonPublication, startLessonPublication, MERGE_COMMIT_WAIT_MS } =
+const { drainLessonPublication, evaluateLessonPublication, queueLessonPublication, startLessonPublication, MERGE_COMMIT_WAIT_MS } =
   await import("../src/server/outcome-ledger/publish.ts");
 const { answerApproves } = await import("../src/server/outcome-ledger/receipt.ts");
 const { approvalKeyOf } = await import("../src/server/outcome-ledger/git.ts");
@@ -386,6 +386,68 @@ test("a merge commit git cannot read is logged and waits, then after a week reco
   );
   // The fresh lesson is still waiting; the stale one is no longer evaluated at all.
   await assertNotSwept(stale.w.task.id, 1);
+});
+
+/**
+ * `count` committed lessons, oldest first, each carried by its own merged pull request with no
+ * merge commit known: each one waits. The last is the newest and merged over a week ago, so
+ * evaluating it settles it as `merge commit unknown`. Seeded in the database alone: waiting
+ * needs no git.
+ */
+function seedWaitingLessons(prefix: string, count: number): { late: { taskId: string; prUrl: string } } {
+  let late = { taskId: "", prUrl: "" };
+  for (let i = 0; i < count; i += 1) {
+    const isLate = i === count - 1;
+    const taskId = `${prefix}-${i}`;
+    const episodeId = `ep-${taskId}`;
+    const prUrl = `https://github.com/fixture/${prefix}/pull/${i + 1}`;
+    const outcomeId = `o-${taskId}`;
+    insertTaskOutcome({
+      id: outcomeId, taskId, completedAt: 1_000 + i, episodeId, sessionId: `s-${taskId}`, repoRoot: "/fake/rotation",
+      taskTitle: taskId, taskKind: "ship", origin: null, outcome: "lesson", reason: "committed", retroReasons: [],
+      reviewId: "rv-rotation", retroTaskId: null, workPrUrl: null, workMergedAt: null, workMergeSha: null, recordedAt: 1_000 + i,
+    });
+    const report = {
+      id: `r-${taskId}`, taskId, episodeKey: episodeId, sessionId: `s-${taskId}`, reporterTaskId: taskId, reviewId: "rv-rotation",
+      result: "committed" as const, commits: [{ repoRoot: "/fake/rotation", sha: "c".repeat(40) }],
+      lessons: [{
+        repoRoot: "/fake/rotation", path: `${MEMORY}/${taskId}.md`, change: "added" as const, contentSha256: "0".repeat(64),
+        commit: "c".repeat(40), approval: "rv-rotation", state: "committed" as const, receiptProblem: null, carrierEpisodeId: episodeId,
+      }],
+      outcomeId, reportedAt: 1_000 + i, attachedAt: 1_000 + i, updatedAt: 1_000 + i,
+    };
+    insertRetroReport(report);
+    insertReportLessons(outcomeId, report, 1_000 + i);
+    const mergedAt = isLate ? Date.now() - MERGE_COMMIT_WAIT_MS - DAY : Date.now();
+    bindTaskWorkEpisode({
+      taskId, episodeId, sessionId: `s-${taskId}`, agentSessionId: "agent", branch: "feat/rotation", prUrl, prHeadSha: null,
+      mergedAt, boundAt: 1, updatedAt: 1,
+    });
+    if (isLate) late = { taskId, prUrl };
+  }
+  return { late };
+}
+
+test("the sweep rotates: lessons that keep waiting cannot hold its batch", async (t) => {
+  setup(t, { publisher: false });
+  // Fifty older lessons fill the first batch and keep waiting; the newest is the fifty-first.
+  const { late } = seedWaitingLessons("rotation", 51);
+  assert.deepEqual(await evaluateLessonPublication(), { published: 0, settled: 0, waiting: 50 }, "the first sweep reads the fifty oldest");
+  assert.deepEqual(lessonsOf(late.taskId).map((l) => [l.state, l.receiptProblem]), [["committed", null]], "not reached yet");
+  // The fifty just left waiting go to the back, so the next sweep reaches the newest first.
+  assert.deepEqual(await evaluateLessonPublication(), { published: 0, settled: 1, waiting: 49 });
+  assert.deepEqual(lessonsOf(late.taskId).map((l) => [l.state, l.receiptProblem]), [["committed", "merge commit unknown"]]);
+});
+
+test("a merge stamp queued beside a pending sweep is evaluated in full, not cut off by the sweep's limit", async (t) => {
+  setup(t, { publisher: false });
+  const { late } = seedWaitingLessons("beside", 51);
+  // Queued together, as a merge stamp landing while a sweep is pending would be.
+  queueLessonPublication({ sweep: true });
+  queueLessonPublication({ prUrl: late.prUrl });
+  await drainLessonPublication();
+  assert.deepEqual(lessonsOf(late.taskId).map((l) => [l.state, l.receiptProblem]), [["committed", "merge commit unknown"]],
+    "the targeted lesson, fifty-first in age, was read");
 });
 
 test("a lesson in an attached repository is published by that repository's work_episode_prs pull request", async (t) => {

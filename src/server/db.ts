@@ -9791,8 +9791,14 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
     d.prepare(
       `INSERT INTO task_work_episode_bindings
          (task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-          merged_at, bound_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          merged_at, merge_commit_sha, bound_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+         -- A binding written already merged (a task bound to an episode after its merge was
+         -- stamped) takes that merge's commit from the session episode it was built from, so
+         -- the sha is not left behind on a row the next rollover overwrites.
+         CASE WHEN ? IS NOT NULL THEN (SELECT merge_commit_sha FROM session_work_episodes
+           WHERE session_id = ? AND episode_id = ? AND pr_url = ? AND merged_at IS NOT NULL) END,
+         ?, ?)
        ON CONFLICT(task_id) DO UPDATE SET
          episode_id       = excluded.episode_id,
          session_id       = excluded.session_id,
@@ -9812,9 +9818,12 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
            THEN task_work_episode_bindings.work_head_sha ELSE NULL END,
          merged_at        = excluded.merged_at,
          -- The merge commit belongs to the merge it was stamped with: kept while this write
-         -- keeps that merge on the same episode, dropped with it otherwise.
-         merge_commit_sha = CASE WHEN task_work_episode_bindings.episode_id = excluded.episode_id
-           AND excluded.merged_at IS NOT NULL THEN task_work_episode_bindings.merge_commit_sha ELSE NULL END,
+         -- keeps that merge on the same episode, taken from the session episode for a binding
+         -- that arrives already merged, and dropped with the merge otherwise.
+         merge_commit_sha = CASE WHEN excluded.merged_at IS NULL THEN NULL
+           WHEN task_work_episode_bindings.episode_id = excluded.episode_id
+             THEN COALESCE(task_work_episode_bindings.merge_commit_sha, excluded.merge_commit_sha)
+           ELSE excluded.merge_commit_sha END,
          -- Keep the earliest binding for this episode, including a recovered earlier start.
          bound_at         = CASE WHEN task_work_episode_bindings.episode_id = excluded.episode_id
            AND task_work_episode_bindings.agent_session_id = excluded.agent_session_id
@@ -9829,6 +9838,7 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
       binding.prUrl,
       binding.prHeadSha,
       binding.mergedAt,
+      binding.mergedAt, binding.sessionId, binding.episodeId, binding.prUrl,
       binding.boundAt,
       binding.updatedAt,
     );

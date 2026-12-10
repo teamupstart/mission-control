@@ -8,6 +8,7 @@ import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
 import { RecentlyHeard } from "./components/RecentlyHeard.tsx";
+import { HeldReplies } from "./components/HeldReplies.tsx";
 import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/VoiceFloatingSurface.tsx";
 import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
@@ -5439,7 +5440,8 @@ export function App(): React.JSX.Element {
         return result.state === "failed" || result.state === "refused" ? { ok: false, error: result.error } : { ok: true };
       },
     }} /></VoiceHintsContext.Provider>;
-  const history = <RecentlyHeard roster={voiceRoster} mode={voice?.mode ?? "off"} />;
+  const history = <><HeldReplies summary={voice?.callHold} roster={voiceRoster} mode={voice?.mode} />
+    <RecentlyHeard roster={voiceRoster} mode={voice?.mode ?? "off"} /></>;
 
   return (
     <OverlayHost value={overlays}>

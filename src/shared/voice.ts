@@ -11,6 +11,7 @@ import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceS
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
 import type { HeardCaptureMode } from "./voice-heard-log.ts";
+import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 
@@ -106,6 +107,12 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
   /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
   sayCallSign: z.boolean(),
+  /**
+   * While a call is detected, keep every line a session or resident would speak in the held list
+   * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
+   * spoken during a call either way.
+   */
+  holdDuringCalls: z.boolean(),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
@@ -117,6 +124,7 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
+  holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
@@ -494,6 +502,11 @@ export interface VoiceState {
   muted?: boolean;
   planFormsByVoice?: boolean;
   speech: VoiceSpeechState;
+  /**
+   * Spoken replies held during a call: present while the Spoken inbox announcements preview is
+   * on. The list itself is read from `GET /api/voice/held` whenever `revision` changes.
+   */
+  callHold?: CallHoldSummary;
   mode: VoiceMode;
   /** Orders mode transitions within one daemon across HTTP replies and the event stream.
    * Absent on the off state and on snapshots from older daemons. */
@@ -647,6 +660,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     canonicalVoiceModel(state.model),
     voice && [voice.engine, voice.id], reason, job && [job.id, job.purpose, job.state, job.cardId],
     entries(catalog.neural), entries(catalog.system), canonicalVoiceModel(model), lastAudition && [lastAudition.id, lastAudition.state],
+    state.callHold ?? null,
   ]);
 }
 

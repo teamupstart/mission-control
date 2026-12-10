@@ -3,6 +3,7 @@ import type { ReportItem } from "@shared/reports.ts";
 import { reportToRead } from "@shared/reports.ts";
 import type { ResidentRunSummary } from "@shared/residents.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
+import { sessionCallSign } from "@shared/display-name.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import {
   ANNOUNCEMENT_FRESH_MS, announcementKey, inboxAnnouncementLine, residentSpeakerKey, sessionSpeakerKey,
@@ -44,6 +45,8 @@ export interface Speaker {
   sourceKey: string;
   /** The exact built-in voice. A resident run's comes from its pinned revision. */
   voiceId: string;
+  /** The name to show for it where no call sign is known: the resident's, else the task title or session name. */
+  name?: string;
 }
 
 export function resolveSpeaker(
@@ -57,10 +60,13 @@ export function resolveSpeaker(
     ? registry.listResidentRuns().find(candidate => candidate.taskId === taskId) : undefined;
   if (run) {
     const sourceKey = residentSpeakerKey(run.profileId);
-    return { sourceKey, voiceId: run.settings.identity.voice ?? speakers.voice(sourceKey) };
+    return { sourceKey, voiceId: run.settings.identity.voice ?? speakers.voice(sourceKey),
+      name: run.settings.identity.name };
   }
   const sourceKey = sessionSpeakerKey(from.sessionId);
-  return { sourceKey, voiceId: speakers.voice(sourceKey) };
+  const session = registry.getSession(from.sessionId);
+  const name = session && (sessionCallSign(session) ?? session.task?.title ?? session.name);
+  return { sourceKey, voiceId: speakers.voice(sourceKey), ...(name && { name }) };
 }
 
 interface Entry {
@@ -130,6 +136,9 @@ export class InboxAnnouncer {
       priority: "background",
       voice: { engine: "neural", id: entry.speaker.voiceId },
       speaker: entry.speaker.sourceKey,
+      speakerName: entry.speaker.name,
+      // A question or decision form waits on the operator; a report only tells them something.
+      kind: () => entry.category === "report" ? "update" : "needs-you",
       valid: () => this.valid(entry),
       render: () => this.render(entry),
       handedOff: () => { entry.handedTopic = this.topic(entry); },

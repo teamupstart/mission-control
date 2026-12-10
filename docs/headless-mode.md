@@ -63,7 +63,28 @@ mctl status --json   # the global block as JSON
 mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
 ```
 
-`--line` shows running and waiting always, and blocked, ready and queued only when above zero, so it is safe to call from your own statusline script. `--json` and `--line` give up after 1.5 seconds and, when the daemon is down, the flag is off or the daemon is too old, print nothing and exit 1, so a statusline never hangs or shows an error. Plain `mctl status` prints the reason to stderr. The band uses the same formatter (`src/shared/home-dispatch-status.ts`).
+`--line` shows running and waiting always, and blocked, ready and queued only when above zero, so it is safe to call from your own statusline script. `--json` and `--line` give up after 1.5 seconds and, when the daemon is down, the flag is off or the daemon is too old, print nothing and exit 1, so a statusline never hangs or shows an error. Plain `mctl status` prints the reason to stderr and says which failure it was: the daemon did not answer (with the address it tried), headless mode is off, the token was refused, the daemon answered another HTTP status, or the answer is not one this `mctl` reads. The band uses the same formatter (`src/shared/home-dispatch-status.ts`).
+
+## The v2 mod foundation (alpha)
+
+The v2 mod is a second Claude Code plugin, `mission-controller`, built from `src/modv2` beside the v1 mod in `src/mod`. This is its foundation: the banner above the prompt, the poller that feeds it and the notices it toasts. The inbox pane, the launcher and the keyboard shortcuts are added to it later. **Nothing installs it yet.** `mctl setup` and the packaged app's staged marketplace still carry the v1 mod only, so v1 stays the mod that ships. v2 is built, tested and packed so it can be loaded by hand.
+
+| Command | What it does |
+| --- | --- |
+| `npm run build:modv2` | Builds the plugin into `dist/modv2/mission-controller/`. `npm run build` runs it. |
+| `npm run dev:modv2` | Rebuilds that folder on every save. A session started with `claude --plugin-dir dist/modv2/mission-controller` hot-reloads each rebuild. |
+| `npm run test:modv2` | Builds the plugin and runs `src/modv2/engine-tests` with `claude plugin test`. It skips with a message when `claude` is not installed, and it is not part of `npm test`. |
+
+To try it, start Mission Control with the `headless-mode` flag on, then run `claude --plugin-dir dist/modv2/mission-controller`. A mod loaded this way registers each session with the daemon as v1 does and reads the same daemon routes, so it is held to the same `src/mod/allowed-calls.json`: the build refuses a daemon path outside it, and `hooks/mod-calls.json` carries the hash of the bundle that passed. The bundle may not exceed 900 KiB, because Claude Code does not load a hooks module over 1 MiB.
+
+- **The banner** shows running and needs-you counts, the counts by task kind, and a health row (the daemon, Foreman, and a link to the app). `/mission-control-banner` shows or hides it and `/mission-control [on|off|reset]` does the same for every component; both are remembered across sessions. The banner survives `/clear` and a resume: the conversation changes but the process does not, so the mod registers the new session id with the daemon instead of stopping.
+- **The poller** reads the global inbox on an adaptive schedule: every 5 seconds while you are active (a prompt or a finished turn in the last 2 minutes), every 30 seconds when quiet or when the daemon is degraded, and for an unreachable daemon a backoff from 5 seconds doubling to a 60 second cap. Session start and the end of every turn fetch at once. The schedule lives in `src/modv2/hooks/poll-policy.ts`.
+- **Notices** toast what changed between two polls, such as a task that now needs you, and a repository the daemon just trusted or Live delivery being off.
+- **A version disagreement** is said once, with the command to run. When the mod and the daemon are on different versions the toast names the fix (`mctl setup`, or updating Mission Control when the mod is the newer one), and when the daemon's `minModApi` is newer than the mod's API the daemon refuses it, the banner says it needs a newer mod, and the poller stops calling it.
+
+Packaging: electron-builder drops every TypeScript declaration file from the app, and `claude plugin validate` refuses a plugin whose manifest names a missing `types` file. `scripts/packaged-mod-files.mjs` runs as the `afterPack` hook (and from `scripts/package-distribution.mjs` for signed builds). It copies each `types` file the built `dist/modv2` manifests name back into the app before signing, and fails packaging if one is missing. `npm run smoke` checks the built v2 plugin and that the staged marketplace lists v1 only.
+
+`src/modv2/types/claude-code.d.ts` is the Claude Code mod API, vendored and generated. Do not edit or reformat it; replace it whole when the engine's API changes. `src/modv2/types/index.d.ts` is the `$.state` contract that the plugin's manifest names.
 
 ## The packaged app
 

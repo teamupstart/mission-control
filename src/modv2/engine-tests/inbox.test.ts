@@ -470,3 +470,33 @@ test("the inbox pane survives /clear, and a session that exits tears it down", a
   expect(await gone.find({ type: "Text", text: /fix-auth-bug/ })).toBeUndefined();
   await gone.unmount();
 });
+
+// The launcher's own command carries the inbox words: `inbox` and `check` open the pane and put the
+// keyboard on it, `pane` shows or hides it, and none of them touches the daemon's launcher routes.
+const DISPATCH = (args: string) => ({ command: "mission-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+
+test("/mission-dispatch inbox and check open the pane with the keyboard on it, and pane shows it", async ($, on) => {
+  const opened: { focus?: boolean }[] = [];
+  const clock = world(on, [], opened);
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(opened.length).toBe(0);
+
+  for (const word of ["inbox", "check"]) {
+    const before = opened.length;
+    const result = await $.command.run(DISPATCH(word));
+    await clock.settle();
+    expect(result.exitCode ?? 0).toBe(0);
+    expect(result.text ?? "").not.toMatch(/not available/);
+    expect(opened.length).toBeGreaterThan(before);
+    expect(opened.at(-1)?.focus).toBe(true);
+  }
+
+  // `pane` is the plain toggle: with the pane stored shown by the focus above, it hides it, and a second one shows it again.
+  const hidden = await $.command.run(DISPATCH("pane"));
+  expect(hidden.text ?? "").toMatch(/inbox hidden/);
+  const shown = await $.command.run(DISPATCH("pane"));
+  await clock.settle();
+  expect(shown.text ?? "").toMatch(/inbox shown/);
+  expect(opened.at(-1)?.focus).toBeUndefined();
+});

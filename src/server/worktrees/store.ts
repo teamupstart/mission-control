@@ -171,6 +171,12 @@ export interface WorktreeSlotRow {
   returnedInstallProof: string | null;
   /** The sweep moved output out of this slot since its setup command last ran. */
   setupStale: boolean;
+  /**
+   * The prepared layer: sorted repository-relative paths, without trailing slashes, the slot
+   * keeps between leases while Lease-owned slot state is on. Null is "unknown", and every ignored
+   * entry is then lease output. A stored value that is not such an array also reads as null.
+   */
+  preparedLayer: string[] | null;
   /** The commit the fingerprint was taken at. */
   depsFingerprintSha: string | null;
   depsClaimedAt: number | null;
@@ -201,6 +207,18 @@ function poolRow(row: Record<string, unknown>): WorktreePoolRow {
 // A preview grant marks its root proof when the install needs selective cleanup.
 // The marker alone means there was no root proof for a subsequent preview skip.
 const SELECTIVE_INSTALL = "selective:";
+
+function preparedLayer(value: unknown): string[] | null {
+  if (typeof value !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.every((path) => typeof path === "string" && path !== "")
+      ? parsed as string[]
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
   const storedRoots = nullableString(row.deps_installed_roots);
@@ -240,6 +258,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     depsRequireSelectiveReset,
     returnedInstallProof: nullableString(row.returned_install_proof),
     setupStale: Number(row.setup_stale ?? 0) === 1,
+    preparedLayer: preparedLayer(row.prepared_layer),
     depsFingerprintSha: nullableString(row.deps_fingerprint_sha),
     depsClaimedAt: row.deps_claimed_at === null || row.deps_claimed_at === undefined
       ? null
@@ -733,6 +752,26 @@ export class WorktreeStore {
   /** A flag, not a transition: the version stays, so the caller's compare-and-swap still holds. */
   markSetupStale(slotId: string): void {
     this.db.prepare("UPDATE worktree_slots SET setup_stale = 1 WHERE id = ?").run(slotId);
+  }
+
+  /**
+   * Record the slot's prepared layer. Not a transition: the version stays, so the caller's
+   * compare-and-swap still holds. False when the slot moved on from that version.
+   */
+  recordPreparedLayer(slotId: string, version: number, layer: readonly string[]): boolean {
+    const changed = this.db.prepare("UPDATE worktree_slots SET prepared_layer = ? WHERE id = ? AND version = ?")
+      .run(JSON.stringify([...layer]), slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /**
+   * Forget the prepared layer, and with it the claim fingerprint that could skip reinstalling
+   * it: the next lease deletes every ignored entry and runs its setup and claim again.
+   */
+  clearPreparedLayer(slotId: string, version: number): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET prepared_layer = NULL, deps_fingerprint = NULL,
+      deps_installed_roots = NULL, deps_fingerprint_sha = NULL WHERE id = ? AND version = ?`).run(slotId, version);
+    return Number(changed.changes) === 1;
   }
 
   /** Under the slot lock, retire both warm proofs before a sweep can displace the install. */

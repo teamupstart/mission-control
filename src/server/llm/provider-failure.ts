@@ -45,6 +45,8 @@ function classifyProviderFailure(message: string, code?: string | null): Provide
   if (
     code && /^(?:unauthenticated|api_key_invalid)$/i.test(code)
     || /\b(?:not logged in|failed to authenticate|401 unauthorized|invalid api key|invalid_api_key|api_key_invalid|api key not valid|unauthenticated|authentication_error|missing bearer or basic authentication)\b/i.test(message)
+    // A login another process rotated: "OAuth token revoked", "OAuth token has expired", "token_revoked".
+    || /\b(?:oauth (?:access )?token (?:was |has been |has |is )?(?:revoked|expired)|token_revoked|token_expired)\b/i.test(message)
   )
     return "authentication";
   return isTokenExhaustion(message, code) ? "token_exhausted" : "retryable";

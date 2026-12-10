@@ -69,6 +69,8 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   const disabled = () => state.mode === "off";
 
   let directPress: { session: string; press: number } | undefined;
+  // The press held now that never reached the listener's pipe. Every report of that hold says so.
+  let undeliveredPress: number | undefined;
   function cancelDirectPress() {
     if (directPress) listener?.holdEdge({ ...directPress, action: "cancel" });
     directPress = undefined;
@@ -80,8 +82,10 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     const microphone = systemPreferences.getMediaAccessStatus("microphone");
     const controls = owner.report();
     lastReportUs = Math.max(controls.reportedAtHostUs, lastReportUs + 1);
+    const undelivered = controls.pushToTalk && undeliveredPress !== undefined && controls.pushToTalkPressedAtHostUs === undeliveredPress;
     return {
       ...controls,
+      ...(undelivered && { pushToTalkUndelivered: true }),
       reportedAtHostUs: lastReportUs,
       capabilities: {
         ...controls.capabilities,
@@ -120,15 +124,27 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
 
   async function sendEdge(current: NonNullable<typeof connection>, owner: VoiceHardware) {
     const edge = lastEdge = makeReport(owner);
-    if (edge.pushToTalkSession && edge.pushToTalk && edge.pushToTalkPressedAtHostUs !== undefined &&
-        localHoldAllowed(state, edge.callActive) && edge.microphone === "granted") {
-      directPress = { session: edge.pushToTalkSession, press: edge.pushToTalkPressedAtHostUs };
-      listener?.holdEdge({ ...directPress, action: "start" });
+    const press = edge.pushToTalk ? edge.pushToTalkPressedAtHostUs : undefined;
+    let delivered = false;
+    if (edge.pushToTalkSession && press !== undefined && localHoldAllowed(state) && edge.microphone === "granted") {
+      directPress = { session: edge.pushToTalkSession, press };
+      delivered = !!listener?.holdEdge({ ...directPress, action: "start" });
+      // No transcript or device names: the line says only whether the listener could be told.
+      if (!delivered) {
+        logMain(`Voice push-to-talk press not delivered to the listener pressUs=${press} listener=${listener ? "not-running" : "absent"}`);
+      }
+    } else if (press !== undefined && state.localHoldPolicy) {
+      logMain(`Voice push-to-talk press not forwarded pressUs=${press} mode=${state.mode} microphone=${edge.microphone}`);
+      if (directPress) cancelDirectPress();
     } else if (directPress) {
       const release = edge.pushToTalkReleasedAtHostUs;
       listener?.holdEdge(release === undefined ? { ...directPress, action: "cancel" } : { ...directPress, action: "release", release });
       directPress = undefined;
     }
+    // The daemon cannot see the pipe. Tell it this press never reached the listener, so it does not
+    // authorize a hold nothing is capturing; it weighs this only where direct holds are in force.
+    undeliveredPress = edge.pushToTalkSession && press !== undefined && !delivered ? press : undefined;
+    if (undeliveredPress !== undefined) edge.pushToTalkUndelivered = true;
     if (edge.pushToTalk) return deliver(current, owner, edge);
     // Key-up closes capture. Bound both the wait for a lost reply and the retries.
     // Reuse the original timestamp so even an in-flight retry cannot end a newer hold.
@@ -141,7 +157,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   }
 
   function requestReport(): Promise<boolean> {
-    if (directPress && hardware && !localHoldAllowed(state, hardware.report().callActive)) cancelDirectPress();
+    if (directPress && !localHoldAllowed(state)) cancelDirectPress();
     if (hardware && connection && hardware.holdingToTalk !== (lastEdge?.pushToTalk ?? false)) {
       return sendEdge(connection, hardware);
     }

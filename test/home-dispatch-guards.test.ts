@@ -159,10 +159,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
   // `editable-intent` off.
+  // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
+  // which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 550);
+  assert.equal(others.length, 555);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a631067d2b3e107ced2427e1ddc9ed02eb0958057788cb64f0dd95420a3485c5");
+    "bb7ccc9761014a297132304d7f4bab72c931226ff44175bfd83ea4cf814dc779");
 });
 
 function sourceFiles(dir: string): string[] {

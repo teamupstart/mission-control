@@ -1,8 +1,10 @@
 import { dirname, join } from "node:path";
 import { stateDir } from "../../shared/harness-runtime.mjs";
 import { askAloudPossible, focusLinePossible, resolveSpeechVoice, type VoiceSpeechCatalog } from "@shared/voice-speech.ts";
-import { speakerCallSign } from "@shared/voice-announcements.ts";
-import { VoiceSpeechManager, type VoiceSynthesizer } from "./speech.ts";
+import { boundedSpokenLine, speakerCallSign, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from "./speech.ts";
+import { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore, type CallHoldStore, type HeldLinePlayer } from "./call-holds.ts";
+import { speakerStore } from "./speakers.ts";
 import { TranscriptPreview } from "./transcript.ts";
 import { CaptureGrants } from "./capture-grants.ts";
 import { voiceProcessBirth } from "./process-birth.ts";
@@ -17,7 +19,7 @@ import {
   VOICE_FLAG,
   VOICE_FIRST_PREVIEW_HOLD_FLAG,
   VOICE_LOCAL_HOLDS_FLAG,
-  VOICE_PREFIX_RECOVERY_FLAG,
+  VOICE_CARD_FILL_FLAG, VOICE_PREFIX_RECOVERY_FLAG,
   VOICE_FIRST_PREVIEW_VOICED_MS,
   VOICE_MODEL_STATE_NONE,
   VOICE_HELLO_LAPSE_MS,
@@ -26,6 +28,7 @@ import {
   VoiceListenerIdSchema,
   VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_DICTATION_HANDOFF_GRACE_MS,
+  VOICE_HOLD_NOT_SENT_GRACE_MS,
   VOICE_MAX_HOLD_MS,
   VOICE_LEGACY_HOLD_MS,
   voiceMode,
@@ -41,6 +44,7 @@ import {
   type VoiceCapabilities,
   transcriptTail, type TranscriptSample,
   type VoiceConfig,
+  type VoiceHoldBlock,
   type VoiceInputDevice,
   type VoiceListenerHello,
   type VoiceModelState,
@@ -54,6 +58,13 @@ import { voiceHostTimeUs } from "./host-clock.ts";
 import { NeuralSynthesizer } from "./synthesizer.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
 
+/** A dedicated push-to-talk hold that ended with no capture the daemon could accept. */
+export interface VoiceHoldNotSent {
+  reason: VoiceHoldBlock;
+  holdMs: number;
+  pressUs: number;
+}
+
 /** What the store reads. The defaults are the daemon's; a test hands in its own. */
 export interface VoiceStateDeps {
   now(): number;
@@ -63,6 +74,10 @@ export interface VoiceStateDeps {
   speechBackend?: { neural(): VoiceSpeechCatalog["neural"]; model(): VoiceModelState; synthesizer: VoiceSynthesizer };
   /** The at-most-once owner for announcements; without it none is admitted. */
   announcementClaims?: AnnouncementClaims;
+  /** Where lines held during a call are kept. Absent, they are kept in memory only. */
+  callHolds?: CallHoldStore;
+  /** Whether the operator muted a speaker (`session:<id>` or `resident:<id>`). Absent, none is. */
+  speakerMuted?(sourceKey: string): boolean;
   enabled(id: FeatureFlagId): boolean;
   config(): VoiceConfig;
   saveHotkey?(chord: string): void;
@@ -173,6 +188,22 @@ export class VoiceStateStore {
   private latestRelease?: string;
   /** What the capture owner last reported of dictation it has not posted yet, and since when. */
   private dictation?: { owner: string; open: number; since: number; seq?: number };
+  /**
+   * Why the directive last computed authorizes no capture. Read only while a dedicated hold is down,
+   * where it means the listener cannot deliver this press however long the key stays down.
+   */
+  private captureBlock?: VoiceHoldBlock;
+  /** The dedicated hold the desktop reports down that the daemon authorizes no capture for, and why. */
+  private holdBlock?: { press: number; reason: VoiceHoldBlock };
+  /** Holds that ended without a capture the daemon could accept, awaiting the listener's own outcome. */
+  private unheardHolds: Array<{ press: number; reason: VoiceHoldBlock; holdMs: number; endedAt: number; timer: unknown }> = [];
+  /** Host time of the listener's latest outcome that names no direct hold: a posted utterance or a drop report. */
+  private lastListenerOutcomeUs = -1;
+  /** Direct presses the listener has reported an outcome for, by the press in their `grant:press` revision. */
+  private accountedPresses = new Set<number>();
+  /** The press the desktop reports it could not hand to the listener's private hold pipe. */
+  private undeliveredPress?: number;
+  private readonly holdNotSentListeners = new Set<(event: VoiceHoldNotSent) => void>();
   private dictationExpiry?: ReturnType<typeof setTimeout>;
   // Heartbeat expiry transfers the lease but cannot close a previous owner's microphone.
   private grants?: CaptureGrants;
@@ -184,6 +215,14 @@ export class VoiceStateStore {
   private manager?: VoiceSpeechManager;
   private muted = false;
   private playbackOff = false;
+  /** Whether the last publication was holding lines for a call, so each start and end is seen once. */
+  private holdingCall = false;
+  private held?: CallHoldQueue;
+  /** The speech job playing a held line, so Stop can end it. */
+  private heldJob?: string;
+  /** Inside `publish`: a held-list change publishes again once this one ends, never in the middle of it. */
+  private publishing = false;
+  private republish = false;
   private get speechDirectory() { return this.deps.speechDirectory ?? join(stateDir(), "voice"); }
 
   /** An authenticated drain request can be the first request after restarting with Voice off. */
@@ -218,7 +257,10 @@ export class VoiceStateStore {
       },
       // "Always say the agent's call sign": the name the roster knows the speaker by, or nothing.
       callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
+      divert: announcement => this.holdingForCall() && this.holdLine(announcement),
       target: (purpose, voice) => {
+        // A call holds every spoken line, Mission Control's own included: nothing plays until it ends.
+        if (this.holdingForCall()) return null;
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;
         if (purpose === "announcement") {
@@ -239,6 +281,10 @@ export class VoiceStateStore {
    * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker
    * never falls back to the global choice or a system voice: it stays silent until its own voice
    * is ready. A detected call or a manual mute silences it whatever auto-mute says.
+   *
+   * `queueDuringTalk` asks for a line that may wait instead of playing at once: holding the talk
+   * key does not make the speaker unavailable then, and neither does a call that holds lines,
+   * since the held list keeps the line for after the call.
    */
   speakerUnavailable(voiceId: string, state = this.state(), queueDuringTalk = false): string | null {
     if (state.mode === "off") return "Voice is off.";
@@ -246,7 +292,7 @@ export class VoiceStateStore {
     const failure = this.manager?.listenerFailure;
     if (failure) return failure.reason;
     if (state.mode === "muted") return "Voice is muted.";
-    if (this.callActive()) return "A call is in progress.";
+    if (this.callActive() && !(queueDuringTalk && this.holdingForCall())) return "A call is in progress.";
     if (!queueDuringTalk && state.mode === "push-to-talk") return "You are holding the talk key.";
     const listener = this.liveHello();
     const blocked = speechListenerBlock(listener?.hello ?? null, !!listener?.speechInstance && this.speech.announced.has(listener.speechInstance), false);
@@ -260,6 +306,84 @@ export class VoiceStateStore {
   callDetected(): boolean {
     return this.callActive();
   }
+
+  /**
+   * Whether a detected call holds spoken lines now: the Spoken inbox announcements preview and
+   * Hold spoken replies during calls are on and the shell reports a call. Nothing plays then, and
+   * every line a session or resident would speak goes to the held list instead.
+   */
+  holdingForCall(): boolean {
+    return this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
+      this.deps.config().spokenReplies.holdDuringCalls && this.callActive();
+  }
+
+  /** The lines held during calls: the one queue, read on first use. */
+  get callHolds(): CallHoldQueue {
+    return this.held ??= new CallHoldQueue({
+      store: this.deps.callHolds ?? memoryCallHoldStore(),
+      wallNow: this.deps.wallNow ?? Date.now,
+      changed: () => {
+        if (this.publishing) this.republish = true;
+        else this.publish();
+      },
+      player: this.heldPlayer,
+    });
+  }
+
+  /**
+   * Keep an announcement the call silenced, in the words it would have spoken. Only a line that
+   * would have played now is kept: one its producer no longer wants (stale, muted, switched off)
+   * or one over the spoken-line budget is not, and nothing is while the operator muted Voice, which
+   * drops every line whatever produced it. A replay of a held line is already held.
+   */
+  private holdLine(announcement: AnnouncementJob, alreadyDelivered = false): boolean {
+    if (announcement.heldLineId) return true;
+    // Read the saved mute itself: without a live listener the mode reads unavailable, not muted.
+    const config = this.deps.config();
+    if (config.listeningMode !== "push-to-talk" && config.muted) return false;
+    announcement.refreshPolicy?.();
+    if (!announcement.valid(alreadyDelivered)) return false;
+    const text = boundedSpokenLine(announcement.render());
+    if (text === null) return false;
+    const name = speakerCallSign(announcement.speaker, this.rosterSource?.() ?? []) ?? announcement.speakerName ?? "An agent";
+    this.callHolds.hold({ speaker: announcement.speaker, name, voiceId: announcement.voice.id,
+      kind: announcement.kind, text });
+    return true;
+  }
+
+  /**
+   * Plays a held line in its speaker's voice, as an interactive announcement under a fresh key, so
+   * the at-most-once claim of the original line never refuses the operator's own Play.
+   */
+  private readonly heldPlayer: HeldLinePlayer = {
+    play: (line, done) => {
+      if (this.callActive()) return "Wait for the call to end.";
+      if (this.deps.speakerMuted?.(line.speaker)) return `${line.name} is muted. Unmute it to play its replies.`;
+      const reason = this.speakerUnavailable(line.voiceId);
+      if (reason) return reason;
+      let ended = false;
+      const job = this.speech.open("announcement", "", null, {
+        eventKey: "held:" + line.id + ":" + randomUUID(), priority: "interactive", heldLineId: line.id,
+        voice: { engine: "neural", id: line.voiceId }, speaker: line.speaker, speakerName: line.name, kind: line.kind,
+        // Rechecked at every publication: a call, a source mute or the preview turning off stops it.
+        valid: () => this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
+          this.deps.config().speech.playback && !this.callActive() && !this.deps.speakerMuted?.(line.speaker) &&
+          this.callHolds.has(line.id),
+        render: () => line.text,
+        settled: outcome => {
+          ended = true;
+          done(outcome === "finished" ? "finished" : outcome === "failed" || outcome === "timed-out" ? "failed" : "stopped");
+        },
+      });
+      if (!job) return ended ? null : "Another line is playing. Try again when it ends.";
+      this.heldJob = job.id;
+      return null;
+    },
+    stop: () => {
+      if (this.heldJob) this.manager?.stop(this.heldJob);
+      this.heldJob = undefined;
+    },
+  };
 
   private callActive(): boolean {
     return !!this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS;
@@ -433,8 +557,7 @@ export class VoiceStateStore {
     const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
       sameInput && last.recipients === recipients ? last.directive.localHold : undefined;
     const freshReadings = this.liveHello() && this.freshReport();
-    const eligible = !!(freshReadings || previousLocal) && granted && !this.manager?.held &&
-      localHoldAllowed(state, !!this.report?.report.callActive);
+    const eligible = !!(freshReadings || previousLocal) && granted && !this.manager?.held && localHoldAllowed(state);
     const direct = this.directCapture;
     if (direct && !local && direct.throughUs === undefined) direct.throughUs = this.hostNowUs();
     const directPress = press !== null && direct !== undefined && direct.session === state.pushToTalkSession &&
@@ -444,6 +567,8 @@ export class VoiceStateStore {
     const armed = eligible && (press === null || interrupted ||
       (!!previousLocal && last?.issuedAt !== undefined && !!direct && press >= direct.grantFromUs));
     const capture = (!directPress || armed) && (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
+    this.captureBlock = capture ? undefined : !granted ? "microphone" : this.manager?.held ? "speaker"
+      : local && !eligible ? "listener" : "grant";
     const sameCapture = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
       !!last.directive.localHold === armed && last.directive.capture === capture && sameInput && last.recipients === recipients && last.press === press;
     // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
@@ -848,9 +973,14 @@ export class VoiceStateStore {
         phase: this.preview.phase, text: transcriptTail(this.preview.text, config.transcriptWords) } }),
       ...(holdLimitMs !== undefined && { holdLimitMs }),
       ...(dedicated && captureHello?.backend === "fluidaudio" && captureHello.version === "4.3" && this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG) &&
-        { localHoldPolicy: { autoMuteDuringCalls: config.autoMuteDuringCalls } }),
+        // Always false: an older desktop withholds the pipe press during a call when this is true,
+        // while this daemon authorizes that hold, so the indicator would claim a capture it never made.
+        { localHoldPolicy: { autoMuteDuringCalls: false } }),
       ...(this.pushToTalkSession && { pushToTalkSession: this.pushToTalkSession }),
+      ...(mode === "push-to-talk" && this.pushToTalkSession && this.holdBlock?.press === this.report?.keyChangedHostUs &&
+        { pushToTalkBlocked: this.holdBlock!.reason }),
       planFormsByVoice: config.planFormsByVoice,
+      ...(this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) && { callHold: this.callHolds.summary() }),
       muted: config.muted,
       mode,
       speech: { ...resolved, job, lastAudition: manager.lastAudition, catalog, model },
@@ -882,6 +1012,7 @@ export class VoiceStateStore {
     const captureSeconds = longCapture ? (holdLimitMs !== undefined ? config.captureSeconds : 60) : undefined;
     return { mode, roster, backend, holdLimitMs, captureSeconds, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
       separatorWord: config.separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG),
+      cardFill: this.deps.enabled(VOICE_CARD_FILL_FLAG),
       focusBringsForward: config.focusBringsForward };
   }
 
@@ -1008,6 +1139,10 @@ export class VoiceStateStore {
       if (this.localKeyHistory.length > 16) this.discardedKeyThrough = this.localKeyHistory.shift()!;
     }
     this.report = { at: observedAt, keyChangedHostUs, report: { ...report, pushToTalk: down } };
+    // Sticky for its press: a report that omits the flag cannot say a lost press reached the listener.
+    if (down && report.pushToTalkUndelivered && report.pushToTalkPressedAtHostUs === keyChangedHostUs) {
+      this.undeliveredPress = keyChangedHostUs ?? undefined;
+    }
     if (report.microphone) this.microphone.shell = { at: observedAt, reading: { permission: report.microphone, source: "shell" } };
     if (held?.capture && !staleKey && heldSince !== null && eventAt !== undefined &&
         eventAt - heldSince < this.holdLimitMs() * 1000 &&
@@ -1031,11 +1166,29 @@ export class VoiceStateStore {
 
   /** Recompute and tell every subscriber, then arm the timer for the next lapse. */
   publish(): VoiceState {
+    // Nested publications (the speech manager's) run at once, as they always have. Only a held-list
+    // change that lands mid-publication waits for it to end (`callHolds.changed`).
+    if (this.publishing) return this.publishOnce();
+    this.publishing = true;
+    let state: VoiceState;
+    try { state = this.publishOnce(); }
+    finally { this.publishing = false; }
+    if (this.republish) {
+      this.republish = false;
+      state = this.publish();
+    }
+    return state;
+  }
+
+  private publishOnce(): VoiceState {
     if (this.hello && !this.backendSelected(this.hello.hello.backend)) {
       this.hello = null;
       this.lastDirective = undefined;
     }
     const enabled = this.deps.enabled(VOICE_FLAG);
+    // Held lines store spoken words, and only Voice with the preview on can show or clear them.
+    // Without either, they are deleted: at daemon start, when a flag turns off, or once the preview is retired.
+    if (!enabled || !this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG)) this.callHolds.discardIfAny();
     this.manager?.setEnabled(enabled);
     const config = enabled ? this.deps.config() : undefined;
     const automatic = config?.listeningMode === "always-on";
@@ -1050,10 +1203,22 @@ export class VoiceStateStore {
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
       this.manager?.stopAll("ask");
     }
-    // A detected call silences announcements even with call auto-mute off, and a focus
-    // confirmation whatever its stage: one already handed to the listener stops through the
-    // listener's stop handshake. Holding the talk key silences a confirmation too.
-    if (enabled && this.callActive()) {
+    // A call that holds lines (Hold spoken replies during calls) starts and ends once each. Its
+    // start retires every line waiting or playing, keeping each announcement in the held list, and
+    // stops Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
+    const holding = enabled && this.holdingForCall();
+    if (holding !== this.holdingCall) {
+      this.holdingCall = holding;
+      if (holding) this.callHolds.callStarted();
+      else this.callHolds.callEnded();
+    }
+    if (holding) {
+      this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
+      this.manager?.stopAll();
+    } else if (enabled && this.callActive()) {
+      // Without the hold, a detected call still silences announcements even with call auto-mute
+      // off, and a focus confirmation whatever its stage: one already handed to the listener stops
+      // through the listener's stop handshake. Holding the talk key silences a confirmation too.
       this.manager?.stopAll("announcement");
       this.manager?.stopAll("confirmation");
     } else if (enabled && this.state().mode === "push-to-talk") {
@@ -1067,6 +1232,7 @@ export class VoiceStateStore {
     }
     this.manager?.revalidate();
     const state = this.state();
+    const computed = !!this.lastDirective;
     if (this.lastDirective) {
       const directive = this.directive(state);
       if (this.preview && !this.previewAllowed(this.preview, directive)) {
@@ -1074,6 +1240,9 @@ export class VoiceStateStore {
         delete state.transcript;
       }
     }
+    const blocked = this.trackHoldBlock(state, computed);
+    if (blocked) state.pushToTalkBlocked = blocked;
+    else delete state.pushToTalkBlocked;
     for (const listener of Array.from(this.listeners)) {
       try { listener(state); }
       catch (error) { console.warn("[voice] state listener failed:", error); }
@@ -1083,6 +1252,113 @@ export class VoiceStateStore {
     // and the frames it causes follow, never precede, the one that released it.
     this.manager?.resume();
     return state;
+  }
+
+  /**
+   * The indicator says "Listening while held" from the desktop's key-down. Follow whether the daemon
+   * actually authorizes capture for that press, so the state can say it does not, and so a hold that
+   * ends without one is reported instead of vanishing. Returns the block for the current press.
+   */
+  private trackHoldBlock(state: VoiceState, computed: boolean): VoiceHoldBlock | undefined {
+    const press = this.report?.keyChangedHostUs ?? null;
+    const holding = !!state.pushToTalkSession && state.mode === "push-to-talk" && press !== null;
+    const previous = this.holdBlock;
+    if (previous && (!holding || previous.press !== press)) {
+      this.holdBlock = undefined;
+      // The key-up's own stamp when it ended the hold; otherwise the hold ended now (a lapse or the watchdog).
+      const endedUs = !holding && press !== null && press > previous.press ? press : this.hostNowUs();
+      this.scheduleUnheardHold(previous, endedUs);
+    }
+    if (!holding) return;
+    const reason = this.holdReason(state, computed);
+    if (!reason) {
+      this.holdBlock = undefined;
+      return;
+    }
+    if (this.holdBlock?.press !== press || this.holdBlock.reason !== reason) {
+      console.warn(`[voice] push-to-talk hold has no capture reason=${reason} pressUs=${press}`);
+    }
+    this.holdBlock = { press, reason };
+    return reason;
+  }
+
+  /** Why the press now down captures nothing, if it does not. */
+  private holdReason(state: VoiceState, computed: boolean): VoiceHoldBlock | undefined {
+    const press = this.report?.keyChangedHostUs ?? null;
+    if (!state.pushToTalkSession || state.mode !== "push-to-talk" || press === null) return;
+    // No directive computed since the listener's hello means none was served to cover this press.
+    // A direct hold opens only on the desktop's pipe edge, so a press the desktop could not hand over
+    // is not captured even under a directive that authorizes it.
+    const undelivered = !!state.localHoldPolicy && this.undeliveredPress === press;
+    return (computed ? this.captureBlock : "listener") ?? (undelivered ? "listener" : undefined);
+  }
+
+  /**
+   * A directive poll can change what the daemon authorizes for the held press with nothing else
+   * publishing, such as the listener's first poll after a press. Publish only when it changes the
+   * hold's block, so an authorized press stops reading Not listening.
+   */
+  refreshHoldBlock(state = this.state()): void {
+    const press = this.report?.keyChangedHostUs ?? null;
+    const published = this.holdBlock?.press === press ? this.holdBlock.reason : undefined;
+    if (this.holdReason(state, !!this.lastDirective) !== published) this.publish();
+  }
+
+  private scheduleUnheardHold(hold: { press: number; reason: VoiceHoldBlock }, endedUs: number): void {
+    const entry = { ...hold, holdMs: Math.max(0, Math.round((endedUs - hold.press) / 1000)), endedAt: this.deps.now(), timer: null as unknown };
+    this.unheardHolds.push(entry);
+    entry.timer = this.schedule(() => this.settleUnheardHold(entry), VOICE_HOLD_NOT_SENT_GRACE_MS);
+  }
+
+  /** Report a hold the daemon could not authorize, unless the listener has reported it first. */
+  private settleUnheardHold(entry: VoiceStateStore["unheardHolds"][number]): void {
+    if (!this.unheardHolds.includes(entry)) return;
+    // A released capture still decoding or posting will report its own outcome, with its words.
+    if (!this.accounted(entry.press) && this.dictationOpen() && this.deps.now() - entry.endedAt < this.dictationWaitMs()) {
+      entry.timer = this.schedule(() => this.settleUnheardHold(entry), VOICE_HOLD_NOT_SENT_GRACE_MS);
+      return;
+    }
+    this.unheardHolds.splice(this.unheardHolds.indexOf(entry), 1);
+    if (this.accounted(entry.press) || !this.deps.enabled(VOICE_FLAG)) return;
+    console.warn(`[voice] push-to-talk hold not sent reason=${entry.reason} holdMs=${entry.holdMs} pressUs=${entry.press}`);
+    const event = { reason: entry.reason, holdMs: entry.holdMs, pressUs: entry.press };
+    for (const listener of Array.from(this.holdNotSentListeners)) {
+      try { listener(event); }
+      catch (error) { console.warn("[voice] hold notice listener failed:", error); }
+    }
+  }
+
+  /**
+   * A posted utterance or a listener drop report. A direct hold's revision names its press, so the
+   * outcome accounts for that hold alone; a late one from an earlier hold cannot hide this one's
+   * notice. Any other revision accounts for every hold pressed before it arrived.
+   */
+  noteListenerOutcome(revision?: string): void {
+    const press = Number(revision?.match(/:(\d+)$/u)?.[1] ?? Number.NaN);
+    if (Number.isSafeInteger(press) && this.localKeyHistory.includes(press)) {
+      this.accountedPresses.add(press);
+      if (this.accountedPresses.size > 16) this.accountedPresses.delete(this.accountedPresses.values().next().value!);
+    } else {
+      this.lastListenerOutcomeUs = this.hostNowUs();
+    }
+  }
+
+  private accounted(press: number): boolean {
+    return this.accountedPresses.has(press) || this.lastListenerOutcomeUs >= press;
+  }
+
+  /** Called once for each dedicated hold that ended with no capture the daemon could accept. */
+  onHoldNotSent(listener: (event: VoiceHoldNotSent) => void): () => void {
+    this.holdNotSentListeners.add(listener);
+    return () => { this.holdNotSentListeners.delete(listener); };
+  }
+
+  private schedule(fn: () => void, ms: number): unknown {
+    return (this.deps.setTimer ?? ((callback: () => void, delayMs: number) => {
+      const handle = setTimeout(callback, delayMs);
+      handle.unref?.();
+      return handle;
+    }))(fn, ms);
   }
 
   onChange(listener: (state: VoiceState) => void): () => void {
@@ -1101,6 +1377,10 @@ export class VoiceStateStore {
     this.manager = undefined;
     this.muted = false;
     this.playbackOff = false;
+    this.held?.stopPlayback(false);
+    this.held = undefined;
+    this.heldJob = undefined;
+    this.holdingCall = false;
     this.pushToTalkSession = undefined;
     this.directCapture = undefined;
     this.servedOnsetGrants = 0;
@@ -1116,6 +1396,13 @@ export class VoiceStateStore {
     this.latestRelease = undefined;
     this.dictation = undefined;
     clearTimeout(this.dictationExpiry);
+    for (const hold of this.unheardHolds) (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(hold.timer);
+    this.unheardHolds = [];
+    this.holdBlock = undefined;
+    this.captureBlock = undefined;
+    this.lastListenerOutcomeUs = -1;
+    this.accountedPresses.clear();
+    this.undeliveredPress = undefined;
     this.lastDirective = undefined;
     this.grants?.close();
     this.cancelWindowOpen = false;
@@ -1148,12 +1435,7 @@ export class VoiceStateStore {
     }
     if (lapses.length === 0) return;
     const wait = Math.min(...lapses) - now;
-    const set = this.deps.setTimer ?? ((fn: () => void, ms: number) => {
-      const handle = setTimeout(fn, ms);
-      handle.unref?.();
-      return handle;
-    });
-    this.timer = set(() => {
+    this.timer = this.schedule(() => {
       this.timer = null;
       this.publish();
     }, wait);
@@ -1174,6 +1456,8 @@ export const voiceStateStore = new VoiceStateStore({
   saveHotkey: hotkey => { setVoiceConfig({ hotkey }); },
   model: () => voiceModelManager.state(),
   announcementClaims,
+  callHolds: databaseCallHoldStore(),
+  speakerMuted: sourceKey => speakerStore.muted(sourceKey),
   speechBackend: {
     model: () => speechModelManager.state(),
     neural: () => VOICE_SPEECH_NEURAL_VOICES.map(({ id, name, detail }) => ({ id, name, detail })),

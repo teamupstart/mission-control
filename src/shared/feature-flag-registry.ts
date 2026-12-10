@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
@@ -51,6 +51,13 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+/**
+ * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
+ * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
+ * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
+ */
+export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 
 /**
  * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
@@ -205,6 +212,14 @@ export const FEATURE_FLAGS = [
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
   },
   {
+    id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
+    label: "Lease-owned slot state",
+    description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
+    stage: "preview",
+    sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
+    keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
+  },
+  {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
     description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
@@ -338,6 +353,17 @@ export const FEATURE_FLAGS = [
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
       "first five words", "phantom", "push-to-talk", "who is this for"],
+  },
+  {
+    id: VOICE_CARD_FILL_FLAG,
+    label: "Voice card fill without a name",
+    description:
+      "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
+      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
+      "Starting with a call sign still sends a message to that agent.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,

@@ -1,6 +1,7 @@
 import {
   isActiveSetupDependencyId,
   SETUP_DEPENDENCY_INFO,
+  setupDependencyFlagOn,
   type ActiveSetupDependencyId,
   type SetupDependencyId,
   type SetupDependencyInfo,
@@ -20,6 +21,8 @@ import type {
 } from "../terminal/targets.ts";
 import { FIXED_OS_EXECUTABLES } from "../executables/catalog.ts";
 import type { ExecutableId } from "@shared/executables.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 
 const NPM_PACKAGE = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 // A bare formula or cask, or one qualified by its tap (`owner/tap/formula`), which Homebrew
@@ -153,6 +156,8 @@ export interface SetupInstallExecutionDeps {
   resolveExecutable(id: ExecutableId): Promise<string | null>;
   /** Whether the hidden ai-conductor integration is offered; defaults to the daemon's switch. */
   conductorIntegration?(): boolean;
+  /** The live preview-flag reader; defaults to the daemon's resolved flags. */
+  flagEnabled?(id: FeatureFlagId): boolean;
 }
 
 /** Dependencies routes may override without moving command ownership into a caller. */
@@ -200,6 +205,11 @@ export async function executeSetupInstall(
   // A dependency Setup does not list has no remedy to run either.
   if (!setupDependencyAvailable(body.id, deps.conductorIntegration?.() ?? conductorIntegrationEnabled())) {
     return refused(body.id, info.label, CONDUCTOR_UNAVAILABLE_DETAIL, 404);
+  }
+  // Nor does a row whose preview flag, or its family's, is off: Setup hides it, and the live
+  // flags decide here exactly as they decide what Setup lists.
+  if (!setupDependencyFlagOn(body.id, deps.flagEnabled ?? featureEnabled)) {
+    return refused(body.id, info.label, "This setup row is behind a preview feature that is off.", 404);
   }
   const remedy = info.remedy;
 

@@ -3024,7 +3024,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // One grant or revoke of repository trust, applied to the policy as it stands (the same update
   // boundary as auto-trust), so `mctl trust` never replaces the allowlist with an older copy.
+  // Unlike the dashboard's same-origin settings writes, this is `mctl`'s route, so it requires the operator's
+  // daemon token like the rest of the token-guarded surface.
   app.post("/api/workflows/trust", async (c) => {
+    if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, WorkflowTrustChangeSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     try {

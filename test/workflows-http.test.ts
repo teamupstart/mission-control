@@ -1103,3 +1103,21 @@ test("run-scoped Persona feedback validates, persists, edits, and removes idempo
   const terminal = await set({ requestId: "set-terminal", nodeId: "judge", feedback: "Too late" });
   assert.equal(terminal.status, 409);
 });
+
+test("POST /api/workflows/trust applies one grant or revoke to the current policy", async () => {
+  const { request } = fixture();
+  const repo = "/trust-route/repo-a";
+  const grant = await request("/api/workflows/trust", { method: "POST", body: JSON.stringify({ op: "grant", repo, enableLive: false }) });
+  assert.equal(grant.status, 200);
+  const granted = await grant.json() as { repoAllowlist: string[]; repoChanged: boolean; liveChanged: boolean };
+  assert.ok(granted.repoAllowlist.includes(repo));
+  assert.equal(granted.repoChanged, true);
+  assert.equal(granted.liveChanged, false);
+  const again = await (await request("/api/workflows/trust", { method: "POST", body: JSON.stringify({ op: "grant", repo, enableLive: false }) })).json() as { repoChanged: boolean };
+  assert.equal(again.repoChanged, false);
+  const revoked = await (await request("/api/workflows/trust", { method: "POST", body: JSON.stringify({ op: "revoke", repo }) })).json() as { repoAllowlist: string[]; repoChanged: boolean };
+  assert.equal(revoked.repoChanged, true);
+  assert.ok(!revoked.repoAllowlist.includes(repo));
+  const bad = await request("/api/workflows/trust", { method: "POST", body: JSON.stringify({ op: "revoke", repo, repoAllowlist: [] }) });
+  assert.equal(bad.status, 400);
+});

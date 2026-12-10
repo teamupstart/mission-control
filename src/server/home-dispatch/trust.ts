@@ -2,6 +2,7 @@
 // repository adds it to the Workflows allowlist, so a first dispatch there is not refused with
 // `workflow-repo-trust`. Only a registered home session reaches this; `workerRefusal` turns away
 // a dispatched agent before registration, so an agent cannot trust a repository by starting in it.
+import { z } from "zod";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import type { HomeSessionTrust } from "@shared/home-dispatch.ts";
 import { REPO_ALLOWLIST_MAX, type WorkflowPolicyPatch } from "@shared/protocol.ts";
@@ -51,4 +52,59 @@ export function autoTrustRepository(
     console.error(`[trust] not trusting ${repoRoot}:`, err instanceof Error ? err.message : String(err));
     return { repoTrusted: false, autoTrusted: false, liveEnabled: policy.liveEnabled };
   }
+}
+
+/**
+ * What `mctl trust` asks the daemon to change. The daemon applies it to the policy as it is now, so
+ * a grant or revoke never writes back an older copy of the allowlist over an entry that auto-trust
+ * (or the dashboard) added a moment earlier. `enableLive` is separate and explicit: `mctl setup`
+ * trusts a repository without touching the machine-wide Live delivery switch.
+ */
+export const WorkflowTrustChangeSchema = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("grant"), repo: z.string().min(1).max(4096), enableLive: z.boolean() }),
+  z.strictObject({ op: z.literal("revoke"), repo: z.string().min(1).max(4096) }),
+]);
+export type WorkflowTrustChange = z.infer<typeof WorkflowTrustChangeSchema>;
+
+export interface TrustChangeResult {
+  policy: WorkflowPolicy;
+  liveChanged: boolean;
+  /** The repository's own entry was added (grant) or removed (revoke). */
+  repoChanged: boolean;
+}
+
+/** An allowlist entry without a trailing slash, as `repoAllowlisted` compares it. */
+const stripSlash = (entry: string): string => (entry.length > 1 && entry.endsWith("/") ? entry.slice(0, -1) : entry);
+
+/**
+ * Applies one grant or revoke against the current policy. Synchronous for the same reason as
+ * `autoTrustRepository`: the read and the write have no await between them, so they share one
+ * update boundary with auto-trust. Throws when the list is full or the policy refuses the write.
+ */
+export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustPolicyStore = workflowPolicyStore): TrustChangeResult {
+  const current = store.read();
+  const patch: WorkflowPolicyPatch = {};
+  let liveChanged = false;
+  let repoChanged = false;
+  if (change.op === "grant") {
+    if (change.enableLive && !current.liveEnabled) {
+      patch.liveEnabled = true;
+      liveChanged = true;
+    }
+    if (!repoAllowlisted(change.repo, change.repo, current.repoAllowlist)) {
+      if (current.repoAllowlist.length >= REPO_ALLOWLIST_MAX) {
+        throw new Error(`the Workflows allowlist already holds ${REPO_ALLOWLIST_MAX} repositories`);
+      }
+      patch.repoAllowlist = [...current.repoAllowlist, change.repo];
+      repoChanged = true;
+    }
+  } else {
+    const kept = current.repoAllowlist.filter((entry) => stripSlash(entry) !== change.repo);
+    if (kept.length !== current.repoAllowlist.length) {
+      patch.repoAllowlist = kept;
+      repoChanged = true;
+    }
+  }
+  if (!liveChanged && !repoChanged) return { policy: current, liveChanged, repoChanged };
+  return { policy: store.patch(patch), liveChanged, repoChanged };
 }

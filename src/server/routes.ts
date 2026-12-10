@@ -75,6 +75,7 @@ import { sessionControlAuthorization, workflowDecisionAuthorization, type Author
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
+import { changeRepositoryTrust, WorkflowTrustChangeSchema } from "./home-dispatch/trust.ts";
 import {
   localPlanAuthorityContext,
   validatePlanReview,
@@ -3020,6 +3021,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     return c.json(legacyWorkflowConfig());
+  });
+  // One grant or revoke of repository trust, applied to the policy as it stands (the same update
+  // boundary as auto-trust), so `mctl trust` never replaces the allowlist with an older copy.
+  app.post("/api/workflows/trust", async (c) => {
+    const parsed = await parseBody(c, WorkflowTrustChangeSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    try {
+      const { policy, liveChanged, repoChanged } = changeRepositoryTrust(parsed.data);
+      return c.json({ liveEnabled: policy.liveEnabled, repoAllowlist: policy.repoAllowlist, autoTrustRepos: policy.autoTrustRepos, liveChanged, repoChanged });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    }
   });
   app.get("/api/workflows/status", (c) => {
     const manager = workflowManager();

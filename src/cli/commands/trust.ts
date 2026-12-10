@@ -3,7 +3,7 @@ import { grantWorkflowTrust, readWorkflowTrust, repoRootOf, revokeWorkflowTrust,
 import { repoAllowlisted } from "../../shared/allowlist.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
-// Owner: P14. Workflow trust from the command line: the same grant `mctl setup` makes for its repository.
+// Owner: P14. Workflow trust from the command line. `grant` is the explicit act that also turns Live delivery on; `mctl setup` trusts the repository only.
 
 const ACTIONS = ["status", "grant", "revoke"] as const;
 type Action = (typeof ACTIONS)[number];
@@ -50,7 +50,7 @@ export const command: CommandSpec = {
 
     try {
       if (action === "grant" && repoRoot) {
-        const { changes } = await grantWorkflowTrust(deps, repoRoot);
+        const { changes } = await grantWorkflowTrust(deps, repoRoot, { enableLive: true });
         io.stdout(changes.length > 0 ? `${changes.join(" and ")}\n` : `${repoRoot} is already trusted for workflows\n`);
         return 0;
       }

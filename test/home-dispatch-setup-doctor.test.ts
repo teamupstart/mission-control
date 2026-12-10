@@ -455,7 +455,7 @@ test("doctor fails the token check when the daemon refuses the token the mod wou
     r.env.MISSION_API_TOKEN = "stale-token";
     const refused = await r.run("doctor");
     assert.equal(refused.code, 1);
-    assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Point MISSION_HOME at the state directory/);
+    assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Unset MISSION_API_TOKEN, or set it to the token the running Mission Control uses/);
     assert.match(refused.err, /1 of 15 checks failed/);
 
     // No token anywhere: named by the file the mod would read.

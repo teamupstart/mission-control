@@ -198,8 +198,11 @@ export async function checkToken(health: unknown, deps: SetupDeps): Promise<Doct
   const env: DaemonEnv = { ...deps.env, MISSION_HOME: deps.stateDir };
   const token = await readCliToken(env);
   const source = env.MISSION_API_TOKEN?.trim() ? "MISSION_API_TOKEN" : tokenFileCandidates(env).join(" or ");
-  const pointHere = "Point MISSION_HOME at the state directory the running Mission Control uses, then run `mctl doctor` again.";
-  if (!token) return { name: "token", status: "fail", message: `no daemon token in ${source}`, fix: pointHere };
+  const fromEnv = Boolean(env.MISSION_API_TOKEN?.trim());
+  // MISSION_API_TOKEN wins over the state directory, so pointing MISSION_HOME elsewhere would not change which token is sent.
+  const pointState = "Point MISSION_HOME at the state directory the running Mission Control uses, then run `mctl doctor` again.";
+  const pointHere = fromEnv ? "Unset MISSION_API_TOKEN, or set it to the token the running Mission Control uses, then run `mctl doctor` again." : pointState;
+  if (!token) return { name: "token", status: "fail", message: `no daemon token in ${source}`, fix: pointState };
   let reply: Awaited<ReturnType<SetupDeps["fetch"]>>;
   try {
     reply = await daemonCall({ env, fetch: deps.fetch, path: "/dispatch/inbox?repo=*", timeoutMs: HEALTH_TIMEOUT_MS, token });

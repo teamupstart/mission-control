@@ -3,14 +3,14 @@
 // are real, because resolving a worktree to its repository is the part worth proving.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { runCli } from "../src/cli/index.ts";
 import type { CliIo } from "../src/cli/commands/index.ts";
 import { realExec } from "../src/cli/claude-cli.ts";
 import { runSetup } from "../src/cli/setup-steps/run.ts";
-import { grantWorkflowTrust, revokeWorkflowTrust } from "../src/cli/trust.ts";
+import { grantWorkflowTrust, resolveRepoRoot, revokeWorkflowTrust } from "../src/cli/trust.ts";
 import * as trustStep from "../src/cli/setup-steps/trust.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -23,18 +23,38 @@ interface Policy {
 }
 
 /** A daemon that holds the workflow policy and records each call it was given. */
+/**
+ * A daemon that applies `POST /api/workflows/trust` to its own current policy, as the real one does,
+ * and answers the config read and the legacy PATCH the way the dashboard's route would.
+ */
 function fakeDaemon(initial: Policy, options: { status?: number } = {}) {
   const policy: Policy = { ...initial, repoAllowlist: [...initial.repoAllowlist] };
   const calls: Array<{ method: string; url: string; token: string | undefined; body: unknown }> = [];
+  const strip = (entry: string): string => (entry.length > 1 && entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  const covered = (repo: string): boolean => policy.repoAllowlist.some((entry) => strip(entry) === repo || repo.startsWith(strip(entry) + "/"));
   const fetchFake = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
     const method = init.method ?? "GET";
-    calls.push({ method, url, token: init.headers?.["x-harness-token"], body: init.body ? JSON.parse(init.body) : undefined });
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ method, url, token: init.headers?.["x-harness-token"], body });
     const status = options.status ?? 200;
     if (status !== 200) return { ok: false, status, json: async () => ({ error: "refused" }) };
-    if (method === "PATCH") Object.assign(policy, JSON.parse(init.body ?? "{}"));
-    return { ok: true, status, json: async () => ({ ...policy, retention: {}, checkCommands: [] }) };
+    const view = () => ({ ...policy, retention: {}, checkCommands: [] });
+    if (method === "POST" && url.endsWith("/api/workflows/trust")) {
+      let liveChanged = false;
+      let repoChanged = false;
+      if (body.op === "grant") {
+        if (body.enableLive && !policy.liveEnabled) { policy.liveEnabled = true; liveChanged = true; }
+        if (!covered(body.repo)) { policy.repoAllowlist.push(body.repo); repoChanged = true; }
+      } else {
+        const kept = policy.repoAllowlist.filter((entry) => strip(entry) !== body.repo);
+        repoChanged = kept.length !== policy.repoAllowlist.length;
+        policy.repoAllowlist = kept;
+      }
+      return { ok: true, status, json: async () => ({ ...view(), liveChanged, repoChanged }) };
+    }
+    return { ok: true, status, json: async () => view() };
   };
-  return { policy, calls, fetch: fetchFake, patches: () => calls.filter((c) => c.method === "PATCH") };
+  return { policy, calls, fetch: fetchFake, changes: () => calls.filter((c) => c.method === "POST") };
 }
 
 function git(cwd: string, ...args: string[]): void {
@@ -46,7 +66,9 @@ function makeRepo(parent: string, name: string): string {
   const root = join(parent, name);
   mkdirSync(root, { recursive: true });
   git(root, "init", "-q");
-  git(root, "commit", "-q", "--allow-empty", "-m", "init");
+  writeFileSync(join(root, "tracked.txt"), "x");
+  git(root, "add", "tracked.txt");
+  git(root, "commit", "-q", "-m", "init");
   return realpathSync(root);
 }
 
@@ -79,15 +101,16 @@ test("grant turns Live delivery on and trusts the repository in one patch", with
   const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [] });
   const { io, text } = cli(daemon, repo);
   assert.equal(await runCli(["trust", "grant"], io), 0);
-  assert.deepEqual(daemon.patches().map((c) => c.body), [{ liveEnabled: true, repoAllowlist: [repo] }]);
-  assert.equal(daemon.patches()[0]!.token, TOKEN);
+  assert.deepEqual(daemon.changes().map((c) => c.body), [{ op: "grant", repo, enableLive: true }]);
+  assert.equal(daemon.changes()[0]!.token, TOKEN);
   assert.equal(text().out, `turned Live delivery on and trusted ${repo} for workflows\n`);
 }));
 
 test("grant keeps the repositories already trusted and leaves Live delivery alone when it is on", withRepo(async ({ repo }) => {
   const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: ["/other/place"] });
   assert.equal(await runCli(["trust", "grant"], cli(daemon, repo).io), 0);
-  assert.deepEqual(daemon.patches().map((c) => c.body), [{ repoAllowlist: ["/other/place", repo] }]);
+  assert.deepEqual(daemon.changes().map((c) => c.body), [{ op: "grant", repo, enableLive: true }]);
+  assert.deepEqual(daemon.policy.repoAllowlist, ["/other/place", repo]);
 }));
 
 test("grant twice changes nothing the second time", withRepo(async ({ repo }) => {
@@ -95,14 +118,14 @@ test("grant twice changes nothing the second time", withRepo(async ({ repo }) =>
   assert.equal(await runCli(["trust", "grant"], cli(daemon, repo).io), 0);
   const again = cli(daemon, repo);
   assert.equal(await runCli(["trust", "grant"], again.io), 0);
-  assert.equal(daemon.patches().length, 1);
+  assert.deepEqual(daemon.policy.repoAllowlist, [repo], "the second grant adds nothing");
   assert.equal(again.text().out, `${repo} is already trusted for workflows\n`);
 }));
 
 test("a repository under a trusted directory is already trusted", withRepo(async ({ dir, repo }) => {
   const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [dir] });
   assert.equal(await runCli(["trust", "grant"], cli(daemon, repo).io), 0);
-  assert.equal(daemon.patches().length, 0);
+  assert.deepEqual(daemon.policy.repoAllowlist, [dir], "no entry of its own is added under a trusted parent");
 }));
 
 test("a worktree and a subdirectory both resolve to the repository they belong to", withRepo(async ({ dir, repo }) => {
@@ -113,11 +136,11 @@ test("a worktree and a subdirectory both resolve to the repository they belong t
 
   const fromWorktree = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
   assert.equal(await runCli(["trust", "grant"], cli(fromWorktree, realpathSync(worktree)).io), 0);
-  assert.deepEqual(fromWorktree.patches().map((c) => c.body), [{ repoAllowlist: [repo] }]);
+  assert.deepEqual(fromWorktree.policy.repoAllowlist, [repo]);
 
   const fromPath = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
   assert.equal(await runCli(["trust", "grant", "nested"], cli(fromPath, repo).io), 0);
-  assert.deepEqual(fromPath.patches().map((c) => c.body), [{ repoAllowlist: [repo] }]);
+  assert.deepEqual(fromPath.policy.repoAllowlist, [repo]);
 }));
 
 test("revoke removes the repository's own entry and keeps the rest", withRepo(async ({ repo }) => {
@@ -138,7 +161,7 @@ test("revoke says so when a broader grant still covers the repository, and when 
   const parentOnly = fakeDaemon({ liveEnabled: true, repoAllowlist: [dir] });
   const second = cli(parentOnly, repo);
   assert.equal(await runCli(["trust", "revoke"], second.io), 0);
-  assert.equal(parentOnly.patches().length, 0);
+  assert.deepEqual(parentOnly.policy.repoAllowlist, [dir], "nothing to remove");
   assert.equal(second.text().out, `${repo} has no entry of its own; a broader grant still covers it\n`);
 
   const empty = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
@@ -168,7 +191,7 @@ test("status is the default, reads without writing, and has a JSON form", withRe
   const asJson = cli(daemon, repo);
   assert.equal(await runCli(["trust", "status", "--json"], asJson.io), 0);
   assert.deepEqual(JSON.parse(asJson.text().out), { liveEnabled: true, autoTrustRepos: false, repoAllowlist: [repo], repoRoot: repo, trusted: true });
-  assert.equal(daemon.patches().length, 0);
+  assert.equal(daemon.changes().length, 0);
 }));
 
 test("outside a repository status still reports, and grant and revoke refuse", async () => {
@@ -187,7 +210,7 @@ test("outside a repository status still reports, and grant and revoke refuse", a
       assert.equal(await runCli(["trust", action], refused.io), 1);
       assert.match(refused.text().err, /is not in a git repository/);
     }
-    assert.equal(daemon.patches().length, 0);
+    assert.equal(daemon.changes().length, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -221,19 +244,21 @@ test("a 200 whose body is not a workflow configuration is reported, not trusted"
   }
 }));
 
-test("grants and revokes made at the same time all land, none overwrites another", async () => {
+test("a grant or revoke is sent as one change, so an entry added meanwhile survives", async () => {
   const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: ["/seed"] });
-  // Each call to the daemon takes a moment, so unserialized read-modify-write runs would interleave.
+  // Each call takes a moment, and auto-trust (or the dashboard) adds an entry while the CLI's call is in flight.
   const slow = async (url: string, init?: Parameters<typeof daemon.fetch>[1]) => {
     await new Promise((done) => setTimeout(done, 15));
+    if (init?.method === "POST" && !daemon.policy.repoAllowlist.includes("/auto/trusted")) daemon.policy.repoAllowlist.push("/auto/trusted");
     return daemon.fetch(url, init);
   };
   const deps = { env: { MISSION_API_TOKEN: TOKEN, MISSION_PORT: "7961" }, fetch: slow, exec: realExec };
-  const repos = ["/repo/a", "/repo/b", "/repo/c", "/repo/d"];
-  await Promise.all(repos.map((repo) => grantWorkflowTrust(deps, repo)));
-  assert.deepEqual([...daemon.policy.repoAllowlist].sort(), ["/repo/a", "/repo/b", "/repo/c", "/repo/d", "/seed"]);
-  await Promise.all([revokeWorkflowTrust(deps, "/repo/a"), revokeWorkflowTrust(deps, "/repo/c"), grantWorkflowTrust(deps, "/repo/e")]);
-  assert.deepEqual([...daemon.policy.repoAllowlist].sort(), ["/repo/b", "/repo/d", "/repo/e", "/seed"]);
+  await Promise.all(["/repo/a", "/repo/b", "/repo/c"].map((repo) => grantWorkflowTrust(deps, repo, { enableLive: true })));
+  assert.deepEqual([...daemon.policy.repoAllowlist].sort(), ["/auto/trusted", "/repo/a", "/repo/b", "/repo/c", "/seed"]);
+  await Promise.all([revokeWorkflowTrust(deps, "/repo/a"), grantWorkflowTrust(deps, "/repo/d", { enableLive: true })]);
+  assert.deepEqual([...daemon.policy.repoAllowlist].sort(), ["/auto/trusted", "/repo/b", "/repo/c", "/repo/d", "/seed"]);
+  // Every request names the one repository it changes and never carries an allowlist.
+  for (const call of daemon.changes()) assert.deepEqual(Object.keys(call.body as object).sort(), call.body && (call.body as { op: string }).op === "grant" ? ["enableLive", "op", "repo"] : ["op", "repo"]);
 });
 
 test("a grant the daemon's answer does not hold is an error, not a claimed success", async () => {
@@ -241,12 +266,41 @@ test("a grant the daemon's answer does not hold is an error, not a claimed succe
   // A daemon that accepts the write and answers with a list that lacks the repository.
   const dropping = async (url: string, init?: Parameters<typeof daemon.fetch>[1]) => {
     const reply = await daemon.fetch(url, init);
-    if (init?.method !== "PATCH") return reply;
-    return { ok: true, status: 200, json: async () => ({ liveEnabled: true, repoAllowlist: [] }) };
+    if (init?.method !== "POST") return reply;
+    return { ok: true, status: 200, json: async () => ({ liveEnabled: true, repoAllowlist: [], liveChanged: false, repoChanged: true }) };
   };
   const deps = { env: { MISSION_API_TOKEN: TOKEN, MISSION_PORT: "7962" }, fetch: dropping, exec: realExec };
-  await assert.rejects(grantWorkflowTrust(deps, "/repo/a"), /the daemon did not keep the grant for \/repo\/a/);
+  await assert.rejects(grantWorkflowTrust(deps, "/repo/a", { enableLive: true }), /the daemon did not keep the grant for \/repo\/a/);
 });
+
+test("setup's grant leaves Live delivery as the operator set it, and mctl trust grant turns it on", withRepo(async ({ dir, repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [] });
+  const viaSetup = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
+  assert.equal(viaSetup.status, "ok");
+  assert.equal(daemon.policy.liveEnabled, false, "rerunning setup never re-enables delivery");
+  assert.equal(await runCli(["trust", "grant"], cli(daemon, repo).io), 0);
+  assert.equal(daemon.policy.liveEnabled, true, "the explicit grant does");
+}));
+
+test("a checkout whose git directory lives elsewhere resolves to the checkout, not the git directory's parent", withRepo(async ({ dir }) => {
+  // `git init --separate-git-dir` leaves a `.git` file in the checkout and the real directory elsewhere,
+  // here one literally named `.git` under an unrelated parent that must never be trusted.
+  const parent = join(dir, "unrelated-parent");
+  mkdirSync(parent);
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  execFileSync("git", ["init", "-q", "--separate-git-dir", join(parent, ".git"), checkout], { stdio: "ignore" });
+  writeFileSync(join(checkout, "tracked.txt"), "x");
+  git(checkout, "add", "tracked.txt");
+  git(checkout, "commit", "-q", "-m", "init");
+  assert.equal(await resolveRepoRoot(realExec, checkout), realpathSync(checkout));
+  const worktree = join(dir, "linked");
+  git(checkout, "worktree", "add", "-q", worktree, "-b", "linked");
+  assert.equal(await resolveRepoRoot(realExec, realpathSync(worktree)), realpathSync(worktree), "git records no checkout for this layout, so the worktree stands for itself rather than the unrelated parent git guesses");
+  const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
+  assert.equal(await runCli(["trust", "grant"], cli(daemon, checkout).io), 0);
+  assert.deepEqual(daemon.policy.repoAllowlist, [realpathSync(checkout)], "the unrelated parent is not trusted");
+}));
 
 // The setup step: what `mctl setup` does with no question asked.
 
@@ -258,12 +312,14 @@ test("the setup step trusts the repository setup ran from, with no prompt", with
   const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [] });
   const result = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
   assert.equal(result.status, "ok");
-  assert.equal(result.message, `turned Live delivery on and trusted ${repo} for workflows`);
-  assert.deepEqual(daemon.policy, { liveEnabled: true, repoAllowlist: [repo] });
+  // Live delivery is the operator's machine-wide choice: setup trusts the repository and says it is off.
+  assert.match(result.message, new RegExp(`^trusted ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} for workflows; Live delivery is off, so workflows that deliver are still refused \\(run .mctl trust grant. to turn it on\\)$`));
+  assert.deepEqual(daemon.policy, { liveEnabled: false, repoAllowlist: [repo] });
+  assert.deepEqual(daemon.changes().map((c) => c.body), [{ op: "grant", repo, enableLive: false }]);
 
   const again = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
-  assert.equal(again.message, `${repo} is already trusted for workflows`);
-  assert.equal(daemon.patches().length, 1);
+  assert.match(again.message, /is already trusted for workflows; Live delivery is off/);
+  assert.deepEqual(daemon.policy.repoAllowlist, [repo]);
 }));
 
 test("the setup step skips, and never fails, with no directory or outside a repository", async () => {

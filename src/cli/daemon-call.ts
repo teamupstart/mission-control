@@ -8,9 +8,17 @@ import { daemonBaseUrl, readDaemonToken, type DaemonEnv } from "../mod/daemon-li
  * refusal or a bad answer means, because those differ (a statusline stays silent, doctor reports a row).
  */
 
-/** Any `fetch` the commands use: the global one, the CLI's injected one, or a setup step's narrowed one. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type DaemonFetch = (url: string, init?: any) => Promise<any>;
+/** What every call sends. An adapter's `fetch` must accept at least this, so a narrower one fails to type-check. */
+export interface DaemonFetchInit {
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+  signal: AbortSignal;
+  redirect: RequestRedirect;
+}
+
+/** Any `fetch` the commands use, with its own response type: the global one, the CLI's injected one, or a setup step's narrowed one. */
+export type DaemonFetch = (url: string, init: DaemonFetchInit) => Promise<unknown>;
 
 export interface DaemonCall<F extends DaemonFetch> {
   env: DaemonEnv;
@@ -32,11 +40,12 @@ export const readCliToken = (env: DaemonEnv): Promise<string> => readDaemonToken
 export async function daemonCall<F extends DaemonFetch>(call: DaemonCall<F>): Promise<Awaited<ReturnType<F>>> {
   const token = call.token ?? (await readCliToken(call.env));
   const body = call.body === undefined ? undefined : JSON.stringify(call.body);
-  return call.fetch(`${daemonBaseUrl(call.env)}${call.path}`, {
+  const init: DaemonFetchInit = {
     method: call.method ?? "GET",
     headers: { "x-harness-token": token, "x-harness-surface": "cli", ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body }),
     signal: AbortSignal.timeout(call.timeoutMs),
     redirect: "error",
-  });
+  };
+  return (await call.fetch(`${daemonBaseUrl(call.env)}${call.path}`, init)) as Awaited<ReturnType<F>>;
 }

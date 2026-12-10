@@ -8,9 +8,10 @@ export const implemented = true;
 
 /**
  * Trusts the repository setup was run from, so a task dispatched there is not refused for a
- * missing grant. Setup is the operator's own act, so this takes the sane default without asking:
- * Live delivery on, and this repository (and its worktrees) in the Workflows allowlist. Nothing
- * else is granted; Foreman, Inspector and shipping keep their own grants.
+ * missing grant: this repository (and its worktrees) goes in the Workflows allowlist. Live delivery
+ * is the operator's machine-wide choice and is left as it is, so rerunning setup to repair a plugin
+ * never undoes an opt-out; when it is off the step says so, and `mctl trust grant` turns it on.
+ * Foreman, Inspector and shipping keep their own grants.
  *
  * Without a `cwd` (the desktop app runs steps from the daemon) or outside a repository there is
  * nothing to trust, which is a skip and never a failure: `mctl trust grant <path>` does it later.
@@ -25,8 +26,10 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   try {
     // The daemon's own state directory decides which token and port apply, as the flag step does.
     const env = { ...deps.env, MISSION_HOME: deps.stateDir };
-    const { changes } = await grantWorkflowTrust({ env, fetch: deps.fetch, exec: deps.exec }, repoRoot);
-    return { id, status: "ok", message: changes.length > 0 ? changes.join(" and ") : `${repoRoot} is already trusted for workflows` };
+    const { changes, trust } = await grantWorkflowTrust({ env, fetch: deps.fetch, exec: deps.exec }, repoRoot, { enableLive: false });
+    const trusted = changes.length > 0 ? changes.join(" and ") : `${repoRoot} is already trusted for workflows`;
+    const liveOff = trust.liveEnabled ? "" : "; Live delivery is off, so workflows that deliver are still refused (run `mctl trust grant` to turn it on)";
+    return { id, status: "ok", message: trusted + liveOff };
   } catch (error) {
     return { id, status: "failed", message: `could not trust ${repoRoot} for workflows: ${error instanceof Error ? error.message : String(error)}` };
   }

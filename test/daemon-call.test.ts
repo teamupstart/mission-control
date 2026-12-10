@@ -1,12 +1,12 @@
 // The one authenticated call `mctl` makes to the daemon: status, trust, doctor and the flag step all use it.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { daemonCall } from "../src/cli/daemon-call.ts";
+import { daemonCall, type DaemonFetchInit } from "../src/cli/daemon-call.ts";
 
 function recorder() {
-  const seen: Array<{ url: string; init: Record<string, unknown> }> = [];
-  const fetch = async (url: string, init?: Record<string, unknown>) => {
-    seen.push({ url, init: init ?? {} });
+  const seen: Array<{ url: string; init: DaemonFetchInit }> = [];
+  const fetch = async (url: string, init: DaemonFetchInit) => {
+    seen.push({ url, init });
     return { ok: true, status: 200 };
   };
   return { seen, fetch };

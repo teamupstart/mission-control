@@ -15,6 +15,13 @@ import {
   MERGE_STRIP_BUCKETS,
 } from "../src/web/components/ShippingSettingsPanel.tsx";
 import { ForemanSettingsPanel } from "../src/web/components/ForemanSettingsPanel.tsx";
+import {
+  INTENT_LEDGER_BUCKETS,
+  intentLedgerBucket,
+  intentLedgerTallies,
+} from "../src/web/components/IntentChangesLedger.tsx";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
+import { INTENT_CHANGE_ORIGINS, type IntentLedgerEntry } from "../src/shared/intent.ts";
 import { CONSOLE_PAGE_SIZE, consolePage } from "../src/web/components/settings-console.tsx";
 // The folds themselves live in `lib/pr-standing.ts`, which is where the Ship log reads them
 // from too; the panel keeps only the STRIP - its tiles, their tones and their copy.
@@ -333,6 +340,52 @@ test("every ledger panel is drawn from the same settings-console pieces", () => 
   ] as const) {
     assert.match(html, /sc-switch/, `${name} is missing sc-switch`);
   }
+});
+
+// ---- Foreman's Intent changes (editable-intent, phase 5) --------------------------------
+//
+// A fourth ledger, under the same contract: one bucket function folds the tiles and selects
+// the rows, every bucket has a tile, and the panel draws it only while its preview is on.
+function intentRow(origin: IntentLedgerEntry["origin"], id: number): IntentLedgerEntry {
+  return {
+    id, noteKey: `key-${id}`, sessionId: null, taskId: null, objectiveVersion: 2, previousVersion: 1,
+    objective: "after", previousObjective: "before", origin, source: null, actor: "classifier", surface: null,
+    clicked: false, instruction: null, reviewId: null, revertedChangeId: null, notice: null, createdAt: id,
+    sessionName: null, taskTitle: null, liveSessionId: null, revertable: false,
+  };
+}
+
+test("every intent change origin lands in a bucket with a tile, and the tallies add up", () => {
+  const rows = INTENT_CHANGE_ORIGINS.map((origin, i) => intentRow(origin, i + 1));
+  const tallies = intentLedgerTallies(rows);
+  assert.equal(Object.values(tallies).reduce((a, b) => a + b, 0), rows.length);
+  assert.deepEqual(new Set(Object.keys(tallies)), new Set(INTENT_LEDGER_BUCKETS));
+  for (const row of rows) assert.ok(INTENT_LEDGER_BUCKETS.includes(intentLedgerBucket(row)));
+  assert.equal(intentLedgerBucket(intentRow("carry_over", 1)), "carried");
+  assert.equal(intentLedgerBucket(intentRow("replace_auto", 1)), "classifier");
+  assert.equal(intentLedgerBucket(intentRow("proposal_auto_approved", 1)), "approved");
+});
+
+test("the Foreman panel draws the Intent changes ledger only with editable-intent on", () => {
+  const render = (enabled: boolean): string => renderToStaticMarkup(createElement(
+    FeatureFlagsContext.Provider,
+    { value: { enableAll: false, overrides: { "editable-intent": enabled } } },
+    createElement(ForemanSettingsPanel, {
+      state: {
+        config: FOREMAN_CONFIG, status: null, backlogPlan: null, episodes: [episode()],
+        update: async () => true, refresh: async () => {}, error: null,
+      },
+      onNavigate: () => {},
+    }),
+  ));
+  const on = render(true);
+  assert.match(on, /data-anchor="foreman\/intent-changes"/);
+  assert.match(on, /sc-table-intent/);
+  assert.match(on, /<h3>Intent changes<\/h3>/);
+  assert.match(on, /Reading the intent changes/, "static render has no read yet");
+  const off = render(false);
+  assert.doesNotMatch(off, /foreman\/intent-changes/);
+  assert.doesNotMatch(off, /Intent changes/);
 });
 
 // ---- one page, on every ledger ---------------------------------------------------------

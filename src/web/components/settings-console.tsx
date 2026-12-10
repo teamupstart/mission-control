@@ -481,7 +481,7 @@ export function ConsoleTable<Row>({
   /** The heading over the table - "Inspections", "Merge queue", "Decisions". */
   title: string;
   /** Which ledger this is, as the `sc-table-<variant>` class its grid tracks are keyed on. */
-  variant: "inspector" | "shipping" | "foreman";
+  variant: "inspector" | "shipping" | "foreman" | "intent";
   /** An extra class on the table, for a variant whose columns change - Foreman's shadow. */
   modifier?: string;
   columns: readonly ConsoleColumn[];

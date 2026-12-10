@@ -239,6 +239,7 @@ export function SettingsPage({
   onStartTour,
   onBrowseTours,
   onOpenForemanProfile,
+  onOpenSessionIntent,
   featureFlagsSettings,
   shapingSettings,
   shapingSignIns,
@@ -343,6 +344,8 @@ export function SettingsPage({
   onBrowseTours: () => void;
   /** Leave Settings for Foreman's fixed System profile in Library. */
   onOpenForemanProfile?: () => void;
+  /** Land on the fleet with a session's Intent tab open (Foreman's Intent changes list). */
+  onOpenSessionIntent?: (sessionId: string) => void;
   /**
    * A control to scroll to and flash, handed down by App when the palette lands on a setting.
    *
@@ -724,6 +727,7 @@ export function SettingsPage({
             state={foreman}
             onNavigate={navigateWithAnchor}
             onOpenProfile={onOpenForemanProfile ?? (() => {})}
+            onOpenSessionIntent={onOpenSessionIntent}
             jumpAnchor={unhandledJump?.anchor ?? null}
             jumpRequestId={unhandledJump?.id ?? null}
           />

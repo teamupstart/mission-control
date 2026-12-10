@@ -3,6 +3,7 @@ import { LIBRARY_TOUR } from "./tours/library.ts";
 import { RESIDENTS_TOUR } from "./tours/residents.ts";
 import { SEE_WORK_TOUR } from "./tours/see-work.ts";
 import { SETUP_TOUR } from "./tours/setup.ts";
+import { VOICE_PRACTICE_TOUR } from "./tours/voice-practice.ts";
 import { WORKFLOWS_TOUR } from "./tours/workflows.ts";
 
 /**
@@ -19,6 +20,7 @@ export const TOUR_DEFINITIONS = {
   "workflows": WORKFLOWS_TOUR,
   "setup": SETUP_TOUR,
   "residents": RESIDENTS_TOUR,
+  "voice-practice": VOICE_PRACTICE_TOUR,
 } as const satisfies Record<TourId, TourDefinition<never, never>>;
 
 export type TourDefinitions = typeof TOUR_DEFINITIONS;

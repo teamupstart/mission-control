@@ -468,6 +468,11 @@ Workflow posture, and MCP tool list. An unknown tour, or an operation a tour did
 is refused before any task is created rather than falling through to general dispatch, and
 cleanup refuses a task whose title, labels, and intent prefix are not the recipe's own.
 
+A **page tour** (`PAGE_TOURS` in `src/web/tour/contracts.ts`) is registered and listed like any
+tour, but it has no stops for the engine to walk. Start opens its page, and the page owns the run
+from there: [voice practice](voice.md#voice-practice) at `#/voice/practice` is the one page tour,
+and its picker row counts steps rather than stops.
+
 Every new dashboard window or reload offers **Explore Mission Control**, a list-and-preview
 picker containing every registered tour. It waits for the daemon's saved preference and for
 other dialogs to close. **Set up this machine** is recommended and initially previewed;
@@ -507,6 +512,13 @@ just before it opens, because preferences do not live-sync between windows and a
 may have announced the tour meanwhile.
 It can only make a tour owed again, never mark one as seen, and a different browser does not
 see it.
+
+A tour whose entry needs a preview is offered only while that preview is on: **Practice voice**
+needs voice (`availableTourEntries` in `src/web/tour/entries.ts`), and the picker, the palette and
+Help & tours all list it from that one rule. Its announcement stays owed while voice is off, so the
+first picker opening with voice on makes it. The automatic opening also waits for the event
+stream's first snapshot, which carries the flags: deciding before it would read such a tour as
+unavailable and settle without announcing it.
 
 **Dismiss**, the close button, Escape, or the backdrop closes the picker for the current
 document. Refocusing, navigating, or reconnecting does not reopen it. **Browse tours** in

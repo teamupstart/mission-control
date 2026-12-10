@@ -1645,6 +1645,12 @@ export const DispatchSchema = z
   });
 export type Dispatch = z.infer<typeof DispatchSchema>;
 
+/**
+ * The label every task a tour creates carries. A tour's own work never counts toward anything the
+ * operator earns: the achievements tracker excludes tasks and sessions with this label.
+ */
+export const TOUR_DEMO_LABEL = "tour-demo";
+
 /** The exact brief rendered in Dispatch and enforced by the temporary tour endpoint. */
 export const SEE_WORK_TOUR_DEMO_INTENT = [
   "[Mission Control See the work tour demo]",
@@ -4769,7 +4775,7 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
  * this whole list, while the daemon gives a record stored before that key existed an empty one.
  * That absence is the "upgraded" signal, exactly as it is for `hiddenDisplayItemsSeed`.
  */
-export const ANNOUNCED_TOURS = ["residents"] as const;
+export const ANNOUNCED_TOURS = ["residents", "voice-practice"] as const;
 
 export const UI_CONFIG_DEFAULTS = {
   /**

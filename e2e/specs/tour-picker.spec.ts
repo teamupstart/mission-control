@@ -6,8 +6,12 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
-import { TOUR_ENTRIES } from "../../src/web/tour/entries.ts";
+import { availableTourEntries } from "../../src/web/tour/entries.ts";
 import { TOUR_DEFINITIONS } from "../../src/web/tour/definitions.ts";
+
+// The catalog this daemon offers: voice is off here, so voice practice, a page tour that needs
+// voice, is not listed. `voice-practice.spec.ts` covers it with voice on.
+const OFFERED = availableTourEntries({ voice: false });
 
 const NAME = "Explore Mission Control";
 const PREFERENCE = "Show tours when Mission Control opens";
@@ -73,8 +77,8 @@ test("fresh catalog previews every registry entry without launching or writing",
   await expectContentClearsBorder(picker(page));
   await expect(checkbox(page)).toBeChecked();
   await expect(picker(page).getByRole("radio").first()).toHaveAccessibleName("Set up this machine");
-  await expect(picker(page).getByRole("radio")).toHaveCount(TOUR_ENTRIES.length);
-  for (const entry of TOUR_ENTRIES) {
+  await expect(picker(page).getByRole("radio")).toHaveCount(OFFERED.length);
+  for (const entry of OFFERED) {
     await picker(page).getByRole("radio", { name: entry.title, exact: true }).check();
     const preview = picker(page).getByRole("region", { name: `${entry.title} preview` });
     await expect(preview.getByRole("heading", { name: entry.title, exact: true })).toBeVisible();
@@ -265,7 +269,7 @@ for (const startDirectly of [false, true]) {
   });
 }
 
-for (const entry of TOUR_ENTRIES) {
+for (const entry of OFFERED) {
   test(`catalog explicitly starts ${entry.title} once at its actual first stop`, async ({ page, daemon }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     // Library's own route also exercises accepted same-route preflight.

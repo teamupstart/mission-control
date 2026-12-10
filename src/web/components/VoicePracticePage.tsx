@@ -39,11 +39,11 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** Close this page's practice agents as it unloads. A plain fetch, because only `keepalive` survives the unload. */
 /**
- * Stop a closing page's run. It names the run as well as the agents it knows: a page that closes
- * while its start is still under way has no agent IDs yet, and the daemon closes what that run
- * launches (`practiceRuns` in `routes.ts`).
+ * Stop a closing page's run, with a plain fetch because only `keepalive` survives the unload. It
+ * names the run as well as the agents it knows: a page that closes while its start is still under
+ * way has no agent IDs yet, and the daemon closes what that run launches (`practiceRuns` in
+ * `routes.ts`).
  */
 function stopOnUnload(runId: string, taskIds: readonly string[]): void {
   void fetch(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, {
@@ -70,7 +70,7 @@ type Run =
 type Closure =
   | { state: "closing" }
   | { state: "closed" }
-  | { state: "failed"; error: string; taskIds: readonly string[] };
+  | { state: "failed"; error: string; taskIds: readonly string[]; runId: string };
 
 /** The written reply without the receipt Mission Control asked the agent to append. */
 function replyText(message: TranscriptMessage): string {
@@ -151,6 +151,8 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
       const started = await api.startVoicePractice(repoRoot, runId);
       // Kept even when the page has gone meanwhile: the cleanup queued behind this start closes them.
       if (started.ok && started.agents) launched.current = started.agents;
+      // A start whose answer was lost or late may still have launched agents: close what this run launched.
+      else await api.stopVoicePractice(undefined, runId);
       if (gone) return;
       if (!started.ok || !started.agents) {
         setRun({ state: "failed", error: started.error ?? "The practice agents could not start." });
@@ -166,14 +168,12 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
       window.removeEventListener("pagehide", unload);
       setClosure({ state: "closing" });
       void inOrder(async () => {
-        const agents = launched.current;
+        // Always the run, even with no agent IDs: a start whose answer never came may have launched some.
+        const taskIds = (launched.current ?? []).map((agent) => agent.taskId);
         launched.current = null;
-        if (!agents) return { ok: true };
-        const taskIds = agents.map((agent) => agent.taskId);
-        const stopped = await api.stopVoicePractice(taskIds, runId);
-        return stopped.ok ? stopped : { ...stopped, taskIds };
-      }).then((stopped) => setClosure(stopped.ok ? { state: "closed" }
-        : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds: "taskIds" in stopped ? stopped.taskIds : [] }));
+        return { stopped: await api.stopVoicePractice(taskIds, runId), taskIds };
+      }).then(({ stopped, taskIds }) => setClosure(stopped.ok ? { state: "closed" }
+        : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds, runId }));
       // Finishing already closed the window as `finished`; any other way out is an exit. Only this
       // tour's run: a tour opened on the way out (from the palette) keeps its own.
       if (!finished.current) tourClosed("exited", VOICE_PRACTICE_TOUR_ID);
@@ -290,10 +290,10 @@ export function VoicePracticePage({ voice, tasks, onOpenVoiceSettings, onExit }:
   };
   const retryClose = () => {
     if (closure.state !== "failed") return;
-    const { taskIds } = closure;
+    const { taskIds, runId } = closure;
     setClosure({ state: "closing" });
-    void inOrder(() => api.stopVoicePractice(taskIds)).then((stopped) => setClosure(stopped.ok ? { state: "closed" }
-      : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds }));
+    void inOrder(() => api.stopVoicePractice(taskIds, runId)).then((stopped) => setClosure(stopped.ok ? { state: "closed" }
+      : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds, runId }));
   };
 
   const sendDraft = async () => {

@@ -290,3 +290,41 @@ test("a page that leaves while its start is still sweeping an earlier run launch
   assert.equal(created.length, 0);
   assert.equal(registry.getSession("sdk:earlier-echo")?.state, "exited", "the sweep still closed the earlier run");
 });
+
+test("a start still under way keeps its run however many other runs arrive, so its page's stop still reaches it", async () => {
+  const { app, registry, created, drainGate } = rig();
+  earlierEcho(registry);
+  let release!: () => void;
+  drainGate.value = new Promise<void>((resolve) => { release = resolve; });
+  const starting = startRun(app, "held");
+  for (let turn = 0; registry.getSession("sdk:earlier-echo")?.state !== "stopping"; turn++) {
+    assert.ok(turn < 1_000, "the start reaches its sweep");
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  // More pages that left before they started than the daemon keeps runs for.
+  for (let other = 0; other < 40; other++) assert.equal((await stopRun(app, `other-${other}`)).status, 200);
+  assert.deepEqual(await (await stopRun(app, "held")).json(), { ok: true, closed: 0 });
+  drainGate.value = null;
+  release();
+  assert.equal((await starting).status, 409);
+  assert.equal(created.length, 0, "the stopped run launched nothing");
+});
+
+test("a run keeps the agents a stop could not close, so a retry that names only the run closes them", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { app, registry, stopAccepted } = rig();
+  const { agents } = await (await startRun(app, "stuck")).json() as { agents: { taskId: string; callSign: string }[] };
+  const echo = agents.find((agent) => agent.callSign === "Echo")!;
+  // Echo's session is running and will not stop yet.
+  const session = registry.registerSdkSession({ id: "sdk:stuck-echo", agent: "claude", name: "Echo", cwd: repoRoot });
+  registry.upsertTask({ ...registry.getTask(echo.taskId)!, status: "running", sessionId: session.id });
+  stopAccepted.value = false;
+  const failed = await stopRun(app, "stuck");
+  assert.equal(failed.status, 500);
+  assert.deepEqual((await failed.json() as { failed: { taskId: string }[] }).failed.map((agent) => agent.taskId), [echo.taskId]);
+
+  stopAccepted.value = true;
+  assert.deepEqual(await (await stopRun(app, "stuck")).json(), { ok: true, closed: 1 });
+  assert.equal(registry.getSession(session.id)?.state, "exited");
+  assert.deepEqual(await (await stopRun(app, "stuck")).json(), { ok: true, closed: 0 }, "nothing of the run is left");
+});

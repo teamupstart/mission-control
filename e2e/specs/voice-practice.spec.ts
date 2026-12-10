@@ -274,6 +274,32 @@ test("a page that closes while its start is under way still closes the agents th
   await expect.poll(async () => (await open()).length, { timeout: 30_000 }).toBe(0);
 });
 
+test("a start whose answer never arrives still closes the agents it launched, and Exit stops the run", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  const stops: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/tours/voice-practice/stop")) stops.push(request.postDataJSON());
+  });
+  let launched!: () => void;
+  const started = new Promise<void>((resolve) => { launched = resolve; });
+  // The daemon launches the agents, then the answer is lost on its way to the page.
+  await page.route("**/api/tours/voice-practice/start", async (route) => {
+    await route.fetch();
+    launched();
+    await route.abort("connectionreset");
+  });
+  await openFromPalette(page);
+  await started;
+  await expect(page.getByRole("alert")).toBeVisible();
+  const open = async () => (await practiceTasks(daemon)).filter((task) => !["done", "cancelled"].includes(task.status));
+  await expect.poll(async () => (await open()).length, { timeout: 30_000 }).toBe(0);
+  await page.getByRole("button", { name: "Exit practice", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe("#/fleet");
+  // Both stops name the run, never a sweep of every practice agent.
+  await expect.poll(() => stops.length).toBe(2);
+  for (const body of stops) expect(body).toEqual({ runId: expect.any(String) });
+});
+
 test("the login picker advertises voice practice to a profile that predates it, and Start opens the page", async ({ page, daemon }) => {
   await enableVoice(daemon);
   // A record an older build wrote: it saw the residents announcement and opted out of the picker.

@@ -1419,6 +1419,12 @@ const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
 
+/**
+ * How long voice practice waits for start or stop. Either may wait on the daemon closing up to two
+ * earlier agents, 10 seconds each (`PRACTICE_STOP_WAIT_MS` in `routes.ts`), so this leaves room.
+ */
+const VOICE_PRACTICE_REQUEST_MS = 60_000;
+
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
   return { signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline };
@@ -2425,13 +2431,18 @@ export const api = {
    * Launch voice practice's two agents in `repoRoot`, closing any an earlier run left open. The
    * call signs are the daemon's choice: the first of each fixed list no real agent answers to.
    */
-  /** Launch the practice agents for the page's run (`runId`), which its stop names when it leaves. */
+  /**
+   * Launch the practice agents for the page's run (`runId`), which its stop names when it leaves.
+   * Bounded, like stop, so one answer that never comes cannot hold the page's later calls.
+   */
   startVoicePractice: (repoRoot: string, runId?: string) =>
-    post<ActionResult & { agents?: VoicePracticeAgent[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, { repoRoot, ...(runId ? { runId } : {}) }),
+    post<ActionResult & { agents?: VoicePracticeAgent[] }>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`,
+      { repoRoot, ...(runId ? { runId } : {}) }, { signal: AbortSignal.timeout(VOICE_PRACTICE_REQUEST_MS) }),
   /** Close the practice agents a page launched (`taskIds`, its `runId`), or with neither every one still open. */
   stopVoicePractice: (taskIds?: readonly string[], runId?: string) => post<ActionResult & { closed?: number; failed?: VoicePracticeLeftover[] }>(
     `/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, taskIds?.length || runId
-      ? { ...(taskIds?.length ? { taskIds } : {}), ...(runId ? { runId } : {}) } : undefined),
+      ? { ...(taskIds?.length ? { taskIds } : {}), ...(runId ? { runId } : {}) } : undefined,
+    { signal: AbortSignal.timeout(VOICE_PRACTICE_REQUEST_MS) }),
   /**
    * The practice page's typed fallback: route one typed line the way a heard one is routed, among
    * the practice agents only. `accepted` is false when voice is off.

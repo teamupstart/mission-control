@@ -1101,9 +1101,12 @@ launched: Finish, **Exit practice**, leaving the page and closing the window (wi
 send it, so a page closing in one window leaves alone a run another window started since. A page
 that closes before its start answers knows only its run: a stop that arrives while the start is
 still under way, or even before it, makes that start launch nothing, and one that arrives after
-closes what the run launched. Only an empty body closes every practice agent; a body that cannot
-be read or parsed answers 400. Stop is not behind the voice flag, so turning voice off never
-strands a running practice.
+closes what the run launched. A run keeps any agent a stop could not close, so a retry that names
+only the run still reaches it. The page waits at most a minute for either route, and a start that
+fails or never answers is followed at once by a stop for its run, since the daemon may have
+launched agents whose IDs the page never received. Only an empty body closes every practice agent;
+a body that cannot be read or parsed answers 400. Stop is not behind the voice flag, so turning
+voice off never strands a running practice.
 
 Closing records the task's outcome before it stops the session, so a stop that fails leaves a done
 task whose session still runs. Both routes count that agent as still open and try its session

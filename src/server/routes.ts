@@ -10890,18 +10890,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * page that leaves while its start is still under way never receives its agents' IDs, so the
    * stop it sends as it closes names the run. A stop that comes before the start has launched
    * anything abandons it, and the start then launches nothing; one that comes after closes what the
-   * run launched. A stop can even overtake its start, so a run it does not know is kept as
-   * abandoned. Only the newest `PRACTICE_RUNS_KEPT` are kept: every start closes all practice
-   * agents anyway, so an older run's record has nothing left to close.
+   * run launched, and keeps any it could not close for the next stop. A stop can even overtake its
+   * start, so a run it does not know is kept as abandoned. Only the newest `PRACTICE_RUNS_KEPT`
+   * settled runs are kept: every start closes all practice agents anyway, so an older run's record
+   * has nothing left to close. A run whose start is still under way is never dropped, or a stop
+   * could miss it and the start would launch after the stop had answered.
    */
-  const practiceRuns = new Map<string, { taskIds: readonly string[] | null; abandoned: boolean }>();
+  interface PracticeRun { taskIds: readonly string[] | null; abandoned: boolean; starting: boolean }
+  const practiceRuns = new Map<string, PracticeRun>();
   const PRACTICE_RUNS_KEPT = 32;
-  const keepPracticeRun = (runId: string, run: { taskIds: readonly string[] | null; abandoned: boolean }) => {
+  const keepPracticeRun = (runId: string, run: PracticeRun) => {
     practiceRuns.delete(runId);
     practiceRuns.set(runId, run);
-    for (const oldest of practiceRuns.keys()) {
+    for (const [kept, record] of practiceRuns) {
       if (practiceRuns.size <= PRACTICE_RUNS_KEPT) break;
-      practiceRuns.delete(oldest);
+      if (!record.starting) practiceRuns.delete(kept);
     }
   };
 
@@ -11025,57 +11028,61 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       practiceRuns.delete(runId);
       return pageLeft();
     }
-    const run = { taskIds: null as readonly string[] | null, abandoned: false };
+    const run: PracticeRun = { taskIds: null, abandoned: false, starting: true };
     if (runId) keepPracticeRun(runId, run);
-    const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
-    if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, 400);
-    const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
-    // A leftover agent still running keeps its call sign, so launching beside it would give the
-    // operator two agents answering to one name. Refuse until it is closed.
-    const leftover = (await closeVoicePractice()).failed[0];
-    if (leftover) {
-      const name = leftover.callSign ?? "A practice agent";
-      return c.json({
-        ok: false,
-        error: `${name} from an earlier practice run could not be closed (${leftover.error}). Stop its session, then start practice again.`,
-      }, 409);
-    }
-    // The last wait before anything launches: from here to the answer, no stop can come between.
-    if (run.abandoned) {
-      if (runId) practiceRuns.delete(runId);
-      return pageLeft();
-    }
-    const taken = new Set(voiceStateStore.state().roster
-      .filter((entry) => !(entry.taskId && isVoicePracticeTask(registry.getTask(entry.taskId))))
-      .map((entry) => normalizeSpokenName(entry.name)));
-    const agents: VoicePracticeAgent[] = [];
-    const abandon = async (error: string, status: 409 | 500) => {
-      for (const agent of agents) {
-        const task = registry.getTask(agent.taskId);
-        const recipe = task && tourRecipeFor(tour, task);
-        if (task && recipe) await closeTourTask(task, recipe);
+    try {
+      const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
+      if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, 400);
+      const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
+      // A leftover agent still running keeps its call sign, so launching beside it would give the
+      // operator two agents answering to one name. Refuse until it is closed.
+      const leftover = (await closeVoicePractice()).failed[0];
+      if (leftover) {
+        const name = leftover.callSign ?? "A practice agent";
+        return c.json({
+          ok: false,
+          error: `${name} from an earlier practice run could not be closed (${leftover.error}). Stop its session, then start practice again.`,
+        }, 409);
       }
-      return c.json({ ok: false, error }, status);
-    };
-    for (const role of VOICE_PRACTICE_ROLES) {
-      const callSign = pickVoicePracticeCallSign(role, (name) => taken.has(normalizeSpokenName(name)));
-      if (!callSign) return abandon("Every practice call sign is already taken by a real agent.", 409);
-      taken.add(normalizeSpokenName(callSign));
-      const recipe = VOICE_PRACTICE_RECIPES[role];
-      try {
-        const task = tasks.create(
-          { ...recipe.create, intent: voicePracticeIntent(role, callSign), callSign, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
-          undefined,
-          MANUAL_DISPATCH_TASK_CREATE,
-        );
-        agents.push({ role, taskId: task.id, callSign });
-        if (role === "absent") stopWhenGreeted(task.id);
-      } catch (error) {
-        return abandon(error instanceof Error ? error.message : String(error), 500);
+      // The last wait before anything launches: from here to the answer, no stop can come between.
+      if (run.abandoned) {
+        if (runId) practiceRuns.delete(runId);
+        return pageLeft();
       }
+      const taken = new Set(voiceStateStore.state().roster
+        .filter((entry) => !(entry.taskId && isVoicePracticeTask(registry.getTask(entry.taskId))))
+        .map((entry) => normalizeSpokenName(entry.name)));
+      const agents: VoicePracticeAgent[] = [];
+      const abandon = async (error: string, status: 409 | 500) => {
+        for (const agent of agents) {
+          const task = registry.getTask(agent.taskId);
+          const recipe = task && tourRecipeFor(tour, task);
+          if (task && recipe) await closeTourTask(task, recipe);
+        }
+        return c.json({ ok: false, error }, status);
+      };
+      for (const role of VOICE_PRACTICE_ROLES) {
+        const callSign = pickVoicePracticeCallSign(role, (name) => taken.has(normalizeSpokenName(name)));
+        if (!callSign) return abandon("Every practice call sign is already taken by a real agent.", 409);
+        taken.add(normalizeSpokenName(callSign));
+        const recipe = VOICE_PRACTICE_RECIPES[role];
+        try {
+          const task = tasks.create(
+            { ...recipe.create, intent: voicePracticeIntent(role, callSign), callSign, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
+            undefined,
+            MANUAL_DISPATCH_TASK_CREATE,
+          );
+          agents.push({ role, taskId: task.id, callSign });
+          if (role === "absent") stopWhenGreeted(task.id);
+        } catch (error) {
+          return abandon(error instanceof Error ? error.message : String(error), 500);
+        }
+      }
+      run.taskIds = agents.map((agent) => agent.taskId);
+      return c.json({ ok: true, agents });
+    } finally {
+      run.starting = false;
     }
-    run.taskIds = agents.map((agent) => agent.taskId);
-    return c.json({ ok: true, agents });
   });
 
   // Finish, Exit and leaving the practice page all end here, naming the agents that page launched
@@ -11093,15 +11100,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const run = practiceRuns.get(runId);
       if (run?.taskIds) {
         for (const id of run.taskIds) only!.add(id);
-        practiceRuns.delete(runId);
       } else if (run) {
         // Its start is still under way: it sees the page has gone and launches nothing.
         run.abandoned = true;
       } else {
-        keepPracticeRun(runId, { taskIds: null, abandoned: true });
+        keepPracticeRun(runId, { taskIds: null, abandoned: true, starting: false });
       }
     }
     const { closed, failed } = await closeVoicePractice(only);
+    // A run keeps the agents this stop could not close, so a retry that names only the run still reaches them.
+    const kept = runId ? practiceRuns.get(runId) : undefined;
+    if (runId && kept?.taskIds) {
+      const open = kept.taskIds.filter((id) => failed.some((agent) => agent.taskId === id));
+      if (open.length) kept.taskIds = open;
+      else practiceRuns.delete(runId);
+    }
     if (failed.length === 0) return c.json({ ok: true, closed });
     // The page sends this as it closes and cannot show an answer, so the log is what keeps it.
     for (const agent of failed) {

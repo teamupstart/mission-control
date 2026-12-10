@@ -34,11 +34,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -515,7 +517,7 @@ async function main(): Promise<void> {
 
   a.step = "session/set_config_option";
   const effort = await a.request("session/set_config_option", { sessionId, configId: "thought_level", value: "low" });
-  check("set-config-thought-level", !!resultOf(effort), `thought_level=low: ${JSON.stringify(effort?.result ?? effort?.error).slice(0, 200)}`);
+  check("set-config-thought-level", !!resultOf(effort), `thought_level=low: ${JSON.stringify(effort?.result ?? effort?.error ?? "no reply").slice(0, 200)}`);
 
   if (args.prompts) {
     a.step = "prompt-stream";
@@ -562,10 +564,19 @@ async function main(): Promise<void> {
     await a.request("session/set_mode", { sessionId, modeId: "default" });
 
     a.step = "prompt-mcp";
-    await a.request(
-      "session/prompt",
-      { sessionId, prompt: [{ type: "text", text: "Call the echo tool of the probe-echo MCP server with the text ping, then reply with its result." }] },
-      180_000,
+    // Approve exactly the call this stage asks for, once: probe-echo's echo tool in this session.
+    await a.approving(
+      (p) => {
+        const call = (p.toolCall ?? {}) as { name?: string; rawInput?: { ServerName?: string; ToolName?: string } };
+        const echo = p.sessionId === sessionId && call.name === "call_mcp_tool" && call.rawInput?.ServerName === "probe-echo" && call.rawInput?.ToolName === "echo";
+        return echo ? optionOfKind(p, ["allow_once"]) : CANCEL_PERMISSION();
+      },
+      () =>
+        a.request(
+          "session/prompt",
+          { sessionId, prompt: [{ type: "text", text: "Call the echo tool of the probe-echo MCP server with the text ping, then reply with its result." }] },
+          180_000,
+        ),
     );
     check("mcp-tool-called", markers(marks, "called-probe-echo").length > 0, "the agent called the session's MCP server");
 
@@ -720,15 +731,41 @@ function finish(args: Args, root: string, version: string): void {
   const lines = records.map((r) => JSON.stringify(redact(sanitise(r))));
   const failed = checks.filter((c) => !c.ok);
   const green = failed.length === 0 && checks.length > 0;
-  // Only a green run replaces the committed recording; a failed one stays in the scratch root.
-  const toFixture = green && args.fixture !== null;
-  const target = toFixture && args.fixture ? args.fixture : join(root, `probe-${version || "unknown"}.jsonl`);
+  const body = `${lines.join("\n")}\n`;
+  // The scratch copy is written first, so a recording survives any failure to publish it.
+  const scratch = join(root, `probe-${version || "unknown"}.jsonl`);
+  writeFileSync(scratch, body, "utf8");
+  let published: string | null = null;
+  // Only a green run publishes to --fixture; a failed one stays in the scratch root.
+  if (green && args.fixture) {
+    try {
+      publish(args.fixture, body, args.overwrite);
+      published = args.fixture;
+    } catch (err) {
+      process.stderr.write(`could not publish ${args.fixture}: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  }
+  process.stdout.write(`\n${checks.length - failed.length}/${checks.length} checks passed; recording written to ${published ?? scratch}\n`);
+  if (args.fixture && !published) process.stdout.write(`${args.fixture} left unchanged; the recording stays at ${scratch}\n`);
+  if (!args.keep && published) rmSync(root, { recursive: true, force: true });
+  process.exitCode = green && (args.fixture === null || published !== null) ? 0 : 1;
+}
+
+/**
+ * Writes the whole recording beside `target`, then publishes it in one step: a rename when
+ * replacing is allowed, otherwise a hard link, which fails rather than replace a file that
+ * appeared since startup. A failed write never leaves a partial fixture behind.
+ */
+function publish(target: string, body: string, overwrite: boolean): void {
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, `${lines.join("\n")}\n`, "utf8");
-  process.stdout.write(`\n${checks.length - failed.length}/${checks.length} checks passed; recording written to ${target}\n`);
-  if (!green && args.fixture) process.stdout.write(`${args.fixture} left unchanged because the run failed\n`);
-  if (!args.keep && toFixture) rmSync(root, { recursive: true, force: true });
-  process.exitCode = green ? 0 : 1;
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, body, { encoding: "utf8", flag: "wx" });
+    if (overwrite) renameSync(temp, target);
+    else linkSync(temp, target);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
 main().catch((err: unknown) => {

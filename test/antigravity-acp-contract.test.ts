@@ -353,8 +353,10 @@ test("agy usage --json and /skills: the quota groups and the user skills directo
 class FakeAgy {
   private nextId = 0;
   readonly frames: Frame[] = [];
-  private readonly waiting = new Map<number, (frame: Frame) => void>();
+  private readonly waiting = new Map<number, { resolve: (frame: Frame) => void; reject: (error: Error) => void }>();
   private readonly child;
+  /** Settles once the child has gone, whether it exited, failed to spawn or was killed. */
+  private readonly exited: Promise<void>;
   onRequest: (frame: Frame) => unknown = () => ({ outcome: { outcome: "cancelled" } });
 
   constructor(home: string, cwd: string) {
@@ -363,30 +365,59 @@ class FakeAgy {
       stdio: ["pipe", "pipe", "inherit"],
       env: { ...process.env, MC_E2E_RECORD_DIR: "" },
     });
+    this.exited = new Promise((resolve) => {
+      const gone = (reason: string) => {
+        for (const wait of this.waiting.values()) wait.reject(new Error(`fake-agy ${reason} before replying`));
+        this.waiting.clear();
+        resolve();
+      };
+      this.child.once("exit", (code, signal) => gone(`exited (${code ?? signal})`));
+      this.child.once("error", (error) => gone(`failed: ${error.message}`));
+    });
     createInterface({ input: this.child.stdout }).on("line", (line) => {
       const frame = JSON.parse(line) as Frame;
       this.frames.push(frame);
       if (typeof frame.method === "string" && frame.id !== undefined) {
         this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: this.onRequest(frame) })}\n`);
       } else if (typeof frame.id === "number") {
-        this.waiting.get(frame.id)?.(frame);
+        this.waiting.get(frame.id)?.resolve(frame);
       }
     });
   }
 
-  request(method: string, params: unknown): Promise<Frame> {
+  request(method: string, params: unknown, timeoutMs = 10_000): Promise<Frame> {
     const id = this.nextId++;
-    this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    return new Promise((resolve) => this.waiting.set(id, resolve));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(id);
+        reject(new Error(`fake-agy sent no reply to ${method} within ${timeoutMs} ms`));
+      }, timeoutMs);
+      const settle = () => {
+        clearTimeout(timer);
+        this.waiting.delete(id);
+      };
+      this.waiting.set(id, {
+        resolve: (frame) => (settle(), resolve(frame)),
+        reject: (error) => (settle(), reject(error)),
+      });
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
   }
 
   notify(method: string, params: unknown): void {
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
   }
 
-  close(): Promise<void> {
-    this.child.stdin.end();
-    return new Promise((resolve) => this.child.once("exit", () => resolve()));
+  /** Ends stdin and waits for the child, killing it if it has not gone within `timeoutMs`. */
+  async close(timeoutMs = 5_000): Promise<void> {
+    if (this.child.exitCode === null && this.child.signalCode === null) this.child.stdin.end();
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), timeoutMs)));
+    if ((await Promise.race([this.exited, deadline])) === "late") {
+      this.child.kill("SIGKILL");
+      await this.exited;
+    }
+    clearTimeout(timer);
   }
 }
 
@@ -473,4 +504,21 @@ test("fake-agy -p answers with the recorded print-mode envelope", async () => {
   assert.deepEqual(Object.keys(envelope), Object.keys(recorded));
   assert.deepEqual(Object.keys(envelope.usage as Frame), Object.keys(recorded.usage as Frame));
   assert.deepEqual(JSON.parse(String(envelope.response)), { title: "Gemini Named This Task" });
+});
+
+test("fake-agy -p rejects --disable-telemetry with the recorded exit code and message", async () => {
+  const work = tempDir("fake-agy-print-telemetry-");
+  const child = spawn(process.execPath, [FAKE_AGY, "-p", "/model", "--output-format", "json", "--disable-telemetry"], {
+    cwd: work,
+    env: { ...process.env, MC_E2E_RECORD_DIR: "" },
+  });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (chunk) => (out += chunk));
+  child.stderr.on("data", (chunk) => (err += chunk));
+  const code = await new Promise((resolve) => child.once("exit", resolve));
+  const recorded = cliOf("print-disable-telemetry");
+  assert.equal(code, recorded.exitCode);
+  assert.equal(out, recorded.stdout);
+  assert.equal(err.split("\n")[0], recorded.stderr.split("\n")[0]);
 });

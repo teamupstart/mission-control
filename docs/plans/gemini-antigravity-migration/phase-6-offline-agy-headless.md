@@ -18,8 +18,8 @@ Phases 1 and 2 are merged. It runs concurrently with Phases 3 and 5.
 Any change to the `sdk` transport. Session behaviour.
 
 ## Tests and verification
-- `test/llm-runner-contract.test.ts` and `test/gemini-llm-runner.test.ts` for the agy envelope, failures and lockdown.
-- E2E: `settings-models-gemini.spec.ts` runs a headless job on `fake-agy -p`.
+- `test/llm-runner-contract.test.ts` and `test/gemini-llm-runner.test.ts` for the chosen transport's result shape, failures and lockdown: the `-p` JSON envelope, or the one-shot ACP turn.
+- E2E: `settings-models-gemini.spec.ts` runs a headless job on the fake through the chosen transport (`fake-agy -p`, or `fake-agy acp`). `fake-agy` mirrors the recorded exit 2 for `-p --disable-telemetry`, so a spec cannot pass with a command real agy rejects.
 - Typecheck, lint, konsistent, focused tests, build, smoke, the spec. Operator live item 12.
 
 ## Merge and exit criteria

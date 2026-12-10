@@ -44,6 +44,7 @@ import { createInterface } from "node:readline";
 
 const VERSION = "1.5.28";
 const argv = process.argv.slice(2);
+const MCP_INIT_TIMEOUT_MS = Number(process.env.FAKE_AGY_MCP_INIT_TIMEOUT_MS) || 15_000;
 const recordDir = process.env.MC_E2E_RECORD_DIR;
 const signedOut = process.env.FAKE_AGY_SIGNED_OUT === "1";
 
@@ -136,6 +137,11 @@ if (argv.length === 1 && argv[0] === "--version") {
   for (const prompt of prompts) {
     await write(`${JSON.stringify({ event: "result", result: { ...printEnvelope(replyFor(prompt)), conversation_id: conversationId } })}\n`);
   }
+} else if ((flagValue("-p") !== undefined || flagValue("--print") !== undefined) && argv.includes("--disable-telemetry")) {
+  // Recorded on 1.5.28: print mode does not define the flag, so agy's flag parser exits 2.
+  record({ rejected: "--disable-telemetry" });
+  process.stderr.write("flags provided but not defined: -disable-telemetry\nUsage of agy:\n");
+  process.exitCode = 2;
 } else if ((flagValue("-p") !== undefined || flagValue("--print") !== undefined) && flagValue("--output-format") === "json") {
   const prompt = flagValue("-p") ?? flagValue("--print");
   record({ prompt, model: flagValue("--model") ?? null, mode: flagValue("--mode") ?? null, effort: flagValue("--effort") ?? null });
@@ -305,7 +311,20 @@ function serveAcp() {
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
     try {
-      await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agy", version: "1" } });
+      // A server that stays up without answering initialize must not hold the turn open forever.
+      // Only the handshake has a deadline: a tool may then legitimately wait on a human answer.
+      let deadline;
+      const initialized = await Promise.race([
+        request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agy", version: "1" } }),
+        new Promise((settle) => {
+          deadline = setTimeout(() => settle({ error: { message: `no initialize reply within ${MCP_INIT_TIMEOUT_MS} ms` } }), MCP_INIT_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(deadline);
+      if (initialized?.error) {
+        child.kill();
+        return `The Mission Control MCP server failed to start: ${initialized.error.message ?? "unknown error"}.`;
+      }
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
       return await work(request);
     } finally {

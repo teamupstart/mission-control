@@ -76,7 +76,7 @@ test("the sub-menu is absent with the flag off and appears when it is turned on"
   const flag = page.getByRole("button", { name: /^Headless mode:/ });
   await expect(flag).toHaveAttribute("aria-pressed", "false");
   await expect(menu(page)).toHaveCount(0);
-  await expect(page.getByText("mctl setup")).toHaveCount(0);
+  await expect(page.getByText("mctl setup", { exact: true })).toHaveCount(0);
 
   await flag.click();
   await expect(menu(page)).toBeVisible();

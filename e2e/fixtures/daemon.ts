@@ -485,6 +485,10 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // Keep Claude's global MCP catalog at the fixture's ~/.claude.json. An explicit
     // config directory relocates that file too, so clear any inherited override.
     CLAUDE_CONFIG_DIR: undefined,
+    // The daemon reads its token from these before the state directory, so a developer or agent session
+    // that exports them would point the fixture at another Mission Control's token.
+    MISSION_API_TOKEN: undefined,
+    MISSION_API_TOKEN_FILE: undefined,
     CLAUDE_SETTINGS_PATH: join(home, ".claude", "settings.json"),
     MISSION_HOME: home,
     MISSION_PORT: String(port),

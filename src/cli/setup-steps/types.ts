@@ -9,6 +9,8 @@ import type { SetupStepId } from "../../shared/headless-setup.ts";
 export interface SetupStepOptions {
   live: boolean;
   off?: boolean;
+  /** The directory `mctl setup` ran from, which the trust step grants; absent when the daemon runs a step for the app. */
+  cwd?: string;
   /** What the step touches outside itself; tests inject fakes, the commands use the real ones. */
   deps?: Partial<import("./context.ts").SetupDeps>;
 }

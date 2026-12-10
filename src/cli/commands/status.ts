@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { daemonBaseUrl, readDaemonToken } from "../../mod/daemon-link.ts";
+import { daemonBaseUrl } from "../../mod/daemon-link.ts";
+import { daemonCall } from "../daemon-call.ts";
 import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
 import type { CommandSpec } from "./types.ts";
@@ -18,12 +18,9 @@ async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<Global
   const base = daemonBaseUrl(io.env);
   let response: Response;
   try {
-    const token = await readDaemonToken(io.env, (path) => readFile(path, "utf8"));
-    const call = io.fetch ?? ((url, init) => fetch(url, init));
-    response = await call(`${base}/dispatch/inbox?repo=${encodeURIComponent("*")}`, {
-      headers: { "x-harness-token": token, "x-harness-surface": "cli" },
-      signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
-      redirect: "error",
+    response = await daemonCall({
+      env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)),
+      path: `/dispatch/inbox?repo=${encodeURIComponent("*")}`, timeoutMs: STATUS_TIMEOUT_MS,
     });
   } catch {
     return { problem: `the Mission Control daemon did not answer at ${base} (is the app running?)` };

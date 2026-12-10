@@ -1013,6 +1013,132 @@ spellings and hit rate are still to be recorded here, with the date, models and 
 run. Phrases the grammar misses route as before, and the heard log shows them, so the grammar can
 be widened from real data.
 
+## Voice practice
+
+Voice practice is a hands-on tour of everything voice does with an agent, on a page of its own at
+`#/voice/practice`. Start it from **Explore Mission Control**, from Settings > Help & tours, or
+with **Start Practice voice** in the palette. The page asks for one thing at a time:
+
+1. **Say the name first.** "Echo, hello".
+2. **Cancel before it sends.** "Echo, test", then "cancel" while its card counts down.
+3. **Focus, then dictate.** "focus Echo" puts the caret in the page's message box, then a short
+   spoken draft is typed there and Return sends it.
+4. **Hear the answer.** "Echo, what time is it on the moon? Answer aloud." Echo's written answer
+   appears on the page. With [Direct spoken answers](#direct-spoken-answers-preview) and Speak
+   replies aloud on, you also hear it.
+5. **Rescue a lost message.** "Nova, check the build" reaches nobody, then "send that to Echo"
+   [resends it](#resending-a-lost-message).
+6. **See what voice heard.** Recently heard is shown on the page. **I found it** goes on.
+7. **Two messages in one breath.** "Echo, one, bagel, Echo, two", with the
+   separator word from Settings > Voice. In Push-to-talk the page says to skip this step.
+8. **Answer a question.** "Echo, ask me a question" files a real question card, and
+   "Echo, option B" [answers it](#answer-a-question-by-voice).
+9. **Make it yours.** A pointer to Settings > Voice and to call signs. **Finish** closes the
+   practice agents.
+
+### The practice agents
+
+Opening the page launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
+labels, a fixed title for their role, and an intent that starts with
+`[Mission Control voice practice]`. All three marks must agree (`voicePracticeRole` in
+`src/shared/voice-practice.ts`). They run on the Claude Agent SDK runtime, but the binary the SDK
+starts is `dist/server/voice-practice-agent.mjs` (`src/server/voice-practice/agent.ts`), a scripted
+player that speaks the same stream-json protocol and answers with fixed sentences
+(`agent-script.ts`). No model runs and nothing the operator says costs tokens. The question card
+and the spoken reply go through Mission Control's own MCP server, started from the `--mcp-config`
+the SDK passes, so they are the real ones. The player writes its transcript where Claude Code
+would, under `~/.claude/projects/` in the daemon's home, so the dashboard reads it like any other
+session's.
+
+**Echo** answers, focuses and asks. **Nova** says hello and is then stopped by the daemon, so the
+roster lists a name that is not running for the resend step. The daemon stops Nova's session once
+its launch is recorded and its greeting has ended, the way the operator's Stop does. A player that
+left on its own could beat the dispatcher's bookkeeping, and a launch that ends before it is
+recorded is a failed launch with no session, which the roster would not list. A chat whose agent
+went away settles as `failed`, and Nova does too.
+
+The names are Echo and Nova unless a real agent already answers to one; the next of Pixel, Comet
+and Juniper, or of Atlas, Vega and Orbit, is used instead, and the page's copy uses the names the
+start route returned. A practice agent the practice closed (`done` or `cancelled`) leaves the
+roster at once rather than after the day a stopped agent's name is normally kept.
+
+### Steps, progress and typed lines
+
+A step passes on what the router itself recorded in Recently heard: a delivered message to Echo,
+a cancelled one beside a spoken cancel, a resend of the message Nova missed, two delivered parts
+of one capture, a delivered voice answer. Focus passes when the page's box takes the caret and a
+draft is sent from it, and the reply step also waits for Echo's answer in its transcript. See what
+voice heard and Make it yours are confirmed with a button. After three misses on a step, or while
+voice cannot hear (off, not listening or muted), **Skip** appears. Progress is kept in this
+browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
+clears it. Coming back to the page launches the agents again and resumes at the first step neither
+passed nor skipped.
+
+**Type instead**, and the typing box that is always shown while voice cannot hear, sends a line
+to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
+but against a roster of the practice agents only, so a typed line never reaches a real agent.
+Every rule that acts on an existing card or question is scoped the same way: a typed cancel, a
+recipient or question pick, a "no, ..." correction, an unaddressed "reply" and the "Focus which?"
+card a focus replaces touch only a card whose agents are all practice agents. A typed focus
+replaces only a practice agent's pending focus request, never a real agent's. A typed resend sends
+on only the practice's own words: a typed line, or a message whose every part was for a practice
+agent. Recently heard marks those entries **typed**, and a typed
+line's capture ID (`typed:<uuid>`, which no listener capture can carry) keeps the mark on the
+stored row. The route answers 409 when voice is off, when no practice agent is running, when the
+voice cards are full, or for a typed cancel with a real agent's message pending and nothing of the
+practice's own to cancel. Speech on the practice page is routed as it is anywhere: a spoken real
+name reaches that real agent, so the preview promises no tokens only for the practice agents.
+
+"focus Echo" on the practice page keeps the page and puts the caret in its box instead of opening
+the fleet.
+
+### Starting and stopping
+
+`POST /api/tours/voice-practice/start { repoRoot, runId }` closes whatever an earlier run left
+open, picks the call signs and creates both tasks. The page sends the repository of the first task
+that has one, or else the first repository Mission Control knows, and a `runId` it mints for each
+start. `POST /api/tours/voice-practice/stop { taskIds, runId }` closes the agents that page's run
+launched: Finish, **Exit practice**, leaving the page and closing the window (with `keepalive`) all
+send it, so a page closing in one window leaves alone a run another window started since. A page
+that closes before its start answers knows only its run: a stop that arrives while the start is
+still under way, or even before it, makes that start launch nothing, and one that arrives after
+closes what the run launched. A start whose page has left sweeps nothing, so it never closes a run
+another window started meanwhile, and a `runId` starts only once: a repeat answers 409. A run keeps
+any agent a stop could not close, and its record outlives newer runs until that agent closes, so a
+retry that names only the run still reaches it. The page waits at most a minute for either route,
+or to list repositories, and a start that fails or never answers is followed at once by a stop for
+its run, since the daemon may have launched agents whose IDs the page never received. A launch
+that fails after start answered (the player is not built, say) is shown on the page in place of
+"Waiting for Echo to join the fleet", and the page stops its run, so the other agent is closed too. Only an empty body closes every practice agent;
+a body that cannot be read or parsed answers 400. Stop is not behind the voice flag, so turning
+voice off never strands a running practice.
+
+Closing records the task's outcome before it stops the session, so a stop that fails leaves a done
+task whose session still runs. Both routes count that agent as still open and try its session
+again. A launch still under way can have registered its embedded session before binding it to the
+task; both routes find that session through its launch and stop it as well. Before the session
+registers, the dispatcher stops it itself when it finds the task already closed. Stop answers `{ ok: true, closed }` with `closed` counting only the agents it closed, or 500
+with `closed`, a `failed` list of `{ taskId, callSign, error }` and a server log line for each
+agent it could not close. Start refuses with 409 while an earlier agent cannot be closed and names
+it, because a new agent beside it would share its call sign.
+
+Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
+[recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
+is off the page, its picker row, palette row and Settings > Help & tours row are gone,
+`#/voice/practice` lands on the fleet, and the start route answers 404. Voice practice is listed in
+`ANNOUNCED_TOURS`, so a profile saved before it shipped sees the startup picker once with
+**Practice voice** featured. While voice is off the announcement stays owed, and it is made the
+first time the picker opens with voice on. Opening the page opens the
+[achievements tour window](achievements.md#the-tour-window), and Finish counts toward Tour guide.
+
+`test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
+step's check; `test/voice-practice-http.test.ts` the typed route and the roster;
+`test/voice-practice-start.test.ts` the start and stop routes; `test/voice-practice-launch.test.ts`
+the scripted player's launch command, with the dispatcher, supervisor and real SDK transport cases
+beside their own tests; and
+`e2e/specs/voice-practice.spec.ts` every step spoken through the fixture listener, the typed
+fallback with resume, and the startup announcement.
+
 ## Turning voice on
 
 Switch **Voice addressing** on in **Settings > Feature flags**. The Setup panel re-reads the
@@ -1968,6 +2094,8 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
   configured backend it answers 409 `model_unavailable` with the `reason`.
 - `DELETE /api/voice/model/download` cancels a running download, removes what it wrote, and returns
   `{ model }` as the disk now reads.
+- `POST /api/voice/practice/utterance { text }` routes one typed line among the voice practice
+  agents only. See [Voice practice](#voice-practice).
 
 Token routes live under `/voice/` and check `x-harness-token`, as the hook ingest does:
 

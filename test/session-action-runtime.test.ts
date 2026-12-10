@@ -32,6 +32,7 @@ import type {
 } from "../src/server/workflows/session-action-adapters.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { prCreationFixture } from "./helpers/pr-creation-fixture.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("session-action-runtime-");
@@ -40,9 +41,7 @@ process.env.MISSION_HOME = home;
 // settled idle; this file states that idle through hooks rather than waiting ten seconds.
 process.env.FOREMAN_QUEUE_SETTLE_MS = "0";
 after(async () => {
-  // Digest removal temporarily makes its guard directory non-searchable. Let
-  // the artifact owner finish those removals before deleting the fixture.
-  await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore()).reconcile();
+  await settleRepositoryArtifacts();
   rmSync(home, { recursive: true, force: true });
 });
 

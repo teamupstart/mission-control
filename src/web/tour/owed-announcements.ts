@@ -3,8 +3,9 @@
  *
  * Dismissing Meet your residents before its last stop makes the next window's startup picker
  * feature it again. The debt is kept here, beside the UI cache, rather than by taking the tour
- * back off the daemon's `announcedTours`: that list is written whole, so a re-arm landing late
- * could undo another window's announcement and owe the tour twice. Nothing here is ever sent
+ * back off the daemon's `announcedTours`: that list only grows (the daemon adds each recorded list
+ * to it), and a re-arm landing late could undo another window's announcement and owe the tour
+ * twice. Nothing here is ever sent
  * anywhere. It is settled the moment a picker opening's own record write is saved, in any
  * window of this browser, or the tour is seen through.
  *

@@ -19,7 +19,7 @@ export interface TourEntry {
   preview: {
     summary: string;
     outcomes: readonly [string, string, string];
-    illustration?: "work" | "library" | "setup" | "residents";
+    illustration?: "work" | "library" | "setup" | "residents" | "voice";
   };
   /** The Settings rail's Help & tours row. */
   settings: {
@@ -61,6 +61,13 @@ export interface TourEntry {
    * be left at the document root on a page they did not ask for.
    */
   exit?: { route: MissionRoute; focus: TourTargetId };
+  /**
+   * A hands-on page rather than spotlight stops. Start opens `entryRoute` and the page runs the
+   * tour itself: Voice practice, where the operator speaks and the page checks what was heard.
+   */
+  page?: true;
+  /** A preview the tour needs. The catalog, Settings and the palette offer it only while it is on. */
+  requires?: "voice";
 }
 
 const SEE_WORK_TITLE = tourContent("see-work").title;
@@ -68,6 +75,7 @@ const LIBRARY_TITLE = tourContent("library").title;
 const WORKFLOWS_TITLE = tourContent("workflows").title;
 const SETUP_TITLE = tourContent("setup").title;
 const RESIDENTS_TITLE = tourContent("residents").title;
+const VOICE_PRACTICE_TITLE = tourContent("voice-practice").title;
 
 const SEE_WORK_ENTRY: TourEntry = {
   id: "see-work",
@@ -287,9 +295,56 @@ const RESIDENTS_ENTRY: TourEntry = {
   exit: { route: { page: "fleet" }, focus: "residents:topbar-button" },
 };
 
+const VOICE_PRACTICE_ENTRY: TourEntry = {
+  id: "voice-practice",
+  title: VOICE_PRACTICE_TITLE,
+  preview: {
+    summary:
+      "Talk to a practice agent and learn voice by doing it. The page tells you what to say "
+      + "and checks what voice heard. The practice agents run no model, so talking to them costs no tokens. "
+      + "Speech is routed as usual, so name only the practice agents.",
+    outcomes: [
+      "Address, cancel and focus an agent by voice",
+      "Hear an answer aloud and rescue a lost message",
+      "Answer a question card and read what voice heard",
+    ],
+    illustration: "voice",
+  },
+  settings: {
+    tooltip: "Practise voice with a scripted agent: address it, cancel, focus, resend and answer",
+    ariaLabel: `Start ${VOICE_PRACTICE_TITLE}`,
+    heading: VOICE_PRACTICE_TITLE,
+    hint: "Speak to a practice agent",
+  },
+  palette: {
+    rowId: "command:voice-practice-tour",
+    title: `Start ${VOICE_PRACTICE_TITLE}`,
+    detail:
+      "Open the voice practice page: say what it asks to a scripted practice agent, and it checks "
+      + "what voice heard.",
+    keywords: [
+      "tour",
+      "voice",
+      "practice",
+      "speech",
+      "microphone",
+      "call sign",
+      "cancel",
+      "focus",
+      "resend",
+      "dictation",
+      "spoken reply",
+    ],
+    hint: "Open the hands-on voice practice.",
+  },
+  entryRoute: { page: "voice-practice" },
+  page: true,
+  requires: "voice",
+};
+
 /** Every tour Mission Control offers, in the order its entry points list them. */
 export const TOUR_ENTRIES: readonly TourEntry[] = (() => {
-  const entries = [SEE_WORK_ENTRY, LIBRARY_ENTRY, WORKFLOWS_ENTRY, SETUP_ENTRY, RESIDENTS_ENTRY];
+  const entries = [SEE_WORK_ENTRY, LIBRARY_ENTRY, WORKFLOWS_ENTRY, SETUP_ENTRY, RESIDENTS_ENTRY, VOICE_PRACTICE_ENTRY];
   const seen = new Set<string>();
   for (const entry of entries) {
     if (seen.has(entry.id)) throw new Error(`duplicate tour entry ${entry.id}`);
@@ -298,8 +353,24 @@ export const TOUR_ENTRIES: readonly TourEntry[] = (() => {
   return entries;
 })();
 
+/** The tours offered only while a preview is on: listed by `availableTourEntries` only then. */
+export const PREVIEW_TOURS: readonly TourId[] = TOUR_ENTRIES.filter((entry) => entry.requires).map((entry) => entry.id);
+
 /** Recommended first preview, without changing the discovery order in Settings or search. */
 export const RECOMMENDED_TOUR: TourId = "setup";
+
+/** The previews a tour's `requires` can name, as this window reads them. */
+export interface TourAvailability {
+  voice: boolean;
+}
+
+/** The tours this window offers: every entry whose required preview is on. */
+export function availableTourEntries(
+  availability: TourAvailability,
+  entries: readonly TourEntry[] = TOUR_ENTRIES,
+): readonly TourEntry[] {
+  return entries.filter((entry) => !entry.requires || availability[entry.requires]);
+}
 
 export function tourEntry(id: TourId): TourEntry {
   const entry = TOUR_ENTRIES.find((candidate) => candidate.id === id);

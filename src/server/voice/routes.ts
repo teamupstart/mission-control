@@ -7,7 +7,7 @@ import { spokenNameLabel } from "@shared/voice-names.ts";
 import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
-import { VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
+import { TYPED_CAPTURE_PREFIX, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
@@ -58,6 +58,8 @@ import { getTask } from "../db.ts";
 import { checkToken } from "../auth.ts";
 import { disabledFeatureResponse, featureEnabled, requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
+import { VoicePracticeUtteranceSchema } from "@shared/voice-practice.ts";
+import { randomUUID } from "node:crypto";
 import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
@@ -570,6 +572,8 @@ export function registerVoiceUtteranceRoutes(
   publish: (card: VoiceCard) => void,
   decider: VoiceDecider = defaultVoiceDecider(),
   questions?: VoiceQuestions,
+  /** Which tasks are voice practice agents, for the typed practice route. */
+  practiceTask: (taskId: string) => boolean = () => false,
 ): VoiceRouter {
   const gate = requireFeature(VOICE_FLAG);
   // The confirmation line spoken last, so the next voice focus says a different one.
@@ -714,6 +718,24 @@ export function registerVoiceUtteranceRoutes(
       if (claimed) c.header("x-voice-dictation", "1");
     }
     return c.json({ accepted: true });
+  });
+  // Voice practice's typed fallback: a line the operator typed because voice cannot listen,
+  // routed by the same router as speech, among the practice agents alone (`acceptTyped`).
+  app.post("/api/voice/practice/utterance", gate, limitBody, async (c) => {
+    const parsed = await parseBody(c, VoicePracticeUtteranceSchema);
+    if (!parsed.ok) return parsed.res;
+    const state = voiceStateStore.routingState();
+    const roster = state.roster.filter(target => target.taskId !== null && practiceTask(target.taskId));
+    if (!roster.length) return c.json({ accepted: false, error: "No practice agent is running. Start voice practice again." }, 409);
+    if (state.mode === "off") return c.json({ accepted: false, error: "Voice is off. Turn it on in Settings > Voice." }, 409);
+    const text = parsed.data.text;
+    const result = await router.acceptTyped({ id: `${TYPED_CAPTURE_PREFIX}${randomUUID()}`, text, words: [], capturedAt: Date.now(),
+      backend: state.backend ?? "sherpa-onnx" }, roster);
+    if (result === "accepted") return c.json({ accepted: true });
+    const error = result === "off" ? "Voice is off. Turn it on in Settings > Voice."
+      : result === "capacity" ? "Too many voice messages are waiting. Send or cancel some, then type the line again."
+      : "A typed cancel only reaches the practice agents' own messages.";
+    return c.json({ accepted: false, error }, 409);
   });
   // Utterances admitted for routing. A retry of one the daemon later refuses is a duplicate, not a lost message.
   const admitted = new Set<string>();

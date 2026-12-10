@@ -26,11 +26,11 @@ test("the generated module is exactly what the authored tour Markdown regenerate
   );
   assert.deepEqual(
     TOUR_CONTENT_SOURCES.map((source) => source.slug),
-    ["library", "residents", "see-work", "setup", "workflows"],
+    ["library", "residents", "see-work", "setup", "voice-practice", "workflows"],
   );
   assert.deepEqual(
     readdirSync(toursDir).filter((entry) => entry.endsWith(".md")).sort(),
-    ["README.md", "library.md", "residents.md", "see-work.md", "setup.md", "workflows.md"],
+    ["README.md", "library.md", "residents.md", "see-work.md", "setup.md", "voice-practice.md", "workflows.md"],
   );
   for (const source of TOUR_CONTENT_SOURCES) {
     assert.equal(source.markdown, readFileSync(join(toursDir, `${source.slug}.md`), "utf8"));

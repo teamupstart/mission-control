@@ -22,6 +22,7 @@ import {
   workflowRunIsOpen,
 } from "../src/shared/workflow.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a successful Persona End is not completion when the published
@@ -29,7 +30,10 @@ import { tempDir } from "./temp-root.mjs";
 // fresh observation of the exact clean, committed head.
 const home = tempDir("mission-workflow-inspector-gate-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // Recovery reads use scripted PR and branch activity responses. Missing fixtures simulate an outage.
 const ghSnapshot = join(home, "gh-pull-request.json");

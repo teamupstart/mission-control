@@ -79,6 +79,7 @@ import {
   type PipelineRunLink,
 } from "@shared/pipeline.ts";
 import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol.ts";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
 import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -4898,6 +4899,12 @@ export class TaskManager {
     await this.titling.get(id);
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    // A voice practice agent is one because of its labels, title and intent: its launch reads
+    // them to run the scripted player instead of `claude` (`voice-practice/launch.ts`), and its
+    // cleanup reads them to find it. Voice practice owns these tasks, so no edit may change that.
+    if (isVoicePracticeTask(t)) {
+      return { ok: false, error: "Voice practice manages this task, so it cannot be edited. Close it from voice practice." };
+    }
     let planChangeDependencies: TaskDependency[] | undefined;
     if (patch.planInputChange || patch.previewOnly) {
       if (t.status !== "backlog") return { ok: false, error: "task is not in the backlog" };

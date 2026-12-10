@@ -390,7 +390,7 @@ function workCells(els: BannerElements, work: WorkRow): RenderElement {
     key: "kinds",
     flexDirection: "row",
     ...(work.wrap ? { flexWrap: "wrap" as const } : {}),
-    gap: work.compact ? KINDS_GAP.compact : KINDS_GAP.full,
+    columnGap: work.compact ? KINDS_GAP.compact : KINDS_GAP.full,
     children: work.kinds.map((k) => kindEntry(els, k, work.compact)),
   });
 }

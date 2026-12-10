@@ -919,8 +919,20 @@ export interface SdkChildOwner {
   record(pid: number): () => void;
 }
 
+/**
+ * A scripted player started in place of the harness binary: the voice practice agent. The
+ * driver hands `script` to the SDK as the CLI path and starts it on `runtime`, the binary this
+ * daemon runs on, rather than a `node` found on PATH.
+ */
+export interface ScriptedAgentLaunch {
+  script: string;
+  runtime: { command: string; env: Record<string, string | undefined> };
+}
+
 export interface SdkLaunchOptions {
   childOwner?: SdkChildOwner;
+  /** Run this scripted player instead of the harness binary. Only a voice practice task sets it. */
+  scriptedAgent?: ScriptedAgentLaunch;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */

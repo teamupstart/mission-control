@@ -453,7 +453,9 @@ test("every strategy the build can launch is offered, and only through Dispatch"
 });
 
 test("the fixed commands include one row per registered tour beside existing affordances", () => {
-  const rows = paletteRows(stores()).filter((row) => row.kind === "command");
+  // With voice on, so voice practice (a tour that needs it) has its row too.
+  const voiceOn = { enableAll: false, overrides: { voice: true } };
+  const rows = paletteRows(stores({ featureFlags: voiceOn })).filter((row) => row.kind === "command");
   const targets = rows.map((row) => row.target.kind).sort();
   assert.deepEqual(targets, [
     "bind-workflow",
@@ -481,6 +483,9 @@ test("the fixed commands include one row per registered tour beside existing aff
     TOUR_ENTRIES.map((entry) => entry.id),
   );
   assert.deepEqual(tourRows.map((row) => row.id), TOUR_ENTRIES.map((entry) => entry.palette.rowId));
+  // With voice off, voice practice has no row: it is offered exactly while voice is.
+  const voiceOff = paletteRows(stores({ featureFlags: { enableAll: false, overrides: { voice: false } } }));
+  assert.equal(voiceOff.some((row) => row.id === "command:voice-practice-tour"), false);
   assert.deepEqual(
     tourRows.map((row) => row.title),
     TOUR_ENTRIES.map((entry) => entry.palette.title),

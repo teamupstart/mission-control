@@ -165,6 +165,10 @@ guide, and no celebration plays in any window. Ladders and outcomes of your real
 meanwhile, including a real question you answer, because that work was not done inside the tour;
 the tour's own work, labelled `tour-demo`, never counts at all.
 
+[Voice practice](voice.md#voice-practice) is a tour on a page of its own: the window opens once its
+practice agents have started, Finish on the last step closes it as `finished`, which counts toward
+Tour guide, and leaving the page any other way closes it as `exited`.
+
 Whether a tour is running is known only to the dashboard running it, so each tour tells the daemon
 (`POST /api/achievements/tour`, `{ tourId, runId, state }`). Each opening has a random `runId`, so
 two dashboards, even running the same tour, are told apart. The daemon keeps the active runs in

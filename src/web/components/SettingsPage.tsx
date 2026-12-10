@@ -8,7 +8,8 @@ import { AchievementsSettingsPanel } from "./AchievementsSettingsPanel.tsx";
 import type { ReportMute } from "@shared/reports.ts";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
-import type { VoiceState } from "@shared/voice.ts";
+import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { ResidentProfile } from "@shared/residents.ts";
 
 const NO_SESSIONS: readonly Session[] = [];
@@ -80,7 +81,7 @@ import {
 import { settingsRailDot, storageDotTone, type SettingsDotTone } from "../lib/settings-dots.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import type { TourId } from "../tour/contracts.ts";
-import { TOUR_ENTRIES } from "../tour/entries.ts";
+import { availableTourEntries } from "../tour/entries.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
 /** Stable per-tab id, so the pane can name its tab as its `aria-labelledby` label. */
@@ -894,7 +895,7 @@ export function SettingsPage({
             </button>
           </Tooltip>
           {/* Direct shortcuts retain registry order. */}
-          {TOUR_ENTRIES.map((tour) => (
+          {availableTourEntries({ voice: resolveFeatureFlag(VOICE_FLAG, flags) }).map((tour) => (
             <Tooltip key={tour.id} label={tour.settings.tooltip}>
               <button
                 type="button"

@@ -357,6 +357,21 @@ test("the log survives a daemon restart", () => {
   assert.deepEqual(row?.closest, { name: "Sidekick", position: 2, match: "exact" });
 });
 
+test("a typed practice line is stored with no capture mode and read back as typed", () => {
+  const log = makeLog({ mode: "push-to-talk" });
+  log.insert(entry("Echo, hello", { id: "typed:3f0c", typed: true }));
+  clock += 1000;
+  log.insert(entry("Echo, second", { id: "typed:3f0d:2", typed: true }));
+  clock += 1000;
+  log.insert(entry("Steve, check the build"));
+  closeDb();
+  assert.deepEqual(makeLog().list().entries.map(row => [row.id, row.mode, row.typed ?? false]), [
+    ["e-" + String(serial).padStart(6, "0"), "push-to-talk", false],
+    ["typed:3f0d:2", null, true],
+    ["typed:3f0c", null, true],
+  ]);
+});
+
 test("with the log off nothing is inserted or updated, and rows saved earlier stay readable", () => {
   const log = makeLog();
   const heard = heardWith(log);

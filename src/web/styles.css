@@ -44871,6 +44871,42 @@ button.vi { cursor: pointer; }
 .rh-dialog { margin-top: 24px; }
 .rh-dialog-head > :last-child { margin-left: auto; }
 .rh-table td { overflow-wrap: anywhere; }
+.rh-typed { display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--border-soft); border-radius: 4px; color: var(--muted); font: 10.5px var(--mono); vertical-align: 1px; }
+
+/* Voice practice (`VoicePracticePage`): one prompt at a time on a centred stage. */
+.vp-page { display: flex; justify-content: center; }
+.vp-stage { width: min(680px, 100%); margin-top: 12px; padding: 22px 26px 20px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); display: flex; flex-direction: column; gap: 12px; }
+.vp-bars { display: flex; gap: 6px; justify-content: center; list-style: none; margin: 0; padding: 0; }
+.vp-bar { width: 26px; height: 4px; border-radius: 2px; background: var(--border); }
+.vp-bar.is-passed { background: var(--idle); }
+.vp-bar.is-current { background: var(--working); }
+.vp-bar.is-skipped { background: var(--attention); }
+.vp-kicker { margin: 0; text-align: center; color: var(--muted); font: 600 10.5px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.vp-title { margin: 0; text-align: center; font-size: 20px; color: var(--fg-strong); }
+.vp-coach { margin: 0; padding: 10px 14px; border-radius: 12px; background: var(--bg-2); color: var(--fg); line-height: 1.5; }
+.vp-note { margin: 0; color: var(--muted); font-size: 12.5px; }
+.vp-status { margin: 0; text-align: center; color: var(--muted); font-size: 12.5px; }
+.vp-status.is-error { color: var(--danger); }
+.vp-say { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.vp-say li { display: flex; gap: 8px; align-items: baseline; font-size: 19px; }
+.vp-say li > span { color: var(--muted); font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: 0.05em; }
+.vp-say q { color: var(--working); }
+.vp-live { margin: 0; text-align: center; font-size: 16px; color: var(--fg); min-height: 24px; }
+.vp-box { display: flex; flex-direction: column; gap: 6px; }
+.vp-box label, .vp-typed label { color: var(--muted); font-size: 12px; }
+.vp-box textarea, .vp-typed input { width: 100%; box-sizing: border-box; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; color: var(--fg); padding: 8px 10px; font: inherit; resize: vertical; }
+.vp-typed { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center; }
+.vp-typed label, .vp-typed .vp-status { grid-column: 1 / -1; text-align: left; }
+.vp-result { margin: 0; padding: 9px 13px; border-radius: 10px; font-size: 13px; }
+.vp-result.is-passed { background: color-mix(in oklab, var(--idle) 14%, transparent); border: 1px solid color-mix(in oklab, var(--idle) 40%, transparent); }
+.vp-result.is-waiting { background: var(--bg-2); border: 1px solid var(--border-soft); color: var(--muted); }
+.vp-result.is-miss { background: color-mix(in oklab, var(--attention) 12%, transparent); border: 1px solid color-mix(in oklab, var(--attention) 40%, transparent); }
+.vp-reply { padding: 9px 13px; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--bg-2); }
+.vp-reply strong { font-size: 12px; color: var(--muted); }
+.vp-reply p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vp-heard .rh-dialog { margin-top: 0; }
+.vp-heard .rh-scroll { max-height: 260px; overflow: auto; }
+.vp-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
 
 /* Spend the gaps between controls once the five-segment readout has shed its labels. */
 .topbar[data-rung~="5"]:has(.vi-topbar) { column-gap: 4px; padding-right: 8px; }

@@ -11495,7 +11495,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : c.json({ error: "no such schedule" }, 404);
   };
   app.post("/api/schedules/:id/delete", deleteScheduleRoute);
-  app.post("/mcp/schedules/:id/delete", deleteScheduleRoute);
 
   // Occurrence history is page-oriented and fetched on demand, never in the SSE snapshot.
   // The page carries the schedule INCLUDING an archived one, so a generated task can still

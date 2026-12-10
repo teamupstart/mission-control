@@ -124,10 +124,12 @@ test("MCP recurring missions use the existing durable scheduler", async (t) => {
     assert.equal(filed[0].intent, definition.template.intent);
     assert.equal(filed[0].scheduleId, saved.id);
   });
-  await t.test("residents can pause, archive and delete a mission through the same routes", async () => {
+  await t.test("residents can pause and archive a mission, but never delete one", async () => {
     const names = (await client.listTools()).tools.map(tool => tool.name);
-    for (const name of ["set_schedule_enabled", "archive_schedule", "delete_schedule"]) assert.ok(names.includes(name));
-    for (const action of ["set-enabled", "archive", "delete"]) {
+    for (const name of ["set_schedule_enabled", "archive_schedule"]) assert.ok(names.includes(name));
+    // Permanent deletion is an operator action in the dashboard; no MCP tool or alias reaches it.
+    assert.ok(!names.includes("delete_schedule"));
+    for (const action of ["set-enabled", "archive"]) {
       assert.equal((await app.request(`/mcp/schedules/${saved.id}/${action}`, { method: "POST" })).status, 401);
     }
     const paused = await call<MissionSchedule>("set_schedule_enabled", { scheduleId: saved.id, enabled: false });
@@ -136,11 +138,10 @@ test("MCP recurring missions use the existing durable scheduler", async (t) => {
     const archived = await call<MissionSchedule>("archive_schedule", { scheduleId: saved.id });
     assert.notEqual(archived.archivedAt, null);
     assert.ok(!(await call<MissionSchedule[]>("list_schedules")).some(s => s.id === saved.id));
-    // Permanent deletion must be confirmed explicitly; the schema refuses it otherwise.
-    await call("delete_schedule", { scheduleId: saved.id }, /confirm/i);
-    const deleted = await call<{ id: string; deleted: boolean }>("delete_schedule", { scheduleId: saved.id, confirm: true });
-    assert.deepEqual([deleted.id, deleted.deleted], [saved.id, true]);
-    await call("delete_schedule", { scheduleId: saved.id, confirm: true }, /404/);
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/delete`, {
+      method: "POST", body: JSON.stringify({ confirm: true }),
+      headers: { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": ensureToken() },
+    })).status, 404);
     // The task it filed is untouched and keeps its provenance.
     const filed = listTasks().filter(task => task.scheduleId === saved.id);
     assert.equal(filed.length, 1);

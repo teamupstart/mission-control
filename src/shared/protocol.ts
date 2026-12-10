@@ -9757,11 +9757,6 @@ export const McpSetScheduleEnabledSchema = z.object({
 }).strict();
 /** Archive one live mission: its clock stops and its history is kept. */
 export const McpArchiveScheduleSchema = z.object({ scheduleId: McpScheduleIdField }).strict();
-/** Permanently delete one mission. `confirm: true` is required, as on the HTTP route. */
-export const McpDeleteScheduleSchema = z.object({
-  scheduleId: McpScheduleIdField,
-  confirm: z.literal(true).describe("Must be true: deletion is permanent and removes the mission's run history"),
-}).strict();
 export const McpCreateScheduleSchema = CreateScheduleSchema.extend(McpScheduleFields);
 export const McpSchedulePreviewSchema = z.object({ ...SchedulePreviewSchema.shape, ...McpScheduleFields });
 

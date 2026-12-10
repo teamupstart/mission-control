@@ -66,7 +66,6 @@ export const MISSION_MCP_TOOLS = [
   "list_schedules",
   "set_schedule_enabled",
   "archive_schedule",
-  "delete_schedule",
   "list_workflow_runs",
   "get_workflow_run",
   "read_workflow_command_output",

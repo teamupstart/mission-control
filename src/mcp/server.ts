@@ -6,7 +6,6 @@ import {
 import {
   McpArchiveScheduleSchema,
   McpCreateScheduleSchema,
-  McpDeleteScheduleSchema,
   McpSchedulePreviewSchema,
   McpSetScheduleEnabledSchema,
 } from "@shared/protocol.ts";
@@ -889,8 +888,8 @@ server.registerTool("create_schedule", {
     "Enabled by default; enabled:false saves paused. Defaults: skip active work, coalesce missed runs to the latest, " +
     "manual completion, inherited kind agent and no after-work workflow. Choose auto-on-conclusion for runs " +
     "Foreman may complete without a merged PR. Returns the durable schedule, canonical repository and nextRunAt. " +
-    "Use list_schedules to inspect saved missions, set_schedule_enabled to pause or resume one, archive_schedule or " +
-    "delete_schedule to retire one, and the Missions dashboard to edit them.",
+    "Use list_schedules to inspect saved missions, set_schedule_enabled to pause or resume one, archive_schedule to " +
+    "retire one, and the Missions dashboard to edit, unarchive or permanently delete them.",
   inputSchema: McpCreateScheduleSchema,
 }, async (input) => scheduleRequest("/mcp/schedules", "POST", {
   ...input, template: { ...input.template, repoRoot: resolve(input.template.repoRoot) },
@@ -929,19 +928,11 @@ server.registerTool("archive_schedule", {
   title: "Archive a recurring mission",
   description: "Archive one recurring mission by scheduleId: its clock stops and it leaves list_schedules, but its run history " +
     "is kept and the operator can unarchive or delete it from the Missions dashboard. Tasks already filed are unaffected. " +
-    "Prefer this over delete_schedule unless the operator asked for permanent deletion. Returns the archived schedule.",
+    "Permanent deletion is not available through MCP: it is an operator action in the Missions dashboard. " +
+    "Returns the archived schedule.",
   inputSchema: McpArchiveScheduleSchema,
 }, async ({ scheduleId }) =>
   scheduleRequest(scheduleIdPath(scheduleId, "archive"), "POST", {}, "the mission was not changed"));
-
-server.registerTool("delete_schedule", {
-  title: "Delete a recurring mission",
-  description: "Permanently delete one recurring mission by scheduleId, live or archived, only on the operator's explicit request. " +
-    "Removes the mission, its revisions and its run history; it cannot be undone. Tasks it already filed keep working " +
-    "and finish under the policy they were filed with. Requires confirm:true. Use archive_schedule to keep the history.",
-  inputSchema: McpDeleteScheduleSchema,
-}, async ({ scheduleId }) =>
-  scheduleRequest(scheduleIdPath(scheduleId, "delete"), "POST", { confirm: true }, "the mission was not deleted"));
 
 /** Saved task facts only: never resolve another session's private state. */
 function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {

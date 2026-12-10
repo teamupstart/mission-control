@@ -50,7 +50,7 @@ The overlay has three screens:
 Ask a session, for example: "Create a recurring mission to audit dependencies every
 Monday at 8am America/New_York in this repository."
 
-The MCP server exposes six tools:
+The MCP server exposes five tools:
 
 - `preview_schedule`: validate the definition and show future instants without saving.
 - `create_schedule`: save the mission, enabled by default; `enabled: false` saves paused.
@@ -59,9 +59,9 @@ The MCP server exposes six tools:
 - `set_schedule_enabled`: pause (`enabled: false`) or resume (`enabled: true`) one live
   mission by `scheduleId`. Resuming starts from now and owes nothing for the pause.
 - `archive_schedule`: archive one mission by `scheduleId`, keeping its history.
-- `delete_schedule`: permanently delete one mission by `scheduleId`, live or archived. It
-  requires `confirm: true` and is meant only for an explicit operator request; prefer
-  `archive_schedule` when the history should be kept.
+
+Permanent deletion has no MCP tool. It cannot be undone, so it stays an operator action in
+the Missions dashboard, behind its confirmation. Unarchive and edit are dashboard-only too.
 
 For example, preview and then create with this definition:
 
@@ -187,7 +187,7 @@ history is the one page-oriented read, fetched on demand. Archiving and deleting
 removal from the live catalog *after* the durable write, and the archived schedule stays
 reachable through its history route so a generated task can still deep-link to it. The
 archived list is the other on-demand read. The MCP aliases under `/mcp/schedules/:id/`
-(`set-enabled`, `archive`, `delete`) share these handlers and require the MCP token. The plan is
+(`set-enabled`, `archive`) share these handlers and require the MCP token. The plan is
 [`docs/plans/recurring-missions/plan.md`](plans/recurring-missions/plan.md); a
 sleep/wake dogfood checklist is in
 [`docs/runbooks/recurring-missions-standby.md`](runbooks/recurring-missions-standby.md).

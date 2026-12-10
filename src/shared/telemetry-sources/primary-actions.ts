@@ -133,7 +133,6 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/mcp/schedules/:id/archive", "schedule.archive", "schedules"],
   ["POST", "/api/schedules/:id/unarchive", "schedule.unarchive", "schedules"],
   ["POST", "/api/schedules/:id/delete", "schedule.delete", "schedules"],
-  ["POST", "/mcp/schedules/:id/delete", "schedule.delete", "schedules"],
   ["POST", "/api/residents/profiles", "resident.profile_create", "residents"],
   ["PATCH", "/api/residents/profiles/:id", "resident.profile_edit", "residents"],
   ["DELETE", "/api/residents/profiles/:id", "resident.profile_archive", "residents"],

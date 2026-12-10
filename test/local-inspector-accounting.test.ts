@@ -23,11 +23,15 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { build } from "esbuild";
 import { RepositoryResultSchema, type RepositoryResult } from "../src/shared/repository-access.ts";
 import { DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-accounting-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");

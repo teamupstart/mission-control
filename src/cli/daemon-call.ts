@@ -1,0 +1,42 @@
+import { readFile } from "node:fs/promises";
+import { daemonBaseUrl, readDaemonToken, type DaemonEnv } from "../mod/daemon-link.ts";
+
+/**
+ * The one way `mctl` calls the daemon: the operator's token, the CLI surface header, a timeout, and
+ * no redirects. `status`, `trust`, `doctor` and the flag step all go through it, so a header the
+ * daemon starts to require is added here and nowhere else. Each caller still decides what a
+ * refusal or a bad answer means, because those differ (a statusline stays silent, doctor reports a row).
+ */
+
+/** Any `fetch` the commands use: the global one, the CLI's injected one, or a setup step's narrowed one. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type DaemonFetch = (url: string, init?: any) => Promise<any>;
+
+export interface DaemonCall<F extends DaemonFetch> {
+  env: DaemonEnv;
+  fetch: F;
+  /** The path and query after the daemon's address, such as `/api/feature-flags`. */
+  path: string;
+  method?: "GET" | "PUT" | "PATCH" | "POST";
+  /** Sent as JSON when present. */
+  body?: unknown;
+  timeoutMs: number;
+  /** A token already read, for a caller that must tell "no token" apart from "token refused". */
+  token?: string;
+}
+
+/** The token `mctl` sends: `MISSION_API_TOKEN`, else the first token file the daemon's clients read; `""` when none. */
+export const readCliToken = (env: DaemonEnv): Promise<string> => readDaemonToken(env, (path) => readFile(path, "utf8"));
+
+/** Calls the daemon and returns its response untouched. Rejects when the daemon cannot be reached or does not answer in time. */
+export async function daemonCall<F extends DaemonFetch>(call: DaemonCall<F>): Promise<Awaited<ReturnType<F>>> {
+  const token = call.token ?? (await readCliToken(call.env));
+  const body = call.body === undefined ? undefined : JSON.stringify(call.body);
+  return call.fetch(`${daemonBaseUrl(call.env)}${call.path}`, {
+    method: call.method ?? "GET",
+    headers: { "x-harness-token": token, "x-harness-surface": "cli", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body }),
+    signal: AbortSignal.timeout(call.timeoutMs),
+    redirect: "error",
+  });
+}

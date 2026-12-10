@@ -91,6 +91,8 @@ export function InboxActionButton({
   disabled = false,
   cardOpen = false,
   dialogDefault = false,
+  id,
+  fieldDefault = false,
   ariaLabel,
   ariaExpanded,
   ariaControls,
@@ -108,6 +110,13 @@ export function InboxActionButton({
   cardOpen?: boolean;
   /** Let the enclosing dialog activate this button with Cmd+Enter or Ctrl+Enter. */
   dialogDefault?: boolean;
+  /** The button's element id, for a field that names it as its own Cmd+Enter target. */
+  id?: string;
+  /**
+   * Activated with Cmd+Enter or Ctrl+Enter only from the field that names it by `id`
+   * (`data-dialog-default-button`), never as the dialog's default.
+   */
+  fieldDefault?: boolean;
   ariaLabel?: string;
   /** For a control that shows and hides something: whether it is shown now. */
   ariaExpanded?: boolean;
@@ -119,12 +128,14 @@ export function InboxActionButton({
       <Tooltip label={tooltip}>
         <button
           type="button"
+          id={id}
           className={className}
           disabled={disabled}
           aria-label={ariaLabel}
           aria-expanded={ariaExpanded}
           aria-controls={ariaControls}
           data-dialog-default={dialogDefault || undefined}
+          data-dialog-field-default={fieldDefault || undefined}
           data-inbox-action={spec.id}
           data-voice-action={spec.spoken && !(onDictate ? dictateDisabled : disabled) ? spec.id : undefined}
           ref={button => {

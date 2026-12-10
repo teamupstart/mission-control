@@ -304,6 +304,23 @@ test("a live agent's report card has a reply box that sends with the reply actio
   assert.doesNotMatch(html, /data-inbox-action="follow-up"/);
 });
 
+test("Mark read is a report card's dialog default, and the reply box names Send reply as its own Cmd+Enter", async () => {
+  for (const target of [{ kind: "live", sessionId: "s1" }, { kind: "gone" }] as const) {
+    const html = await drawCard(target);
+    // Mark read leads the row as the primary button and is the only dialog default on the card.
+    assert.match(html, /<button[^>]*class="btn btn-primary"[^>]*data-dialog-default="true"[^>]*data-inbox-action="mark-read"/);
+    assert.equal(html.match(/data-dialog-default="true"/g)?.length, 1, `${target.kind}: one dialog default`);
+    assert.ok(html.indexOf('data-inbox-action="mark-read"') < html.indexOf(`data-inbox-action="${target.kind === "live" ? "reply" : "follow-up"}"`));
+    // The box's button is never the dialog default; the box names it by id instead.
+    const owner = /<textarea[^>]*data-dialog-default-button="([^"]+)"/.exec(html)?.[1];
+    assert.ok(owner, `${target.kind}: the box names its button`);
+    const send = new RegExp(`<button[^>]*id="${owner.replace(/[^\w-]/g, "\\$&")}"[^>]*data-dialog-field-default="true"[^>]*data-inbox-action="(reply|follow-up)"`);
+    assert.match(html, send);
+  }
+  // With no answer to give, Mark read is still the default.
+  assert.match(await drawCard({ kind: "unreachable", sessionId: "s1" }), /data-dialog-default="true"[^>]*data-inbox-action="mark-read"/);
+});
+
 test("a resident that is not running gets a line and a relaunch hint, and no control", async () => {
   const html = await drawCard({ kind: "resident-not-running" });
   assert.match(html, /Steve isn&#x27;t running\./);

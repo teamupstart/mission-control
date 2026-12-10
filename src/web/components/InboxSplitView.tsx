@@ -163,7 +163,7 @@ export function InboxSplitView({
     if (!element) return;
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("button[data-dialog-default], button[type='submit']")) submitted.current = selectedRef.current;
+      if (target?.closest("button[data-dialog-default], button[data-dialog-field-default], button[type='submit']")) submitted.current = selectedRef.current;
     };
     element.addEventListener("click", onClick, true);
     return () => element.removeEventListener("click", onClick, true);
@@ -383,6 +383,9 @@ function SplitRow({
       data-entry-key={entry.key}
       onClick={onSelect}
       onKeyDown={(event) => {
+        // Cmd+Enter (or Ctrl+Enter) is the selected entry's dialog default, which the overlay
+        // performs: a row that claimed it as a plain Enter would swallow the shortcut.
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onSelect();

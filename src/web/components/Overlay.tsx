@@ -424,11 +424,18 @@ export function Overlay({
       // submit a different question. Native form submit buttons already declare a default;
       // non-form actions opt in with data-dialog-default, independent of their styling.
       const selector = 'button[data-dialog-default], button[type="submit"]';
+      // A field can name the button its own Cmd+Enter belongs to (a reply box and its Send
+      // reply), which outranks the dialog's default while the field has focus. Its words would
+      // otherwise go unsent while the default acted on something else. A field whose button is
+      // disabled (an empty reply) does nothing, as a disabled default does.
+      const fieldOwner = document.activeElement?.closest("[data-dialog-default-button]")?.getAttribute("data-dialog-default-button");
+      const fieldButton = fieldOwner ? document.getElementById(fieldOwner) : null;
       const focused = document.activeElement?.closest("[data-dialog-action-scope], form");
       const scope = focused && panel.contains(focused) && focused.querySelector(selector) ? focused : panel;
-      const button = [...scope.querySelectorAll<HTMLButtonElement>(
-        selector,
-      )].find((candidate) =>
+      const candidates = fieldButton instanceof HTMLButtonElement && panel.contains(fieldButton)
+        ? [fieldButton]
+        : [...scope.querySelectorAll<HTMLButtonElement>(selector)];
+      const button = candidates.find((candidate) =>
         candidate.closest(".modal-backdrop") === panel.parentElement &&
         !candidate.closest("[inert]") &&
         candidate.getClientRects().length > 0 &&

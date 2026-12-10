@@ -590,21 +590,28 @@ test("a Mark all read refusal goes with the reports it was for: cleared another 
   await page.unroute("**/api/reports/read-all");
 
   // The operator clears both another way: Mark read on each card, which reaches the real daemon.
-  for (const title of ["Flaky suite audit one", "Flaky suite audit two"]) {
+  // A report that arrives in between keeps the inbox open (the last Mark read of an emptied
+  // inbox closes it, as any submit does), and must not keep the refusal alive once the reports
+  // it was for are gone.
+  const markRead = async (title: string) => {
     await reportRows(inbox).getByRole("option", { name: title }).click();
     await expect(row.getByRole("button", { name: title })).toHaveAttribute("aria-expanded", "true");
     await row.getByRole("button", { name: "Mark read", exact: true }).click();
     await expect(reportRows(inbox).getByRole("option", { name: title })).toHaveCount(0);
-  }
-  await expect(row).toHaveCount(0);
-  await expect(inbox.getByRole("alert")).toHaveCount(0);
-  await expect(toRead(page)).toHaveCount(0);
+  };
+  await markRead("Flaky suite audit one");
+  // One report of the refused press is still listed, so its reason stays.
+  await expect(inbox.getByRole("alert")).toHaveText(refusal);
 
-  // A new report brings the section back, without the refusal nobody made for it.
   await post(daemon, auditor, { title: "Flaky suite audit three", body: "Fixed the leaking timer." });
   await expect(reportRows(inbox).getByRole("option", { name: "Flaky suite audit three" })).toBeVisible({ timeout: 30_000 });
+  await markRead("Flaky suite audit two");
+
+  // Only the later report is left: listed and counted, without the refusal nobody made for it.
+  await expect(reportRows(inbox).getByRole("option", { name: "Flaky suite audit three" })).toBeVisible();
   await expect(inbox.getByRole("alert")).toHaveCount(0);
   await expect(inbox.getByText(refusal)).toHaveCount(0);
+  await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
 });
 
 test("while the inbox's dismissals cannot be read, 'Agent reports are listed in the inbox' off still lists and counts no report", async ({ dashboard: page, daemon }) => {

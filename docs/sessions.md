@@ -693,14 +693,24 @@ Gemini CLI's embedded runtime is the `gemini` you already installed, started as
 `gemini --acp` and driven over the Agent Client Protocol (JSON-RPC over stdio). It is
 measured against Gemini CLI 0.72.1 and stays behind the `gemini-integration` preview flag.
 
-- **Gemini CLI owns every credential.** Sign in by running `gemini` once in a terminal, or
-  export `GEMINI_API_KEY` (or your Vertex AI environment) before starting Mission Control. A
-  failed sign-in names that remedy; a key never appears in the message.
+- **Gemini CLI owns every credential.** Export `GEMINI_API_KEY` (or your Vertex AI
+  environment) before starting Mission Control. A failed sign-in names that remedy; a key never
+  appears in the message.
+- **Personal Google accounts are refused.** From 2026-06-18 Google no longer serves personal
+  accounts (free, AI Pro, Ultra) in the Gemini CLI, and signing in again cannot change that.
+  When Google refuses the account, the launch says so and points to Antigravity
+  (`agy acp --login`), where Mission Control's Gemini sessions are moving. It never asks you to
+  sign in to the Gemini CLI again. With the flag on, Setup shows whether the Antigravity CLI is
+  installed, its version and whether it is signed in.
+- **A saved Google login choice fails fast.** If Gemini CLI's settings save the "Log in with
+  Google" (`oauth-personal`) method with no stored login, it prints a sign-in prompt instead
+  of starting. The launch stops at that prompt and says why, instead of waiting a minute for a
+  reply that never comes.
 - **Reopening needs a saved sign-in.** Gemini CLI reopens a saved conversation
   (`session/load`) only with a sign-in method saved in its settings: an exported API key starts
   a session but cannot reopen one. A daemon restart, or a resume, of a session that signed in
-  only through the environment says so and asks you to run `gemini` once and choose a sign-in
-  method.
+  only through the environment says so and asks you to run `gemini` once and choose the Gemini
+  API key or Vertex AI as its sign-in method.
 - **Permission prompts arrive in the Attention Inbox** as **Yes**, **Yes, and don't ask
   again** and **No**. "Don't ask again" is Gemini's own "Allow for this session": Mission
   Control never chooses an option that saves a rule for every future session.

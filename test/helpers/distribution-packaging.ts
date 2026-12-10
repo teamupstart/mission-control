@@ -75,6 +75,9 @@ export function fixture(t: Pick<TestContext, 'after'>, failure = '', channel = '
   put(env.APPLE_API_KEY, 'non-secret fixture');
   put(join(root, 'package.json'), JSON.stringify({version: '1.26.0'}));
   put(join(root, 'package-lock.json'), JSON.stringify({version: '1.26.0', packages: {'': {version: '1.26.0'}}}));
+  // The built v2 mod, whose manifest-named types file the packager drops and afterPack restores.
+  put(join(root, 'dist/modv2/mission-controller/.claude-plugin/plugin.json'), JSON.stringify({name: 'mission-controller', types: './types/index.d.ts'}));
+  put(join(root, 'dist/modv2/mission-controller/types/index.d.ts'), 'declare module "claude-code" {}');
   t.after(() => {for (const path of [...roots, root]) rmSync(path, {recursive: true, force: true});});
   const assertUnqualified = () => {
     assert.equal(existsSync(join(output, 'qualification.json')), false, 'publication input must not exist before all checks finish');
@@ -102,7 +105,8 @@ export function fixture(t: Pick<TestContext, 'after'>, failure = '', channel = '
     async build(options: any) {
       assertQualificationBoundary();
       if (!options.prepackaged) {
-        await options.config.afterPack();
+        await options.config.afterPack({appOutDir: dirname(app), packager: {appInfo: {productFilename: 'Agent Mission Control'}}});
+        assert.ok(existsSync(join(app, 'Contents/Resources/app/dist/modv2/mission-controller/types/index.d.ts')), 'afterPack restores the mod types the packager drops');
         stages.push('sign-app');
         if (failure === 'sign') {
           require('builder-util').log.warn({error: injectedError()}, 'fixture builder retry before rejection');

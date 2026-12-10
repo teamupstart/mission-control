@@ -24,7 +24,7 @@ Source plan: `docs/plans/gemini-antigravity-migration/plan.md` (decisions D1 to 
 ## Findings that change the route
 
 1. **The approved separate "delete Gemini CLI paths" phase is folded into the phases that replace each path.** With the hard flip (D10), the Gemini CLI session code is dead once Phase 3 merges. The phased-plan rules keep cleanup with the behaviour it belongs to. The root plan's revision 2 records this.
-2. **The `gemini` executable has three users:** the session driver (Phase 3), the model catalog (`model-catalog.ts`, which runs `gemini --list-models`) and the offline `headless` runner (`src/server/llm/gemini.ts`). So the model catalog moves to agy in Phase 3, because session model ids must match agy. The executable id is retired in Phase 6, after its last user is gone. It is retired, never removed (`docs/agent-guides/change-contracts.md`, "Persisted ID tuples are append-only").
+2. **The `gemini` executable has three users:** the session driver (Phase 3), the model catalog (`model-catalog.ts`, which runs `gemini --list-models`) and the offline `headless` runner (`src/server/llm/gemini.ts`). So the model catalog moves to agy in Phase 3, because session model ids must match agy. The executable id is retired by whichever of Phases 3 and 6 merges second, once its last user is gone. It is retired, never removed (`docs/agent-guides/change-contracts.md`, "Persisted ID tuples are append-only").
 3. **Transcript and usage come from Gemini CLI chat files, not the ACP stream** (`src/server/harness/gemini/sdk.ts:53,86,562`). So Phase 3 owns a new history source: agy's transcript file if the spike shows it is readable and stable, otherwise a Mission Control record of the ACP stream. Phase 3 also writes per-turn tokens from that source, and Phase 5 builds on those rows.
 4. **The `gemini-home-memory` standing-instruction mechanism is a persisted id** (`src/shared/standing-instructions.ts:98`). Phase 3 appends a new id for system-prompt append and keeps the old one.
 5. **`harnesses.sessionRuntime.gemini` defaults to `terminal`** (`src/server/harnesses.ts:39`). Phase 3 changes the default to `sdk` and coerces a saved `terminal` value at read time.
@@ -51,7 +51,7 @@ Estimated non-test production lines added or materially changed: **1,400 to 2,10
 | 2 | `phase-2-agy-spike-and-fixtures.md` | planning merge (operator signed in to agy) | Recorded agy frames, `fake-agy.mjs`, findings note and minimum version. No product behaviour changes. |
 | 3 | `phase-3-engine-flip-to-agy-acp.md` | 1, 2 | Gemini sessions run on agy with Mission MCP, Resident servers, skills, standing instructions and token usage. The Gemini CLI session paths are deleted. |
 | 5 | `phase-5-usage-quota-effort.md` | 3 | Quota shows, Google-login turns are quota-only, and effort applies. |
-| 6 | `phase-6-offline-agy-headless.md` | 1, 2 | Offline jobs run on `agy -p`. The `gemini` executable is retired. |
+| 6 | `phase-6-offline-agy-headless.md` | 1, 2 | Offline jobs run on `agy -p`. The `gemini` executable is retired if Phase 3 has already merged; otherwise Phase 3 retires it. |
 
 ```mermaid
 flowchart LR
@@ -71,9 +71,9 @@ flowchart LR
 ## Cross-phase contracts
 
 - **Fixture contract (2 → all):** `test/fixtures/antigravity/acp/probe-<version>.jsonl` and `e2e/fixtures/fake-agy.mjs`, with prompt-keyed scripts `AGY_ASK`, `SLOWLY` and `AGY_MCP` (the renamed shipped `GEMINI_*` scripts). Phase 2 owns the fake and its `fake-agents.ts` entry; Phase 1 never edits that registry. Later phases extend the fake and never rename these scripts.
-- **Findings note (2 → 3, 5, 6):** `docs/plans/gemini-antigravity-migration/spike-findings.md`. It records the minimum version, transcript location and format, usage field, skills directory, MCP exclusion options, authenticate requirements and the `agy -p` envelope.
+- **Findings note (2 → 3, 5, 6):** `docs/plans/gemini-antigravity-migration/spike-findings.md`. It records the minimum version, transcript location and format, usage field, sign-in method signal (consumed by Phase 5), skills directory, MCP exclusion options, authenticate requirements and the `agy -p` envelope.
 - **Executable (1 → 3, 6):** executable id `agy`, override `MISSION_AGY_BIN`.
-- **Diagnosis kinds (1 → 3):** `GeminiFailureKind` gains `unsupported-account` in 1, and `signed-out`, `not-installed`, `too-old` and `interactive-prompt` in 3. Kind names are never renamed.
+- **Diagnosis kinds (1 → 3):** `GeminiFailureKind` gains `unsupported-account` and `interactive-prompt` in 1, and `signed-out`, `not-installed` and `too-old` in 3. Kind names are never renamed.
 - **History source and ledger rows (3 → 5):** Phase 3 exports one transcript locator for agy sessions and writes per-turn token rows; Phase 5 prices or marks them quota-only without changing their shape.
 
 ## Final verification

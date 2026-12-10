@@ -12,7 +12,7 @@ Source plan: `docs/plans/gemini-antigravity-migration/plan.md` (decisions D1 to 
 | D5, D12 ACP only; shipped terminal runtime removed | Removed in 3; agy terminal runtime is optional Phase 7, unscheduled | 3 |
 | D6 offline `agy -p` + keep `@google/genai` | `headless` id now runs agy | 6 |
 | D7 spike may send tiny prompts | Spike records frames | 2 |
-| D8 `--disable-telemetry` | Every agy spawn, sessions and offline | 3, 6 |
+| D8 `--disable-telemetry` | Every agy spawn, sessions and offline. `agy -p` rejects the flag (`spike-findings.md` answer 24), so Phase 6 chooses its route | 3, 6 |
 | D11 old Gemini CLI sessions left as-is | No handling | 3 |
 | D13 hooks replaced by the ACP event stream | `hooks.ts` deleted | 3 |
 | D14 usage: ACP, else agy transcript; quota from `agy usage --json` | Tokens in 3 (no regression); quota in 5 | 3, 5 |

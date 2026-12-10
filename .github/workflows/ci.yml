@@ -214,7 +214,7 @@ jobs:
   # an oversight. Smoke is the only step here that executes the built bundle, so it is
   # exactly the step whose result can differ between Node 24 and Node 26. Build and smoke run
   # after every test shard so each check remains self-contained and exercises its own output.
-  # Twelve shards target four minutes for the whole job, including setup, posttest, build
+  # Eighteen shards target four minutes for the whole job, including setup, posttest, build
   # and smoke. Compiler mutation probes are separate files so Node can shard them too.
   # Keep the denominator derived from the matrix, as in E2E, so count edits cannot omit tests.
   unit-node-24:
@@ -225,7 +225,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 
     env:
       # Keep CI concurrency explicit instead of inheriting changes to the local fallback.
@@ -250,7 +250,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 
     env:
       # Keep CI concurrency explicit instead of inheriting changes to the local fallback.
@@ -281,7 +281,7 @@ jobs:
   # floor and the current release for the DAEMON; the browser layer gains nothing from
   # being run twice.
   #
-  # Sixty shards target four minutes for the whole job, including cache restore and build.
+  # Ninety shards target four minutes for the whole job, including cache restore and build.
   # The 1,200+ tests outgrew the old fifteen-shard allocation. Keep four workers per runner
   # and retain generous timeouts so slow or failing runs still leave complete diagnostics.
   #
@@ -303,7 +303,7 @@ jobs:
         # `--shard=X/N` partitions purely by the N it is handed and never checks it against
         # how many jobs actually ran. Hardcoding the denominator would mean editing this
         # list alone silently runs a fraction of the suite and still reports green.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90]
 
     steps:
       - name: Checkout

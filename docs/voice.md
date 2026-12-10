@@ -1840,14 +1840,22 @@ request from the last day, the report is bound to that request. A bound request 
 and a Reply already filed for it leaves the inbox. With two or more open requests nothing binds and
 both stand.
 
+**Changes while a line waits.** Where the final line points is read when it speaks. If **Which
+requests** narrows to spoken requests while a typed request's line waits, that request files nothing
+and its line says the reply is in the conversation. `covers` counts only for the takeaway the line
+speaks: if the agent's first staging call came while the preview was off and a retry attested a
+different takeaway, the one spoken is treated as not complete, so its Reply files.
+
 **Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
 one keeps its start and says the rest is in the conversation) and the agent's takeaway in
 `voice_replies`, owned by `src/server/voice-replies.ts`. Every row is hard-deleted once its filing
 time, or its staging time for a row never filed, is older than **Keep replies for**, read or not.
 The sweep runs when the daemon starts, every hour and right after the retention changes, with the
 preview on or off, so turning it off never stretches retention. Lowering the setting deletes at
-once; raising it extends only the rows still present. Deletes use SQLite secure delete. Deleted
-text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
+once; raising it extends only the rows still present. Deletes use SQLite secure delete, and about
+a second later the write-ahead log is checkpointed and truncated, so the deleted text leaves the live
+database files too. Another connection's read blocks that checkpoint; it is tried again every 30
+seconds until it succeeds. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
 
 | Content | Stored | Passes through | Never reaches |
 | --- | --- | --- | --- |
@@ -1856,8 +1864,10 @@ text can remain in [full-database recovery points](database-and-migrations.md#fu
 | Audio | nowhere | the listener | disk, logs |
 
 With the preview off nothing is staged or filed, the section is hidden, and the routes under
-`/api/voice/replies` answer 404. Rows already stored stay hidden and are deleted at their cap.
-Turning it on again lists the unexpired Replies and files nothing retroactively. After a restart,
+`/api/voice/replies` answer 404. Filed Replies stay hidden and are deleted at their cap. A reply
+not yet filed, staged or waiting for its line's outcome, is deleted when the preview turns off, so
+it never files, even if the preview is on again before its line ends; that line keeps the legacy
+words. Turning it on again lists the unexpired Replies and files nothing retroactively. After a restart,
 every reply still waiting for its line's outcome files before the inbox is served.
 
 ### Saying the call sign (preview)

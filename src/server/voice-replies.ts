@@ -1,7 +1,7 @@
 import type { ReportAuthor } from "@shared/reports.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
-import { SPOKEN_REPLY_TAKEAWAY_CHARS } from "@shared/voice-direct-answers.ts";
+import { directAnswerLine, SPOKEN_REPLY_TAKEAWAY_CHARS } from "@shared/voice-direct-answers.ts";
 import {
   boundedReplyText,
   NO_SPOKEN_VERSION,
@@ -55,6 +55,10 @@ import { speakerStore, type SpeakerStore } from "./voice/speakers.ts";
 /** How long past the final line's two-minute freshness an awaiting row waits for its outcome. */
 export const REPLY_OUTCOME_MARGIN_MS = 60_000;
 const SWEEP_EVERY_MS = 60 * 60_000;
+/** How soon after a delete the write-ahead log is emptied, so deletes close together share one checkpoint. */
+const WAL_CHECKPOINT_DELAY_MS = 1_000;
+/** How long to wait before trying the checkpoint again while another connection's read blocks it. */
+const WAL_RETRY_MS = 30_000;
 /** An open request older than this is not what a report posted now answers. */
 const REPORT_BINDING_WINDOW_MS = 24 * 60 * 60_000;
 
@@ -189,6 +193,9 @@ export class ReplyManager {
   private readonly stopFlags: () => void;
   private readonly stopConfig: () => void;
   private sweepTimer: unknown;
+  private walTimer: unknown;
+  /** Counts the times the preview turned off. A line confirmed before the latest one never files or points at the inbox. */
+  private generation = 0;
   /** Outcome deadlines of awaiting rows this process queued, by request id. */
   private readonly deadlines = new Map<string, unknown>();
   private wasEnabled: boolean;
@@ -222,8 +229,27 @@ export class ReplyManager {
     this.stopFlags();
     this.stopConfig();
     this.timers.clear(this.sweepTimer);
+    if (this.walTimer !== undefined) this.timers.clear(this.walTimer);
+    this.walTimer = undefined;
     for (const timer of this.deadlines.values()) this.timers.clear(timer);
     this.deadlines.clear();
+  }
+
+  /**
+   * Secure delete zeroes the freed pages, but the write-ahead log still holds frames with the
+   * deleted text until a checkpoint copies them back and truncates it. Scheduled shortly after a
+   * delete, so deletes close together share one checkpoint, and tried again while another
+   * connection's read blocks it, as the heard log does.
+   */
+  private emptyWalSoon(delayMs = WAL_CHECKPOINT_DELAY_MS): void {
+    if (this.walTimer !== undefined) return;
+    this.walTimer = this.timers.set(() => {
+      this.walTimer = undefined;
+      this.guard("checkpoint", () => {
+        const { busy } = openDb().prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number };
+        if (busy) this.emptyWalSoon(WAL_RETRY_MS);
+      });
+    }, delayMs);
   }
 
   private hourly(): void {
@@ -271,18 +297,18 @@ export class ReplyManager {
    * and the answer says how the line speaks and when the row files. A request out of scope, or one
    * a report stands in for, files nothing and its line says the reply is in the conversation.
    */
-  confirm(sessionId: string, requestId: string, final: WrittenFinal, _evidence: WrittenFinalEvidence): ReplyFiling | null {
+  confirm(sessionId: string, requestId: string, final: WrittenFinal, _evidence: WrittenFinalEvidence, queuedLine: string): ReplyFiling | null {
     if (!this.enabled) return null;
     const inert = { ...INERT, cue: REPLY_IN_CONVERSATION };
     try {
-      return this.track(sessionId, requestId, final) ?? inert;
+      return this.track(sessionId, requestId, final, queuedLine) ?? inert;
     } catch (error) {
       console.warn("[voice-replies] confirm failed:", error instanceof Error ? error.message : String(error));
       return inert;
     }
   }
 
-  private track(sessionId: string, requestId: string, final: WrittenFinal): ReplyFiling | null {
+  private track(sessionId: string, requestId: string, final: WrittenFinal, queuedLine: string): ReplyFiling | null {
     const d = openDb();
     const delivery = d.prepare("SELECT channel FROM operator_request_deliveries WHERE request_id = ? AND session_id = ?")
       .get(requestId, sessionId) as { channel: "voice" | "typed" } | undefined;
@@ -314,7 +340,11 @@ export class ReplyManager {
         written.text, Number(written.truncated), now) as { takeaway: string | null; spoken_answer: string | null; covers: number } | undefined;
     // Confirmed once already (a retried notification) or past staging: the first decision stands.
     if (!stored) return null;
-    const versions = { takeaway: stored.takeaway, spokenAnswer: stored.spoken_answer, covers: !!stored.covers };
+    // `covers` attests the takeaway it was staged with. Phase 1 keeps the first takeaway it was
+    // given, which may predate this row (staged while the preview was off): the attestation counts
+    // only when the line queued is that takeaway's.
+    const attested = stored.takeaway !== null && directAnswerLine(stored.takeaway) === queuedLine;
+    const versions = { takeaway: stored.takeaway, spokenAnswer: stored.spoken_answer, covers: !!stored.covers && attested };
     // Read at every render, so a Replies mute made while the line waits changes where it points.
     const muted = () => this.replyMuted(speaker.sourceKey);
     let decided = false;
@@ -325,21 +355,25 @@ export class ReplyManager {
       const timer = this.deadlines.get(requestId);
       if (timer !== undefined) this.timers.clear(timer);
       this.deadlines.delete(requestId);
-      // Turned off since: a row staged or awaiting its outcome is never filed, and goes at the cap.
-      if (!this.enabled) return;
+      // Turned off since, even if on again: the row was discarded then, and nothing files.
+      if (!active()) return;
       this.guard("file", () => {
         if (file) this.fileRow(requestId);
         else this.discard(requestId);
       });
     };
-    const enabled = () => this.enabled;
+    const generation = this.generation;
+    const active = () => this.enabled && this.generation === generation;
+    // A scope narrowed to spoken requests while a typed request's line waits files nothing for it.
+    const fileable = () => active() && (delivery.channel === "voice" || settings().replyScope !== "voice");
     return {
       // Read at every render: once the preview is off nothing files, so a queued line goes back to
-      // the legacy words rather than pointing at an inbox Reply that will not exist.
-      get cue() { return enabled() ? muted() ? REPLY_IN_CONVERSATION : REPLY_IN_INBOX : DIRECT_ANSWER_FALLBACK; },
+      // the legacy words rather than pointing at an inbox Reply that will not exist; out of scope,
+      // it says the reply is in the conversation, as a request out of scope at confirmation does.
+      get cue() { return !active() ? DIRECT_ANSWER_FALLBACK : fileable() && !muted() ? REPLY_IN_INBOX : REPLY_IN_CONVERSATION; },
       // "More" only when the rest will be listed: a muted speaker's Reply is filed but hidden.
       // Completeness is judged on the whole written final, not the stored 64 KiB.
-      tail: version => enabled() && version !== "cue" && !muted() && !replyComplete(versions, version, final.text) ? REPLY_MORE_IN_INBOX : null,
+      tail: version => fileable() && version !== "cue" && !muted() && !replyComplete(versions, version, final.text) ? REPLY_MORE_IN_INBOX : null,
       wait: () => {
         if (decided) return;
         const deadline = now + ANNOUNCEMENT_FRESH_MS + REPLY_OUTCOME_MARGIN_MS;
@@ -361,7 +395,8 @@ export class ReplyManager {
   }
 
   private discard(requestId: string): void {
-    secure(d => d.prepare("DELETE FROM voice_replies WHERE request_id = ? AND state IN ('staged', 'awaiting-outcome')").run(requestId));
+    const deleted = secure(d => d.prepare("DELETE FROM voice_replies WHERE request_id = ? AND state IN ('staged', 'awaiting-outcome')").run(requestId).changes);
+    if (deleted) this.emptyWalSoon();
   }
 
   private reportBound(requestId: string): boolean {
@@ -431,8 +466,9 @@ export class ReplyManager {
    * answer to "which Replies can this agent's mark read mean", so the voice target and its notice agree.
    */
   listedFor(sourceKey: string): VoiceReplyItem[] {
-    if (this.replyMuted(sourceKey)) return [];
-    return this.list().filter(reply => reply.author.key === sourceKey);
+    if (!this.enabled || this.replyMuted(sourceKey)) return [];
+    return (openDb().prepare("SELECT * FROM voice_replies WHERE state = 'filed' AND speaker_key = ? ORDER BY filed_at, request_id")
+      .all(sourceKey) as unknown as Row[]).map(item);
   }
 
   get(requestId: string): VoiceReplyItem | null {
@@ -551,6 +587,7 @@ export class ReplyManager {
         this.deadlines.delete(request_id);
         if (this.enabled) this.registry.removeVoiceReply(request_id);
       }
+      if (deleted) this.emptyWalSoon();
       return Number(deleted);
     });
   }
@@ -564,8 +601,9 @@ export class ReplyManager {
 
   /**
    * On: every unexpired filed Reply is listed again; nothing is filed retroactively. Off: the
-   * section empties and a line still waiting for its outcome files nothing; stored rows stay hidden
-   * and are deleted at their cap.
+   * section empties; every row not yet filed is deleted, so neither a line still waiting nor a
+   * restart files it, even once the preview is on again; filed rows stay hidden and are deleted at
+   * their cap.
    */
   private flagsChanged(): void {
     const enabled = voiceRepliesEnabled();
@@ -575,8 +613,13 @@ export class ReplyManager {
       this.guard("publish", () => this.publishAll());
       return;
     }
+    this.generation++;
     for (const timer of this.deadlines.values()) this.timers.clear(timer);
     this.deadlines.clear();
     this.registry.clearVoiceReplies();
+    this.guard("disable", () => {
+      const deleted = secure(d => d.prepare("DELETE FROM voice_replies WHERE state IN ('staged', 'awaiting-outcome')").run().changes);
+      if (deleted) this.emptyWalSoon();
+    });
   }
 }

@@ -59,7 +59,8 @@ export function admitWorkStart(registry: Registry, sessionId: string, identity: 
 
 /** How the Replies owner learns of a confirmed final. Absent, nothing is filed and lines are unchanged. */
 export interface WrittenAnswerReplies {
-  confirm(sessionId: string, requestId: string, final: WrittenFinal, evidence: WrittenFinalEvidence): ReplyFiling | null;
+  /** `queuedLine` is the takeaway line Phase 1 kept for the request, the one the final line speaks. */
+  confirm(sessionId: string, requestId: string, final: WrittenFinal, evidence: WrittenFinalEvidence, queuedLine: string): ReplyFiling | null;
 }
 
 /**
@@ -76,7 +77,7 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
   const row = verifiedAnswerDelivery(sessionId, requestId);
   const line = takeWrittenAnswerLine(requestId);
   if (!row) return;
-  const filing = replies?.confirm(sessionId, requestId, final, evidence) ?? null;
+  const filing = replies?.confirm(sessionId, requestId, final, evidence, line) ?? null;
   let admitted = false;
   // An ordinary single-input final settles the written reply and supersedes a queued start.
   // Enabling completion after staging cannot turn that ownership check into a prose verification.

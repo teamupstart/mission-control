@@ -203,6 +203,58 @@ test("a line queued before the preview turns off speaks the legacy words and fil
   assert.deepEqual(listed(f), [], "nothing was filed while it was off");
 });
 
+test("a line waiting when the preview turns off never files, even once it is on again before the line ends", async t => {
+  const f = await fixture(t);
+  request(f, "toggled", { takeaway: "CI passed on the branch." });
+  assert.equal(state("toggled"), "awaiting-outcome");
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+  assert.equal(state("toggled"), undefined, "a row not yet filed is deleted when the preview turns off, so no restart files it");
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
+  assert.equal(play(f.jobs[0]!, "stopped"), "CI passed on the branch.", "it keeps the legacy words: no More is in your inbox");
+  assert.equal(state("toggled"), undefined);
+  assert.deepEqual(listed(f), []);
+});
+
+test("a scope narrowed to spoken requests while a typed request's line waits files nothing, and the line says so", async t => {
+  const f = await fixture(t, { replyScope: "all" });
+  request(f, "typed-work", { kind: "work", channel: "typed" });
+  request(f, "typed-answer", { channel: "typed", takeaway: "CI passed on the branch." });
+  request(f, "spoken-answer", { takeaway: "CI passed on the branch." });
+  setVoiceConfig({ spokenReplies: { replyScope: "voice" } });
+  assert.equal(play(f.jobs[0]!, "finished"), REPLY_IN_CONVERSATION, "the cue no longer names the inbox");
+  assert.equal(play(f.jobs[1]!, "finished"), "CI passed on the branch.", "no More is in your inbox");
+  assert.equal(play(f.jobs[2]!, "finished"), "CI passed on the branch. " + REPLY_MORE_IN_INBOX, "a spoken request is still in scope");
+  assert.deepEqual(listed(f), ["spoken-answer"]);
+});
+
+test("covers attests only the takeaway the line plays: an earlier one Phase 1 kept is judged unattested and files", async t => {
+  const f = await fixture(t);
+  // The first staging call came while the preview was off: Phase 1 kept its takeaway and no row did.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+  const settle = request(f, "retried", { takeaway: "CI is still running.", confirm: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
+  // The retry brings a different takeaway and attests that one.
+  f.replies.stage(f.sessionId, "retried", { takeaway: "CI passed on the branch.", covers: true });
+  settle();
+  assert.equal(play(f.jobs[0]!, "finished"), "CI is still running. " + REPLY_MORE_IN_INBOX, "the kept takeaway plays, not attested");
+  assert.equal(state("retried"), "filed");
+});
+
+test("deleted Reply text leaves the write-ahead log: one checkpoint follows deletes close together", async t => {
+  const f = await fixture(t);
+  const checkpoint = () => f.timers.filter(timer => timer.ms === 1_000 && !timer.cleared);
+  request(f, "spoken-1", { takeaway: "CI passed on the branch.", covers: true });
+  request(f, "spoken-2", { takeaway: "CI passed on the branch.", covers: true });
+  play(f.jobs[0]!, "finished");
+  play(f.jobs[1]!, "finished");
+  assert.equal(state("spoken-1"), undefined);
+  assert.equal(state("spoken-2"), undefined);
+  assert.equal(checkpoint().length, 1, "two discards share one scheduled checkpoint");
+  const wal = openDb().location() + "-wal";
+  checkpoint()[0]!.fn();
+  assert.equal((await import("node:fs")).statSync(wal).size, 0, "the log holding the deleted frames is truncated");
+});
+
 test("startup deletes an awaiting row older than the cap before it would file it", async t => {
   const f = await fixture(t);
   request(f, "stale-await", { takeaway: "CI passed on the branch.", covers: true });

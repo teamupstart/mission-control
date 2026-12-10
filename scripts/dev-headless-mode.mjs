@@ -31,7 +31,9 @@ const STALE_GUARD_MS = 30_000;
  */
 export const LOG_NAMES = ["build-native", "build-modv2", "server", "modv2", "foreman"];
 /** Every file under the state home that this run writes through, so none may be a symlink. */
-export const SCRATCH_WRITE_PATHS = ["logs", "token", "claude-settings.json", ...LOG_NAMES.map((name) => join("logs", `${name}.log`))];
+/** The daemon database and the SQLite sidecars it opens beside it for writing. */
+export const DB_FILES = ["harness.db", "harness.db-wal", "harness.db-shm", "harness.db-journal"];
+export const SCRATCH_WRITE_PATHS = ["logs", "token", "claude-settings.json", ...DB_FILES, ...LOG_NAMES.map((name) => join("logs", `${name}.log`))];
 
 /** The log file for a registered log name under `logsDir`. */
 export function logPath(logsDir, name) {

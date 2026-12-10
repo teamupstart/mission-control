@@ -8,6 +8,7 @@ import {
   DEV_PORT,
   LAUNCHERS,
   LOG_NAMES,
+  DB_FILES,
   SCRATCH_WRITE_PATHS,
   acquireRunLock,
   assertScratchHome,
@@ -207,6 +208,8 @@ test("a symlink at a path the run writes through is refused, even inside a real 
 test("every path the run writes through is guarded, because the guard and the log openers read one registry", () => {
   assert.deepEqual([...LOG_NAMES], ["build-native", "build-modv2", "server", "modv2", "foreman"]);
   for (const name of LOG_NAMES) assert.ok(SCRATCH_WRITE_PATHS.includes(join("logs", `${name}.log`)), `${name} is guarded`);
+  assert.ok(DB_FILES.includes("harness.db"), "the daemon database is guarded");
+  for (const name of DB_FILES) assert.ok(SCRATCH_WRITE_PATHS.includes(name), `${name} is guarded`);
 
   const outside = join(tempDir("dev-registry-outside-"), "precious.txt");
   writeFileSync(outside, "keep");

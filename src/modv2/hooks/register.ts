@@ -4,6 +4,26 @@ import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
 import { bannerModel, bannerTree } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
+import { dispatchIntentFor } from "@shared/home-dispatch.ts";
+import { intentNudge } from "../../mod/flows/tool.ts";
+import { LAUNCHER_COMMAND, parseLauncherCommand } from "./launcher-command.ts";
+import type { LauncherElements } from "./launcher-draw.ts";
+import {
+  LAUNCHER_TOOL_ID,
+  PICKER_PANE_ID,
+  launcherKey,
+  launcherPickerClosed,
+  launcherPromptSubmitted,
+  launcherRegistered,
+  launcherSubmit,
+  launcherTool,
+  launcherToolReady,
+  renderLauncherBand,
+  renderLauncherPicker,
+  startLauncher,
+  stopLauncher,
+  summonLauncher,
+} from "./launcher.ts";
 import { noticeText, type Notice } from "./notices.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
@@ -47,6 +67,8 @@ const VERSION_TOAST_MS = 8000;
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
 let poller: Poller | null = null;
+/** Set by `session.start` for a brand-new process and read once by the launcher: only then may the first menu show. */
+let freshStart = false;
 
 /** What the process was started with, kept so a conversation swap can start the wiring again. */
 interface ProcessInfo {
@@ -69,6 +91,7 @@ function stopWiring(): void {
  */
 async function startWiring($: EngineInterface, info: ProcessInfo): Promise<void> {
   stopWiring();
+  await stopLauncher($);
   // A `-p` run or the SDK draws nothing, so it never polls.
   if (info.isInteractive) await startPolling($, info.cwd, info.isInteractive);
   // Enabling the poller (when anything is visible) runs its first fetch.
@@ -117,22 +140,26 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     entrypoint: entrypoint ?? null,
     interactive,
     beforeFirstPrompt: turns === 0,
-    // The launcher menu registers in a later change; until then the daemon is told this mod draws none.
-    launcherDisabled: true,
+    // modv2 draws its own launcher, which the daemon offers only with its flag on.
+    launcherDisabled: false,
+    launcherMenu: true,
   });
   // A version disagreement is toasted once; a daemon that needs a newer mod is not called again.
   const registerOnce = guardRegistration(registerWithDaemon, (text) => toastVersion($, text));
   // Concurrent calls share one request.
   let inFlight: ReturnType<typeof registerOnce> | null = null;
   const register = () => {
-    inFlight ??= registerOnce().then((answer) => {
+    inFlight ??= registerOnce().then(async (answer) => {
       if (answer.kind === "ok") announceTrust($, answer.value);
+      if (answer.kind === "ok") await launcherRegistered($, answer.value);
       return answer;
     }).finally(() => {
       inFlight = null;
     });
     return inFlight;
   };
+  await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
+  freshStart = false;
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
     register,
@@ -200,6 +227,16 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
   }
 }
 
+/** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
+async function dispatchCommand($: EngineInterface, args: string): Promise<{ text?: string; exitCode?: number }> {
+  const command = parseLauncherCommand(args);
+  // The inbox pane registers in its own change; until then its words say so instead of opening nothing.
+  if (command.type !== "launcher") return { text: "The Mission Control inbox pane is not available in this build.", exitCode: 1 };
+  const refused = await summonLauncher($, command);
+  // An opened launcher answers nothing: the menu or the chip above the prompt is the answer.
+  return refused === null ? {} : { text: refused, exitCode: 1 };
+}
+
 export function register(on: On, options: PluginOptions): void {
   defaults = defaultsFromOptions(options);
 
@@ -207,6 +244,9 @@ export function register(on: On, options: PluginOptions): void {
     await Promise.all(
       [ALL_COMMAND, { name: COMPONENTS.banner.command, description: COMPONENTS.banner.description }].map((command) => $.command.register(command)),
     );
+    await $.command.register(LAUNCHER_COMMAND);
+    // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
+    freshStart = true;
     launch = { cwd: e.cwd, isInteractive: e.isInteractive };
     await startWiring($, launch);
     return next(e);
@@ -215,8 +255,9 @@ export function register(on: On, options: PluginOptions): void {
   // A `/clear` or a resume ends the conversation but not the process, and raises no `session.start`
   // after it. Tearing down here would leave the banner dead for the rest of the process, so those
   // leave the wiring up and `session.load` below re-binds it to the new id.
-  on("session.end", async (_$, e, next) => {
+  on("session.end", async ($, e, next) => {
     if (!SWAPS_CONVERSATION.has(e.reason)) stopWiring();
+    if (!SWAPS_CONVERSATION.has(e.reason)) await stopLauncher($);
     return next(e);
   });
 
@@ -236,8 +277,37 @@ export function register(on: On, options: PluginOptions): void {
   // The prompt waits on this hook, so nothing slow is awaited: a clock that fails must not hold it.
   on("prompt.submit", async ($, e, next) => {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
+    // The person's own message after Claude proposed a task is their reply, which its confirm needs.
+    launcherPromptSubmitted(e);
+    // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
+    const taken = e.command ? null : await launcherSubmit($, e.text);
+    if (taken) return taken;
+    // Words that ask for Mission Control nudge Claude to its tool, once it is registered.
+    const intent = dispatchIntentFor(e.text);
+    if (intent && launcherToolReady()) return next({ ...e, context: [...(e.context ?? []), intentNudge(intent)] });
     return next(e);
   });
+
+  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the task chip.
+  on("ui.key", { component: "Prompt" }, async ($, e, next) => {
+    const taken = await launcherKey($, e);
+    return taken ? {} : next(e);
+  });
+
+  on("ui.render", { component: "Pane", requestId: PICKER_PANE_ID }, async ($, e, next) => {
+    const drawn = await renderLauncherPicker($, $.ui.resolve(e) as unknown as LauncherElements);
+    return drawn ?? next(e);
+  });
+
+  on("ui.close", { id: PICKER_PANE_ID }, async ($, e, next) => {
+    await launcherPickerClosed($);
+    return next(e);
+  });
+
+  // The run comes after the person's permission: a first call proposes, a confirm files.
+  on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
+
+  on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
 
   on("turn.complete", async ($, e, next) => {
     poller?.noteActivity(await $.clock.now());
@@ -262,11 +332,10 @@ export function register(on: On, options: PluginOptions): void {
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e);
     const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
-    if (!visibility?.banner) return next(e);
-    const model = bannerModel(status, e.props.bodyColumns, e.props.maxRows);
-    if (!model) return next(e);
     const els = $.ui.resolve(e);
-    return bannerTree(model, {
+    const launcher = await renderLauncherBand($, els as unknown as LauncherElements);
+    const model = visibility?.banner ? bannerModel(status, e.props.bodyColumns, e.props.maxRows) : null;
+    const banner = model && bannerTree(model, {
       Box: els.Box,
       Text: els.Text,
       Link: "Link" in els ? els.Link : undefined,
@@ -274,5 +343,8 @@ export function register(on: On, options: PluginOptions): void {
       Button: "Button" in els ? els.Button : undefined,
       opensLinks: e.surface === "terminal",
     });
+    if (!banner) return launcher ?? next(e);
+    if (!launcher) return banner;
+    return els.Box({ key: "mission-control", flexDirection: "column", children: [banner, launcher] });
   });
 }

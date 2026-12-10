@@ -331,7 +331,7 @@ function runStep(name, command, args, opts) {
 }
 
 /** Starts a long-running child in its own process group, so it can be stopped with everything it started. */
-function startChild(name, command, args, opts) {
+export function startChild(name, command, args, opts) {
   const fd = openSync(join(opts.logsDir, `${name}.log`), "w");
   const child = spawn(command, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", fd, fd], detached: true });
   closeSync(fd);
@@ -345,7 +345,19 @@ function signalGroup(child, signal) {
   try { process.kill(-child.pid, signal); } catch { /* already gone */ }
 }
 
-async function stopAll(children) {
+/**
+ * What happens when a background child cannot start: say which one and why, stop everything that did
+ * start, then end the run with a failure. `stop` and `exit` are the run's own, passed in so the
+ * sequence can be driven without a process to kill.
+ */
+export function childErrorHandler({ say: report, stop, exit }) {
+  return (name, error) => {
+    report(`${name} could not start: ${error.message}`);
+    void stop().then(() => exit(1));
+  };
+}
+
+export async function stopAll(children) {
   for (const { child } of children) signalGroup(child, "SIGTERM");
   // A child that never started has no pid and will never emit `exit`; waiting on it would hang the stop.
   const exited = children.map(({ child }) =>
@@ -464,10 +476,7 @@ async function main() {
   process.on("SIGHUP", onStartupSignal);
 
   // A child that cannot start never emits `exit`, so it is reported and the stack stopped here, not left to the exit hook.
-  const onError = (name, error) => {
-    say(`${name} could not start: ${error.message}`);
-    void stop().then(() => process.exit(1));
-  };
+  const onError = childErrorHandler({ say, stop, exit: (code) => process.exit(code) });
   const childOpts = { cwd: repoRoot, env, logsDir: paths.logsDir, onError };
   const server = startChild("server", tsx, ["watch", "src/server/index.ts"], childOpts);
   children.push(server);

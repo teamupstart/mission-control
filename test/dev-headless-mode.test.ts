@@ -10,6 +10,7 @@ import {
   acquireRunLock,
   assertScratchHome,
   assertScratchInCheckout,
+  childErrorHandler,
   daemonBelongsToRun,
   launcherUnavailableError,
   nestedLaunchError,
@@ -21,6 +22,8 @@ import {
   setupCommand,
   setupEnv,
   stackEnv,
+  startChild,
+  stopAll,
   waitForModBuild,
 } from "../scripts/dev-headless-mode.mjs";
 
@@ -203,6 +206,42 @@ test("an agent that cannot start is reported before anything builds, with how to
   assert.match(message, /Claude could not be started as claude: spawn claude ENOENT.*MISSION_CLAUDE_BIN/);
   assert.match(launcherUnavailableError({ MISSION_CLAUDE_BIN: "/opt/c" }, paths, LAUNCHERS.claude, failing) ?? "", /as \/opt\/c:/);
   assert.equal(launcherUnavailableError({}, paths, LAUNCHERS.claude, () => ({})), null);
+});
+
+test("a background child that cannot start is reported, and stopping the stack does not wait on it", async () => {
+  const logsDir = tempDir("dev-child-");
+  const reported: Array<[string, string]> = [];
+  const opts = { cwd: logsDir, env: process.env, logsDir, onError: (name: string, error: Error) => reported.push([name, error.message]) };
+
+  // A real spawn of a command that does not exist: Node emits `error` and never `exit`.
+  const failed = startChild("foreman", join(logsDir, "no-such-binary"), [], opts);
+  const running = startChild("server", process.execPath, ["-e", "setInterval(() => {}, 1000)"], opts);
+  await new Promise((done) => setTimeout(done, 300));
+  assert.equal(reported.length, 1);
+  assert.deepEqual([reported[0]![0], failed.child.pid], ["foreman", undefined]);
+  assert.match(reported[0]![1], /ENOENT/);
+
+  // Stopping must finish: the failed child has no pid and will never exit, the running one must be stopped.
+  const outcome = await Promise.race([stopAll([failed, running]).then(() => "stopped"), new Promise((done) => setTimeout(() => done("hung"), 15_000))]);
+  assert.equal(outcome, "stopped");
+  assert.notEqual(running.child.exitCode === null && running.child.signalCode === null, true, "the child that did start is gone");
+});
+
+test("a child that cannot start is reported by name, the stack is stopped, and only then does the run exit with failure", async () => {
+  const events: string[] = [];
+  let release: () => void = () => {};
+  const stopped = new Promise<void>((done) => { release = done; });
+  const onError = childErrorHandler({
+    say: (line) => events.push(`say: ${line}`),
+    stop: () => { events.push("stop"); return stopped; },
+    exit: (code) => events.push(`exit ${code}`),
+  });
+  onError("modv2", new Error("spawn node ENOENT"));
+  await Promise.resolve();
+  assert.deepEqual(events, ["say: modv2 could not start: spawn node ENOENT", "stop"], "not exited while the stack is still stopping");
+  release();
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(events.at(-1), "exit 1");
 });
 
 test("a daemon answering on the port is this run's only when it is in the server child's process group", () => {

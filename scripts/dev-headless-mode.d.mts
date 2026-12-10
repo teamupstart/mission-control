@@ -39,3 +39,7 @@ export function waitForModBuild(logFile: string, timeoutMs?: number): Promise<bo
 export function launcherUnavailableError(env: NodeJS.ProcessEnv, paths: DevPaths, launcher: Launcher, check?: (command: string, args: string[], options: object) => { error?: Error }): string | null;
 export function processGroupOf(pid: number): number | null;
 export function daemonBelongsToRun(daemonPid: unknown, serverGroup: number | undefined, groupOf?: (pid: number) => number | null): boolean;
+export interface StartedChild { name: string; child: import("node:child_process").ChildProcess }
+export function startChild(name: string, command: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; logsDir: string; onError?: (name: string, error: Error) => void }): StartedChild;
+export function stopAll(children: StartedChild[]): Promise<void>;
+export function childErrorHandler(hooks: { say: (line: string) => void; stop: () => Promise<void>; exit: (code: number) => void }): (name: string, error: Error) => void;

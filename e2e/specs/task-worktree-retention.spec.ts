@@ -203,8 +203,13 @@ test("an edited checkout postpones automatic cleanup and is reclaimed once publi
   expect(seeded.cleanupDueAt).toBe(seeded.unownedSince! + 30 * DAY_MS);
   await expect(retention).toContainText("unpushed commits");
   await expect(retention).toContainText("Lengthening recomputes unclaimed deadlines but keeps a later grace deadline unchanged.");
-  await days.fill("6");
+  await expect(retention).toContainText("allowed: 1–90 days");
+  await days.fill("0");
   await expect(retention.getByRole("button", { name: "Save retention" })).toBeDisabled();
+  await days.fill("1.5");
+  await expect(retention.getByRole("button", { name: "Save retention" })).toBeDisabled();
+  await days.fill("3");
+  await expect(retention.getByRole("button", { name: "Save retention" })).toBeEnabled();
   await days.fill("91");
   await expect(retention.getByRole("button", { name: "Save retention" })).toBeDisabled();
   await days.fill("14");
@@ -385,4 +390,32 @@ test.describe("retention deadline in Worktrees", () => {
       await slot.screenshot({ path: join(EVIDENCE, "deadline-restored.png"), animations: "disabled" });
     }
   });
+});
+
+test("a retention window under seven days can be saved and is read back", async ({ dashboard, daemon }) => {
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const retention = dashboard.getByRole("region", { name: "Task worktree retention" });
+  const days = retention.getByRole("spinbutton", { name: "Retention window (days)" });
+  const save = retention.getByRole("button", { name: "Save retention" });
+  await expect(days).toHaveValue("7");
+  await days.fill("0");
+  await expect(save).toBeDisabled();
+  await days.fill("2.5");
+  await expect(save).toBeDisabled();
+  await days.fill("3");
+  await expect(save).toBeEnabled();
+  const saved = dashboard.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("/worktrees/config"));
+  await save.click();
+  expect((await saved).ok()).toBe(true);
+  const config = await (await fetch(`${daemon.baseURL}/api/worktrees/config`)).json();
+  expect(JSON.stringify(config)).toContain('"taskRetentionDays":3');
+  await dashboard.reload();
+  await expect(days).toHaveValue("3");
+  await expect(save).toBeDisabled();
+  await expect(retention).toContainText("allowed: 1–90 days");
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await retention.scrollIntoViewIfNeeded();
+    await retention.screenshot({ path: join(EVIDENCE, "retention-3-days.png"), animations: "disabled" });
+  }
 });

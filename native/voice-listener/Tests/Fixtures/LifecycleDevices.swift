@@ -130,6 +130,15 @@ final class Segment {
                 onSpeechStart(625)
                 heldLost = true
                 onSegmentDropped(625, .captureLimit)
+            } else if selection == "undecodable-hold" {
+                // A hold that heard speech whose phrase the recognizer cannot decode.
+                heldPhrases = [Segment("undecodable")]
+                onSpeechStart(625)
+            } else if selection == "silent-hold" {
+                // A hold that heard speech but whose every phrase decodes to no words.
+                heldPhrases = [Segment("silent")]
+                finalPhrase = Segment("silent")
+                onSpeechStart(625)
             } else if selection == "partial-hold" {
                 let complete = Segment("completed hold")
                 heldPhrases = [complete]
@@ -269,6 +278,7 @@ struct FixtureUtterance: HoldTranscript {
             }.value
         }
         if segment.label == "undecodable" { throw CocoaError(.coderReadCorrupt) }
+        if segment.label == "silent" { return nil }
         if segment.label == "in-flight" || segment.label == "first hold" {
             // Model inference can complete after its task is cancelled. Return
             // the old result only once the second capture is already active.

@@ -503,6 +503,8 @@
   "POST /mcp/workflows/read-command-output": "401 {\"error\":\"unauthorized\"}",
   "POST /statusline": "401 {\"error\":\"unauthorized\"}",
   "POST /v1/metrics": "401 {\"error\":\"unauthorized\"}",
+  "POST /voice/listener/dictation": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "POST /voice/listener/dropped": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/hello": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/onset-check": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/speech": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",

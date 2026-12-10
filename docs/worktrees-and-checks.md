@@ -852,7 +852,7 @@ and a short blocker for a hold. The event carries no checkout path or claim deta
 
 The window is the [configured retention](configuration.md#task-worktree-retention),
 **Settings > Worktrees > Task worktree retention** (`worktrees.taskRetentionDays`), seven days
-by default. The worker adopts a change on its next successful observation and checks the current
+by default and adjustable from 1 to 90 days. The worker adopts a change on its next successful observation and checks the current
 window again before returning a checkout. A provider operation already issued can finish.
 
 The daemon environment setting `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates due
@@ -887,6 +887,23 @@ separate checkout from **Session history**. Capture itself never resets, removes
 checkout; [guarded return](#guarded-return-of-ended-managed-checkouts) does that separately.
 Production checkout providers do not offer guarded recovery admission, so only the isolated
 test adapters reach this path today.
+
+A resume launch receipt resolves when its lease is revoked or completed. An ending episode's
+receipt also resolves when the terminal guard that claimed the lease has exited and no agent it
+started remains. The claim is the lease's one use, so nothing can start from it again. The guard
+completes its lease only after it accounts for every process it started, so a closed terminal, a
+killed guard or a surviving descendant leaves the lease claimed with nothing left to complete it.
+The guard's agent may outlive it without being adopted, while the episode still names its earlier
+runtime. The guard records the PID of the agent it starts as soon as it starts it, so shutdown
+first needs a complete process inventory, with births read in UTC, that shows neither that agent
+nor any live process that names the conversation's native id in its arguments and started after
+the lease. Every harness passes that id when it resumes, but an agent can retitle itself (Pi
+reports `pi`), so the recorded PID is the identity that survives. The daemon then releases only the episode's receipt and keeps the lease and
+its prepared home for inspection; shutdown still verifies the episode's runtime departure and
+checkout occupancy. While the guard or its agent runs, **Session history** names its PID and
+asks the operator to close the resumed agent in its terminal, then **Retry shutdown**. A guard
+PID that still answers keeps the receipt held, including a reused PID and, on macOS, an unreaped
+zombie. On Linux an unreaped zombie counts as exited.
 
 Capture starts only after Phase 1's durable end request has a verified shutdown for the same
 session incarnation, every resume launch receipt is resolved, and the checkout generation still

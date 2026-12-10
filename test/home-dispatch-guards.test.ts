@@ -149,10 +149,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
   // Recurring missions add GET /api/schedules/archived, POST /api/schedules/:id/{unarchive,delete}
   // and the MCP-token aliases POST /mcp/schedules/:id/{set-enabled,archive}.
+  // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
+  // POST /voice/listener/dropped, which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 543);
+  assert.equal(others.length, 545);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "fc998ffb93c06ce7b77e77e868a1675f80157df1a4739ec93a6d5a5dffa3972f");
+    "4dfe57fbbf6432ed01a41600307ef637a74d2d16396040cfc1cbaa46cef74dff");
 });
 
 function sourceFiles(dir: string): string[] {

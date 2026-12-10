@@ -3095,7 +3095,7 @@ Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Fea
 default) to answer the focused card without a call sign. With a question or plan card focused in
 the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
 “first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
-answers “Postgres”. On a plan card “submit” sends the plan instead of filling it. A choice phrase
+answers “Postgres”. On a plan card a plain “submit” sends the plan instead of filling it; an explicit answer never submits, so “my answer is submit” only fills. A choice phrase
 without a position (“option two”, “pick B”) fills a plan only when it has one decision; with
 several, the card says “No matching decision” and asks for the position. Fillers such as “Yeah.” go first. Before a choice phrase, up to two single-letter sounds
 are skipped as well, so “S option A” selects A. Other leading words are never skipped, so “I will

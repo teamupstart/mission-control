@@ -1126,7 +1126,7 @@ export class VoiceRouter {
       if (fill) {
         // Fixed phrases fill directly. Other speech for a plan form goes to the decision model with the whole form.
         const filled = this.routeInbox(fill.utterance, decision, entry, time, options.heldSends, roster, options.practice,
-          { cardFill, modelFill: !fill.fixed, fill: true });
+          { cardFill, modelFill: !fill.fixed, fill: true, answer: fill.answer });
         if (filled !== false) return filled;
         const answered = this.routeQuestion(fill.utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
         if (answered !== false) return answered;
@@ -1533,8 +1533,9 @@ export class VoiceRouter {
    * Unnamed speech becomes a reply to the focused question or plan card. Only speech no call
    * sign claims qualifies: a name, even one only close to a roster name, keeps its own route.
    * "My answer is Mars" replies "Mars", as the named form does; a bare "my answer is" fills nothing.
+   * `answer` marks such an explicit answer: it only fills, so "my answer is submit" never submits.
    */
-  private cardFill(utterance: VoiceUtterance, decision: VoiceRouteDecision): { utterance: VoiceUtterance; fixed: boolean } | undefined {
+  private cardFill(utterance: VoiceUtterance, decision: VoiceRouteDecision): { utterance: VoiceUtterance; fixed: boolean; answer: boolean } | undefined {
     if (decision.kind !== "ignored" || decision.reason !== "no-name") return undefined;
     const report = this.openCards.current;
     const card = report && focusedVoiceCard(report.cards);
@@ -1542,12 +1543,13 @@ export class VoiceRouter {
     const fill = cardFillText(utterance.text);
     const answer = fill ? explicitAnswerText(fill.text) : undefined;
     const text = answer ?? fill?.text;
-    return text ? { utterance: { ...utterance, text: "reply, " + text }, fixed: answer === undefined ? fill!.fixed : choiceLike(answer) } : undefined;
+    return text ? { utterance: { ...utterance, text: "reply, " + text }, fixed: answer === undefined ? fill!.fixed : choiceLike(answer),
+      answer: answer !== undefined } : undefined;
   }
 
   private routeInbox(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime,
     heldSends?: Set<string>, roster: readonly SpokenName[] = this.state().roster, practice?: ReadonlySet<string>,
-    mode: { cardFill?: boolean; modelFill?: boolean; fill?: boolean } = {}): boolean | Promise<boolean> {
+    mode: { cardFill?: boolean; modelFill?: boolean; fill?: boolean; answer?: boolean } = {}): boolean | Promise<boolean> {
     const inbox = this.questions?.inbox;
     if (!inbox || decision.kind === "control") return false;
     // An unaddressed reply goes to whatever card is focused, which may be a real agent's.
@@ -1570,7 +1572,7 @@ export class VoiceRouter {
       this.publish({ ...item.card, state: "cancelled", reason, detail });
       return true;
     };
-    const submit = /^submit[.!?]*$/iu.test(body);
+    const submit = !mode.answer && /^submit[.!?]*$/iu.test(body);
     const eligibleCapture = (at: number) => Number.isFinite(at) && this.openCards.captureTiming(time.openedAt, at) === "eligible";
     // An unnamed card fill also carries choice phrases ("option B") that only a one-decision plan takes.
     const planCommand = (submit || isFormChoice(body) || mode.fill === true) && inbox.formsEnabled() && !(mode.cardFill && target);

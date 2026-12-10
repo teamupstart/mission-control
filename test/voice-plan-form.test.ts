@@ -573,15 +573,15 @@ test("with card fill on, negated or wrapped speech neither submits nor fills a f
   const decide = t.mock.method(model, "decide", (questions: readonly unknown[]) =>
     ({ rung: "none" as const, detail: "", answers: questions.map(() => ({ choice: null, confidence: 0 })) }));
   for (const text of ["don't submit", "Don't submit yet.", "do not submit", "I will submit", "let's submit",
-    "not option B", "don't pick B", "never first one B", "no option B"]) {
+    "not option B", "don't pick B", "never first one B", "no option B", "my answer is submit"]) {
     await say(text);
     assert.equal(submits, 0, text + " must not submit");
     assert.deepEqual(fill()?.selections.map(s => s.selected), filled, text + " must not change the draft");
   }
-  assert.equal(decide.mock.callCount(), 2, "only the two non-negated phrases reach the model, which can only fill");
+  assert.equal(decide.mock.callCount(), 3, "only the two non-negated phrases and the explicit answer reach the model, which can only fill");
   // A negation before ordinary words reaches the model too, and gets a notice when nothing is settled.
   await say("No, not yet");
-  assert.equal(decide.mock.callCount(), 3);
+  assert.equal(decide.mock.callCount(), 4);
   assert.match(cards.at(-1)?.detail ?? "", /No matching decision/);
   assert.equal(submits, 0);
   assert.equal(registry.getReview(review.id)?.status, "pending");

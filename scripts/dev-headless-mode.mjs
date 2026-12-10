@@ -11,6 +11,7 @@ import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, ope
 import { createServer } from "node:net";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { knownClaudePlaces } from "../src/cli/claude-places.mjs";
 
 /** Beside the installed app's 7317, so both run at once. */
 export const DEV_PORT = 7417;
@@ -176,13 +177,6 @@ function isExecutable(path) {
   } catch {
     return false;
   }
-}
-
-/** Where `mctl setup` also looks for Claude (`knownClaudePlaces` in src/cli/claude-cli.ts); keep the two lists alike. */
-function knownClaudePlaces(home) {
-  const places = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
-  if (home) places.unshift(join(home, ".claude", "local", "claude"), join(home, ".local", "bin", "claude"), join(home, ".npm-global", "bin", "claude"));
-  return places;
 }
 
 /**

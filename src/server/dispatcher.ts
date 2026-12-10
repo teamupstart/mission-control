@@ -8,6 +8,7 @@ import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
 import { withWorkUnit, workUnitEnv } from "./agent-work-unit.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
+import { prepareSessionSkills } from "./skills/delivery.ts";
 import {
   expectTerminalLaunchWorkUnit,
   settleTerminalLaunchWorkUnit,
@@ -1069,6 +1070,10 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
+        // This session's private skill folder, owned by this launch's state home so it lives
+        // exactly as long as the agent (`skills/session-bundle.ts`). Nothing at all unless the
+        // `session-scoped-skills` preview is on and the harness declares `sessionSkills`.
+        const sessionSkillArgs = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome }).args;
         return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
@@ -1076,6 +1081,7 @@ export class Dispatcher {
           ...modeArgs,
           ...askArgs,
           ...extraDirArgs,
+          ...sessionSkillArgs,
           ...codexLaunch.args,
           ...geminiLaunch.args,
           ...(terminalGuidance?.args ?? []),

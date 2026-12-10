@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedResumeFixture, writeResumeProcessInventory } from "./helpers/managed-resume-fixture.ts";
@@ -110,6 +110,41 @@ test("Claude config is private, isolated and actually serves the required MCP pr
     delete process.env.TMUX_PANE;
     a.dispose(); b.dispose();
   }
+});
+
+test("a resumed Claude terminal gets its own skill folder with session-scoped-skills on, and none with it off", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  // The trust record and the duplicate rule read these; keep both inside the fixture.
+  const saved = { config: process.env.CLAUDE_CONFIG_DIR, skills: process.env.CLAUDE_SKILLS_DIR };
+  process.env.CLAUDE_CONFIG_DIR = tempDir("resume-claude-config-");
+  process.env.CLAUDE_SKILLS_DIR = tempDir("resume-claude-skills-");
+  writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, ".claude.json"), "{}");
+  t.after(() => {
+    setFlag(false);
+    for (const [name, value] of [["CLAUDE_CONFIG_DIR", saved.config], ["CLAUDE_SKILLS_DIR", saved.skills]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+
+  setFlag(false);
+  const off = await prepareTerminalResume({ ...session("skills-off"), runtime: "terminal" }, context);
+  try { assert.equal(off.argv.includes("--add-dir"), false); } finally { off.dispose(); }
+
+  setFlag(true);
+  const on = await prepareTerminalResume({ ...session("skills-on"), runtime: "terminal" }, context);
+  try {
+    const at = on.argv.indexOf("--add-dir");
+    assert.ok(at > 0, "the resume argv carries --add-dir");
+    const root = on.argv[at + 1]!;
+    assert.equal(root, realpathSync(root));
+    assert.ok(root.startsWith(join(realpathSync(home), "session-skills", "launch-")) && root.endsWith(join("", "claude")));
+    const manifest = JSON.parse(readFileSync(join(dirname(root), "manifest.json"), "utf8"));
+    assert.equal(manifest.agent, "claude");
+    assert.deepEqual(manifest.owner, { kind: "launch-home", path: on.lease.home });
+  } finally { on.dispose(); }
 });
 
 test("Codex resumes retain each permission posture, exact scope and coupled hooks", async () => {

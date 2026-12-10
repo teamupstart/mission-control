@@ -415,6 +415,7 @@ import { pruneDelegatedTurns } from "./delegated-turns.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
 import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
+import { bindSessionBundleSighting } from "./skills/session-bundle.ts";
 import { takeTerminalLaunchWorkUnit, type TerminalLaunchWorkUnit } from "./terminal-launch-work-units.ts";
 import { claimReviewDeliveryEcho, expireReviewDeliveryEchoes, pruneReviewDeliveries } from "./review-deliveries.ts";
 
@@ -3755,6 +3756,16 @@ export class Registry extends EventEmitter {
     if (!prev && boundBeforeSight && boundBeforeSight !== noteKeyFor(base)
       && !this.noteKeyHeldElsewhere(boundBeforeSight, d.syntheticId, batch)) {
       this.moveLaunchWorkUnitKey(boundBeforeSight, noteKeyFor(base));
+    }
+    // The same launch home names this agent's private skill folder, if its launch made one:
+    // tie them so the required-skill gate can read what this session holds. Repeated on every
+    // daemon's first sight, so the tie needs no persistence; never able to stop the sighting.
+    if (!prev && d.missionLaunchHome) {
+      try {
+        bindSessionBundleSighting(d.missionLaunchHome, d.syntheticId);
+      } catch (err) {
+        console.error("[skills] could not tie a session to its skill folder:", err);
+      }
     }
     if (!prev) {
       takeTerminalLaunchWorkUnit(d.missionLaunchHome, (launched) => {

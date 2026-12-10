@@ -64,6 +64,7 @@ import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
+import { prepareSessionSkills } from "../skills/delivery.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
@@ -617,6 +618,8 @@ export class SdkSupervisor {
           ? { missionToolCaller: missionToolCaller(id) } : {}),
         residentMcp: input.residentMcp ?? null,
         extraDirs,
+        // Keyed by this session's id, minted above before the driver exists.
+        sessionSkillsDir: prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id }).directory,
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the
@@ -1829,6 +1832,9 @@ export class SdkSupervisor {
         // so a restart resumes exactly the servers it launched with.
         residentMcp: task ? this.residentMcp?.(task) ?? null : null,
         extraDirs,
+        // Rebuilt for the restored driver under the same session id: a restart may have swept
+        // the old folder, and the catalog or the enabled set may have moved since.
+        sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
         // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
         // ends the process that carried the operator's text, so a resume that omitted it
         // would quietly drop a rule the session had been running under - but re-reading live

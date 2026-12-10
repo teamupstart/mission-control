@@ -1,4 +1,5 @@
 import { DIRECT_ANSWER_FALLBACK } from "@shared/voice-direct-answers.ts";
+import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import type { ReplySpokenVersion } from "@shared/voice-replies.ts";
@@ -19,8 +20,8 @@ type FinalHooks = Pick<AnnouncementJob, "tail" | "handedOff" | "settled">;
 /** Queue one start or final line. True when the speech manager admitted it. */
 function enqueue(registry: Registry, sessionId: string, requestId: string,
   row: { resident_run_id: string | null; caller_identity: string }, at: number,
-  event: "start" | "final", currentLine: (settings: VoiceConfig["spokenReplies"]) => string | null, refreshPolicy?: () => void,
-  hooks: FinalHooks = {}): boolean {
+  event: "start" | "final", kind: HeldLineKind, currentLine: (settings: VoiceConfig["spokenReplies"]) => string | null,
+  refreshPolicy?: () => void, hooks: FinalHooks = {}): boolean {
   const speaker = resolveSpeaker(registry, speakerStore, { sessionId });
   const valid = (alreadyDelivered = false) => {
     const config = getVoiceConfig();
@@ -41,7 +42,8 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
       return !!session && workStartHandoffReady(session, row.caller_identity, requestId);
     } : undefined,
     priority: event === "start" ? "background" : "interactive",
-    voice: { engine: "neural", id: speaker.voiceId }, speaker: speaker.sourceKey, refreshPolicy, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
+    voice: { engine: "neural", id: speaker.voiceId }, speaker: speaker.sourceKey, speakerName: speaker.name, kind,
+    refreshPolicy, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
     ...hooks,
   }) !== null;
 }
@@ -50,7 +52,7 @@ export function admitWorkStart(registry: Registry, sessionId: string, identity: 
   const session = registry.getSession(sessionId);
   const receipt = session && recordWorkStart(session, identity, requestId);
   if (receipt === "pending") return "pending";
-  if (receipt && receipt !== "duplicate") enqueue(registry, sessionId, requestId, receipt, Date.now(), "start",
+  if (receipt && receipt !== "duplicate") enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
     settings => settings.workStarted ? "I’m on it." : null);
   return !!receipt;
 }
@@ -100,14 +102,17 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
       rendered = "cue";
       return eligible.completionAcknowledgment ? filing?.cue ?? DIRECT_ANSWER_FALLBACK : null;
     };
-    // Waiting is recorded before the line can play, so a restart mid-line files the reply.
+    // Waiting is recorded before the line can play, so a restart mid-line files the reply. A call
+    // that holds the line (open answers null) or stops it mid-play leaves it not fully spoken: it files.
     filing?.wait();
-    admitted = enqueue(registry, sessionId, requestId, row, verifiedAt, "final", current, refreshPolicy, filing ? {
-      tail: () => filing.tail(rendered),
-      // The handoff check renders the line just before this, so `rendered` names what was said.
-      handedOff: () => filing.handedOff(rendered),
-      settled: outcome => filing.settled(outcome),
-    } : {});
+    // Held for a call, the final of a task reads as done; an answer to anything else, as a reply.
+    admitted = enqueue(registry, sessionId, requestId, row, verifiedAt, "final", row.reply_kind === "work" ? "done" : "reply",
+      current, refreshPolicy, filing ? {
+        tail: () => filing.tail(rendered),
+        // The handoff check renders the line just before this, so `rendered` names what was said.
+        handedOff: () => filing.handedOff(rendered),
+        settled: outcome => filing.settled(outcome),
+      } : {});
   }
   // Not queued (not eligible, playback off, muted, a call, a missing voice, a stale line) or
   // refused at admission: nothing will be heard, so the reply files now.

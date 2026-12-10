@@ -17,6 +17,8 @@ export const ShellVoiceStateSchema = z.object({
   recordingHotkeyId: z.uuid().optional(),
   capabilities: z.object({listener: z.object({reason: z.string().nullable(), code: z.string().optional()}).optional()}).optional(),
   speech: z.object({job: z.object({id: z.string(), state: z.string()}).nullable()}).optional(),
+  /** Spoken replies held during a call: the tray shows how many wait, and whether a call holds them. */
+  callHold: z.object({ active: z.boolean(), unread: z.number().int().nonnegative() }).optional(),
   muted: z.boolean().optional(),
   model: z.object({
     status: z.enum(VOICE_MODEL_STATUSES),

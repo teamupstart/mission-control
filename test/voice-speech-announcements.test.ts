@@ -50,7 +50,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
 function job(eventKey: string, voiceId: string, overrides: Partial<AnnouncementJob> & { text?: string } = {}): AnnouncementJob & { handoffs: number } {
   const state = { handoffs: 0 };
   return Object.assign(state, {
-    eventKey, priority: "background" as const, voice: { engine: "neural" as const, id: voiceId }, speaker: "session:s-1",
+    eventKey, priority: "background" as const, voice: { engine: "neural" as const, id: voiceId }, speaker: "session:s-1", kind: "update" as const,
     valid: () => true, render: () => overrides.text ?? `Line for ${eventKey}.`,
     handedOff: () => { state.handoffs++; },
     ...overrides,

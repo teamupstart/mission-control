@@ -75,7 +75,13 @@ function InboxAnnouncements({ config, update, voice }: {
     : !modelReady ? "Announcements use the Mission Control voices and stay silent until they are downloaded. No other voice is used."
     : "Each session and resident speaks in its own Mission Control voice. Mute one from its session toolbar or resident profile.";
   const set = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
-  return <><div role="group" aria-label="Who is speaking">
+  // Hold spoken replies during calls comes first: the call sign switch keeps its place above Direct answers.
+  return <><div role="group" aria-label="During a call" data-anchor="voice/hold-during-calls">
+    <SwitchRow label="Hold spoken replies during calls" checked={replies.holdDuringCalls} disabled={!config}
+      description="Nothing is spoken while a call is detected. Keep what would have been said and play it from the tray or Recently heard after the call. Off, those lines are dropped. On at first."
+      tooltip={replies.holdDuringCalls ? "Drop spoken replies that arrive during a call" : "Keep spoken replies that arrive during a call to play after it"}
+      onChange={checked => set({ holdDuringCalls: checked })} />
+  </div><div role="group" aria-label="Who is speaking">
     <SwitchRow label="Always say the agent's call sign" checked={replies.sayCallSign} disabled={!config}
       description="Start every spoken answer, acknowledgment and inbox announcement with the speaker's call sign, as in “Finch: CI passed.” A session without a call sign speaks without one. Off at first."
       tooltip={replies.sayCallSign ? "Stop saying the call sign before each spoken line" : "Say the call sign before each spoken line"}

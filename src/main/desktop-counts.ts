@@ -58,9 +58,16 @@ export function desktopCountsView(counts: TrayCounts | null): DesktopCountsView 
   };
 }
 
-/** Write one reading's view to the surfaces. */
-export function applyDesktopCounts(counts: TrayCounts | null, surfaces: DesktopCountsSurfaces): DesktopCountsView {
-  const view = desktopCountsView(counts);
+/**
+ * Write one reading's view to the surfaces. `held` is the voice tray's mark for spoken replies
+ * held during a call: it follows the count in the title (" 3 · 4 held") and the tooltip, never
+ * the dock badge, which counts asks only.
+ */
+export function applyDesktopCounts(counts: TrayCounts | null, surfaces: DesktopCountsSurfaces,
+  held?: { title: string; tooltip: string } | null): DesktopCountsView {
+  const counted = desktopCountsView(counts);
+  const view = held ? { ...counted, title: " " + [counted.title.trim(), held.title].filter(Boolean).join(" · "),
+    tooltip: `${counted.tooltip} · ${held.tooltip}` } : counted;
   surfaces.setToolTip(view.tooltip);
   surfaces.setTitle(view.title);
   surfaces.setDockBadge?.(view.dockBadge);

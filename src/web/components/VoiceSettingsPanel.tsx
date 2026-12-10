@@ -5,6 +5,7 @@ import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
 import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
+import { HeldReplies } from "./HeldReplies.tsx";
 import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
 import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
@@ -866,6 +867,7 @@ export function VoiceSettingsPanel({
     screen,
     heard: <>
       <HeardLogSetting state={state} />
+      <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
       <RecentlyHeard roster={voice?.roster ?? []} />
     </>,
   };

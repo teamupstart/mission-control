@@ -427,7 +427,7 @@ const inboxAnnouncer = new InboxAnnouncer({
 // what passed the retention cap, before anything can read either table.
 const replies = new ReplyManager(registry, {
   speech: () => voiceStateStore.speech,
-  speakerUnavailable: voiceId => voiceStateStore.speakerUnavailable(voiceId, undefined, true),
+  speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
 });
 const directAnswerScan = setInterval(() => {
   try {

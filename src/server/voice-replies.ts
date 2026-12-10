@@ -483,6 +483,7 @@ export class ReplyManager {
       priority: "interactive",
       voice: { engine: "neural", id: voiceId },
       speaker: speakerKey,
+      kind: "reply",
       valid: () => this.enabled && readRow(requestId)?.state === "filed" && !this.speakers.muted(speakerKey)
         && (this.options.speakerUnavailable?.(voiceId) ?? null) === null,
       render: () => version.text,

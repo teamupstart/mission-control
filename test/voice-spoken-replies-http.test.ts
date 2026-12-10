@@ -165,11 +165,11 @@ test("speaker routes read identity and mute separately, gate on the preview, and
   assert.equal(synthesized.length, 0, "a muted source is never heard");
 });
 
-test("a call detected mid-line stops the announcement and drops the waiting one, even with call auto-mute off", async t => {
+test("without the call hold, a call detected mid-line stops the announcement and drops the waiting one, even with call auto-mute off", async t => {
   enable(true);
-  t.after(() => { enable(false); setVoiceConfig({ autoMuteDuringCalls: true }); });
+  t.after(() => { enable(false); setVoiceConfig({ autoMuteDuringCalls: true, spokenReplies: { holdDuringCalls: true } }); });
   setVoiceConfig({ muted: false, autoMuteDuringCalls: false, speech: { playback: true },
-    spokenReplies: { inboxQuestions: true, reports: true, privateAnnouncements: false } });
+    spokenReplies: { inboxQuestions: true, reports: true, privateAnnouncements: false, holdDuringCalls: false } });
   const { synthesized, player, store } = rig(t);
   await player.start();
   const session = registry.getSession("sdk:Steve")!;
@@ -194,6 +194,7 @@ test("a call detected mid-line stops the announcement and drops the waiting one,
   await flush();
   assert.equal((await player.poll()).speak, null);
   assert.equal(synthesized.length, 1);
+  assert.equal(store.callHolds.summary().total, 0, "with the hold off, nothing is kept for after the call");
 });
 
 test("a call detected mid-Play stops a playing Reply in its recorded voice, and Play is refused while the call lasts", async t => {
@@ -215,7 +216,7 @@ test("a call detected mid-Play stops a playing Reply in its recorded voice, and 
     takeaway, state, staged_at, confirmed_at, filed_at) VALUES ('call-reply', 'sdk:Steve', 'session:sdk:Steve', ?, 'Steve', 'voice',
     'CI passed on the branch.', 'CI passed on the branch.', 'filed', 1, 1, ?)`).run(voiceId, Date.now());
   const replies = new ReplyManager(registry, { speech: () => store.speech,
-    speakerUnavailable: id => store.speakerUnavailable(id, undefined, true) });
+    speakerUnavailable: id => store.replyPlayUnavailable(id) });
   // Its job's own validity check also reads "A call is in progress.": this manager ignores calls, so
   // only the store stopping every `reply` job on the call can end the line below.
   const ignoringCalls = new ReplyManager(registry, { speech: () => store.speech, speakerUnavailable: () => null });

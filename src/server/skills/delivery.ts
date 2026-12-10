@@ -72,7 +72,8 @@ function runFolderTrust(delivery: SessionSkillsDelivery): string | null {
  * `sessionDelivery` does not hold. Called on every fresh launch, resume and restore, before the
  * agent starts.
  *
- * Fails OPEN: a bundle that cannot be written is logged and the launch goes on without it. While
+ * Fails OPEN: a bundle that cannot be written, or a folder-trust record a delivery needs and
+ * cannot get, is logged and the launch goes on without the folder. While
  * the machine-wide links remain, the session still has every skill they deliver, and the
  * required-skill gate refuses an instruction whose skill neither source provides.
  */
@@ -90,7 +91,14 @@ export function prepareSessionSkills(
     if (!bundle) return NOTHING;
     const problems = [...bundle.problems];
     const trustProblem = runFolderTrust(delivery);
-    if (trustProblem) problems.push(trustProblem);
+    if (trustProblem) {
+      // A folder the harness has not been told to trust stops an interactive launch on its
+      // trust question, with "start without it" preselected, and an unattended session waits
+      // there. Hand nothing over instead: the session keeps what the global links deliver.
+      const problem = `${trustProblem}; this launch starts without its session skill folder`;
+      for (const each of [...problems, problem]) console.warn("[skills] session bundle:", each);
+      return { ...NOTHING, problems: [...problems, problem] };
+    }
     for (const problem of problems) console.warn("[skills] session bundle:", problem);
     // The real path: the harness compares the folder it is handed with the trust record above.
     const root = realpathSync(bundle.root);

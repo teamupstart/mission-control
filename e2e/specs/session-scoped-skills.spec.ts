@@ -161,6 +161,8 @@ test(`a skill with no global link reaches a Claude ${runtime} session through it
   const link = join(daemon.home, "claude-skills", `mission-${skill.id}`);
   await expect.poll(() => existsSync(link), { message: "the shipped reconciler links every enabled skill" }).toBe(true);
 
+  // A machine where Claude Code has run: the terminal launch needs its config to record trust.
+  writeFileSync(join(daemon.home, ".claude.json"), JSON.stringify({ projects: {} }));
   await turnOnPreview(dashboard, daemon);
   // The global link fixture goes; the daemon is not told, as when an operator deletes it by hand.
   rmSync(link);
@@ -195,4 +197,17 @@ test("with the preview off, a dispatched Claude terminal session is handed no sk
   await expect.poll(() => terminalLaunchText(daemon).length).toBeGreaterThan(0);
   expect(terminalLaunchText(daemon)).not.toContain("--add-dir");
   expect(existsSync(join(daemon.home, "session-skills"))).toBe(false);
+});
+
+test("with no Claude config to record trust in, a terminal launch starts without its folder instead of stalling", async ({ dashboard, daemon }) => {
+  await useRuntime(daemon, "terminal");
+  // No ~/.claude.json in this daemon's HOME. Handing the folder over would stop a real terminal
+  // on Claude's trust question with "start without it" preselected; the launch carries nothing.
+  expect(existsSync(join(daemon.home, ".claude.json"))).toBe(false);
+  await turnOnPreview(dashboard, daemon);
+  await dispatchClaude(dashboard, daemon, "List the scripts");
+  await expect(dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first()).toBeVisible();
+  await expect.poll(() => terminalLaunchText(daemon).length).toBeGreaterThan(0);
+  expect(terminalLaunchText(daemon)).not.toContain("--add-dir");
+  expect(existsSync(join(daemon.home, ".claude.json"))).toBe(false);
 });

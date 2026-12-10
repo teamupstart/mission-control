@@ -283,8 +283,10 @@ and the switch that turns the machine-wide links off follow in later releases.
   terminal launch that carries a folder Mission Control records
   `projects["<state>/session-skills"].hasTrustDialogAccepted: true` in Claude Code's user config
   (`~/.claude.json`, or under `CLAUDE_CONFIG_DIR`), once. The operator approved this record for
-  the preview. Mission Control never answers the dialog itself. The SDK runs without a terminal,
-  where Claude Code asks no trust question.
+  the preview. Mission Control never answers the dialog itself. If the record cannot be written
+  (no Claude config yet, or the write fails), the terminal launch starts without its folder and
+  logs why, so an unattended session never waits on the question; it keeps what the global links
+  deliver. The SDK runs without a terminal, where Claude Code asks no trust question.
 - **No skill loads twice.** A skill is left out of the folder while one of our `mission-` or
   `fleet-` links for it resolves in a folder that harness reads (`sessionSkills.readsGlobalSkillsOf`
   in `src/shared/harness-capabilities.ts`). While the links exist, most folders are therefore

@@ -311,16 +311,22 @@ test("a launch whose bundle cannot be written goes on with nothing, and says why
   assert.equal(readFileSync(join(home, "session-skills"), "utf8"), "not a folder");
 });
 
-test("a trust record that cannot be written leaves the launch its folder and reports the problem", (t) => {
+test("a terminal launch whose trust record cannot be written starts without its folder, and says why", (t) => {
   flag(true);
   const warnings = t.mock.method(console, "warn", () => {});
-  // No Claude config yet: the folder is still handed over, the record is not invented.
+  // No Claude config yet: the record cannot be written, so handing over the folder would stop
+  // an interactive launch on Claude's trust question. The launch carries nothing instead.
   const launch = delivery.prepareSessionSkills("claude", "terminal", { kind: "launch-home", path: launchHome() });
-  assert.equal(launch.args[0], "--add-dir");
+  assert.deepEqual(launch.args, []);
+  assert.equal(launch.directory, null);
   assert.equal(launch.problems.length, 1);
-  assert.match(launch.problems[0]!, /does not exist yet, so .* was not recorded as trusted/);
+  assert.match(launch.problems[0]!, /does not exist yet, so .* was not recorded as trusted; this launch starts without its session skill folder/);
   assert.equal(existsSync(join(claudeConfigDir, ".claude.json")), false);
-  assert.ok(warnings.mock.calls.some(({ arguments: args }) => String(args[1]).includes("does not exist yet")));
+  assert.ok(warnings.mock.calls.some(({ arguments: args }) => String(args[1]).includes("starts without its session skill folder")));
+  // The SDK delivery needs no trust record, so the same missing config costs it nothing.
+  const sdk = delivery.prepareSessionSkills("claude", "sdk", { kind: "session", sessionId: "sdk-no-config" });
+  assert.equal(sdk.directory, realpathSync(join(home, "session-skills", "sdk-no-config", "claude")));
+  assert.deepEqual(sdk.problems, []);
 });
 
 test("the trust writer: missing config, already trusted, unreadable config, memo, and the test-runner refusal", () => {

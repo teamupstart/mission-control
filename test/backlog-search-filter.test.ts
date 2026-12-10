@@ -9,6 +9,7 @@ import {
   matchesBacklogSearch,
   searchHighlights,
   taskTextExcerpt,
+  EXCERPT_LEAD_ONE_LINE,
   toggleFacet,
   DEP_FACETS,
   type BacklogFilter,
@@ -159,6 +160,18 @@ test("no excerpt when the title already shows every word or the task text holds 
 test("a multi-word search excerpts around the word the title is missing, and short text is whole", () => {
   const task = mkTask({ title: "Seed the content", intent: "Use the   S3\nbucket." });
   assert.equal(taskTextExcerpt(task, "content s3"), "Use the S3 bucket.");
+});
+
+test("a one-line excerpt opens close to the match so an ellipsis cannot cut the word", () => {
+  const task = mkTask({ title: "Publish guidance zips", intent: INTENT });
+  const board = taskTextExcerpt(task, "content")!;
+  const line = taskTextExcerpt(task, "content", EXCERPT_LEAD_ONE_LINE)!;
+  const before = (excerpt: string): number => excerpt.toLowerCase().indexOf("content");
+  assert.ok(before(line) <= EXCERPT_LEAD_ONE_LINE + 1, `the word opens the line: ${line}`);
+  assert.ok(before(line) < before(board), "the one-line lead is shorter than the Board's");
+  assert.ok(line.startsWith("…"), line);
+  // A lead that lands exactly on a word's first letter keeps that word.
+  assert.match(line, /^…S3-backed content delivery/);
 });
 
 test("the excerpt renders the matched words marked, under a Task text label", () => {

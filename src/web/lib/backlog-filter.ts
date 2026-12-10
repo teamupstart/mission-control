@@ -159,8 +159,13 @@ export function toggleFacet<T extends string>(
 export const DEP_FACETS: readonly BacklogDepFacet[] = ["ready", "blocked"];
 export const AUTOPILOT_FACETS: readonly BacklogAutopilotFacet[] = ["on", "off"];
 
-/** Characters of task text kept before and after the matched word in `taskTextExcerpt`. */
-const EXCERPT_BEFORE = 32;
+/**
+ * Characters of task text kept before and after the matched word in `taskTextExcerpt`. The
+ * lead is the caller's: the Board card wraps to two lines and can afford context before the
+ * word, while the Line drawer's one ellipsized line has to reach the word before it is cut.
+ */
+export const EXCERPT_LEAD = 32;
+export const EXCERPT_LEAD_ONE_LINE = 10;
 const EXCERPT_AFTER = 72;
 
 /**
@@ -173,7 +178,11 @@ const EXCERPT_AFTER = 72;
  * taken around the earliest query word the title is missing, collapsed to one line and cut
  * at word boundaries, with an ellipsis on each side that was cut.
  */
-export function taskTextExcerpt(task: Pick<Task, "title" | "intent">, query: string): string | null {
+export function taskTextExcerpt(
+  task: Pick<Task, "title" | "intent">,
+  query: string,
+  lead: number = EXCERPT_LEAD,
+): string | null {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
   const title = task.title.toLowerCase();
@@ -191,15 +200,16 @@ export function taskTextExcerpt(task: Pick<Task, "title" | "intent">, query: str
     }
   }
   if (at === -1) return null;
-  let start = Math.max(0, at - EXCERPT_BEFORE);
+  let start = Math.max(0, at - lead);
   let end = Math.min(text.length, at + word.length + EXCERPT_AFTER);
-  // Cut at a space where one falls inside the window, so the excerpt never opens or closes
-  // on half a word. The matched word itself is never cut.
-  if (start > 0) {
+  // Where a cut falls inside a word, move it to the nearest space inside the window, so the
+  // excerpt never opens or closes on half a word. A cut already on a word boundary stays, and
+  // the matched word itself is never cut.
+  if (start > 0 && text[start - 1] !== " ") {
     const space = text.indexOf(" ", start);
     if (space !== -1 && space < at) start = space + 1;
   }
-  if (end < text.length) {
+  if (end < text.length && text[end] !== " ") {
     const space = text.lastIndexOf(" ", end);
     if (space > at + word.length) end = space;
   }

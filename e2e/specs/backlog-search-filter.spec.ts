@@ -408,5 +408,24 @@ test("a card kept for a word only its task text holds shows that text, on the Bo
   await expect(row.locator(".line-bl-excerpt mark.bl-hit")).toHaveText("content");
   expect((await row.boundingBox())!.height).toBe(rowHeight);
   await expect(drawer.locator(".line-bl-row", { hasText: "Seed the first curated content" }).locator(".line-bl-excerpt")).toHaveCount(0);
+  await expectMarkInsideLine(row);
   await shoot(drawer, "line-drawer-task-text-excerpt");
+
+  // The narrow breakpoint takes the identity column down to 240px. The marked word must still
+  // land inside the visible line rather than behind its ellipsis.
+  await dashboard.setViewportSize({ width: 740, height: 800 });
+  await expect.poll(async () => (await row.locator(".line-bl-excerpt").boundingBox())!.width).toBeLessThanOrEqual(240);
+  await expectMarkInsideLine(row);
+  await shoot(drawer, "line-drawer-task-text-excerpt-narrow");
 });
+
+/**
+ * The drawer's excerpt is one ellipsized line, and `toContainText` reads text a clip hides, so
+ * this measures: the marked word ends inside the line's own box.
+ */
+async function expectMarkInsideLine(row: Locator): Promise<void> {
+  const line = (await row.locator(".line-bl-excerpt").boundingBox())!;
+  const mark = (await row.locator(".line-bl-excerpt mark.bl-hit").boundingBox())!;
+  expect(mark.x).toBeGreaterThanOrEqual(line.x);
+  expect(mark.x + mark.width).toBeLessThanOrEqual(line.x + line.width);
+}

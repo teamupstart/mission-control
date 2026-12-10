@@ -42,7 +42,12 @@ import {
   TaskTextExcerpt,
   useBacklogFilter,
 } from "../BacklogFilterControls.tsx";
-import { backlogFacetCounts, matchesBacklogFilter, taskTextExcerpt } from "../../lib/backlog-filter.ts";
+import {
+  EXCERPT_LEAD_ONE_LINE,
+  backlogFacetCounts,
+  matchesBacklogFilter,
+  taskTextExcerpt,
+} from "../../lib/backlog-filter.ts";
 
 /**
  * BACKLOG - the queue in the order the operator arranged, and the moves that change it.
@@ -231,9 +236,16 @@ function BacklogRow({
           </button>
         </Tooltip>
         {/* The row is one fixed height, so a search that matched only the task text shows that
-            match in the meta line's place rather than growing the row by a line. */}
+            match in the meta line's place rather than growing the row by a line. That line is
+            one ellipsized line, so the excerpt opens close to the match: a Board-sized lead
+            would push the marked word past the cut at the narrow breakpoint. */}
         {taskTextExcerpt(task, highlight) !== null ? (
-          <TaskTextExcerpt task={task} query={highlight} className="line-bl-meta line-bl-excerpt" />
+          <TaskTextExcerpt
+            task={task}
+            query={highlight}
+            lead={EXCERPT_LEAD_ONE_LINE}
+            className="line-bl-meta line-bl-excerpt"
+          />
         ) : (
           <span className="line-bl-meta">
             {[task.kind, task.agent, relativeTime(task.createdAt, now)].filter(Boolean).join(" · ")}

@@ -396,12 +396,15 @@ export function TaskTextExcerpt({
   task,
   query,
   className,
+  lead,
 }: {
   task: Pick<Task, "title" | "intent">;
   query: string;
   className: string;
+  /** Characters of context before the match; see `EXCERPT_LEAD`. */
+  lead?: number;
 }): React.JSX.Element | null {
-  const excerpt = taskTextExcerpt(task, query);
+  const excerpt = taskTextExcerpt(task, query, lead);
   if (excerpt === null) return null;
   return (
     <span className={className}>

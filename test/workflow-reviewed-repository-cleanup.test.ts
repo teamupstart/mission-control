@@ -7,11 +7,15 @@ import { setImmediate, setTimeout } from "node:timers/promises";
 import { inflateSync } from "node:zlib";
 import type { ProviderLaunch } from "./helpers/local-inspector-accounting-fixture.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("reviewed-snapshot-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 const { seed, capture, repository, localExecutor, enableLocalInspector, audit, clean, usage, context, graph } =
   await import("./helpers/local-inspector-accounting-fixture.ts");
 const { recoveryFromFrozenEvidence } = await import("../src/server/workflows/evidence-recovery.ts");

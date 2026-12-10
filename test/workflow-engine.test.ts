@@ -28,12 +28,16 @@ import { REVIEW_LIMITS } from "../src/shared/review.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { HostSuspendClock } from "../src/server/host-suspend.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 import { withProcessEnv } from "./helpers/process-env.ts";
 
 const home = tempDir("mission-workflow-engine-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // A directory for the one test that needs a real one, kept OUTSIDE the state dir. The daemon
 // owns what lives under `MISSION_HOME` and sweeps parts of it at startup; a test's stand-in

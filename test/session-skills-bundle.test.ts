@@ -423,6 +423,44 @@ test("the launch-time delivery check: bundle or global link satisfies it, the fl
   assert.equal(delivery.undeliveredSkillProblem("claude", nothing, ["beta"]), null);
 });
 
+test("trust is recorded in the config the launched Claude reads, even when the agent environment forwards it", async (t) => {
+  const { claudeLaunchConfigPath } = await import("../src/server/harness/claude/session-skills-trust.ts");
+  const { saveAgentEnvironment } = await import("../src/server/agent-environment.ts");
+  const daemonPath = join(claudeConfigDir, ".claude.json");
+  // Not forwarded: the daemon's own location, as before.
+  assert.deepEqual(await claudeLaunchConfigPath(async () => ({ saved: false })), { configPath: daemonPath });
+  // Forwarded with a login-shell value the daemon does not have: that location.
+  const forwarded = join(home, "forwarded-claude");
+  assert.deepEqual(await claudeLaunchConfigPath(async () => ({ saved: true, value: forwarded })),
+    { configPath: join(forwarded, ".claude.json") });
+  // Forwarded but unreadable: never a guess.
+  const unread = await claudeLaunchConfigPath(async () => ({ saved: true, value: null, unread: true }));
+  assert.ok("problem" in unread && /login shell could not be read/.test(unread.problem));
+
+  // Through the real selection: the daemon has CLAUDE_CONFIG_DIR here, and a launch resolves the
+  // saved name to the daemon's value first, so the target is the daemon's config.
+  saveAgentEnvironment(["CLAUDE_CONFIG_DIR"]);
+  t.after(() => saveAgentEnvironment([]));
+  flag(true);
+  assert.deepEqual(await delivery.sessionSkillsTrustTarget("claude", "terminal"), { configPath: daemonPath });
+  assert.equal(await delivery.sessionSkillsTrustTarget("claude", "sdk"), null, "the SDK needs no record");
+
+  // The launch records trust where the target says, and nowhere else.
+  mkdirSync(forwarded, { recursive: true });
+  writeFileSync(join(forwarded, ".claude.json"), "{}");
+  const launch = delivery.prepareSessionSkills("claude", "terminal", { kind: "launch-home", path: launchHome() },
+    { trustTarget: { configPath: join(forwarded, ".claude.json") } });
+  assert.equal(launch.args[0], "--add-dir");
+  const recorded = JSON.parse(readFileSync(join(forwarded, ".claude.json"), "utf8"));
+  assert.equal(recorded.projects[realpathSync(join(home, "session-skills"))].hasTrustDialogAccepted, true);
+  assert.equal(existsSync(daemonPath), false);
+  // An unknown target carries nothing, as any trust failure does.
+  t.mock.method(console, "warn", () => {});
+  const unknown = delivery.prepareSessionSkills("claude", "terminal", { kind: "launch-home", path: launchHome() },
+    { trustTarget: { problem: "unknown config" } });
+  assert.deepEqual([unknown.args, unknown.problems], [[], ["unknown config; this launch starts without its session skill folder"]]);
+});
+
 test("the trust writer: missing config, already trusted, unreadable config, memo, and the test-runner refusal", () => {
   const root = join(home, "session-skills");
   mkdirSync(claudeConfigDir, { recursive: true });

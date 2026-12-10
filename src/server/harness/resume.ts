@@ -16,7 +16,7 @@ import { beginResumeLaunch, createResumeLease, reconcileResumeLeases, resumeLeas
   revokeResumeLease, writeResumeRecord, type ResumeLease } from "../terminal/resume-lease.ts";
 import { harnessFor, resumeArgvFor } from "./index.ts";
 import { standingInstructionsForResume } from "../instructions/resume.ts";
-import { prepareSessionSkills } from "../skills/delivery.ts";
+import { prepareSessionSkills, sessionSkillsTrustTarget } from "../skills/delivery.ts";
 
 export interface ResumeContext {
   managed: boolean;
@@ -155,7 +155,9 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));
     // A resumed terminal agent gets a fresh private skill folder, owned by this lease's home,
     // which its guard holds for as long as the agent runs. Nothing unless session delivery holds.
-    argv.push(...prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }).args);
+    argv.push(...prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
+      trustTarget: await sessionSkillsTrustTarget(session.agent, "terminal"),
+    }).args);
     const advisor = context.advisorModel && harness.advisor
       ? { args: harness.advisor.launchArgs(context.advisorModel), env: harness.advisor.launchEnv(context.advisorModel) }
       : { args: [], env: {} };

@@ -282,7 +282,10 @@ and the switch that turns the machine-wide links off follow in later releases.
   without it" preselected. It does not ask when an ancestor is a trusted project, so before a
   terminal launch that carries a folder Mission Control records
   `projects["<state>/session-skills"].hasTrustDialogAccepted: true` in Claude Code's user config
-  (`~/.claude.json`, or under `CLAUDE_CONFIG_DIR`), once. The operator approved this record for
+  (`~/.claude.json`, or under `CLAUDE_CONFIG_DIR`), once. When `CLAUDE_CONFIG_DIR` is a saved
+  agent environment name, the record goes to the location that selection resolves to for the
+  launched agent (the daemon's value, else the login shell's); if the login shell cannot be read,
+  the launch carries no folder rather than guess. The operator approved this record for
   the preview. Mission Control never answers the dialog itself. If the record cannot be written
   (no Claude config yet, or the write fails), the terminal launch starts without its folder and
   logs why, so an unattended session never waits on the question; it keeps what the global links

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import { applyEdits, modify, parse as parseJson } from "jsonc-parser";
 import { publishIntegrationText } from "../../../main/migration-integration-file.ts";
+import { savedAgentVariable } from "../../agent-environment.ts";
 import { claudeUserConfigPath } from "../../residents/mcp-catalog.ts";
 
 // One trust record in Claude Code's user config, for the folder that holds every session skill
@@ -24,6 +25,24 @@ let trusted: string | null = null;
 /** Where the record goes, honouring `CLAUDE_CONFIG_DIR` as Claude Code does. */
 export function claudeConfigPath(): string {
   return claudeUserConfigPath();
+}
+
+/**
+ * The config a terminal Claude that Mission Control is about to launch will read. When
+ * `CLAUDE_CONFIG_DIR` is a saved agent environment name, the launch hands the agent the value
+ * that selection resolves to, which can come from the login shell rather than the daemon, so
+ * the record must go there. A value that cannot be read is a problem, never a guess: trust
+ * written to the wrong file would leave the launch stopped on Claude's question.
+ */
+export async function claudeLaunchConfigPath(
+  saved: (name: string) => ReturnType<typeof savedAgentVariable> = savedAgentVariable,
+): Promise<{ configPath: string } | { problem: string }> {
+  const named = await saved("CLAUDE_CONFIG_DIR");
+  if (!named.saved) return { configPath: claudeConfigPath() };
+  if (named.unread) {
+    return { problem: "CLAUDE_CONFIG_DIR is a saved agent environment name and the login shell could not be read, so the launched Claude's config is unknown" };
+  }
+  return { configPath: claudeUserConfigPath({ ...process.env, CLAUDE_CONFIG_DIR: named.value ?? "" }) };
 }
 
 function insideTemp(path: string): boolean {

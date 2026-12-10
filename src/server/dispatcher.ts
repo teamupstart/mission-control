@@ -8,7 +8,7 @@ import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
 import { withWorkUnit, workUnitEnv } from "./agent-work-unit.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
-import { prepareSessionSkills, undeliveredSkillProblem } from "./skills/delivery.ts";
+import { prepareSessionSkills, sessionSkillsTrustTarget, undeliveredSkillProblem } from "./skills/delivery.ts";
 import {
   expectTerminalLaunchWorkUnit,
   settleTerminalLaunchWorkUnit,
@@ -1081,7 +1081,9 @@ export class Dispatcher {
         // This session's private skill folder, owned by this launch's state home so it lives
         // exactly as long as the agent (`skills/session-bundle.ts`). Nothing at all unless the
         // `session-scoped-skills` preview is on and the harness declares `sessionSkills`.
-        const sessionSkills = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome });
+        const sessionSkills = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome }, {
+          trustTarget: await sessionSkillsTrustTarget(task.agent, "terminal"),
+        });
         const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
         if (undeliveredSkills) throw new Error(undeliveredSkills);
         const sessionSkillArgs = sessionSkills.args;

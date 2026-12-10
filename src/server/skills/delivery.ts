@@ -4,7 +4,7 @@ import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
 import type { SessionSkillsDelivery } from "@shared/harness-capabilities.ts";
 import type { AgentType, SessionRuntime } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { trustClaudeSessionSkillsRoot } from "../harness/claude/session-skills-trust.ts";
+import { claudeLaunchConfigPath, trustClaudeSessionSkillsRoot } from "../harness/claude/session-skills-trust.ts";
 import { getSkillsConfig } from "./config.ts";
 import {
   discardSessionBundle,
@@ -69,10 +69,32 @@ export interface SessionSkillsLaunch {
 
 const NOTHING: SessionSkillsLaunch = { args: [], directory: null, skills: [], problems: [] };
 
-function runFolderTrust(delivery: SessionSkillsDelivery): string | null {
-  if (delivery.kind !== "launch-args" || delivery.folderTrust === null) return null;
+/**
+ * Where a launch's folder-trust record must go, settled before the launch prepares its folder:
+ * the config the launched agent will READ, which can differ from the daemon's own when the
+ * operator forwards the config location through the agent environment. `{ configPath }` to
+ * record it there, `{ problem }` when that location cannot be known, null when this delivery
+ * needs no record. Asked by the launch paths that can await; `prepareSessionSkills` takes it.
+ */
+export type FolderTrustTarget = { configPath: string } | { problem: string };
+
+export async function sessionSkillsTrustTarget(
+  agent: AgentType,
+  runtime: SessionRuntime,
+  deps: DeliveryDeps = defaultDeliveryDeps,
+): Promise<FolderTrustTarget | null> {
+  if (!sessionDelivery(agent, deps)) return null;
+  const delivery = HARNESS_CAPABILITIES[agent].sessionSkills?.delivery[runtime];
+  if (!delivery || delivery.kind !== "launch-args" || delivery.folderTrust === null) return null;
   // One mechanism today. A second one becomes a case here, named by its harness's capability.
-  return trustClaudeSessionSkillsRoot(sessionSkillsRoot());
+  return claudeLaunchConfigPath();
+}
+
+function runFolderTrust(delivery: SessionSkillsDelivery, target: FolderTrustTarget | null | undefined): string | null {
+  if (delivery.kind !== "launch-args" || delivery.folderTrust === null) return null;
+  if (target && "problem" in target) return target.problem;
+  // One mechanism today. A second one becomes a case here, named by its harness's capability.
+  return trustClaudeSessionSkillsRoot(sessionSkillsRoot(), target?.configPath);
 }
 
 /**
@@ -94,14 +116,19 @@ export function prepareSessionSkills(
   agent: AgentType,
   runtime: SessionRuntime,
   owner: SessionBundleOwner,
-  deps: DeliveryDeps = defaultDeliveryDeps,
+  options: {
+    deps?: DeliveryDeps;
+    /** From `sessionSkillsTrustTarget`. Omitted: the daemon's own config location. */
+    trustTarget?: FolderTrustTarget | null;
+  } = {},
 ): SessionSkillsLaunch {
+  const deps = options.deps ?? defaultDeliveryDeps;
   if (!sessionDelivery(agent, deps)) return NOTHING;
   const delivery = HARNESS_CAPABILITIES[agent].sessionSkills?.delivery[runtime];
   if (!delivery) return NOTHING;
   let made: { key: string } | null = null;
   try {
-    const trustProblem = runFolderTrust(delivery);
+    const trustProblem = runFolderTrust(delivery, options.trustTarget);
     if (trustProblem) {
       // A folder the harness has not been told to trust stops an interactive launch on its
       // trust question, with "start without it" preselected, and an unattended session waits

@@ -61,12 +61,13 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
    * once the list moves on, so a newer recovery (another window's Play) or the daemon's own
    * `playError` takes its place. A transport failure has no revision and stays until the next action.
    */
-  const [error, setError] = useState<{ message: string; revision: number | null } | null>(null);
+  const [error, setError] = useState<{ message: string; revision: number | null; source: string | null } | null>(null);
   const shown = !!summary && (summary.active || summary.total > 0);
   const revision = summary?.revision;
-  // Responses can land out of order: never let an older list replace a newer one.
-  const accept = (next: CallHoldList) =>
-    setList(current => current && current.summary.revision > next.summary.revision ? current : next);
+  // Responses can land out of order: never let an older list replace a newer one. A restarted
+  // daemon counts from zero again under a new source, and its list always replaces the old one.
+  const accept = (next: CallHoldList) => setList(current =>
+    current && current.summary.source === next.summary.source && current.summary.revision > next.summary.revision ? current : next);
   useEffect(() => {
     if (!shown) return;
     const controller = new AbortController();
@@ -101,9 +102,10 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
     setBusy(false);
     if (result.lines && result.summary) accept({ lines: result.lines, summary: result.summary });
     if (!result.ok) setError({ message: result.reason ?? result.error ?? "The held replies could not be updated.",
-      revision: result.summary?.revision ?? null });
+      revision: result.summary?.revision ?? null, source: result.summary?.source ?? null });
   }
-  const current = error && (error.revision === null || error.revision >= summary.revision) ? error.message : null;
+  const current = error && (error.revision === null || (error.source === summary.source && error.revision >= summary.revision))
+    ? error.message : null;
   const message = current ?? summary.playError;
 
   return <section aria-label="Held replies" className={`held-pop is-${state}`}>

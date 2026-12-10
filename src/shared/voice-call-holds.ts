@@ -57,6 +57,11 @@ export interface CallHoldSummary {
   playError: string | null;
   /** Advances on every change to the list, so a reader knows to fetch it again. */
   revision: number;
+  /**
+   * Which queue the revision counts in: a new one each time the daemon starts, when the revision
+   * starts again from zero. Revisions are comparable only within one source.
+   */
+  source: string;
 }
 
 export interface CallHoldList {

@@ -62,7 +62,11 @@ test("a play length estimate reads about 150 words a minute and prints as minute
 
 test("a call holds lines oldest first, counts them, and its end changes nothing but the banner", () => {
   const { held, advance, now } = queue();
-  assert.deepEqual(held.summary(), { active: false, since: null, unread: 0, total: 0, dropped: 0, playing: null, playError: null, revision: 0 });
+  const { source, ...initial } = held.summary();
+  assert.deepEqual(initial, { active: false, since: null, unread: 0, total: 0, dropped: 0, playing: null, playError: null, revision: 0 });
+  assert.match(source, /^[0-9a-f-]{36}$/u, "each queue counts its revisions under its own source");
+  assert.notEqual(new CallHoldQueue({ store: memoryCallHoldStore(), wallNow: () => 0, changed() {} }).summary().source, source,
+    "a restarted daemon's queue starts a new source, so a reader never compares its revisions with the old ones");
   held.callStarted();
   const since = now();
   advance(3 * 60_000);
@@ -199,6 +203,23 @@ test("the database keeps held lines, read marks and the dropped count across a r
   dropping.clear();
   const cleared = new CallHoldQueue({ store: databaseCallHoldStore(), wallNow: () => 5_000, changed() {} }).summary();
   assert.deepEqual([cleared.total, cleared.dropped], [0, 0]);
+});
+
+test("a store that could not be read is still purged, and the purge retries until the delete succeeds", t => {
+  t.mock.method(console, "warn", () => {});
+  let cleared = 0;
+  let failDelete = true;
+  const store = { ...memoryCallHoldStore(), load() { throw new Error("disk"); },
+    clear() { if (failDelete) throw new Error("disk"); cleared++; } };
+  const held = new CallHoldQueue({ store, wallNow: () => 1, changed() {} });
+  assert.equal(held.summary().total, 0, "nothing could be read, so nothing is shown");
+  held.discardIfAny();
+  assert.equal(cleared, 0, "the delete failed, so the words may remain");
+  failDelete = false;
+  held.discardIfAny();
+  assert.equal(cleared, 1, "the stored words are deleted although they could never be read");
+  held.discardIfAny();
+  assert.equal(cleared, 1, "once deleted, an empty list is left alone");
 });
 
 test("an unreadable store leaves an empty list instead of failing the voice state", t => {

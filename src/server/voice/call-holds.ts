@@ -117,6 +117,9 @@ export class CallHoldQueue {
   /** Advances whenever a playback is superseded, so a late `done` from it is ignored. */
   private playback = 0;
   private loaded = false;
+  /** The stored list could not be read: its words may still be on disk, so a purge must still delete them. */
+  private unreadableStore = false;
+  private readonly source = randomUUID();
 
   constructor(private readonly deps: CallHoldDeps) {}
 
@@ -129,6 +132,7 @@ export class CallHoldQueue {
       this.lines = stored.lines.sort((a, b) => a.heldAt - b.heldAt);
       this.dropped = stored.dropped;
     } catch (error) {
+      this.unreadableStore = true;
       console.warn("[voice] held replies could not be read:", error instanceof Error ? error.message : error);
     }
   }
@@ -208,7 +212,7 @@ export class CallHoldQueue {
    */
   discardIfAny(): void {
     this.ensureLoaded();
-    if (!this.lines.length && !this.dropped) return;
+    if (!this.lines.length && !this.dropped && !this.unreadableStore) return;
     // A failed delete is retried at the next publication.
     this.clear();
   }
@@ -225,6 +229,7 @@ export class CallHoldQueue {
       console.warn("[voice] held replies could not be deleted:", error instanceof Error ? error.message : error);
       return false;
     }
+    this.unreadableStore = false;
     this.stopPlayback();
     this.lines = [];
     this.dropped = 0;
@@ -301,7 +306,7 @@ export class CallHoldQueue {
       active: this.since !== null, since: this.since,
       unread: this.lines.filter(line => line.readAt === null).length, total: this.lines.length,
       dropped: this.dropped, playing: this.current ?? this.sequence[0] ?? null, playError: this.playError,
-      revision: this.revision,
+      revision: this.revision, source: this.source,
     };
   }
 

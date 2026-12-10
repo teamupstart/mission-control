@@ -186,6 +186,7 @@ test("Mark read empties the count without playing, and the next call drops what 
   await enableVoice(daemon);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  let speakerRunning = true;
   const call = callDetector(daemon);
   try {
     const steve = await runningAgent(page, daemon, "Steve");
@@ -205,10 +206,19 @@ test("Mark read empties the count without playing, and the next call drops what 
     await expect(held.getByRole("listitem")).toHaveCount(1);
     await expect(held).not.toContainText("Could not read the held replies.");
     await call.end();
+    await expect(held).toContainText("Call ended");
+    // A restarted daemon keeps the list but counts its revisions from zero again. The open panel
+    // must take the new daemon's answers, not keep the list it read before the restart. The fixture
+    // listener does not outlive its daemon, so it leaves first; holding and Mark read need none.
+    expect(speaker.audioCount, "nothing played when the call ended").toBe(0);
+    speakerRunning = false;
+    await speaker.exit();
+    await daemon.shutdown();
+    await daemon.restart();
+    await expect(held).toContainText("1 held reply, about 0:0", { timeout: 30_000 });
     await held.getByRole("button", { name: "Mark read" }).click();
     await expect(held).toContainText("Every held reply was played or marked read.");
     await expect(held).toContainText("1 reply, all played or read");
-    expect(speaker.audioCount).toBe(0);
     await call.start();
     await expect(held).toContainText("nothing held yet");
     await expect(held.getByRole("listitem")).toHaveCount(0);
@@ -216,6 +226,6 @@ test("Mark read empties the count without playing, and the next call drops what 
     await expect(held).toBeHidden();
   } finally {
     call.stop();
-    await speaker.exit();
+    if (speakerRunning) await speaker.exit();
   }
 });

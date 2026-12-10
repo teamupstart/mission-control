@@ -4,7 +4,7 @@ import {
   boundedReplyText, longestSuppliedVersion, NO_SPOKEN_VERSION, REPLY_TEXT_LIMIT_BYTES, replyComplete, replyHoldsUnspokenContent,
   replyPlaybackVersion, replyTitle,
 } from "../src/shared/voice-replies.ts";
-import { parseRequestLine, requestLine, SpokenReplyInputSchema, withRequestLine } from "../src/shared/voice-direct-answers.ts";
+import { parseRequestLine, REQUEST_CANDIDATES, requestLine, SpokenReplyInputSchema, withRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { foldAttention, foldWhileDismissalsUnknown } from "../src/shared/inbox/fold.ts";
 import type { VoiceReplyItem } from "../src/shared/voice-replies.ts";
 
@@ -80,6 +80,12 @@ test("the covers request line is written and read back only as a candidate varia
     // The legacy line is unchanged and still parses.
     assert.doesNotMatch(requestLine("req-1", { explicit }), /covers/u);
     assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", { explicit }))?.requestId, "req-1");
+  }
+  // Every shape requestLine can write is read back, from the one generated candidate list.
+  assert.equal(REQUEST_CANDIDATES.length, 5);
+  assert.equal(new Set(REQUEST_CANDIDATES.map(candidate => requestLine("req-1", candidate))).size, REQUEST_CANDIDATES.length);
+  for (const candidate of REQUEST_CANDIDATES) {
+    assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", candidate))?.requestId, "req-1", JSON.stringify(candidate));
   }
   assert.equal(SpokenReplyInputSchema.parse({ requestId: "req-1", kind: "information", covers: true }).covers, true);
   assert.equal(SpokenReplyInputSchema.safeParse({ requestId: "req-1", kind: "information", covers: "yes" }).success, false);

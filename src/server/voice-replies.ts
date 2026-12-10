@@ -419,6 +419,15 @@ export class ReplyManager {
       .map(item);
   }
 
+  /**
+   * One speaker's Replies as the inbox lists them: filed, not handled, and not muted. The one
+   * answer to "which Replies can this agent's mark read mean", so the voice target and its notice agree.
+   */
+  listedFor(sourceKey: string): VoiceReplyItem[] {
+    if (this.replyMuted(sourceKey)) return [];
+    return this.list().filter(reply => reply.author.key === sourceKey);
+  }
+
   get(requestId: string): VoiceReplyItem | null {
     const row = this.enabled ? readRow(requestId) : undefined;
     return row?.state === "filed" ? item(row) : null;

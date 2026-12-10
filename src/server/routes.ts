@@ -9987,8 +9987,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         // The agent's only unread item, counting its listed Replies with its reports.
         const report = reports ? resolveMarkReadTarget(key, reports.openReportsBy(key), null) : null;
         const reportCount = reports ? reports.openReportsBy(key).filter(reportToRead).length : 0;
-        const muted = new Set((replies?.listMutes() ?? []).map(mute => mute.sourceKey));
-        const listed = (replies?.list() ?? []).filter(reply => reply.author.key === key && !muted.has(reply.author.key));
+        const listed = replies?.listedFor(key) ?? [];
         if (reportCount + listed.length !== 1) return undefined;
         return report ? { kind: "report", id: report.id } : { kind: "reply", id: listed[0]!.id };
       },
@@ -9996,7 +9995,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
         if (!key) return undefined;
         if (reports?.openReportsBy(key).some(reportToRead)) return "report";
-        return replies?.list().some(reply => reply.author.key === key) ? "reply" : undefined;
+        return replies?.listedFor(key).length ? "reply" : undefined;
       },
       markUndrawnRead: async read => read.kind === "reply"
         ? (await app.request(`/api/voice/replies/${encodeURIComponent(read.id)}/read`, { method: "POST", headers: { host: "localhost" } })).ok

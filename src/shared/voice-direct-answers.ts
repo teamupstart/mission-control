@@ -106,8 +106,24 @@ export function requestLine(requestId: string, candidate: RequestCandidate | nul
 export interface RequestCandidate { explicit: boolean; covers?: boolean }
 
 const COVERS_GUIDANCE = "Set covers to true only if your spoken version carries the whole reply. ";
-const REQUEST_CANDIDATES: readonly (RequestCandidate | null)[] = [null,
-  { explicit: true }, { explicit: false }, { explicit: true, covers: true }, { explicit: false, covers: true }];
+/**
+ * Each optional candidate field and the values `requestLine` reads it with (absent included).
+ * Required by the type for every optional field, so a new field fails to compile until it is
+ * listed here, and `parseRequestLine` then recognizes every line `requestLine` can write.
+ */
+const OPTIONAL_CANDIDATE_VALUES: { [K in Exclude<keyof RequestCandidate, "explicit">]-?: readonly (RequestCandidate[K] | undefined)[] } = {
+  covers: [undefined, true],
+};
+
+/** Every candidate shape: both explicit values crossed with each optional field's values, and none. */
+function requestCandidates(): (RequestCandidate | null)[] {
+  let shapes: RequestCandidate[] = [{ explicit: true }, { explicit: false }];
+  for (const [field, values] of Object.entries(OPTIONAL_CANDIDATE_VALUES)) {
+    shapes = shapes.flatMap(shape => values.map(value => value === undefined ? shape : { ...shape, [field]: value }));
+  }
+  return [null, ...shapes];
+}
+export const REQUEST_CANDIDATES: readonly (RequestCandidate | null)[] = requestCandidates();
 
 const WORK_START_GUIDANCE = " When you take a work request for processing, first call spoken_reply with this request id, kind work and final false.";
 

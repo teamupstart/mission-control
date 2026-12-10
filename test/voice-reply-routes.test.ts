@@ -75,6 +75,19 @@ test("{name}, mark read reads the agent's only Reply with the inbox closed, and 
   assert.ok(replies.get("second-reply") && replies.get("third-reply"));
 });
 
+test("{name}, mark read neither reads nor names a muted agent's hidden Reply", async t => {
+  mockCaptureClock(t);
+  enableReplies(t);
+  seed("muted-reply");
+  assert.equal((await post("/api/voice/replies/mutes", { sourceKey: "session:sdk:Steve" })).status, 200);
+  assert.deepEqual(replies.listedFor("session:sdk:Steve"), []);
+  await say("Steve, mark read");
+  assert.equal(cards.at(-1)?.detail, "Open the report first.", "the notice never points at a Reply the inbox hides");
+  assert.ok(replies.get("muted-reply"), "nothing marked read");
+  assert.equal((await del("/api/voice/replies/mutes/" + encodeURIComponent("session:sdk:Steve"))).status, 200);
+  assert.deepEqual(replies.listedFor("session:sdk:Steve").map(reply => reply.id), ["muted-reply"]);
+});
+
 test("{name}, mark read presses the open Reply card's own button", async t => {
   mockCaptureClock(t);
   enableReplies(t);

@@ -4,6 +4,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import type { Session } from "../../src/shared/types.ts";
 import type { SpeakerSummary } from "../../src/shared/voice-announcements.ts";
+import type { OpenCardsReport } from "../../src/shared/voice-answers.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test as base } from "../fixtures/test.ts";
@@ -217,7 +218,7 @@ test("a complete takeaway played to the end files nothing; stopped mid-line it f
   } finally { await speaker.exit(); }
 });
 
-test("muting an agent's Replies hides them until Unmute, voice marks the sole Reply read, and the flag hides the section in a second window", async ({ dashboard: page, daemon }) => {
+test("muting an agent's Replies hides them until Unmute, the flag hides the section in a second window, and voice marks the open Reply read", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon);
   const speaker = await beSpeaker(daemon);
@@ -240,7 +241,32 @@ test("muting an agent's Replies hides them until Unmute, voice marks the sole Re
     await muted.getByRole("button", { name: "Unmute Finch's replies" }).click();
     await expect(muted).toHaveCount(0);
 
+    // "Finch, mark read" presses the open Reply card's own Mark read. Spoken only once this window has
+    // reported the card and its offered action, as a person says it while looking at it.
+    const offered = page.waitForResponse(r => {
+      if (!r.ok() || !r.url().endsWith("/api/voice/open-cards")) return false;
+      const report = r.request().postDataJSON() as OpenCardsReport;
+      return report.focused && report.cards.some(c => c.id === first && c.kind === "reply" && c.actions?.includes("mark-read"));
+    });
+    inbox = await openInbox(page);
+    await repliesGroup(inbox).getByRole("option").click();
+    const card = inbox.getByRole("article", { name: "Reply: The probe passed." });
+    await expect(card).toContainText("Finch, mark read");
+    await offered;
+    // The card's own button sends this request from this window; the closed-inbox path would not.
+    const read = page.waitForResponse(r => r.url().endsWith("/api/voice/replies/" + encodeURIComponent(first) + "/read") && r.request().method() === "POST");
+    const said = await speaker.say("Finch, mark read");
+    expect(said.ok, await said.text()).toBe(true);
+    expect((await read).ok()).toBe(true);
+    await expect(repliesGroup(inbox)).toHaveCount(0);
+    expect(replyState(daemon, first)).toBe("handled");
+    expect(withDaemonDb(daemon, db =>
+      (db.prepare("SELECT handled_by FROM voice_replies WHERE request_id = ?").get(first) as { handled_by: string }).handled_by)).toBe("read");
+    await page.keyboard.press("Escape");
+
     // The flag off hides the section in another window, and on again brings the same Reply back.
+    const second = await send(daemon, session, "Fix CI for the spoken adapter probe again.");
+    await expect.poll(() => replyState(daemon, second), { timeout: 30_000 }).toBe("filed");
     const peer = await page.context().newPage();
     await peer.goto(daemon.baseURL + "/#/fleet");
     const peerInbox = await openInbox(peer);
@@ -249,15 +275,7 @@ test("muting an agent's Replies hides them until Unmute, voice marks the sole Re
     await expect(repliesGroup(peerInbox)).toHaveCount(0);
     await setFlag(daemon, "voice-inbox-replies", true);
     await expect(repliesGroup(peerInbox).getByRole("option")).toHaveCount(1);
+    expect(replyState(daemon, second), "turning the flag off and on files and clears nothing").toBe("filed");
     await peer.close();
-
-    // "Finch, mark read" with the inbox closed reads the agent's only unread item.
-    inbox = page.getByRole("dialog", { name: "Attention inbox" });
-    await expect(inbox).toHaveCount(0);
-    const said = await speaker.say("Finch, mark read");
-    expect(said.ok, await said.text()).toBe(true);
-    await expect.poll(() => replyState(daemon, first), { timeout: 30_000 }).toBe("handled");
-    await expect.poll(() => withDaemonDb(daemon, db =>
-      (db.prepare("SELECT handled_by FROM voice_replies WHERE request_id = ?").get(first) as { handled_by: string }).handled_by)).toBe("read");
   } finally { await speaker.exit(); }
 });

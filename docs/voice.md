@@ -1608,6 +1608,61 @@ aloud**, and availability of that speaker's downloaded voice all apply at handof
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
 
+#### When a written final is confirmed
+
+The daemon confirms a final by following its native records back to the delivered request.
+For Claude, that path can branch: each of several parallel tool results hangs off its own tool
+call, and hook results, reminders, environment notes and other records the CLI writes on its
+own behalf sit in the path too. Any record that descends from the request continues it. Another
+person's input breaks it, for example a steer, a background task's notice or a peer agent's
+message. So do a compaction boundary and a record from another branch.
+
+A request whose agent never called `spoken_reply` can still be confirmed, silently. Only the
+daemon's once-a-second scan confirms it, and only while the request owns its native turn: the
+Claude or Pi parent chain still descends from it, or the Codex turn holds no other input. The
+final must be one the scan would accept for a staged reply on that same ownership, and it must
+arrive within a day of delivery. The scan stops watching the request when its turn ends, when
+another input joins the turn, when the chain is lost or when the request is cancelled. Nothing is
+spoken for it, because the agent gave no reply kind.
+
+A staged reply can stay unconfirmed for an expected reason, and its line then stays silent:
+
+- The agent rewrote the exact prose it proposed.
+- The agent left out the receipt line it was asked to append.
+- One final carried the receipts of several requests, so it could not answer each alone.
+- You interrupted the turn before the final.
+- The final was written to a replaced transcript file.
+- The session ended before the final.
+- A relaunch changed the conversation that may answer.
+
+The periodic scan records why it is not confirming a pending delivery as a code in
+`operator_request_deliveries.settle_blocker`, with its time in `settle_blocker_at`. It writes a
+code only when it changes. A read condition means the scan could not reach or read the
+transcript; the next successful read of that delivery clears it, so the code names a current
+cause. A final outcome means the scan saw a final and could not accept it; it stays until a later
+final confirms the delivery. Confirmation clears every code. No code means no blocker was
+recorded, not that the delivery is still watched: an unstaged request whose turn ended, or whose
+turn another input joined, stops being watched without a code. Each confirmed final also records how it was
+attributed in `final_evidence`: `receipt`, `exact-prose`, `parent-chain`, `turn-only` or
+`unstaged-single-input`. The codes and the evidence kinds are metadata only and never hold
+request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
+`src/server/voice/direct-answer-records.ts` own both lists.
+
+| Code | Kind | Meaning |
+| --- | --- | --- |
+| `session-gone` | Read condition | The session left the registry. Recorded only for replies staged in the last 24 hours. |
+| `identity-changed` | Read condition | The session now answers as a different conversation, as after a relaunch. |
+| `transcript-unavailable` | Read condition | The transcript could not be located or identified. |
+| `file-replaced` | Read condition | The transcript file was replaced since the scan began reading it. |
+| `transcript-shrunk` | Read condition | The transcript is shorter than the position the scan had reached. |
+| `page-misaligned` | Read condition | A read did not line up with the scan position or the file changed during it. |
+| `oversized-abandoned` | Read condition | A record too large to read in one pass could not be finished. |
+| `scan-error` | Read condition | Reading the transcript failed. |
+| `receipt-missing` | Final outcome | A final arrived without the receipt the reply was issued. |
+| `prose-mismatch` | Final outcome | The final's prose differs from the exact prose the agent proposed. |
+| `shared-turn` | Final outcome | The final could not be attributed to this request alone. A final that carries more than one receipt line settles none of their requests. |
+| `cancelled` | Final outcome | The turn was interrupted or replaced before the final. |
+
 ### Spoken inbox announcements (preview)
 
 With the **Spoken inbox announcements** preview (`voice-spoken-replies`, off by default), Voice

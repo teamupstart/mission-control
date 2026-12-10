@@ -1,6 +1,12 @@
 # Session-scoped skills: phased implementation
 
-Source plan: `docs/plans/session-scoped-skills/plan.md` (approved revision 1, plan `da70bff2-ecb5-4be5-8c38-fa355e544425`). The operator approved the final bundle and selected **Create phased implementation plan**. Decisions D1 to D12 in the source plan are requirements here, not open questions.
+Source plan: `docs/plans/session-scoped-skills/plan.md`, managed plan `da70bff2-ecb5-4be5-8c38-fa355e544425`, approved at revision 5. The operator approved revision 1 and selected **Create phased implementation plan** (D13). Later revisions were each approved and are part of these requirements:
+
+- **Revision 3:** the live-session gate accepts a skill from the bundle or a global link (contract 7).
+- **Revision 4:** the retiring-folder set that cleanup uses (contract 3).
+- **Revision 5:** `sessionDelivery` does not read the global switch (contract 5), and Phase 5 waits for an operator answer before changing the flag stage.
+
+Decisions D1 to D13 in the source plan are requirements here, not open questions.
 
 ## Findings from the repository that change the source plan's route
 
@@ -21,7 +27,7 @@ Phase count rationale:
 - **Phase 2 joins Pi and Gemini**: both are small launch-argument or overlay changes over Phase 1's contract, and together they stay well within one reviewable PR.
 - **Phase 3 is Codex alone** because the terminal `CODEX_HOME` overlay touches rollout discovery, resume and auth linking, the riskiest change in the plan. App-server and terminal stay together so Codex declares its capability once, with both runtimes covered.
 - **Phase 4 joins Settings to the global cleanup**: the switch is the restore path for the cleanup, and the panel's per-harness status only makes sense once every harness can deliver.
-- **Phase 5 flips the flag to default-on** and writes the reversal narrative. It is separate because the flip should follow a preview soak of Phase 4, and it is a behaviour change, not documentation alone.
+- **Phase 5 flips the flag to default-on** and writes the reversal narrative. It is separate because the flip should follow a preview soak of Phase 4, and it is a behaviour change, not documentation alone. A task dependency cannot express the soak, so the Phase 5 task is released when Phase 4 merges, files an attention-inbox question as its first action, and changes nothing until the operator answers that the preview ran without regressions (see its entry criteria).
 - **Flag retirement is deferred, not scheduled.** D10 requires it, but it depends on a soak period after Phase 5, which a task dependency cannot express. It is recorded below to be scheduled when the soak ends.
 
 ## Phases
@@ -55,7 +61,7 @@ Owned by Phase 1 and not changed later without amending this file:
 2. **Bundle owner** `src/server/skills/session-bundle.ts`. Layout `<state>/session-skills/<session id>/<harness>/...`; Claude's subfolder is `claude/.claude/skills/mission-<id>/`. Skills are copies, written atomically per skill, with a manifest `{ generation, skills: string[] }`.
 3. **Duplicate rule:** a skill is left out of a bundle while one of our `mission-` or `fleet-` links for it exists in any folder that harness reads. The capability slot declares those folders. Folders in the bundle owner's **retiring-folder set** do not count. Phase 1 provides the set (`markRetiringSkillFolders(folders)` and `clearRetiringSkillFolders(folders)`); it stays empty until Phase 4's cleanup uses it.
 4. **Capability slot** `sessionSkills: SessionSkillsSpec | null` on `HarnessCapabilities`. A harness declares it only when every runtime it has can receive a bundle. Launchers read the slot and never compare agent names.
-5. **Predicates** `sessionDelivery(agent)` and `globalDelivery(agent)` in `src/server/skills/`. Phase 1 defines them reading the flag and the slot, with the global switch treated as false. Phase 4 adds the switch input without changing the signatures.
+5. **Predicates** `sessionDelivery(agent)` and `globalDelivery(agent)` in `src/server/skills/`. `sessionDelivery` reads only the flag and the slot, and never the global switch. `globalDelivery` reads the flag, the slot and the switch. Phase 1 defines both, with the switch treated as false. Phase 4 supplies the real switch value to `globalDelivery` only, without changing either signature. With the switch on, both can hold; the duplicate rule keeps sessions from loading a skill twice.
 6. **Lifecycle:** materialize before launch and resume; update on toggle; delete on `session_remove` through `Registry.subscribe`; sweep orphans at daemon start.
 7. **Required-skill gate:** under `sessionDelivery`, `installProblem` answers from the catalog at launch. For a live session it accepts a skill that the bundle manifest holds **or** that one of our global links delivers in a folder that harness reads, using the duplicate rule's own check. It rejects only when neither source provides the skill.
 

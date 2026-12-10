@@ -34,7 +34,7 @@ The planning session's pull request has merged, publishing `docs/plans/session-s
    - Hold a retiring-folder set in this module, with `markRetiringSkillFolders(folders)` and `clearRetiringSkillFolders(folders)`. The duplicate rule ignores links in a retiring folder. Nothing in this phase marks a folder; Phase 4's cleanup does.
    - The bundle root sits under the state home, so a `MISSION_HOME` test daemon stays isolated.
    - Subscribe to `session_remove` through `Registry.subscribe` to delete a bundle, and sweep bundles for unknown sessions at daemon start.
-4. Add `sessionDelivery(agent)` and `globalDelivery(agent)` in `src/server/skills/`, reading the flag and the slot. The global switch is a parameter fixed at false until Phase 4. `reconcile.ts` is unchanged in this phase.
+4. Add `sessionDelivery(agent)` and `globalDelivery(agent)` in `src/server/skills/`. `sessionDelivery` reads the flag and the slot only; it never reads the global switch. `globalDelivery` reads the flag, the slot and the switch, which is fixed at false until Phase 4. `reconcile.ts` is unchanged in this phase.
 5. Claude terminal: when `sessionDelivery("claude")` holds, materialize before spawn and add `--add-dir <bundle>/claude` through the capability, on both fresh launch and resume.
 6. Claude SDK: add the bundle path to `additionalDirectories` on launch, relaunch (`sdk.ts:1895`) and restore (`src/server/sdk/supervisor.ts:1803`). Cover resident runs through the same option.
 7. On toggle (`applySkillsConfig`, `src/server/skills/config.ts`), call `updateLiveBundles` before the reload generation bumps. `reloadTargets` consults the session's manifest generation for sessions under `sessionDelivery`.
@@ -57,7 +57,7 @@ All of the above pass. Flag-off behaviour is unchanged. The PR records the reloa
 
 ## Downstream handoff
 
-Phases 2 and 3 rely on the slot, the bundle API, the predicates and the duplicate rule exactly as named in `phased-plan.md`, and add only their own harness declarations. Phase 4 adds the switch input to the predicates. Do not rename the flag id or the bundle layout.
+Phases 2 and 3 rely on the slot, the bundle API, the predicates and the duplicate rule exactly as named in `phased-plan.md`, and add only their own harness declarations. Phase 4 supplies the switch to `globalDelivery` only. Do not rename the flag id or the bundle layout.
 
 ## Cross-phase audit
 
@@ -65,3 +65,4 @@ Phases 2 and 3 rely on the slot, the bundle API, the predicates and the duplicat
 - Adopts finding F1 (keep the SDK reload path) in place of the source plan's `reloadSkills()` step.
 - Revision 3: the live-session gate accepts a skill that the manifest holds or that a global link delivers (the duplicate rule's check). A manifest-only gate would reject skills during the preview, while global links remain and bundles leave them out. Contract 7 in `phased-plan.md` and section 6 of `plan.md` say the same. Phase 4 needs no change: it adds each skill to the bundle before removing its link, so one source always satisfies the gate.
 - Revision 4: adds the retiring-folder set to the duplicate rule, so Phase 4 can copy skills into live bundles before removing their links.
+- Revision 5: `sessionDelivery` never reads the global switch, so sessions keep their bundles while the switch is on (contract 5).

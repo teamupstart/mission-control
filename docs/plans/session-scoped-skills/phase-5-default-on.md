@@ -6,8 +6,10 @@ Session-scoped skills become the default for every installation: the `session-sc
 
 ## Entry criteria
 
-- Phase 4 has merged.
-- The operator has run with the flag on as a preview and reports no regressions. Confirm this with the operator before starting.
+- Phase 4 has merged. The task is released at that merge, before any soak, because a task dependency cannot express a soak.
+- **Soak gate.** First, before changing anything, file an attention-inbox question with `request_input`: has the preview run with the flag on, without regressions, long enough to make it the default? End the turn and wait for the answer.
+  - Only an answer that the soak is complete unlocks the implementation steps.
+  - Any other answer, or a dismissal, means: change nothing, report that the phase is waiting on the soak, and stop.
 
 ## Scope
 
@@ -48,4 +50,5 @@ The deferred retirement task removes the flag and its flag-off branch after a so
 
 - Owns the default-on stage of D10.
 - Owns the reversal record required by the source plan.
+- Revision 5: the soak is enforced by the inbox question in the entry criteria, not by the task dependency alone.
 - No contract changes.

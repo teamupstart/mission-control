@@ -24,17 +24,17 @@ The `globalInstall` setting, the Skills panel switch, copy and status, the recon
 - The reconciler is `src/server/skills/reconcile.ts`. Its removal discipline (prefix, symlink-only, catalog target, and the test-isolation guards) must be reused, not reimplemented.
 - Settings changes follow the onboarding contract in `CONTRIBUTING.md#onboard-a-setting`: a stable key, read and write behaviour, an access policy, and `mission_settings` find, get and set.
 - The attention-inbox owner is to be chosen (phased-plan finding F3).
-- Inherited: the predicates from Phase 1, extended here with the switch input; the duplicate rule's retiring-folder set from Phase 1; and the `sessionSkills` declarations from Phases 1 to 3.
+- Inherited: the predicates from Phase 1, with the switch now supplied to `globalDelivery` only; the duplicate rule's retiring-folder set from Phase 1; and the `sessionSkills` declarations from Phases 1 to 3.
 
 ## Implementation steps
 
 1. Add `globalInstall: boolean` (default false) to `SkillsConfig` and the patch schema. Declare the setting per the onboarding contract.
-2. Pass the switch into `sessionDelivery` and `globalDelivery`. Signatures are unchanged; the input reads from config.
+2. Supply the switch to `globalDelivery`, reading it from config. `sessionDelivery` does not read it (contract 5): with the switch on, sessions keep their bundles, and the duplicate rule leaves out skills that the restored links deliver. Signatures are unchanged.
 3. Reconciler:
    - For each global folder, write links only when `globalDelivery` holds for every harness that writes that folder.
    - Otherwise remove only the links we own.
    - Treat `~/.agents/skills` as writable only when Codex's `globalDelivery` holds.
-   - Run at daemon start and on any flag or switch change.
+   - Run at daemon start and on any flag or switch change. Turning the switch on writes links back; turning it off clears them through step 4.
 4. **Before removing any link**, for each folder being cleared:
    - call `markRetiringSkillFolders` with that folder, so the duplicate rule ignores its links (the Phase 1 contract);
    - call `updateLiveBundles` so every live session of a harness that reads the folder gets the copies, and owe those sessions a reload;
@@ -57,7 +57,8 @@ The `globalInstall` setting, the Skills panel switch, copy and status, the recon
 ## Compatibility
 
 - **Flag off:** reconcile behaves exactly as today.
-- **Switch on:** links come back on the next reconcile, and bundles stop carrying those skills through the duplicate rule.
+- **Switch on:** links come back on the next reconcile. Sessions keep their bundles (`sessionDelivery` is unchanged), and on the next bundle update the duplicate rule drops the skills the links now deliver, so nothing loads twice.
+- **Switch off again:** step 4 copies those skills back into live bundles before the links go.
 - **Master switch off:** removes all links and empties the bundles, as today.
 
 ## Tests and verification
@@ -85,7 +86,8 @@ Phase 5 flips the flag and relies on this phase's docs as the base for the rever
 
 ## Cross-phase audit
 
-- Extends the Phase 1 predicates by input only.
+- Extends the Phase 1 predicates by input only: the switch reaches `globalDelivery`, never `sessionDelivery`.
 - Depends on all harness declarations, so nothing is removed for a harness without session delivery (D9).
 - Owns D2, D3, D7 and D8.
 - Revision 4: lifts the duplicate rule through the Phase 1 retiring-folder set rather than an unspecified exception.
+- Revision 5: the switch feeds only `globalDelivery`, matching contract 5 and the duplicate rule.

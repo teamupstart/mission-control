@@ -184,7 +184,29 @@ function claudeIdentity(rec: Record<string, unknown>, role: string, text: string
   return { id, ts: Number.isNaN(ts) ? 0 : ts };
 }
 
+/**
+ * A record the CLI writes into the parent chain on its own behalf: a hook result, a reminder,
+ * an environment or tool-listing attachment, a meta record, a system note. None is anyone's
+ * input, but the next record names it as its parent, so dropping it would cut the chain that
+ * attributes a written final to its request. A `queued_command` attachment is the one
+ * attachment that can carry someone's words; it is decoded as a message or left out.
+ */
+function claudeScaffoldLink(o: unknown): { id: string; parentId: string | null } | null {
+  if (!o || typeof o !== "object") return null;
+  const rec = o as Record<string, unknown>;
+  if (rec.isSidechain || rec.parent_tool_use_id || typeof rec.uuid !== "string" || !rec.uuid) return null;
+  if (typeof rec.parentUuid !== "string" && rec.parentUuid !== null) return null;
+  const attachment = rec.type === "attachment" && (rec.attachment as { type?: unknown } | undefined)?.type !== "queued_command";
+  const meta = rec.isMeta === true && (rec.type === "user" || rec.type === "assistant");
+  return attachment || meta || rec.type === "system" ? { id: rec.uuid, parentId: rec.parentUuid } : null;
+}
+
 function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
+  const scaffold = claudeScaffoldLink(o);
+  if (scaffold) {
+    emit({ kind: "link", ...scaffold });
+    return;
+  }
   const record = decodeClaudeRecord(o);
   if (!record) return;
   const { id, role, text, parentId, final, takenMidTurn } = record;

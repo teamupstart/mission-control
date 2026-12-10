@@ -4316,6 +4316,10 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
         WHERE final_record_id IS NULL AND receipt IS NULL AND proposed_final_hash IS NULL
           AND native_reply_cursor LIKE 'turn:%' AND instr(legacy_final_hash, '/') = 0`);
     }
+    // Metadata only: why the scan last gave up on a pending row, and the evidence that settled it.
+    addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
+    addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
     addColumn(d, "pending_turns", "answer_command", "INTEGER");
     addColumn(d, "pending_turns", "answer_choice", "INTEGER");

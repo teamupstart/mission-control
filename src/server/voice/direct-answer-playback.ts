@@ -6,7 +6,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { resolveSpeaker } from "./announcements.ts";
 import { getVoiceConfig } from "./config.ts";
 import { spokenFinalEligibility } from "./direct-answer-policy.ts";
-import { recordWorkStart, takeWrittenAnswerLine, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinalEvidence } from "./direct-answer-records.ts";
+import { recordWorkStart, takeWrittenAnswerLine, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
 import { speakerStore } from "./speakers.ts";
 import { voiceStateStore } from "./state.ts";
 
@@ -46,14 +46,19 @@ export function admitWorkStart(registry: Registry, sessionId: string, identity: 
   return !!receipt;
 }
 
-/** Called once, after the transcript owner consumes the verified native final. */
-export function admitWrittenAnswer(registry: Registry, sessionId: string, requestId: string, evidence: WrittenFinalEvidence): void {
+/**
+ * Called once, after the transcript owner consumes the verified native final. `final` carries
+ * the confirmed text for the inbox phase; nothing here reads, logs or stores it.
+ */
+export function admitWrittenAnswer(registry: Registry, sessionId: string, requestId: string, evidence: WrittenFinalEvidence,
+  _final: WrittenFinal): void {
   const row = verifiedAnswerDelivery(sessionId, requestId);
   const line = takeWrittenAnswerLine(requestId);
   if (!row) return;
   // An ordinary single-input final settles the written reply and supersedes a queued start.
   // Enabling completion after staging cannot turn that ownership check into a prose verification.
-  if (evidence !== "turn-only") {
+  // An unstaged request has no reply kind, so its final speaks nothing either.
+  if (evidence !== "turn-only" && evidence !== "unstaged-single-input" && row.staged_at !== null && row.reply_kind) {
     const eligible = spokenFinalEligibility(row.answer_policy, row.reply_kind);
     const refreshPolicy = () => {
       // Opting out retires that category for this final, even if its sibling keeps the job queued.

@@ -87,7 +87,28 @@ export interface AnnouncementJob {
   checkHandoff?(): boolean | "pending";
   /** Told once the handoff is recorded, so the producer can freeze what was said. */
   handedOff?(): void;
+  /**
+   * Told exactly once per admitted announcement how it ended, when the manager lets go of it:
+   * - `finished`: the listener reported the line ended and no stop was requested. Nothing else
+   *   is `finished`, so a line cut short, never handed off or never confirmed is not.
+   * - `stopped`: stopped before or during playback (Stop, a talk-key press, a policy check
+   *   before handoff, a refused handoff, an over-budget line, or a handed-off line retired by
+   *   `revalidate` or discarded by `dispose`).
+   * - `failed`: synthesis, the preparation deadline, the listener or its hold ledger failed.
+   * - `timed-out`: the listener never started or never ended the line in time.
+   * - `dropped`: retired by the manager before any listener could play any of it: evicted from
+   *   the queue under pressure, withdrawn while certainly unplayed (`withdrawUnplayed`), or
+   *   retired by `revalidate` or discarded by `dispose` before it was handed to a listener. A line
+   *   already handed off that either of those two ends settles as `stopped`, because some of it
+   *   may have been heard; `dropped` never describes audio that may have played.
+   * `open` returning null means the job was never admitted and this is never called; the
+   * producer treats that refusal as `dropped` itself. Must not throw; an error is ignored.
+   */
+  settled?(outcome: AnnouncementOutcome): void;
 }
+
+/** How an admitted announcement ended. See `AnnouncementJob.settled`. */
+export type AnnouncementOutcome = "finished" | "stopped" | "failed" | "timed-out" | "dropped";
 
 /**
  * The line an announcement speaks: the producer's rendered line within the shared budget, then
@@ -117,6 +138,10 @@ interface Playback {
   confirmBy?: number;
   onStop?: "failed" | "stopped" | "timed-out" | "finished";
   announcement?: AnnouncementJob;
+  /** The manager chose to retire this announcement unheard: its outcome is `dropped`. */
+  dropped?: boolean;
+  /** The producer was told how this announcement ended. */
+  settled?: boolean;
   /** Preparation began: the job is the active line and keeps its place ahead of later work. */
   started?: boolean;
   /** The holder fetched this job's audio or reported it started: it may have been heard. */
@@ -373,7 +398,10 @@ export class VoiceSpeechManager {
     if (announcement?.priority === "background") {
       const queued = waiting.filter(background);
       // Under pressure the oldest pending notice is the stalest: drop it, never the active line.
-      if (queued.length >= MAX_PENDING_ANNOUNCEMENTS) this.finish(queued[0]!, "stopped");
+      if (queued.length >= MAX_PENDING_ANNOUNCEMENTS) {
+        queued[0]!.dropped = true;
+        this.finish(queued[0]!, "stopped");
+      }
     }
     const job: VoiceSpeechJob = { id: randomUUID(), purpose, text, cardId, state: "preparing",
       holder: null, voice: null, durationMs: null };
@@ -408,7 +436,11 @@ export class VoiceSpeechManager {
       announcement.refreshPolicy?.();
       // Handed-off audio cannot be rebuilt: stop it if its words no longer match policy.
       const stale = item.hold && spokenLine(announcement, item.callSign ?? null) !== item.job.text;
-      if (!announcement.valid(item.delivered) || stale) this.stop(item.job.id);
+      if (!announcement.valid(item.delivered) || stale) {
+        // Once handed off, the listener may be playing it: that is a stop, not a drop.
+        if (!item.hold) item.dropped = true;
+        this.stop(item.job.id);
+      }
     }
   }
 
@@ -421,7 +453,10 @@ export class VoiceSpeechManager {
   withdrawUnplayed(eventKey: string): boolean {
     const item = this.items().find(candidate => candidate.announcement?.eventKey === eventKey);
     if (!item || item.delivered || item.job.state === "speaking") return false;
-    if (item.job.state !== "stopping") this.stop(item.job.id);
+    if (item.job.state !== "stopping") {
+      item.dropped = true;
+      this.stop(item.job.id);
+    }
     return true;
   }
 
@@ -600,10 +635,17 @@ export class VoiceSpeechManager {
       if (!this.held) this.unknown = false;
     }
     if (item.job.purpose === "audition") this.lastAudition = { id: item.job.id, state };
+    this.settle(item, item.dropped ? "dropped" : state);
     this.deps.changed();
     const next = this.jobs.values().next().value;
     if (wasFirst && this.enabled && !this.held && next?.job.state === "preparing" && !next.started) void this.prepare(next);
     return true;
+  }
+
+  private settle(item: Playback, outcome: AnnouncementOutcome) {
+    if (!item.announcement?.settled || item.settled) return;
+    item.settled = true;
+    try { item.announcement.settled(outcome); } catch { /* A producer's bookkeeping cannot break playback. */ }
   }
 
   private confirm(item: Playback) {
@@ -640,6 +682,7 @@ export class VoiceSpeechManager {
     for (const item of this.items()) {
       this.clear(item);
       item.synthesis?.abort();
+      this.settle(item, item.hold ? "stopped" : "dropped");
     }
     this.jobs.clear();
     this.synth.stop();

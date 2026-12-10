@@ -113,6 +113,8 @@ interface SetupSignInCommand {
 const SETUP_SIGN_IN_COMMANDS: readonly SetupSignInCommand[] = [
   { executable: "acli", argv: ["acli", "jira", "auth", "login", "--web"] },
   { executable: "coderabbit", argv: ["coderabbit", "auth", "login"], daemonHome: true },
+  // agy keeps its login under HOME: a different HOME reads as signed out (measured on 1.5.25).
+  { executable: "agy", argv: ["agy", "acp", "--login"], daemonHome: true },
 ];
 
 /** The sign-in entry this argv names exactly, or null. */

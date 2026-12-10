@@ -147,10 +147,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `outcome-ledger` off.
   // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
+  // schema error (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 538);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7820e607d14e7d31e96674bcbccf8ac22fc883a035ace8d25707e85dc1c8038b");
+    "f34bb0ad4e2ecc89590ddf78196304fdb5936559f5112f7f85a7156445368220");
 });
 
 function sourceFiles(dir: string): string[] {

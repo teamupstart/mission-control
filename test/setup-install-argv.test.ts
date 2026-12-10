@@ -105,7 +105,15 @@ test("sign-in commands are a closed list of exact argvs, never a grammar", () =>
     executable: "acli",
     argv: ["acli", "jira", "auth", "login", "--web"],
   });
+  // agy keeps its login under HOME, so the terminal signs in with the daemon's.
+  assert.deepEqual(setupSignInCommand(["agy", "acp", "--login"]), {
+    executable: "agy",
+    argv: ["agy", "acp", "--login"],
+    daemonHome: true,
+  });
   for (const argv of [
+    ["agy", "acp"],
+    ["agy", "--login"],
     ["acli", "jira", "auth", "login"],
     ["acli", "jira", "auth", "login", "--web", "--site", "x.atlassian.net"],
     ["acli", "jira", "auth", "logout"],

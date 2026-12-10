@@ -44864,6 +44864,10 @@ p.task-context-turn.is-degraded {
 .vi-push-to-talk {
   --vi: var(--voice-talk);
 }
+/* A hold the daemon authorizes no capture for wears the not-listening color, never the talk color. */
+.vi-push-to-talk.vi-hold-blocked {
+  --vi: var(--voice-call);
+}
 .vi { color: var(--vi); -webkit-app-region: no-drag; }
 button.vi { cursor: pointer; }
 .vi svg {

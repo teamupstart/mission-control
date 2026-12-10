@@ -101,6 +101,11 @@ The daemon publishes the watchdog duration in milliseconds to the desktop shell 
 it in the listener’s local hold grant. Older grants without a duration use 120 seconds.
 An input gap or capture overflow also discards the whole hold. Tap-to-mute, manual mute, call auto-mute, the automatic
 end-of-speech delay and the separator word apply to Always-on. Switching back restores their saved values.
+A saved **Auto-mute on calls** never withholds or ends a Push-to-talk hold, on the desktop or in the
+daemon: another app using the microphone does not stop the hotkey from capturing.
+While the key is down the indicator reads **Listening while held** only when the daemon authorizes
+capture for that hold. Otherwise it reads **Not listening** with the reason, and the hold ends in a
+**Not sent** row in Recently heard (see [A hold that captured nothing](#a-hold-that-captured-nothing)).
 
 In Always-on, a **Separator word** (`separatorWord`, default **bagel**) ends one message and
 starts the next without a pause. “Steve, check the build, bagel, Carol, give me a report on the
@@ -2093,6 +2098,16 @@ in the order they are listed:
 
 The state also carries `speech`, `capabilities`, `configuredHotkey`, `registeredHotkey`, `hotkeyError`, `model` and `roster`.
 In Push-to-talk mode the state includes a fresh `pushToTalkSession` for the desktop to echo. A report from a prior mode or disconnected desktop cannot resume a hold.
+The `push-to-talk` mode comes from the desktop's key-down alone. While that hold is down in dedicated
+Push-to-talk and the daemon's listener directive authorizes no capture for it, the state also carries
+`pushToTalkBlocked`, one of `VOICE_HOLD_BLOCKS` in `src/shared/voice.ts`: `grant` (the hold's grant was
+revoked or never covered this press), `speaker` (a spoken reply still holds the speaker), `listener`
+(no listener is ready to take a directed hold, no listener has polled a directive yet, or the desktop
+could not hand this press to the listener) or `microphone` (no microphone access). It clears when
+capture resumes for the same press and at key-up. The indicators read it; nothing else does.
+`localHoldPolicy` is still published in dedicated Push-to-talk, with `autoMuteDuringCalls` always
+`false` whatever is saved, because an older desktop requires that field and withholds a hold during a
+call when it is true. A current desktop and daemon never read its value.
 Every window receives the saved chord and current shell registration together when either changes.
 The dashboard shows a shortcut only when the shell confirms the exact configured chord,
 reports the hotkey capability and has no registration error. Until then the indicator shows its
@@ -2170,8 +2185,10 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
   The final utterance carries the same onset and capture revision.
   A `finish` releases a segment that produced no accepted transcript, including overlong
   audio once it can no longer be recovered at key-up.
-- `POST /voice/shell-report { capabilities, microphone, callActive, pushToTalk, pushToTalkSession?, reportedAtHostUs?, pushToTalkPressedAtHostUs?, pushToTalkReleasedAtHostUs?, registeredHotkey, hotkeyError }`,
-  sent by the desktop shell. A dated report lapses 15 seconds after observation. An
+- `POST /voice/shell-report { capabilities, microphone, callActive, pushToTalk, pushToTalkSession?, reportedAtHostUs?, pushToTalkPressedAtHostUs?, pushToTalkReleasedAtHostUs?, pushToTalkUndelivered?, registeredHotkey, hotkeyError }`,
+  sent by the desktop shell. `pushToTalkUndelivered: true` says the desktop could not write the dated
+  press to the listener's hold pipe; it is sent only then and read only while `localHoldPolicy` is
+  published. A daemon that predates the field drops it. A dated report lapses 15 seconds after observation. An
   accepted undated report lapses 15 seconds after arrival. Capability ids this build
   does not know are dropped rather than refused. When a shortcut trial fails, the desktop
   echoes its `pendingHotkeyId` in `hotkeyError.trialId`. Only a matching refusal ends that trial.
@@ -2478,6 +2495,8 @@ It checks the reported messages after a released hold, the **Who is this for?** 
 **Not sent** notices with no recipient, a bare name and full cards. The same words in Always-on
 are ignored. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
 until it is said with commas (“Uh, Stevie, check the build.”).
+[`e2e/specs/voice-hold-without-capture.spec.ts`](../e2e/specs/voice-hold-without-capture.spec.ts) covers a dedicated hold during
+a call and a hold whose grant is revoked while the key is down.
 
 The second plays recorded audio through the release Swift listener loop into an isolated daemon,
 in Always-on with a 2000 ms end-of-speech delay and a 12-second cancel window, with twelve
@@ -3284,6 +3303,44 @@ requires the physical key-up and the daemon's grant, destination and audio check
 the private pipe, losing speech during capture or missing the release before the hold watchdog expires
 discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.
 
+A call does not change any of this. Before this fix, with **Auto-mute on calls** saved on (the
+default, and disabled in Push-to-talk so it could not be turned off there), the desktop stopped
+forwarding the hotkey to the listener and the daemon withdrew the listener's grant whenever any
+other process had microphone input running. The indicator still read **Listening while held**,
+because the mode comes from the key-down, so the hold captured nothing and left no trace. It came
+and went with other apps' input, which the desktop samples every 500 ms.
+
+#### A hold that captured nothing
+
+Every hold that ends without a message now says so in Recently heard, with the reason:
+
+- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, recipient
+  or speech-model change) or a reply held the speaker. The indicator switches to **Not listening**
+  while the key is down.
+- **The listener could not take the press.** A direct hold opens on the hold pipe edge, so a press
+  the desktop could not write to that pipe (no listener process, or its pipe closed) is never
+  captured, whatever the directive says. The desktop logs it and marks that press
+  `pushToTalkUndelivered` in its shell report. A hold before any listener has polled a directive is
+  treated the same way. Both read **Not listening** with “The voice listener is not ready.” and end in
+  “Not sent: the voice listener was not ready during this hold. Say it again.” after the same grace. At key-up the daemon waits `VOICE_HOLD_NOT_SENT_GRACE_MS` (1.5 seconds,
+  longer while the listener still reports open dictation) for the listener's own outcome. If none
+  names that press, it records one **Not sent** row, for example “Not sent: voice capture changed
+  during this hold, so it was not heard. Say it again.”
+- **The microphone heard nothing.** A released hold of 500 ms or longer with no speech onset and no
+  phrase is reported as `no-speech`: “Not sent: no speech was heard during this hold. Say it again.”
+  A shorter tap is logged only.
+- **No dictation field could be confirmed.** A direct hold the daemon refuses because the dashboard
+  could not confirm where to type it (two windows each report a focused field, or a window does not
+  answer the focus probe within 3 seconds) keeps its words in a row that reads “Not sent: Mission
+  Control could not confirm which field to type this into. Say it again.” A poster other than the
+  native listener may retry the same utterance and gets the `x-voice-focus-unconfirmed` header alone.
+
+Dictation into a focused dashboard field is typed into that field and is not a Recently heard row.
+If a hold produced neither typed words nor a row, the `daemon.log` lines below say where it stopped.
+Collect them around the time of the hold with
+`grep -E "voice-listener|\[voice\]|Voice push-to-talk" ~/.mission-control/daemon.log`, together with
+the Recently heard rows. None of them contains transcript text.
+
 ### Push-to-talk and spoken replies
 
 A message spoken with push-to-talk is never silently lost to a spoken reply. Three rules keep it:
@@ -3318,9 +3375,13 @@ can be traced afterwards from the log alone. None carries transcript text:
 
 | Line | Written by |
 |---|---|
-| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `press-ignored`, `press-deferred`, `hold-cancelled`, `decode-cancelled`, `segment-dropped`, `decoded-empty`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
+| `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
+| `[voice] push-to-talk hold has no capture reason=… pressUs=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. |
+| `[voice] push-to-talk hold not sent reason=… holdMs=… pressUs=…` | The daemon, when it records the **Not sent** row for such a hold. |
 | `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. |
-| `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. |
+| `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. `stage` is `classify`, `after-focus`, `while-speaking` or `focus-unconfirmed`. |
 | `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, or with dictation still open once the wait expired (`waitExpired=true`). |
 | `[voice] talk key interrupted a spoken reply pressUs=…` | The daemon, when a press stopped a reply. |
 

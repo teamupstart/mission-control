@@ -1,7 +1,8 @@
 import { fixtureSupervisorEnv, fixtureVoiceSupervisor } from "./helpers/voice-supervisor.ts";
 // Voice state (contract B): the pure mode rule, the reasons, and the daemon's store with a fake
 // clock - a hello and a shell report lapsing, a refused protocol version, and capabilities.
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import test, { before, type TestContext } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -11,6 +12,7 @@ import {
   VOICE_FIRST_PREVIEW_HOLD_FLAG,
   VOICE_FIRST_PREVIEW_VOICED_MS,
   VOICE_HELLO_LAPSE_MS,
+  VOICE_HOLD_NOT_SENT_GRACE_MS,
   VOICE_LISTENER_PROTOCOL_VERSION,
   VOICE_LOCAL_HOLDS_FLAG,
   VOICE_MAX_HOLD_MS,
@@ -1085,8 +1087,10 @@ for (const version of ["4.2", "4.3"]) {
   });
 }
 
+// Auto-mute on calls applies to Always-on only: Settings disables the row in Push-to-talk and says so.
+// A direct hold during a call must capture exactly as a daemon-directed hold does.
 for (const autoMuteDuringCalls of [true, false]) {
-  test(`daemon call reports ${autoMuteDuringCalls ? "withdraw and restore" : "preserve"} the direct grant with auto-mute ${autoMuteDuringCalls ? "on" : "off"}`, t => {
+  test(`a call keeps the direct grant and captures the hold in dedicated Push-to-talk with auto-mute ${autoMuteDuringCalls ? "on" : "off"} saved`, t => {
     const h = harness({ config: { backend: "fluidaudio", listeningMode: "push-to-talk", muted: false, autoMuteDuringCalls },
       flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG]) });
     t.after(() => h.store.reset());
@@ -1103,20 +1107,21 @@ for (const autoMuteDuringCalls of [true, false]) {
     h.store.directiveServed(listenerId, armed);
 
     const duringCall = report({ callActive: true });
-    const expectedGrant = autoMuteDuringCalls ? undefined : armed.localHold;
-    assert.deepEqual(duringCall.localHold, expectedGrant);
-    assert.equal(duringCall.capture, false);
-    const pressed = report({ callActive: true, pushToTalk: true, pushToTalkPressedAtHostUs: h.hostNowUs() + 1 });
-    assert.deepEqual(pressed.localHold, expectedGrant);
-    assert.equal(pressed.capture, !autoMuteDuringCalls);
+    assert.deepEqual(duringCall.localHold, armed.localHold, "a call does not withdraw the armed grant");
+    assert.equal(duringCall.capture, false, "the microphone stays closed between holds");
+    const press = h.hostNowUs() + 1;
+    const pressed = report({ callActive: true, pushToTalk: true, pushToTalkPressedAtHostUs: press });
+    assert.equal(h.store.state().mode, "push-to-talk");
+    assert.deepEqual(pressed.localHold, armed.localHold);
+    assert.equal(pressed.capture, true, "the hold captures during the call");
+    assert.equal(pressed.revision, `${armed.localHold.grant}:${press}`);
+    assert.equal(h.store.state().pushToTalkBlocked, undefined, "the indicator may say Listening while held");
     report({ callActive: true, pushToTalkReleasedAtHostUs: h.hostNowUs() + 1 });
 
     const cleared = report({ callActive: false });
     assert.ok(cleared.localHold);
     assert.equal(cleared.capture, false);
-    assert.equal(cleared.localHold.session, armed.localHold.session);
-    if (autoMuteDuringCalls) assert.notEqual(cleared.localHold.grant, armed.localHold.grant);
-    else assert.equal(cleared.localHold.grant, armed.localHold.grant);
+    assert.deepEqual(cleared.localHold, armed.localHold, "the call ending does not reissue the grant");
   });
 }
 
@@ -1246,8 +1251,8 @@ function shellHoldFixture(t: TestContext) {
     h.advance(2);
     return h.hostNowUs();
   }
-  function reportPress(pressedAtUs: number) {
-    h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs(), pushToTalk: true, pushToTalkPressedAtHostUs: pressedAtUs });
+  function reportPress(pressedAtUs: number, fields: Partial<VoiceShellReport> = {}) {
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs(), pushToTalk: true, pushToTalkPressedAtHostUs: pressedAtUs, ...fields });
   }
   function completeHold() {
     const pressedAtUs = nextTimestamp();
@@ -1261,7 +1266,331 @@ function shellHoldFixture(t: TestContext) {
     const stamp = nextTimestamp();
     h.store.acceptShellReport({ ...registration, reportedAtHostUs: stamp, pushToTalkReleasedAtHostUs: stamp });
   }
-  return { store: h.store, flags: h.flags, setConfig: h.setConfig, grant: armed.localHold.grant, completeHold, nextTimestamp, reportPress, releaseKey };
+  return { store: h.store, flags: h.flags, setConfig: h.setConfig, advance: h.advance, grant: armed.localHold.grant, completeHold, nextTimestamp, reportPress, releaseKey };
+}
+
+// The indicator reads "Listening while held" from the shell's key-down. A hold the daemon no longer
+// authorizes must not keep that claim, and its key-up must say the hold was not sent.
+test("a direct hold whose grant is withdrawn mid-hold stops claiming to listen and is reported not sent at key-up", t => {
+  const h = shellHoldFixture(t);
+  const notSent: Array<{ reason: string; holdMs: number }> = [];
+  h.store.onHoldNotSent(event => notSent.push({ reason: event.reason, holdMs: event.holdMs }));
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  assert.equal(h.store.state().mode, "push-to-talk");
+  assert.equal(h.store.directive().capture, true);
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+
+  // Any grant-binding change mid-hold (input, roster, backend) revokes the hold's grant.
+  h.setConfig({ inputDevice: "system-default" });
+  h.store.publish();
+  assert.equal(h.store.directive().capture, false, "the listener closes the hold's microphone");
+  assert.equal(h.store.state().mode, "push-to-talk", "the desktop still reports the key down");
+  assert.equal(h.store.state().pushToTalkBlocked, "grant", "the indicator must not say Listening while held");
+
+  h.releaseKey();
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+  assert.equal(notSent.length, 0, "the listener gets a moment to report the hold itself");
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(notSent.map(event => event.reason), ["grant"]);
+  assert.ok(notSent[0]!.holdMs >= 0);
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.equal(notSent.length, 1, "one notice per hold");
+});
+
+test("a listener outcome for the hold replaces the daemon's not-sent notice", t => {
+  const h = shellHoldFixture(t);
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  h.setConfig({ inputDevice: "system-default" });
+  h.store.publish();
+  assert.equal(h.store.state().pushToTalkBlocked, "grant");
+  // The listener heard speech before the revocation and reports its own discard, with its reason.
+  h.store.noteListenerOutcome();
+  h.releaseKey();
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS * 2);
+  assert.deepEqual(notSent, []);
+});
+
+test("a late outcome for an earlier direct hold cannot stand in for a later blocked hold", t => {
+  const h = shellHoldFixture(t);
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+  const earlier = h.completeHold();
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  h.setConfig({ inputDevice: "system-default" });
+  h.store.publish();
+  assert.equal(h.store.state().pushToTalkBlocked, "grant");
+  // The earlier hold's post lands during this one: it names its own press, not this one.
+  h.store.noteListenerOutcome(earlier.revision);
+  h.releaseKey();
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(notSent, ["grant"]);
+
+  // This hold's own outcome, by its revision, does stand in for it.
+  h.store.directiveServed(listenerId, h.store.directive());
+  const next = h.nextTimestamp();
+  h.reportPress(next);
+  const grant = h.store.directive().localHold?.grant;
+  assert.ok(grant);
+  assert.equal(h.store.directive().capture, true);
+  h.setConfig({ inputDevice: "built-in" });
+  h.store.publish();
+  assert.equal(h.store.state().pushToTalkBlocked, "grant");
+  h.store.noteListenerOutcome(`${grant}:${next}`);
+  h.releaseKey();
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS * 2);
+  assert.deepEqual(notSent, ["grant"]);
+});
+
+// A direct hold opens only on the desktop's private pipe edge: the listener ignores directive capture
+// while it holds a grant. A press the desktop could not write to that pipe is never captured, however
+// the directive reads, so the daemon must not let the indicator claim it is.
+test("a press the desktop could not hand to the listener is Not listening and reported not sent", t => {
+  const h = shellHoldFixture(t);
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+  const press = h.nextTimestamp();
+  h.reportPress(press, { pushToTalkUndelivered: true });
+  assert.equal(h.store.state().mode, "push-to-talk");
+  assert.equal(h.store.state().pushToTalkBlocked, "listener");
+  // A later report of the same hold that omits the flag cannot say the press arrived.
+  h.nextTimestamp();
+  h.reportPress(press);
+  assert.equal(h.store.state().pushToTalkBlocked, "listener");
+  h.releaseKey();
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(notSent, ["listener"]);
+
+  // The next press reached the listener: nothing is blocked or reported.
+  const next = h.nextTimestamp();
+  h.reportPress(next);
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+  h.releaseKey();
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS * 2);
+  assert.deepEqual(notSent, ["listener"]);
+});
+
+test("a dedicated hold before any directive was computed is Not listening and reported not sent", t => {
+  const h = harness({ config: { listeningMode: "push-to-talk" } });
+  t.after(() => h.store.reset());
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+  h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.2" });
+  const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+    capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+  assert.equal(h.store.state().mode, "waiting-for-key");
+  h.advance(2);
+  const press = h.hostNowUs();
+  // Daemon-directed capture: the desktop never writes to a pipe, and says so. That is ignored here.
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press,
+    pushToTalkUndelivered: true });
+  assert.equal(h.store.state().mode, "push-to-talk");
+  assert.equal(h.store.state().pushToTalkBlocked, "listener", "no listener has polled, so nothing can capture");
+  h.advance(2);
+  const release = h.hostNowUs();
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: release, pushToTalkReleasedAtHostUs: release });
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(notSent, ["listener"]);
+
+  // Once the listener polls, a daemon-directed hold captures despite the desktop's flag.
+  h.store.directive();
+  h.advance(2);
+  const next = h.hostNowUs();
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: next, pushToTalk: true, pushToTalkPressedAtHostUs: next,
+    pushToTalkUndelivered: true });
+  assert.equal(h.store.directive().capture, true);
+  assert.equal(h.store.state().pushToTalkBlocked, undefined, "the flag matters only where direct holds are in force");
+});
+
+test("the daemon never reports a hold it authorized through key-up", t => {
+  const h = shellHoldFixture(t);
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+  h.releaseKey();
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS * 2);
+  assert.deepEqual(notSent, [], "a captured hold is the listener's to report");
+});
+
+// The listener's first poll can authorize a press that was already down. Only the poll computes that,
+// so it must publish the cleared block, or the indicator keeps reading Not listening.
+test("a directive poll that authorizes a held press clears Not listening, and publishes only when the block changes", t => {
+  const h = harness({ config: { listeningMode: "push-to-talk" }, flags: new Set([...ALL_FLAGS, "voice-local-holds"]) });
+  t.after(() => h.store.reset());
+  h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3" });
+  const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+    capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+  const idle = h.published.length;
+  h.store.refreshHoldBlock();
+  assert.equal(h.published.length, idle, "no hold, no publish");
+
+  h.advance(2);
+  const press = h.hostNowUs();
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press });
+  assert.equal(h.published.at(-1)?.pushToTalkBlocked, "listener", "no listener has polled yet");
+
+  // The poll, as the directive route serves it: compute, then refresh.
+  const state = h.store.state();
+  assert.equal(h.store.directiveFor(undefined, state).capture, true);
+  const beforeRefresh = h.published.length;
+  h.store.refreshHoldBlock(state);
+  assert.equal(h.published.length, beforeRefresh + 1);
+  assert.equal(h.published.at(-1)?.mode, "push-to-talk");
+  assert.equal(h.published.at(-1)?.pushToTalkBlocked, undefined, "the authorized press reads Listening while held");
+
+  // Later polls for the same hold change nothing and publish nothing.
+  h.store.directiveFor(undefined, h.store.state());
+  h.store.refreshHoldBlock();
+  assert.equal(h.published.length, beforeRefresh + 1);
+});
+
+// An older desktop still gates its pipe press on the published value, as main's call gate did. Were it
+// the saved setting (true by default), that desktop would withhold a call hold this daemon authorizes.
+test("the published local hold policy never tells an older desktop to withhold a hold during a call", t => {
+  const h = shellHoldFixture(t);
+  const olderDesktopForwards = (callActive: boolean) => {
+    const state = h.store.state();
+    return !!state.localHoldPolicy && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
+      (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
+  };
+  for (const autoMuteDuringCalls of [true, false]) {
+    h.setConfig({ autoMuteDuringCalls });
+    assert.deepEqual(h.store.state().localHoldPolicy, { autoMuteDuringCalls: false });
+    assert.equal(olderDesktopForwards(true), true, `saved ${autoMuteDuringCalls}: a call hold is still forwarded`);
+  }
+  const press = h.nextTimestamp();
+  h.reportPress(press, { callActive: true });
+  assert.equal(h.store.directive().capture, true);
+  assert.equal(olderDesktopForwards(true), true, "and the press is forwarded while it is held");
+});
+
+/** A dedicated hold the daemon revoked mid-hold, so its key-up is due a not-sent notice. */
+function revokedHold(t: TestContext) {
+  const h = shellHoldFixture(t);
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  h.setConfig({ inputDevice: "system-default" });
+  h.store.publish();
+  assert.equal(h.store.state().pushToTalkBlocked, "grant");
+  return { ...h, notSent, press };
+}
+
+// The listener may still be decoding a released hold when the grace ends. A Not sent row then would
+// sit beside the words it is about to post, so the daemon waits while dictation stays open.
+test("a revoked hold's notice waits while the listener still reports open dictation, and its outcome cancels it", t => {
+  const h = revokedHold(t);
+  h.store.noteDictation(listenerId, "1");
+  h.releaseKey();
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(h.notSent, [], "no notice while the listener is still decoding");
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS * 3);
+  assert.deepEqual(h.notSent, [], "the wait re-arms for as long as dictation is open");
+
+  // The listener posts or drops this hold by its own revision, then closes dictation.
+  h.store.noteListenerOutcome(`${h.grant}:${h.press}`);
+  h.store.noteDictation(listenerId, "0");
+  h.advance(h.store.dictationWaitMs() + VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(h.notSent, [], "the listener's outcome stands in for the notice");
+});
+
+test("a revoked hold whose outcome never arrives is reported once its dictation wait expires, even while dictation stays open", t => {
+  const h = revokedHold(t);
+  // The listener stays live, saying hello as it does every few seconds, so its dictation counts.
+  const live = (ms: number) => {
+    for (let left = ms; left > 0; left -= 1000) {
+      h.advance(Math.min(1000, left));
+      h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3" });
+    }
+  };
+  h.store.noteDictation(listenerId, "1");
+  h.releaseKey();
+  const wait = h.store.dictationWaitMs();
+  live(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(h.notSent, []);
+  // A later capture opens dictation of its own: the listener's count never falls to zero, so only
+  // this hold's own bound can end its wait.
+  live(Math.floor(wait / 2));
+  h.store.noteDictation(listenerId, "0");
+  h.store.noteDictation(listenerId, "1");
+  live(wait - Math.floor(wait / 2) - VOICE_HOLD_NOT_SENT_GRACE_MS * 2);
+  assert.equal(h.store.dictationOpen(), true);
+  assert.deepEqual(h.notSent, [], "inside the wait the notice still defers");
+  live(VOICE_HOLD_NOT_SENT_GRACE_MS * 2);
+  assert.equal(h.store.dictationOpen(), true, "the later capture's dictation is still open");
+  assert.deepEqual(h.notSent, ["grant"], "the bounded wait is over: one notice");
+  live(VOICE_HOLD_NOT_SENT_GRACE_MS * 4);
+  assert.deepEqual(h.notSent, ["grant"], "never a second notice for the same hold");
+});
+
+// A spoken reply that still holds the speaker, as a line whose stop the listener has not confirmed.
+test("a dedicated hold while a spoken reply holds the speaker is Not listening because of the speaker", t => {
+  // Its own parent: the ledger records prior speech beside the speech directory, never in the shared root.
+  const home = tempDir("voice-hold-speaker-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const speechDirectory = join(home, "voice");
+  mkdirSync(speechDirectory);
+  writeFileSync(join(speechDirectory, "speech-holds.json"), JSON.stringify([
+    { jobId: crypto.randomUUID(), instance: fixtureVoiceSupervisor().instance, purpose: "announcement" },
+  ]), { mode: 0o600 });
+  const h = harness({ speechDirectory, config: { listeningMode: "push-to-talk" }, flags: new Set([...ALL_FLAGS, "voice-local-holds"]) });
+  t.after(() => h.store.reset());
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+  h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3" });
+  assert.equal(h.store.speech.held, true, "the recovered line holds the speaker");
+  const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+    capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+  h.store.directive();
+  h.advance(2);
+  const press = h.hostNowUs();
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press });
+  assert.equal(h.store.state().mode, "push-to-talk");
+  assert.equal(h.store.directive().capture, false);
+  assert.equal(h.store.state().pushToTalkBlocked, "speaker", "the speaker, not the listener or the grant");
+  h.advance(2);
+  const release = h.hostNowUs();
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: release, pushToTalkReleasedAtHostUs: release });
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  assert.deepEqual(notSent, ["speaker"]);
+});
+
+// macOS has not answered the permission prompt, or a profile restricts it: the listener is live but
+// cannot open the microphone. Only an outright denial takes Voice out of Push-to-talk.
+for (const microphone of ["not-determined", "restricted"] as const) {
+  test(`a dedicated hold while microphone access is ${microphone} is Not listening because of the microphone`, t => {
+    const h = harness({ config: { listeningMode: "push-to-talk" }, flags: new Set([...ALL_FLAGS, "voice-local-holds"]) });
+    t.after(() => h.store.reset());
+    const notSent: string[] = [];
+    h.store.onHoldNotSent(event => notSent.push(event.reason));
+    h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3", microphone });
+    const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+    assert.equal(h.store.directive().localHold, undefined, "no grant without the microphone");
+    h.advance(2);
+    const press = h.hostNowUs();
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press });
+    assert.equal(h.store.state().mode, "push-to-talk");
+    assert.equal(h.store.directive().capture, false);
+    assert.equal(h.store.state().pushToTalkBlocked, "microphone", "the microphone, not the listener or the grant");
+    h.advance(2);
+    const release = h.hostNowUs();
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: release, pushToTalkReleasedAtHostUs: release });
+    h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
+    assert.deepEqual(notSent, ["microphone"]);
+  });
 }
 
 for (const change of ["input change", "opt-out"] as const) {

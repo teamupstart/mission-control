@@ -86,6 +86,8 @@ final class Segment {
     private var finalPhrase: Segment?
     /// Like the real microphone, a hold that lost speech delivers none of it at release.
     private var heldLost = false
+    /// A hold whose microphone never detected speech: no onset and no phrase at release.
+    private var nothingHeard = false
     private let source: AsyncStream<Segment>.Continuation
 
     init(selection: String, held: Bool, endOfSpeechMs: Int, limit: CaptureLimit, onSpeechStart: @escaping (Int64) -> Void,
@@ -139,6 +141,8 @@ final class Segment {
                 heldPhrases = [Segment("silent")]
                 finalPhrase = Segment("silent")
                 onSpeechStart(625)
+            } else if selection == "no-speech-hold" {
+                nothingHeard = true
             } else if selection == "partial-hold" {
                 let complete = Segment("completed hold")
                 heldPhrases = [complete]
@@ -221,8 +225,9 @@ final class Segment {
         if releasedAt != nil {
             Recognizer.pendingDecode?.resume()
             Recognizer.pendingDecode = nil
-            if handoff { return heldLost ? [] : heldPhrases }
-            return heldLost ? [] : heldPhrases + [finalPhrase ?? Segment("final phrase")]
+            if heldLost || nothingHeard { return [] }
+            if handoff { return heldPhrases }
+            return heldPhrases + [finalPhrase ?? Segment("final phrase")]
         }
         return []
     }

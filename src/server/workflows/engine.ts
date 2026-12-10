@@ -73,6 +73,7 @@ import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
 import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, recoverClippedPersonaVerdictMiss, verdictRequestedChanges } from "./verdict.ts";
 import { workflowLog } from "./log.ts";
 import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
+import type { ReviewCredentials } from "./persona-workload/contracts.ts";
 import { resolveSubmissionImageInputs } from "./images.ts";
 import { getWorkflowPolicy } from "./config.ts";
 import {
@@ -2199,9 +2200,9 @@ export class WorkflowEngine {
     }
     const purpose = "inspector_review";
     const deadline = Date.now() + timeoutMs;
-    // The review copies the login's access token, which another Claude or Codex process can
-    // rotate mid-review. One refused copy earns one retry with a fresh read, in the same deadline.
-    const credentials = new ReviewCredentialMemory();
+    // The copied access token can be rotated mid-review by another Claude or Codex process. The
+    // ledger decides whether a refusal earns a retry with a fresh read, inside the same deadline.
+    const credentials: ReviewCredentials = new ReviewCredentialMemory();
     for (let call = 1; ; call++) {
       const callId = randomUUID();
       this.store.insertLlmCall({
@@ -2218,20 +2219,20 @@ export class WorkflowEngine {
           images: [], deadline,
         }, signal, credentials);
         this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
-        if (call > 1) this.noteRefreshedLogin(run.id, attempt, provider, callId);
+        if (call > 1) this.noteRefreshedLogin(run.id, attempt, provider, callId, call);
         return raw;
       } catch (error) {
         const authentication = error instanceof ProviderFailure && error.kind === "authentication";
         this.store.finishLlmCall(callId, "failed", 0, authentication ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
-        if (!authentication || call > 1 || credentials.rejections !== 1 || signal.aborted || Date.now() >= deadline) throw error;
+        if (!authentication || signal.aborted || Date.now() >= deadline || !credentials.takeRetry()) throw error;
         workflowLog("info", { run: run.id, event: "local_inspector_login_reread", call: callId, runner: provider, attempt: call });
       }
     }
   }
 
   /** A retried review that succeeded: a timeline note, never an operator card. */
-  private noteRefreshedLogin(runId: string, attempt: WorkflowNodeAttempt, provider: string, callId: string) {
-    workflowLog("info", { run: runId, event: "local_inspector_login_refreshed", call: callId, runner: provider, attempt: 2 });
+  private noteRefreshedLogin(runId: string, attempt: WorkflowNodeAttempt, provider: string, callId: string, call: number) {
+    workflowLog("info", { run: runId, event: "local_inspector_login_refreshed", call: callId, runner: provider, attempt: call });
     this.store.appendEvent(runId, "local_inspector_login_refreshed", {
       nodeId: attempt.nodeId, attemptId: attempt.id, submissionId: attempt.submissionId, provider,
       reason: "the provider rejected the login this review copied, so the review read the login again and completed",

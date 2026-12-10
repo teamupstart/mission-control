@@ -1,4 +1,4 @@
-import { repositoryCredentialKeys, type ReviewCredentialMemory } from "./credentials.ts";
+import { repositoryCredentialKeys } from "./credentials.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 import { openRepositoryAuditJournal } from "./audit-journal.ts";
@@ -20,6 +20,7 @@ import {
 import type {
   PersonaWorkloadExecutor,
   PersonaWorkloadSinks,
+  ReviewCredentials,
   RepositoryArtifactMaterializer,
   RepositoryViewLease,
 } from "./contracts.ts";
@@ -50,7 +51,7 @@ export interface LocalPersonaWorkloadExecutorOptions {
   ownWorkspace?: (workloadId: string, path: string) => void;
   /** Explicit provider authentication only. Never pass the daemon environment or Mission credentials. */
   providerEnvironment: (
-    provider: "claude" | "codex", privateHome: string, memory?: ReviewCredentialMemory,
+    provider: "claude" | "codex", privateHome: string, memory?: ReviewCredentials,
   ) => Promise<Record<string, string>>;
   providers?: Record<"claude" | "codex", RepositoryProvider>;
 }

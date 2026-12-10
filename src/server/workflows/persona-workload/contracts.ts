@@ -4,7 +4,6 @@ import type {
   PersonaWorkloadReconciliation,
   RepositoryViewDescriptor,
 } from "@shared/repository-access.ts";
-import type { ReviewCredentialMemory } from "./credentials.ts";
 
 /**
  * Supervisor-owned sinks an in-process executor calls synchronously at a boundary that must
@@ -23,8 +22,23 @@ export interface PersonaWorkloadSinks {
     event: Extract<PersonaWorkloadEvent, { type: "persona_returned" }>,
     history: readonly PersonaWorkloadEvent[],
   ): void;
-  /** The review's credential memory: the copy handed to the provider, and the copies it refused. */
-  credentials?: ReviewCredentialMemory;
+  /** The review's credential ledger. An executor that ignores it records no refusal, so it never retries. */
+  credentials?: ReviewCredentials;
+}
+
+/**
+ * One review's record of the credentials it copied for its provider, spanning every workload of
+ * that review. It owns the retry bound, so callers ask it rather than count refusals themselves.
+ */
+export interface ReviewCredentials {
+  /** Record the credential copied for the provider; throws if the provider already refused it. */
+  copy(credential: string, source: "login" | readonly string[], provider: "claude" | "codex"): void;
+  /** The provider refused the credential this workload copied. */
+  reject(diagnostic: string): void;
+  /** Spend the review's retry if a refusal since the last retry earned one; false once it is spent. */
+  takeRetry(): boolean;
+  /** The provider also refused the fresh copy read for the retry. */
+  readonly refusedAfterRetry: boolean;
 }
 export interface PersonaWorkloadExecutor {
   readonly repositoryEvidenceCapability?: string;

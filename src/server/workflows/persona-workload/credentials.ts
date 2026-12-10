@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
+import type { ReviewCredentials } from "./contracts.ts";
 
 const credentialKeys = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
@@ -44,13 +45,18 @@ export function credentialRejectedTwiceRepair(provider: Provider): string {
 /** Where a copied credential came from: the CLI's stored login, or these daemon environment keys. */
 type CredentialSource = "login" | readonly string[];
 
+/** How many fresh reads one review may retry with after its provider refuses a copy. */
+export const REVIEW_CREDENTIAL_RETRIES = 1;
+
 /**
- * One review's memory of the credentials it copied for its provider, as digests only. A copy the
- * provider refused is never sent again, so a retry runs only with a credential that changed.
+ * Credentials held as digests only. A copy the provider refused is never sent again, so a retry
+ * runs only with a credential that changed.
  */
-export class ReviewCredentialMemory {
+export class ReviewCredentialMemory implements ReviewCredentials {
   private copied: { digest: string; source: CredentialSource } | undefined;
   private readonly rejected = new Set<string>();
+  private retries = 0;
+  private refusedSinceRetry = false;
   /** The provider's scrubbed diagnostic for the first refusal. */
   refusal: string | undefined;
 
@@ -69,10 +75,18 @@ export class ReviewCredentialMemory {
     this.rejected.add(this.copied.digest);
     this.refusal ??= diagnostic;
     this.copied = undefined;
+    this.refusedSinceRetry = true;
   }
 
-  get rejections(): number {
-    return this.rejected.size;
+  takeRetry(): boolean {
+    if (!this.refusedSinceRetry || this.retries >= REVIEW_CREDENTIAL_RETRIES) return false;
+    this.retries++;
+    this.refusedSinceRetry = false;
+    return true;
+  }
+
+  get refusedAfterRetry(): boolean {
+    return this.retries > 0 && this.refusedSinceRetry;
   }
 }
 
@@ -103,7 +117,7 @@ const DEFAULT_SOURCES = {
  * original login, with its refresh token, remains owned and refreshed by its CLI.
  */
 export async function repositoryProviderEnvironment(
-  provider: Provider, privateHome: string, memory?: ReviewCredentialMemory, options = DEFAULT_SOURCES,
+  provider: Provider, privateHome: string, memory?: ReviewCredentials, options = DEFAULT_SOURCES,
 ): Promise<Record<string, string>> {
   const env: Record<string, string> = {};
   for (const key of repositoryCredentialKeys(provider)) if (options.env[key]?.trim()) env[key] = options.env[key]!;

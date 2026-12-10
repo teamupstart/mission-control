@@ -76,10 +76,10 @@ test("a review never resends a credential its provider refused", async () => {
     readClaudeLogin: async () => JSON.stringify({ claudeAiOauth: { accessToken: token, refreshToken: "secret-refresh" } }) };
   const memory = new ReviewCredentialMemory();
   memory.reject("ignored before any copy");
-  assert.equal(memory.rejections, 0);
+  assert.equal(memory.takeRetry(), false, "nothing was refused yet");
   assert.deepEqual(await repositoryProviderEnvironment("claude", "", memory, options), { CLAUDE_CODE_OAUTH_TOKEN: "secret-first" });
   memory.reject("Claude success (api_error): Failed to authenticate: OAuth token revoked");
-  assert.equal(memory.rejections, 1);
+  assert.equal(memory.takeRetry(), true);
   await assert.rejects(repositoryProviderEnvironment("claude", "", memory, options), (error: unknown) => {
     assert.ok(error instanceof ProviderFailure && error.kind === "authentication");
     assert.match(error.message, /^Claude rejected the login this review copied, and a fresh read of the Claude login returned the same rejected credential\. Open Claude Code and sign in again with \/login, then retry\. Claude success \(api_error\): Failed to authenticate: OAuth token revoked$/);
@@ -88,7 +88,7 @@ test("a review never resends a credential its provider refused", async () => {
   });
   token = "secret-second";
   assert.deepEqual(await repositoryProviderEnvironment("claude", "", memory, options), { CLAUDE_CODE_OAUTH_TOKEN: "secret-second" });
-  assert.equal(memory.rejections, 1, "a fresh copy is not rejected until its provider refuses it");
+  assert.equal(memory.refusedAfterRetry, false, "a fresh copy is not rejected until its provider refuses it");
   assert.ok(!JSON.stringify(memory).includes("secret"), "the memory holds digests, never a credential");
 });
 
@@ -109,4 +109,19 @@ test("revoked and expired OAuth wording is an authentication failure", () => {
     assert.equal(new ProviderFailure(text, "api_error").kind, "authentication", text);
   }
   assert.equal(new ProviderFailure("cache token expired; retrying", "api_error").kind, "retryable");
+});
+
+test("the ledger grants one retry per review, and only after a refusal", () => {
+  const memory = new ReviewCredentialMemory();
+  memory.copy("secret-one", "login", "claude");
+  assert.equal(memory.takeRetry(), false, "a launch that was not refused earns nothing");
+  memory.reject("refused");
+  assert.equal(memory.takeRetry(), true);
+  assert.equal(memory.takeRetry(), false, "the retry is spent once");
+  assert.equal(memory.refusedAfterRetry, false);
+  memory.copy("secret-two", "login", "claude");
+  memory.reject("refused again");
+  assert.equal(memory.refusedAfterRetry, true);
+  assert.equal(memory.takeRetry(), false, "a second refusal never earns another retry");
+  assert.ok(!JSON.stringify(memory).includes("secret"));
 });

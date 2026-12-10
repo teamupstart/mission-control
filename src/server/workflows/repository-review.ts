@@ -1,5 +1,5 @@
 import {
-  credentialRejectedTwiceRepair, credentialRepair, repositoryProviderEnvironment, type ReviewCredentialMemory,
+  credentialRejectedTwiceRepair, credentialRepair, repositoryProviderEnvironment,
 } from "./persona-workload/credentials.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "../llm/spend.ts";
@@ -21,7 +21,7 @@ import {
 import type { WorkflowStore } from "./store.ts";
 import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { LocalPersonaWorkloadExecutor } from "./persona-workload/executor.ts";
-import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
+import type { PersonaWorkloadExecutor, ReviewCredentials } from "./persona-workload/contracts.ts";
 import { LocalRepositoryWorkloadOwnership } from "./persona-workload/local-ownership.ts";
 import { repositoryNodeRuntime, type RepositoryNodeRuntime } from "./persona-workload/node-runtime.ts";
 import { workflowLog } from "./log.ts";
@@ -177,7 +177,7 @@ export class RepositoryReview {
   }
 
   /** `credentials` spans every workload of one review, so a retry never resends a refused copy. */
-  async run(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentialMemory): Promise<string> {
+  async run(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
     const id = input.accounting.callId;
     if (this.dispatching.has(id)) throw new Error("Repository workload is already dispatching");
     this.dispatching.add(id);
@@ -185,7 +185,7 @@ export class RepositoryReview {
     finally { this.dispatching.delete(id); }
   }
 
-  private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentialMemory): Promise<string> {
+  private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
     const { offDiffFindings, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
@@ -299,7 +299,7 @@ export class RepositoryReview {
         if (providerFailure === "authentication") {
           // A credential preflight's diagnostic is already its repair; a provider's refusal needs one.
           const provider = request.execution.provider;
-          const repair = (credentials?.rejections ?? 0) > 1 ? credentialRejectedTwiceRepair(provider) : credentialRepair(provider);
+          const repair = credentials?.refusedAfterRetry ? credentialRejectedTwiceRepair(provider) : credentialRepair(provider);
           const reason = !providerStarted && diagnostic ? diagnostic : [repair, diagnostic].filter(Boolean).join(" ");
           throw new ProviderFailure(reason, null, providerFailure);
         }

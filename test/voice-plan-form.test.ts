@@ -377,7 +377,7 @@ test("card fill text drops fillers and stray leading sounds only before a fixed 
   assert.deepEqual(cardFillText("maybe option B"), { text: "maybe option B", fixed: false });
   // A negated card command never acts on the card.
   for (const text of ["don't submit", "Don't submit yet.", "do not submit", "not option B", "don't pick B", "Yeah, never first one A",
-    "no option B", "not first one B yet", "don't go with your recommendation"]) {
+    "no option B", "not first one B yet", "don't go with your recommendation", "don’t submit", "Don’t pick B"]) {
     assert.equal(cardFillText(text), null, text);
   }
   // Any other speech that opens with a negation is an ordinary answer.
@@ -514,6 +514,50 @@ test("short words are labels, not badges: “first one no” picks the No option
   assert.deepEqual(asked, ["go ok", "go ok"], "the model reads the words once per checkbox option");
   assert.deepEqual((await choose("second one A B"))?.map(s => s.selected), [["go", "ok"]]);
   assert.deepEqual((await choose("first one B second it"))?.map(s => s.decisionId), undefined, "“second it” is not a clause, so decision 1 reads “B second it”");
+});
+
+test("with card fill on, a choice phrase without a position fills a one-decision plan and asks for the position on a larger one", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const one = await form(1);
+  for (const [text, option] of [["option B", "b"], ["pick A", "a"], ["option two", "b"], ["my answer is option one", "a"]] as const) {
+    await say(text);
+    assert.deepEqual(one.fill()?.selections.map(s => s.selected), [[option]], text);
+  }
+  await one.show(false);
+  const two = await form(2);
+  await say("option B");
+  assert.equal(two.fill(), undefined, "two decisions: “option B” names neither");
+  assert.equal(cards.at(-1)?.reason, "question-notice");
+  assert.match(cards.at(-1)?.detail ?? "", /No matching decision\. Say its position/u);
+});
+
+test("with card fill on, the model keeps a checkbox option it is unsure of and removes only one ruled out", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const options = ["Redis", "Memcached", "Varnish"].map((label, i) => ({ id: "o" + i, label }));
+  const review = reviews.create("sdk:Steve", "plan-decisions", "Cache layers", "Choose layers", [
+    { id: "layers", question: "Which layers?", multiSelect: true, options },
+  ]);
+  registry.voiceRouter!.openCards.connect("dashboard");
+  assert.equal((await put("/api/voice/open-cards", { windowId: "dashboard", focused: true,
+    cards: [{ kind: "plan", id: review.id, sessionId: review.sessionId, focused: true }] })).status, 200);
+  const fill = () => registry.voiceRouter!.forms.get(review.id)?.selections.map(s => s.selected);
+  await say("first one B C");
+  assert.deepEqual(fill(), [["o1", "o2"]]);
+  // Redis chosen, Memcached unsure, Varnish ruled out: Memcached keeps its earlier tick.
+  const decide = t.mock.method(model, "decide", () => ({ rung: "job" as const, detail: "", answers: [
+    { choice: "chosen", confidence: 1 }, { choice: null, confidence: 0 }, { choice: "not-chosen", confidence: 1 },
+  ] }));
+  await say("add Redis and drop Varnish");
+  assert.equal(decide.mock.callCount(), 1);
+  assert.deepEqual(fill(), [["o0", "o1"]]);
+  // Only unsure options and nothing chosen: not an answer, so the draft stays.
+  decide.mock.mockImplementation(() => ({ rung: "job" as const, detail: "", answers: [0, 1, 2].map(() => ({ choice: null, confidence: 0 })) }));
+  await say("hmm let me think about that");
+  assert.deepEqual(fill(), [["o0", "o1"]]);
 });
 
 test("with card fill on, negated or wrapped speech neither submits nor fills a focused plan", async t => {

@@ -33,15 +33,22 @@ export function isFormChoice(words: string) {
 
 /**
  * The fills for a spoken plan command. Position clauses ("first one B") are read directly.
- * With `modelFallback`, speech without them is read by the decision model against the whole form.
+ * With `modelFallback`, speech without them is read by the decision model against the whole form,
+ * keeping what `current` already selected where the speech is unsure. A plan with one decision
+ * also takes a choice phrase without a position ("option B", "pick B"); with several, that
+ * phrase names no decision.
  */
 export async function formChoices(review: ReviewItem, words: string, decider: VoiceDecider, target: SpokenName | null,
-  signal: AbortSignal, modelFallback = false) {
+  signal: AbortSignal, modelFallback = false, current: readonly PlanDecisionAnswer[] = []) {
   const starts = clauses(words);
   if (starts[0]?.index !== 0) {
-    if (!modelFallback) return null;
-    const filled = await modelCardFill(review.decisions ?? [], words, decider, target, signal);
-    return filled === "failed" || !filled.length ? null : filled;
+    if (modelFallback) {
+      const filled = await modelCardFill(review.decisions ?? [], words, decider, target, signal, current);
+      return filled === "failed" || !filled.length ? null : filled;
+    }
+    if (review.decisions?.length !== 1 || !choiceLike(words)) return null;
+    const result = await matchAnswer(review, words, false, decider, target, signal);
+    return !result || result === "matcher-failed" || !result.selections ? null : result.selections;
   }
   const selections: PlanDecisionAnswer[] = [];
   for (const [i, start] of starts.entries()) {
@@ -66,7 +73,7 @@ export async function formChoices(review: ReviewItem, words: string, decider: Vo
   return selections;
 }
 
-const choiceLike = (text: string) => isFormChoice(text) || requestedChoice(text) !== undefined || explicitAnswerText(text) !== undefined;
+export const choiceLike = (text: string) => isFormChoice(text) || requestedChoice(text) !== undefined || explicitAnswerText(text) !== undefined;
 const submitLike = (text: string) => /^submit[.!?]*$/iu.test(text);
 // "first one ..." at the start, whatever follows. A bare "first" is an ordinary word here.
 const positionStart = (text: string) => {
@@ -93,7 +100,7 @@ export function cardFillText(text: string): { text: string; fixed: boolean } | n
   const plain = (word: string) => word.toLowerCase().replace(/^\p{P}+|\p{P}+$/gu, "");
   while (words.length > 1 && isPrefixFillerOrOpener(plain(words[0]!))) words = words.slice(1);
   const [first, second] = words.map(plain);
-  const negation = /^(?:not|don'?t|never|no)$/u.test(first!) ? 1 : first === "do" && second === "not" ? 2 : 0;
+  const negation = /^(?:not|don['’]?t|never|no)$/u.test(first!) ? 1 : first === "do" && second === "not" ? 2 : 0;
   if (negation && words.length > negation && commandStart(words.slice(negation).join(" "))) return null;
   const rest = words.join(" ");
   if (submitLike(rest) || choiceLike(rest)) return { text: rest, fixed: true };

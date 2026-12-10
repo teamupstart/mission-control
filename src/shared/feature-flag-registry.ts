@@ -330,7 +330,7 @@ export const FEATURE_FLAGS = [
     label: "Voice card fill without a name",
     description:
       "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
-      "\"option two\", \"pick B\", \"Postgres\" or \"submit\" fills that card. A stray leading word such as \"Yeah.\" is skipped. " +
+      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
       "Starting with a call sign still sends a message to that agent.",
     stage: "preview",
     sessionSetting: "read-write",

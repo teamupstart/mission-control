@@ -104,3 +104,26 @@ test("a two-option checkbox hint names only its options, and saying it ticks bot
   await expect(card.getByRole("checkbox", { name: /macOS/ })).toBeChecked();
   await expect(card.getByRole("checkbox", { name: /Linux/ })).toBeChecked();
 });
+
+test("a choice phrase without a position fills a one-decision plan, and Settings says submit sends the plan", async ({ dashboard: page, daemon }) => {
+  await enableCardFill(page, daemon, 1);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const posted = await page.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
+    data: { kind: "plan-decisions", env: {}, cwd: steve.cwd, title: "Cache store plan", body: "Choose the store.", decisions: [
+      { id: "store", question: "Which store?", options: [{ id: "sqlite", label: "SQLite" }, { id: "redis", label: "Redis" }] },
+    ] } });
+  expect(posted.ok(), await posted.text()).toBe(true);
+  const plan = (await posted.json()).id as string;
+  const card = (await openInbox(page, plan)).locator(".review-plan-decisions");
+  await say(daemon, "option B");
+  await expect(card.getByRole("radio", { name: /Redis/ })).toBeChecked();
+  await say(daemon, "pick A");
+  await expect(card.getByRole("radio", { name: /SQLite/ })).toBeChecked();
+  expect((await (await page.request.get(daemon.baseURL + "/api/reviews/" + plan)).json()).status).toBe("pending");
+
+  await page.keyboard.press("Escape");
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const row = page.locator("li, [data-anchor]").filter({ hasText: "Voice card fill without a name" }).last();
+  await expect(row).toContainText("\"submit\" sends a focused plan");
+  await expect(row).not.toContainText("or \"submit\" fills");
+});

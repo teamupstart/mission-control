@@ -1441,6 +1441,22 @@ test("with card fill on, unnamed speech answers only a focused question card", a
   assert.equal(registry.getReview(q.id)?.status, "pending");
 });
 
+test("with card fill on, “my answer is …” on a focused question answers only the words after it", async t => {
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const q = question();
+  await show([q.id]);
+  await say("my answer is we should wait for benchmarks");
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "q", selected: [], other: "we should wait for benchmarks" }]);
+  await say("cancel");
+  await say("Yeah. My answer is option two");
+  assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["postgres"]);
+  await say("cancel");
+  await say("my answer is");
+  assert.deepEqual(answers(), [], "a bare “my answer is” answers nothing");
+  assert.equal(registry.getReview(q.id)?.status, "pending");
+});
+
 test("a checkbox question takes several badges, or several options from the model", async t => {
   applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });

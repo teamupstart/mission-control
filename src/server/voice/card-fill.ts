@@ -45,10 +45,13 @@ function decisionPrompt(decision: PlanDecision, index: number, count: number): s
 /**
  * One model call for the whole card. A radio decision is one option question. A checkbox
  * decision asks once per option whether the speaker chose it, so several can be ticked.
- * Decisions the speech does not settle come back "not sure" and keep their draft.
+ * Decisions the speech does not settle come back "not sure" and keep their draft. A checkbox
+ * answer replaces the decision's choices, so an option the speech leaves unsure keeps the
+ * state `current` gives it: only "Not chosen" removes an option already selected.
  */
 export async function modelCardFill(decisions: readonly PlanDecision[], words: string, decider: VoiceDecider,
-  target: SpokenName | null, signal: AbortSignal): Promise<PlanDecisionAnswer[] | "failed"> {
+  target: SpokenName | null, signal: AbortSignal,
+  current: readonly PlanDecisionAnswer[] = []): Promise<PlanDecisionAnswer[] | "failed"> {
   const asked: { decision: PlanDecision; option?: string }[] = [];
   const questions: VoiceQuestion[] = [];
   for (const [index, decision] of decisions.entries()) {
@@ -69,17 +72,19 @@ export async function modelCardFill(decisions: readonly PlanDecision[], words: s
   const result = await decider.ask(questions, { agents: target ? [target.agent] : [], signal }).catch(() => null);
   if (!result || result.failed) return "failed";
   const selections = new Map<string, PlanDecisionAnswer>();
+  const chose = new Set<string>();
   for (const [i, { decision, option }] of asked.entries()) {
     const choice = result.answers[i]?.choice ?? null;
-    if (choice === null) continue;
     if (!option) {
-      selections.set(decision.id, { decisionId: decision.id, selected: [choice], other: null });
+      if (choice !== null) selections.set(decision.id, { decisionId: decision.id, selected: [choice], other: null });
       continue;
     }
     const answer = selections.get(decision.id) ?? { decisionId: decision.id, selected: [], other: null };
-    if (choice === CHOSEN.id) answer.selected = [...answer.selected, option];
+    const kept = choice === null && !!current.find(s => s.decisionId === decision.id)?.selected.includes(option);
+    if (choice === CHOSEN.id || kept) answer.selected = [...answer.selected, option];
+    if (choice === CHOSEN.id) chose.add(decision.id);
     selections.set(decision.id, answer);
   }
-  // A checkbox decision the speech only ruled options out of is not an answer.
-  return [...selections.values()].filter(s => s.selected.length);
+  // A checkbox decision the speech chose nothing in is not an answer, so its draft stays.
+  return [...selections.values()].filter(s => decisions.find(d => d.id === s.decisionId)?.multiSelect ? chose.has(s.decisionId) : true);
 }

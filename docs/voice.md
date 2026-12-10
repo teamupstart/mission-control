@@ -3094,11 +3094,15 @@ A window that cannot confirm its state during a companion submit must answer a f
 Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
 default) to answer the focused card without a call sign. With a question or plan card focused in
 the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
-“first one A, second one B”, “option two”, “pick B”, “Postgres”, “my answer is Postgres” or
-“submit”. Fillers such as “Yeah.” go first. Before a choice phrase, up to two single-letter sounds
+“first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
+answers “Postgres”. On a plan card “submit” sends the plan instead of filling it. A choice phrase
+without a position (“option two”, “pick B”) fills a plan only when it has one decision; with
+several, the card says “No matching decision” and asks for the position. Fillers such as “Yeah.” go first. Before a choice phrase, up to two single-letter sounds
 are skipped as well, so “S option A” selects A. Other leading words are never skipped, so “I will
-submit” is not “submit”. A negated card command (“don't submit yet”, “not option B”, “do not pick
-B”, “never first one A”) does nothing to the card. Other speech that opens with a negation is an
+submit” is not “submit”. A negated card command (“don't submit yet”, with a straight or curly
+apostrophe, “not option B”, “do not pick B”, “never first one A”) does nothing to the card. While a
+spoken answer is still pending, “no, option B” is the [correction](#answer-a-question-by-voice) that
+switches it, not a negation. Other speech that opens with a negation is an
 ordinary answer: “No.” or “No, keep SQLite” goes to the option matcher, and “Not yet” becomes the
 written reply where the card accepts one. An option badge is one letter or two capitals, so “first
 one an” matches an option labelled “An” rather than a badge.
@@ -3106,7 +3110,9 @@ one an” matches an option labelled “An” rather than a badge.
 Filling is hybrid. A fixed phrase fills the card at once, with no model. Any other speech goes to
 the [decision model](#the-model-step) with the whole card: each radio decision is one question, and
 each option of a checkbox decision is asked whether the speaker chose it, so “pick and select but
-not choose” ticks two boxes. A decision the speech does not settle keeps its draft. If the model
+not choose” ticks two boxes. A decision the speech does not settle keeps its draft, and in a
+checkbox decision an option the speech leaves unsure keeps the choice an earlier voice fill gave it:
+only an option the speech rules out is removed. If the model
 settles nothing, the card shows “No matching decision” and the draft stays. The model only fills:
 a plan still sends only on a plain “submit” or a click.
 

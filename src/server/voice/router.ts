@@ -1,5 +1,5 @@
 import { namedInboxCommand, spokenInboxAction } from "@shared/voice-inbox.ts";
-import { cardFillText, VoicePlanForms, formChoices, isFormChoice, withoutRepeatedCallSign } from "./plan-forms.ts";
+import { cardFillText, choiceLike, VoicePlanForms, formChoices, isFormChoice, withoutRepeatedCallSign } from "./plan-forms.ts";
 import { addressedCards, focusedVoiceCard, planVoiceTarget, spokenOrdinal, VOICE_DASHBOARD_CONFIRM_MS, VOICE_INBOX_ACTION_TIMEOUT_MS, voiceFocusClockSkewMs, type VoiceAnswer } from "@shared/voice-answers.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, verbChoice, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
@@ -1126,7 +1126,7 @@ export class VoiceRouter {
       if (fill) {
         // Fixed phrases fill directly. Other speech for a plan form goes to the decision model with the whole form.
         const filled = this.routeInbox(fill.utterance, decision, entry, time, options.heldSends, roster, options.practice,
-          { cardFill, modelFill: !fill.fixed });
+          { cardFill, modelFill: !fill.fixed, fill: true });
         if (filled !== false) return filled;
         const answered = this.routeQuestion(fill.utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
         if (answered !== false) return answered;
@@ -1532,6 +1532,7 @@ export class VoiceRouter {
   /**
    * Unnamed speech becomes a reply to the focused question or plan card. Only speech no call
    * sign claims qualifies: a name, even one only close to a roster name, keeps its own route.
+   * "My answer is Mars" replies "Mars", as the named form does; a bare "my answer is" fills nothing.
    */
   private cardFill(utterance: VoiceUtterance, decision: VoiceRouteDecision): { utterance: VoiceUtterance; fixed: boolean } | undefined {
     if (decision.kind !== "ignored" || decision.reason !== "no-name") return undefined;
@@ -1539,12 +1540,14 @@ export class VoiceRouter {
     const card = report && focusedVoiceCard(report.cards);
     if (card?.kind !== "question" && card?.kind !== "plan") return undefined;
     const fill = cardFillText(utterance.text);
-    return fill?.text ? { utterance: { ...utterance, text: "reply, " + fill.text }, fixed: fill.fixed } : undefined;
+    const answer = fill ? explicitAnswerText(fill.text) : undefined;
+    const text = answer ?? fill?.text;
+    return text ? { utterance: { ...utterance, text: "reply, " + text }, fixed: answer === undefined ? fill!.fixed : choiceLike(answer) } : undefined;
   }
 
   private routeInbox(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime,
     heldSends?: Set<string>, roster: readonly SpokenName[] = this.state().roster, practice?: ReadonlySet<string>,
-    mode: { cardFill?: boolean; modelFill?: boolean } = {}): boolean | Promise<boolean> {
+    mode: { cardFill?: boolean; modelFill?: boolean; fill?: boolean } = {}): boolean | Promise<boolean> {
     const inbox = this.questions?.inbox;
     if (!inbox || decision.kind === "control") return false;
     // An unaddressed reply goes to whatever card is focused, which may be a real agent's.
@@ -1569,7 +1572,8 @@ export class VoiceRouter {
     };
     const submit = /^submit[.!?]*$/iu.test(body);
     const eligibleCapture = (at: number) => Number.isFinite(at) && this.openCards.captureTiming(time.openedAt, at) === "eligible";
-    const planCommand = (submit || isFormChoice(body) || mode.modelFill === true) && inbox.formsEnabled() && !(mode.cardFill && target);
+    // An unnamed card fill also carries choice phrases ("option B") that only a one-decision plan takes.
+    const planCommand = (submit || isFormChoice(body) || mode.fill === true) && inbox.formsEnabled() && !(mode.cardFill && target);
     const plan = planCommand && report ? planVoiceTarget(report.cards, address) : undefined;
     const forms = planCommand ? inbox.forms() : [];
     const form = plan && forms.find(f => f.id === plan.id);
@@ -1606,7 +1610,7 @@ export class VoiceRouter {
         return true;
       }
       const match = this.forms.beginFill(form.id, capturedAtMonotonicMs);
-      return formChoices(form, body, this.decider, owner, signal, mode.modelFill).then(selections => {
+      return formChoices(form, body, this.decider, owner, signal, mode.modelFill, this.forms.get(form.id)?.selections).then(selections => {
         if (signal.aborted) return true;
         if (!selections || !current()) return notice("No matching decision. Say its position and option letter.", "question-notice");
         const changes = match.apply(selections);

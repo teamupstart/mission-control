@@ -117,9 +117,11 @@ test("a typed correction never changes a real agent's answer", async (t) => {
   assert.deepEqual(answers(), []);
 });
 
-test("a typed separator on its own is marked typed", async (t) => {
+test("a typed focus and a typed separator on its own are marked typed", async (t) => {
   roster.push(echo);
   t.after(() => { roster.splice(roster.indexOf(echo), 1); });
+  await typeLine("focus Echo");
+  assert.equal((await newestTyped("focus Echo")).matchedName, "Echo");
   await typeLine("bagel");
   assert.equal((await newestTyped("bagel")).rule, "separator-only");
 });

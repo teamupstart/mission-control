@@ -1,0 +1,247 @@
+import type { EngineInterface, RenderElement } from "claude-code";
+import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
+import type { DaemonFetcher } from "./daemon.ts";
+import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
+import { drawInbox, type InboxElements } from "./inbox-draw.ts";
+import { composerKey, inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
+
+/**
+ * The inbox pane's wiring: the engine's pane in, the controller and the drawing out. What to fetch
+ * lives in `inbox-controller.ts`, what to draw in `inbox-view.ts`, what a card says in
+ * `inbox-card.ts`. `register.ts` owns when it is shown, through the mod's visibility.
+ *
+ * The list docks beside the chat. Following a session takes the whole window, so a conversation has
+ * room to read, and Esc or Back returns to the docked list with the draft kept.
+ *
+ * Everything handed `$` is a function declared at the top of the module: the engine follows `$`
+ * through the source statically.
+ */
+
+export const INBOX_PANE_ID = "mission-control-inbox";
+const PANE_TITLE = "Inbox";
+/** The dock's opening width. A width the person dragged or keyed it to wins, and the engine keeps it. */
+const DOCK_COLUMNS = 48;
+
+/** The session's wiring. Module variables start over on a hot reload, and `session.start` runs again. */
+let controller: InboxController | null = null;
+
+export interface InboxSession {
+  fetcher: DaemonFetcher;
+  sessionId: string;
+  /** The session's working directory, sent with an answer or a resident action as v1's pane sends them. */
+  cwd: string;
+  /** Registers this session with the daemon, which answers `/dispatch/*` only for a registered one. */
+  register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
+}
+
+export function startInbox($: EngineInterface, session: InboxSession): void {
+  controller?.stop();
+  const { fetcher, sessionId, cwd } = session;
+  controller = createInboxController({
+    register: session.register,
+    inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
+    residents: () => fetchResidents(fetcher, { repoRoot: null, sessionId }),
+    transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
+    launchContext: (taskId) => fetchLaunchContext(fetcher, { taskId, sessionId }),
+    send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
+    answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
+    residentAction: (runId, action) => postResidentAction(fetcher, runId, action, { sessionId, cwd }),
+    after: (ms, fn) => $.clock.after(ms, fn),
+    now: () => $.clock.now(),
+    redraw: () => $.ui.invalidate("ui.render"),
+    log: (line) => $.ui.log(line, { to: "debug" }),
+  });
+  void refreshInboxChords($);
+}
+
+/**
+ * Reads the person's keybindings again, so the keycaps and the sheet show the chords bound now. The
+ * keyboard shortcuts land in a later change, which reads the keybindings file here; until then no
+ * chord is bound, so no keycap is drawn and the sheet, which only a shortcut command opens, never shows.
+ */
+export async function refreshInboxChords(_$: EngineInterface): Promise<void> {
+  controller?.setChords(new Map());
+}
+
+export function stopInbox(): void {
+  controller?.stop();
+  controller = null;
+}
+
+/** Whether this session draws the inbox at all: a `-p` run or the SDK never starts it. */
+export function inboxAvailable(): boolean {
+  return controller !== null;
+}
+
+async function inboxShown($: EngineInterface): Promise<boolean> {
+  const panes = await $.ui.panes();
+  return panes.some((pane) => pane.id === INBOX_PANE_ID && pane.isShown);
+}
+
+/**
+ * Seats the pane: docked for the list, the whole window while following. Each open sets every
+ * option anew, so the dock width is always passed. The pane hears Esc only when opened with
+ * `closeOnEscape`, so it is asked for only while following, where the `ui.close` hook turns Esc into
+ * Back; on the list Esc stays the chat's.
+ */
+async function seat($: EngineInterface, following: boolean): Promise<void> {
+  const opened = await $.ui.open({
+    id: INBOX_PANE_ID,
+    title: PANE_TITLE,
+    columns: DOCK_COLUMNS,
+    ...(following ? { placement: "full" as const, closeOnEscape: true as const } : {}),
+  });
+  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+}
+
+/** Gives the keyboard to the docked pane, which a pane open already is not retitled or moved by. Following keeps its full seat. */
+export async function focusInbox($: EngineInterface): Promise<void> {
+  const following = controller?.following() ?? false;
+  const opened = await $.ui.open({
+    id: INBOX_PANE_ID,
+    title: PANE_TITLE,
+    columns: DOCK_COLUMNS,
+    focus: true,
+    ...(following ? { placement: "full" as const, closeOnEscape: true as const } : {}),
+  });
+  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+}
+
+/**
+ * A keyboard shortcut's jump: follow `target` full width with the keyboard in its composer, so what
+ * the person types next goes to that session and never to the prompt. Opened without
+ * `closeOnEscape`, so Esc hands the keys back to the prompt and the pane returns to its dock still
+ * showing that conversation, where a card pressed in the list goes back to the list on Esc.
+ * The pane must already be shown (`register.ts` shows it first), or showing it would go back.
+ *
+ * While the composer holds the keyboard Claude Code runs no chord (see `SHORTCUT_CONTEXT`): Esc, or
+ * Shift+Tab off the field, frees them.
+ */
+export async function followInboxFocused($: EngineInterface, target: FollowTarget): Promise<void> {
+  const ctl = controller;
+  if (!ctl) return;
+  ctl.follow(target);
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, placement: "full", focus: true });
+  if (!opened.isPlaced) {
+    $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+    return;
+  }
+  // Opening with `focus` starts the ring on nothing, so the first key typed would fall through to the
+  // prompt. A session that takes no messages draws no composer, and the ring stays where it is. The
+  // jump has already happened, so a host that cannot move the ring (none drawn, as under `claude
+  // plugin test`) leaves the pane open rather than failing the chord.
+  const why = await $.ui
+    .focus({ requestId: INBOX_PANE_ID, key: composerKey(target.taskId) })
+    .then((focused) => focused.deny, (error: unknown) => (error instanceof Error ? error.message : String(error)));
+  if (why) $.ui.log(`mission-controller inbox: the composer did not take the keyboard (${why})`, { to: "debug" });
+}
+
+/**
+ * The `ctrl+x i` shortcut while the pane shows a conversation or the sheet: back to the docked list
+ * with the keyboard on it, so the chord steps back before it closes. False when there was nothing to
+ * step back from, and the chord shows or hides the pane instead.
+ */
+export async function inboxToList($: EngineInterface): Promise<boolean> {
+  const ctl = controller;
+  if (!ctl || !(await inboxShown($)) || !ctl.toList()) return false;
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, focus: true });
+  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+  return true;
+}
+
+/** The session or resident a shortcut opens, from the controller (`slot`, `step`). */
+export async function inboxJump(target: { kind: "session" | "resident"; slot: number } | { kind: "step"; delta: 1 | -1 }): Promise<JumpOutcome | null> {
+  const ctl = controller;
+  if (!ctl) return null;
+  return target.kind === "step" ? ctl.step(target.delta) : ctl.slot(target.kind, target.slot);
+}
+
+/** Shows or hides the shortcut sheet; whether it now shows, or null with no inbox in this session. */
+export function toggleInboxSheet(): boolean | null {
+  return controller?.toggleSheet() ?? null;
+}
+
+/** Tells the pane the `modv2-keys` flag as a registration just answered it. */
+export function setInboxShortcuts(on: boolean): void {
+  controller?.setShortcuts(on);
+}
+
+/** The chord bound to `command`, while the shortcuts are on; the banner's toggle names it. */
+export function inboxChord(command: string): string | undefined {
+  return controller?.snapshot().shortcuts?.chords.get(command);
+}
+
+function logFailure($: EngineInterface, what: string): (error: unknown) => void {
+  return (error) => $.ui.log(`mission-controller inbox: ${what} failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
+}
+
+/** Opens or closes the pane to match `show`. After a restart the pane always opens on the list. */
+export async function syncInbox($: EngineInterface, show: boolean): Promise<void> {
+  const ctl = controller;
+  if (!ctl) return;
+  const shown = await inboxShown($);
+  if (show && !shown) {
+    ctl.back();
+    await seat($, false);
+    ctl.setShown(true);
+  } else if (!show && shown) {
+    await $.ui.close({ id: INBOX_PANE_ID });
+    ctl.setShown(false);
+  }
+}
+
+function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
+  return {
+    selectTab: (tab) => ctl.selectTab(tab),
+    follow: (target) => {
+      ctl.follow(target);
+      seat($, true).catch(logFailure($, "following a session"));
+    },
+    back: () => {
+      ctl.back();
+      seat($, false).catch(logFailure($, "going back to the list"));
+    },
+    setDraft: (text) => ctl.setDraft(text),
+    send: (text) => ctl.send(text),
+    setAnswerDraft: (reviewId, text) => ctl.setAnswerDraft(reviewId, text),
+    answer: (ask, what) => ctl.answer(ask, what),
+    approve: (plan) => ctl.approve(plan),
+    toggleChanges: (plan) => ctl.toggleChanges(plan),
+    setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
+    requestChanges: (plan, text) => ctl.requestChanges(plan, text),
+    residentAction: (run, action) => ctl.residentAction(run, action),
+    toggleSheet: () => void ctl.toggleSheet(),
+    toggleLaunch: (taskId) => ctl.toggleLaunch(taskId),
+    toggleLaunchSection: (taskId, sectionId) => ctl.toggleLaunchSection(taskId, sectionId),
+  };
+}
+
+/**
+ * The pane's drawing in the elements `$.ui.resolve` gave, or null when this session has no inbox
+ * (the engine's own then draws).
+ */
+export function renderInbox($: EngineInterface, ui: InboxElements, bodyColumns: number): RenderElement | null {
+  const ctl = controller;
+  if (!ctl) return null;
+  // The engine reopens a pane the person had open in an earlier session; drawing it means it is shown.
+  ctl.setShown(true);
+  const nodes = inboxNodes(ctl.snapshot(), bodyColumns, actionsFor($, ctl));
+  // v1's drawing takes the elements loosely typed (`PaneElements`), so the tree comes back as the
+  // engine's element type at this one boundary.
+  return ui.Box({ flexDirection: "column", children: drawInbox(ui, nodes) }) as RenderElement;
+}
+
+/**
+ * The pane is closing. A person's Esc while following goes back to the list and keeps the pane
+ * (`"back"`, answered without `next`); any other close stands (`"closed"`), and the poll stops.
+ */
+export function closeInbox($: EngineInterface, by: "plugin" | "person" | "unload"): "back" | "closed" {
+  if (by === "person" && controller?.following()) {
+    controller.back();
+    seat($, false).catch(logFailure($, "going back to the list"));
+    return "back";
+  }
+  controller?.setShown(false);
+  return "closed";
+}

@@ -7,9 +7,9 @@
 // The decisions live in the exported functions, which `test/dev-headless-mode.test.ts` covers; `main`
 // only starts processes and waits on them.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Beside the installed app's 7317, so both run at once. */
@@ -169,9 +169,32 @@ export function setupCommand(repoRoot) {
   return { command: join(repoRoot, "node_modules", ".bin", "tsx"), args: [join(repoRoot, "src", "cli", "main.ts"), "setup"] };
 }
 
-/** The Claude binary (`MISSION_CLAUDE_BIN`, as `mctl setup` honours, or `claude`) with the v2 mod loaded. */
-export function claudeCommand(env, paths, claudeArgs) {
-  return { command: env.MISSION_CLAUDE_BIN || "claude", args: ["--plugin-dir", paths.pluginDir, ...claudeArgs] };
+function isExecutable(path) {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Where `mctl setup` also looks for Claude (`knownClaudePlaces` in src/cli/claude-cli.ts); keep the two lists alike. */
+function knownClaudePlaces(home) {
+  const places = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
+  if (home) places.unshift(join(home, ".claude", "local", "claude"), join(home, ".local", "bin", "claude"), join(home, ".npm-global", "bin", "claude"));
+  return places;
+}
+
+/**
+ * The Claude binary with the v2 mod loaded. `MISSION_CLAUDE_BIN` wins, as it does for `mctl setup`.
+ * Otherwise the first `claude` on PATH, then the places setup also finds it, so an install in
+ * `~/.local/bin` that PATH misses launches the same binary setup verified rather than exiting 127.
+ */
+export function claudeCommand(env, paths, claudeArgs, executable = isExecutable) {
+  const explicit = env.MISSION_CLAUDE_BIN?.trim();
+  const onPath = (env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, "claude"));
+  const found = explicit || [...onPath, ...knownClaudePlaces(env.HOME)].find((path) => executable(path));
+  return { command: found || "claude", args: ["--plugin-dir", paths.pluginDir, ...claudeArgs] };
 }
 
 /** `--fresh` deletes only the checkout's own scratch home, never a path that merely ends up there. */

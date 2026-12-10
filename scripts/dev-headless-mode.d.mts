@@ -30,7 +30,7 @@ export function stackEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths)
 export function setupEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
 export function setupCommand(repoRoot: string): { command: string; args: string[] };
 export function claudeEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
-export function claudeCommand(env: NodeJS.ProcessEnv, paths: DevPaths, claudeArgs: string[]): { command: string; args: string[] };
+export function claudeCommand(env: NodeJS.ProcessEnv, paths: DevPaths, claudeArgs: string[], executable?: (path: string) => boolean): { command: string; args: string[] };
 export function assertScratchHome(repoRoot: string, stateHome: string): void;
 export function assertScratchInCheckout(repoRoot: string, stateHome: string): void;
 export function nestedLaunchError(env: NodeJS.ProcessEnv, launcher: Pick<Launcher, "label" | "refusesEnv">): string | null;

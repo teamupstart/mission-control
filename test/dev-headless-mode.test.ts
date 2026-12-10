@@ -126,6 +126,15 @@ test("Claude opens with the v2 mod and the arguments passed through", () => {
   assert.equal(claudeCommand({ MISSION_CLAUDE_BIN: "/opt/claude" }, paths, []).command, "/opt/claude");
 });
 
+test("Claude launches from a place setup finds even when PATH misses it, and PATH still wins", () => {
+  const env = { HOME: "/home/dev", PATH: "/usr/bin" };
+  const local = "/home/dev/.local/bin/claude";
+  assert.equal(claudeCommand(env, paths, [], (path) => path === local).command, local);
+  assert.equal(claudeCommand(env, paths, [], (path) => path === local || path === "/usr/bin/claude").command, "/usr/bin/claude");
+  assert.equal(claudeCommand(env, paths, [], () => false).command, "claude", "nothing found: the bare name, so the launcher preflight names MISSION_CLAUDE_BIN");
+  assert.equal(claudeCommand({ ...env, MISSION_CLAUDE_BIN: "/opt/claude" }, paths, [], () => true).command, "/opt/claude");
+});
+
 test("an inherited daemon token override never outranks the dev home's own token", () => {
   const base = { PATH: "/bin", MISSION_API_TOKEN: "outer", MISSION_API_TOKEN_FILE: "/outer/token" };
   for (const env of [stackEnv(base, DEV_PORT, paths), setupEnv(base, DEV_PORT, paths), claudeEnv(base, DEV_PORT, paths)]) {

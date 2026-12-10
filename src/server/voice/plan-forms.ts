@@ -2,7 +2,7 @@ import { MAX_PLAN_DECISIONS_WITH_APPROVAL } from "@shared/protocol.ts";
 import type { PlanDecisionAnswer, ReviewItem } from "@shared/types.ts";
 import { ordinal, spokenOrdinal, type VoiceFormFill } from "@shared/voice-answers.ts";
 import { explicitAnswerText, matchAnswer, requestedChoice } from "./questions.ts";
-import { badgeLetters, badgeSelection, isBadgeList, modelCardFill } from "./card-fill.ts";
+import { badgeLetters, badgeSelection, isBadge, isBadgeList, modelCardFill } from "./card-fill.ts";
 import { isPrefixFillerOrOpener } from "@shared/voice-heard-words.ts";
 import type { VoiceDecider } from "./decide.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
@@ -58,7 +58,7 @@ export async function formChoices(review: ReviewItem, words: string, decider: Vo
       continue;
     }
     // One badge selects by position. Any other word, "no" included, matches a label or goes to the model.
-    const choice = /^(?:[a-z]|a[a-z])$/iu.test(answer) ? "option " + answer : answer;
+    const choice = isBadge(answer) ? "option " + answer : answer;
     const result = await matchAnswer({ ...review, decisions: [decision] }, choice, false, decider, target, signal);
     if (!result || result === "matcher-failed" || !result.selections) return null;
     selections.push(...result.selections);
@@ -68,22 +68,33 @@ export async function formChoices(review: ReviewItem, words: string, decider: Vo
 
 const choiceLike = (text: string) => isFormChoice(text) || requestedChoice(text) !== undefined || explicitAnswerText(text) !== undefined;
 const submitLike = (text: string) => /^submit[.!?]*$/iu.test(text);
+// "first one ..." at the start, whatever follows. A bare "first" is an ordinary word here.
+const positionStart = (text: string) => {
+  const match = text.matchAll(clause).next().value;
+  return match?.index === 0 && !!match[2];
+};
+// A card command at the start of the words, even with more after it ("submit yet").
+const commandStart = (text: string) => choiceLike(text) || positionStart(text) ||
+  /^(?:(?:submit|option|pick|choose|select|go with|my answer)\b|answer\s*:)/iu.test(text);
 
 /**
  * Unnamed speech for the focused card, without the fillers and stray sounds a recognizer puts
  * in front of it: "Yeah. First one A" and "S option A" fill the card like "first one A".
  * Known fillers and openers always go. Before a choice phrase, up to two single-letter sounds
- * also go ("S option A"); other words never do, so "I will submit" is not "submit". Speech
- * that opens with a negation ("don't submit", "not option B") is null: it never acts on the
- * card. `fixed` says a fixed phrase matched; otherwise the decision model reads the words,
- * and the model only fills, never submits.
+ * also go ("S option A"); other words never do, so "I will submit" is not "submit". A
+ * negated card command ("don't submit yet", "not option B", "never first one A") is null: it
+ * never acts on the card. Other speech that opens with a negation ("No, keep SQLite", "Not
+ * yet") is an ordinary answer for the label matcher or the model. `fixed` says a fixed
+ * phrase matched; otherwise the decision model reads the words, and the model only fills,
+ * never submits.
  */
 export function cardFillText(text: string): { text: string; fixed: boolean } | null {
   let words = text.trim().split(/\s+/u);
   const plain = (word: string) => word.toLowerCase().replace(/^\p{P}+|\p{P}+$/gu, "");
   while (words.length > 1 && isPrefixFillerOrOpener(plain(words[0]!))) words = words.slice(1);
   const [first, second] = words.map(plain);
-  if (words.length > 1 && (/^(?:not|don'?t|never|no)$/u.test(first!) || (first === "do" && second === "not"))) return null;
+  const negation = /^(?:not|don'?t|never|no)$/u.test(first!) ? 1 : first === "do" && second === "not" ? 2 : 0;
+  if (negation && words.length > negation && commandStart(words.slice(negation).join(" "))) return null;
   const rest = words.join(" ");
   if (submitLike(rest) || choiceLike(rest)) return { text: rest, fixed: true };
   for (const skip of [1, 2]) {

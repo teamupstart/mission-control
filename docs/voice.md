@@ -3097,8 +3097,11 @@ the dashboard, speech that does not start with a call sign answers that card, as
 “first one A, second one B”, “option two”, “pick B”, “Postgres”, “my answer is Postgres” or
 “submit”. Fillers such as “Yeah.” go first. Before a choice phrase, up to two single-letter sounds
 are skipped as well, so “S option A” selects A. Other leading words are never skipped, so “I will
-submit” is not “submit”. Speech that opens with a negation (“don't submit”, “not option B”, “do not
-pick B”, “never first one A”) does nothing to the card. A lone “No.” can still answer a Yes/No card.
+submit” is not “submit”. A negated card command (“don't submit yet”, “not option B”, “do not pick
+B”, “never first one A”) does nothing to the card. Other speech that opens with a negation is an
+ordinary answer: “No.” or “No, keep SQLite” goes to the option matcher, and “Not yet” becomes the
+written reply where the card accepts one. An option badge is one letter or two capitals, so “first
+one an” matches an option labelled “An” rather than a badge.
 
 Filling is hybrid. A fixed phrase fills the card at once, with no model. Any other speech goes to
 the [decision model](#the-model-step) with the whole card: each radio decision is one question, and

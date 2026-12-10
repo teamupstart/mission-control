@@ -1514,3 +1514,18 @@ test("with card fill on, a negated choice does not answer a focused question", a
   await say("option B");
   assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["postgres"]);
 });
+
+test("with card fill on, speech opening with No that is not a command still answers a focused question", async t => {
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const q = question("SQLite or Postgres?");
+  await show([q.id]);
+  const decide = t.mock.method(model, "decide", () => ({ rung: "job" as const, detail: "", answers: [{ choice: "sqlite", confidence: 1 }] }));
+  await say("No, keep SQLite");
+  assert.equal(decide.mock.callCount(), 1);
+  assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["sqlite"]);
+  await say("cancel");
+  decide.mock.mockImplementation(() => ({ rung: "job" as const, detail: "", answers: [{ choice: null, confidence: 0 }] }));
+  await say("Not yet");
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "q", selected: [], other: "Not yet" }], "an unmatched answer becomes the written reply");
+});

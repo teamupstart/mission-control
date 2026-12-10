@@ -6,14 +6,19 @@ import type { VoiceQuestion } from "@shared/voice-decide.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import type { VoiceDecider } from "./decide.ts";
 
-// One option badge as spoken: a single letter, or two capitals ("AA") past Z. A lowercase
-// pair is an ordinary word ("no", "it", "up"), never a badge.
-const badge = /^(?:[a-zA-Z]|[A-Z]{2})$/u;
+/**
+ * One option badge as spoken: a single letter, or two capitals ("AA") past Z. A lowercase
+ * pair is an ordinary word ("no", "it", "an", "up"), never a badge. Every voice route reads
+ * badges through this one predicate.
+ */
+export function isBadge(word: string): boolean {
+  return /^(?:[a-zA-Z]|[A-Z]{2})$/u.test(word);
+}
 
 /** The badges in "A", "B C" or "A, B and D", or null when any word is not a badge. */
 export function badgeLetters(answer: string): string[] | null {
   const words = answer.split(/[\s,]+/u).filter(word => word && word.toLowerCase() !== "and");
-  return words.length && words.every(word => badge.test(word)) ? words : null;
+  return words.length && words.every(isBadge) ? words : null;
 }
 
 export function isBadgeList(answer: string): boolean {

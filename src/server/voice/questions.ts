@@ -3,7 +3,7 @@ import { optionLetter, VOICE_DASHBOARD_CONFIRM_MS, voiceFocusClockSkewMs, voiceR
 import type { PlanDecision, PlanDecisionAnswer, ReviewItem, ServerEvent } from "@shared/types.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import type { VoiceDecider } from "./decide.ts";
-import { badgeLetters, badgeSelection, modelCardFill } from "./card-fill.ts";
+import { badgeLetters, badgeSelection, isBadge, modelCardFill } from "./card-fill.ts";
 
 export type VoiceFocusSessionEvent = Extract<ServerEvent, { type: "voice_focus_session" }>;
 
@@ -481,7 +481,7 @@ export function requestedChoice(words: string): number | "recommended" | undefin
  */
 function verbIndex(selector: string): number | undefined {
   const bare = selector.replace(/^(?:the |option )/iu, "").trim();
-  return /^(?:[a-z]|[A-Z]{1,2})$/u.test(bare) ? spokenIndex(bare, true) : spokenIndex(selector, true, false);
+  return isBadge(bare) ? spokenIndex(bare, true) : spokenIndex(selector, true, false);
 }
 
 /** A choice verb ("pick B") reads as a message when its agent has no question to answer. */

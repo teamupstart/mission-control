@@ -375,11 +375,15 @@ test("card fill text drops fillers and stray leading sounds only before a fixed 
   assert.deepEqual(cardFillText("let's submit"), { text: "let's submit", fixed: false });
   assert.deepEqual(cardFillText("I pick B"), { text: "I pick B", fixed: true }, "“I pick” is a choice verb of its own");
   assert.deepEqual(cardFillText("maybe option B"), { text: "maybe option B", fixed: false });
-  // A negation never acts on the card.
-  for (const text of ["don't submit", "Don't submit yet.", "do not submit", "not option B", "don't pick B", "Yeah, never first one A", "no option B"]) {
+  // A negated card command never acts on the card.
+  for (const text of ["don't submit", "Don't submit yet.", "do not submit", "not option B", "don't pick B", "Yeah, never first one A",
+    "no option B", "not first one B yet", "don't go with your recommendation"]) {
     assert.equal(cardFillText(text), null, text);
   }
-  assert.deepEqual(cardFillText("No."), { text: "No.", fixed: false }, "a lone No can still answer a Yes/No card");
+  // Any other speech that opens with a negation is an ordinary answer.
+  for (const text of ["No.", "No, not yet", "Not yet", "No, keep SQLite", "No, first we should benchmark", "No answer yet"]) {
+    assert.deepEqual(cardFillText(text), { text, fixed: false }, text);
+  }
   assert.deepEqual(cardFillText("Postgres because it already runs"), { text: "Postgres because it already runs", fixed: false });
 });
 
@@ -531,6 +535,11 @@ test("with card fill on, negated or wrapped speech neither submits nor fills a f
     assert.deepEqual(fill()?.selections.map(s => s.selected), filled, text + " must not change the draft");
   }
   assert.equal(decide.mock.callCount(), 2, "only the two non-negated phrases reach the model, which can only fill");
+  // A negation before ordinary words reaches the model too, and gets a notice when nothing is settled.
+  await say("No, not yet");
+  assert.equal(decide.mock.callCount(), 3);
+  assert.match(cards.at(-1)?.detail ?? "", /No matching decision/);
+  assert.equal(submits, 0);
   assert.equal(registry.getReview(review.id)?.status, "pending");
   await say("submit");
   assert.equal(submits, 1, "a plain submit still submits");
@@ -549,4 +558,16 @@ test("a repeated call sign is dropped only before a card command", async () => {
   await say("Steve Steve check the build", "repeat-message");
   await act("repeat-message", "send-now");
   assert.equal(queued("Steve").at(-1), "Steve check the build");
+});
+
+test("one badge predicate: “first one an” is a label, “first one A” and “AA” are badges", async () => {
+  const { isBadge } = await import("../src/server/voice/card-fill.ts");
+  assert.deepEqual(["A", "a", "AA", "an", "as", "no", "Ab", "aa", "AAA"].map(isBadge), [true, true, true, false, false, false, false, false, false]);
+  const { formChoices } = await import("../src/server/voice/plan-forms.ts");
+  const review = { decisions: [{ id: "d", question: "Article?", options: [{ id: "a", label: "A" }, { id: "an", label: "An" }, { id: "the", label: "The" }] }] } as unknown as Parameters<typeof formChoices>[0];
+  const decider = { ask: async () => ({ rung: "none" as const, detail: "", answers: [] }) };
+  const choose = async (words: string) => (await formChoices(review, words, decider, null, new AbortController().signal))?.[0]?.selected;
+  assert.deepEqual(await choose("first one an"), ["an"], "a lowercase pair is matched as the label An");
+  assert.deepEqual(await choose("first one as"), undefined, "no badge AS and no label As");
+  assert.deepEqual(await choose("first one B"), ["an"], "a single letter is the B badge");
 });

@@ -42,12 +42,13 @@ export function snapshotOf(inbox: { items: readonly Pick<Item, "taskId" | "state
 
 const BACKLOG_STATES: ReadonlySet<InboxState> = new Set<InboxState>(["queued", "shelved"]);
 
-function noticeFor(item: Item, seen: SeenTask | undefined): NoticeKind | null {
+function noticeFor(item: Item, seen: SeenTask | undefined, knownAsks: ReadonlySet<string>): NoticeKind | null {
   const before = seen?.state;
   // A question answered and replaced by another between two polls leaves the task `waiting` both
-  // times; the review it waits on is what tells a new ask from the one already announced.
+  // times; the review it waits on is what tells a new ask from the one already announced. A review
+  // the last poll already listed (as a row of its own) is not new when it becomes this task's.
   const ask = askOf(item);
-  if (item.state === "waiting" && before === "waiting") return ask !== null && seen?.ask != null && ask !== seen.ask ? "needsYou" : null;
+  if (item.state === "waiting" && before === "waiting") return ask !== null && seen?.ask != null && ask !== seen.ask && !knownAsks.has(ask) ? "needsYou" : null;
   if (item.state === before) return null;
   if (item.state === "waiting") return "needsYou";
   // As v1: a task first read as ready or failed was not seen becoming so, and is not announced.
@@ -67,9 +68,13 @@ function noticeFor(item: Item, seen: SeenTask | undefined): NoticeKind | null {
 export function noticesBetween(previous: InboxSnapshot | null, inbox: { items: readonly Item[] }): Notice[] {
   if (!previous) return [];
   const titles = new Map<NoticeKind, string[]>();
+  const knownAsks = new Set([...previous.values()].flatMap((seen) => (seen.ask === null ? [] : [seen.ask])));
   for (const item of [...inbox.items].sort((a, b) => a.changedAt - b.changedAt)) {
-    const kind = noticeFor(item, previous.get(item.taskId));
-    if (kind) titles.set(kind, [...(titles.get(kind) ?? []), item.title]);
+    const kind = noticeFor(item, previous.get(item.taskId), knownAsks);
+    if (!kind) continue;
+    const found = titles.get(kind);
+    if (found) found.push(item.title);
+    else titles.set(kind, [item.title]);
   }
   return NOTICE_KINDS.flatMap((kind) => {
     const found = titles.get(kind);
@@ -107,7 +112,7 @@ const TITLE_CELLS = 48;
 const clip = (title: string): string => (title.length > TITLE_CELLS ? `${title.slice(0, TITLE_CELLS - 1)}…` : title);
 
 const WORDING: Record<NoticeKind, { one: string; many: (n: number) => string }> = {
-  needsYou: { one: "Needs you", many: (n) => `${n} tasks need you` },
+  needsYou: { one: "Needs you", many: (n) => `${n} requests need you` },
   failed: { one: "Failed", many: (n) => `${n} tasks failed` },
   ready: { one: "Ready to ship", many: (n) => `${n} tasks ready to ship` },
   started: { one: "Started", many: (n) => `${n} tasks started` },

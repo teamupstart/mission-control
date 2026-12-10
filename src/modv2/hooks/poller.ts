@@ -69,7 +69,8 @@ export function createPoller(deps: PollerDeps): Poller {
     registered = false;
     seen = null;
     asked = null;
-    if (health === "unreachable") failures += 1;
+    // An answer of any kind ends an outage, so the backoff starts over if the daemon then goes quiet again.
+    failures = health === "unreachable" ? failures + 1 : 0;
     if (health === "degraded") return { health, degradedBy: degradedBy ?? "error", daemonUrl: status.daemonUrl };
     return { health, daemonUrl: status.daemonUrl };
   };
@@ -92,6 +93,8 @@ export function createPoller(deps: PollerDeps): Poller {
   };
 
   const live = (inbox: HomeDispatchInbox): MissionStatus => {
+    // A reply that lands after `stop()` (a `/clear`, an exit) belongs to a session that is gone.
+    if (stopped) return status;
     failures = 0;
     const notices = noticesBetween(seen, inbox);
     seen = snapshotOf(inbox);
@@ -120,13 +123,19 @@ export function createPoller(deps: PollerDeps): Poller {
     return reply.kind === "ok" ? live(reply.value) : fromFailure(reply);
   }
 
-  async function schedule(): Promise<void> {
+  /** When the pending timer is due, on `deps.now`'s clock. */
+  let dueAt = Number.POSITIVE_INFINITY;
+
+  /** `onlyEarlier`: keep a pending timer that is due sooner than the new schedule would be. */
+  async function schedule(onlyEarlier = false): Promise<void> {
     const now = await deps.now();
     if (stopped || !enabled || inFlight) return;
     // A refusal stands for the session: polling again would only ask the same question.
     if (status.health === "degraded" && status.degradedBy === "modApi") return;
     const delay = delayFor({ health: status.health, consecutiveFailures: failures, msSinceActivity: now - lastActivityAt });
+    if (onlyEarlier && timer && dueAt <= now + delay) return;
     cancelTimer();
+    dueAt = now + delay;
     timer = deps.after(delay, () => void tick());
   }
 
@@ -141,8 +150,9 @@ export function createPoller(deps: PollerDeps): Poller {
     try {
       const next = await fetchStatus();
       if (!stopped && !sameStatus(status, next)) {
-        status = next;
+        // Recorded once published, so a publish that fails is tried again on the next poll.
         await deps.publish(next);
+        status = next;
       }
     } catch (error) {
       deps.log(`mission-controller: a poll failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -162,7 +172,7 @@ export function createPoller(deps: PollerDeps): Poller {
       lastActivityAt = Math.max(lastActivityAt, at);
       // A timer set while the session was quiet would leave the banner on the slow interval through a
       // long turn. Only a healthy session is rescheduled: an outage keeps its backoff.
-      if (timer && status.health === "healthy") void schedule();
+      if (timer && status.health === "healthy") void schedule(true);
     },
     setEnabled: (value) => {
       if (enabled === value) return;

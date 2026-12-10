@@ -46,7 +46,7 @@ test("a toast names one task and counts several, and cuts a long title", () => {
   assert.equal(noticeText({ kind: "needsYou", titles: ["Fix login"] }), "Needs you: Fix login");
   assert.equal(noticeText({ kind: "started", titles: ["Fix login"] }), "Started: Fix login");
   assert.equal(noticeText({ kind: "backlog", titles: ["Fix login"] }), "Added to backlog: Fix login");
-  assert.equal(noticeText({ kind: "needsYou", titles: ["a", "b"] }), "2 tasks need you");
+  assert.equal(noticeText({ kind: "needsYou", titles: ["a", "b"] }), "2 requests need you");
   assert.equal(noticeText({ kind: "started", titles: ["a", "b", "c"] }), "3 tasks started");
   assert.equal(noticeText({ kind: "backlog", titles: ["a", "b"] }), "2 tasks added to the backlog");
   const long = noticeText({ kind: "started", titles: ["x".repeat(80)] });
@@ -95,4 +95,11 @@ test("a question replaced under a task that stayed waiting is announced, and the
   const first = asking("r1");
   assert.deepEqual(noticesBetween(snapshotOf(first), asking("r1")), [], "the same question on the next poll");
   assert.deepEqual(noticesBetween(snapshotOf(first), asking("r2")), [{ kind: "needsYou", titles: ["Ship login"] }], "answered and replaced between two polls");
+});
+
+test("a review the last poll already listed is not announced when it becomes the task's pending one", () => {
+  const row = (taskId: string, reviewId: string) => ({ taskId, title: taskId, state: "waiting" as const, changedAt: 0, pending: { reviewId } as never });
+  // Both reviews were on screen, T showing r1 and a row of its own showing r2.
+  const was = snapshotOf({ items: [row("T", "r1"), row("review:r2", "r2")] });
+  assert.deepEqual(noticesBetween(was, { items: [row("T", "r2"), row("review:r2", "r2")] }), [], "r2 was already announced");
 });

@@ -166,7 +166,9 @@ let liveOffShown = false;
 function announceTrust($: EngineInterface, answer: Parameters<typeof trustToasts>[0]): void {
   const toasts = trustToasts(answer, liveOffShown);
   liveOffShown = toasts.liveOffShown;
-  for (const text of toasts.texts) $.ui.toast(text);
+  // One toast per registration: the classic renderer can replace one toast with the next before it shows,
+  // and the daemon reports a newly trusted repository only on the registration that trusts it.
+  if (toasts.texts.length > 0) $.ui.toast(toasts.texts.join(" · "));
 }
 
 /** The line that says the mod and the daemon disagree on version (`version.ts`). */
@@ -270,6 +272,7 @@ export function register(on: On, options: PluginOptions): void {
       Link: "Link" in els ? els.Link : undefined,
       Client: "Client" in els ? els.Client : undefined,
       Button: "Button" in els ? els.Button : undefined,
+      opensLinks: e.surface === "terminal",
     });
   });
 }

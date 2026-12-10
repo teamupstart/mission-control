@@ -19,7 +19,8 @@
 // `claude-code` stays external: the engine provides it at run time.
 import { build, context, type BuildOptions, type Metafile } from "esbuild";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile, cp } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile, cp } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { watchFile } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,11 +80,20 @@ async function verifyBundle(pluginDir: string, metafile: Metafile): Promise<void
   await writeFile(join(pluginDir, "hooks/mod-calls.json"), `${JSON.stringify({ checked: true, bundleSha256 }, null, 2)}\n`);
 }
 
+/** Copies the verified bundle, and the verdict that names it, from the build folder into the plugin the mod loads. */
+async function publishBundle(buildDir: string, pluginDir: string): Promise<void> {
+  await mkdir(join(pluginDir, "hooks"), { recursive: true });
+  await cp(join(buildDir, "hooks"), join(pluginDir, "hooks"), { recursive: true });
+}
+
 /** Builds the v2 plugin into `pluginDir`, replacing it; with `watch`, keeps rebuilding and re-verifying it on every save. */
 export async function buildModV2(pluginDir: string, { watch = false }: { watch?: boolean } = {}): Promise<void> {
   const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
   await rm(pluginDir, { recursive: true, force: true });
   await stagePlugin(pluginDir, pkg.version);
+  // esbuild writes into a folder of its own and the plugin only receives a bundle that passed, so a
+  // rejected rebuild in watch mode never replaces the last good `register.js` a session is loading.
+  const buildDir = await mkdtemp(join(tmpdir(), "modv2-build-"));
 
   const options: BuildOptions = {
     absWorkingDir: root,
@@ -92,7 +102,7 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
       "pulse-dot": join(source, "hooks/pulse-dot.ts"),
       "working-glyph": join(source, "hooks/working-glyph.ts"),
     },
-    outdir: join(pluginDir, "hooks"),
+    outdir: join(buildDir, "hooks"),
     bundle: true,
     metafile: true,
     platform: "neutral",
@@ -110,15 +120,16 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
   };
 
   if (watch) {
-    // Every rebuild is judged as the standalone build is. A refusal is reported and the mod keeps the
-    // last bundle that passed its `mod-calls.json` hash, which no longer matches, so doctor says so.
+    // Every rebuild is judged as the standalone build is. A refusal is reported and the plugin keeps the
+    // last bundle that passed, with the verdict that matches it.
     options.plugins = [{
       name: "verify-modv2",
       setup(b) {
         b.onEnd(async (result) => {
           if (result.errors.length > 0 || !result.metafile) return;
           try {
-            await verifyBundle(pluginDir, result.metafile);
+            await verifyBundle(buildDir, result.metafile);
+            await publishBundle(buildDir, pluginDir);
             console.log("[dev:modv2] bundle verified");
           } catch (error) {
             console.error(`[dev:modv2] ${error instanceof Error ? error.message : String(error)}`);
@@ -137,7 +148,12 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
   }
   const result = await build(options);
   if (!result.metafile) throw new Error("esbuild returned no metafile to judge the bundle by");
-  await verifyBundle(pluginDir, result.metafile);
+  try {
+    await verifyBundle(buildDir, result.metafile);
+    await publishBundle(buildDir, pluginDir);
+  } finally {
+    await rm(buildDir, { recursive: true, force: true });
+  }
   console.log(`[build:modv2] wrote ${pluginDir}`);
 }
 

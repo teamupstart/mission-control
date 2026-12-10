@@ -207,3 +207,14 @@ test("npm run build:mod's script writes an installable folder marketplace that c
     rmSync(out, { recursive: true, force: true });
   }
 });
+
+test("the v2 route check refuses a daemon path outside the allowlist in any file it is given", async () => {
+  const { findDisallowedModCallsIn } = await import("../scripts/mod-calls.mjs");
+  const dir = tempDir("modv2-route-");
+  const bad = join(dir, "bad.ts");
+  const good = join(dir, "good.ts");
+  writeFileSync(bad, 'export const url = "/api/sessions";\n');
+  writeFileSync(good, 'export const url = "/api/health";\n');
+  const refused = findDisallowedModCallsIn(root, [bad, good]);
+  assert.deepEqual(refused.map((r: { path: string }) => r.path), ["/api/sessions"]);
+});

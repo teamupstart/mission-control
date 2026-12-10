@@ -84,7 +84,7 @@ export interface KindStat {
 
 /** The second row: open tasks by kind, or why there are no counts to show. */
 export type WorkRow =
-  | { show: "kinds"; kinds: readonly KindStat[]; compact: boolean; wrap: boolean }
+  | { show: "kinds"; kinds: readonly KindStat[]; compact: boolean; wrap: boolean; lines: number }
   | { show: "unavailable"; text: string };
 
 /** The daemon's sentence around its address, which is a link while the daemon answers. */
@@ -194,6 +194,22 @@ const FRAME_COLUMNS: Record<Frame, number> = { card: 4, bare: 2 };
 const widthOf = (entries: readonly string[], gap: number): number =>
   entries.reduce((n, e) => n + e.length, 0) + gap * Math.max(0, entries.length - 1);
 
+/** How many lines `entries` take when they flow left to right and wrap at `room` cells, as the row's `flexWrap` does. */
+function linesOf(entries: readonly string[], gap: number, room: number): number {
+  let lines = 1;
+  let used = 0;
+  for (const entry of entries) {
+    const needs = (used === 0 ? 0 : gap) + entry.length;
+    if (used > 0 && used + needs > room) {
+      lines += 1;
+      used = entry.length;
+    } else {
+      used += needs;
+    }
+  }
+  return lines;
+}
+
 /**
  * Both counts are always drawn, even at zero, so the row neither jumps nor reads as a verdict:
  * "0 needs you" says it all.
@@ -230,8 +246,8 @@ function workRow(status: MissionStatus, room: number): WorkRow {
   const compact = widthOf(full, KINDS_GAP.full) > room;
   // Even without their marks the entries can outrun a narrow split: they then flow onto more lines
   // instead of running past the edge.
-  const wrap = compact && widthOf(stats.map((k) => `${k.label} ${k.count}`), KINDS_GAP.compact) > room;
-  return { show: "kinds", kinds: stats, compact, wrap };
+  const lines = compact ? linesOf(stats.map((k) => `${k.label} ${k.count}`), KINDS_GAP.compact, room) : 1;
+  return { show: "kinds", kinds: stats, compact, wrap: lines > 1, lines };
 }
 
 /** What follows the daemon's address while it is degraded, full and compact. A refused mod names its fix. */
@@ -265,12 +281,20 @@ function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
 export function bannerModel(status: MissionStatus, columns: number, maxRows: number): BannerModel | null {
   if (status.health === "off") return null;
   const health = status.health;
-  const frame: Frame = maxRows >= ROWS_CARD ? "card" : "bare";
+  let frame: Frame = maxRows >= ROWS_CARD ? "card" : "bare";
   // What each row has left once the frame, and the logo and title or the gutter before it, are taken.
-  const inner = columns - FRAME_COLUMNS[frame];
+  let inner = columns - FRAME_COLUMNS[frame];
+  let work = workRow(status, inner);
+  // Kind counts that wrap add rows. The card needs those on top of its own six, so a band too short for
+  // them is drawn bare, which spends fewer rows, and the counts are fitted to its wider interior.
+  if (frame === "card" && work.show === "kinds" && maxRows < ROWS_CARD + work.lines - 1) {
+    frame = "bare";
+    inner = columns - FRAME_COLUMNS.bare;
+    work = workRow(status, inner);
+  }
   return {
     totals: totalsOf(status, inner - (LOGO.length + 1 + TITLE.length + TITLE_GAP)),
-    work: workRow(status, inner),
+    work,
     health,
     healthColor: HEALTH_COLOR[health],
     daemon: daemonLine(status, columns < COMPACT_DAEMON_BELOW),
@@ -290,6 +314,11 @@ export interface BannerElements {
   Client?: ElementConstructor<ClientProps>;
   /** Absent on a surface without buttons: the inbox toggle is then left out. */
   Button?: ElementConstructor<ButtonProps>;
+  /**
+   * Whether a link here can be opened. The desktop app draws a loopback link as its plain label, so
+   * there the dashboard's address is written out beside it. Taken as true when the surface does not say.
+   */
+  opensLinks?: boolean;
 }
 
 /**
@@ -409,6 +438,8 @@ function daemonRow(model: BannerModel, els: BannerElements, pane: PaneToggle | u
   }
   if (model.open) {
     parts.push(els.Link ? els.Link({ href: model.open.url, label: OPEN_LABEL }) : els.Text({ dimColor: true, children: model.open.url }));
+    // A label that cannot be pressed leaves the person no way to the app, so the address is shown too.
+    if (els.Link && els.opensLinks === false) parts.push(els.Text({ dimColor: true, children: model.open.url }));
   }
   if (pane && els.Button) {
     parts.push(els.Button({ key: "inbox-toggle", label: paneToggleLabel(pane), hotkey: PANE_TOGGLE_HOTKEY, onPress: pane.onToggle }));

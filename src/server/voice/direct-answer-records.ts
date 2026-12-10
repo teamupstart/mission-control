@@ -7,7 +7,7 @@ import type { ReplyEvidencePage } from "../harness/types.ts";
 import type { Registry } from "../registry.ts";
 import { openDb } from "../db.ts";
 import type { Session, TranscriptMessage } from "@shared/types.ts";
-import { directAnswerLine, parseRequestLine, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
+import { directAnswerLine, finalReceiptLine, parseRequestLine, parseWrittenReply, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
 
 // A relaunched resident can retain a profile and a voice. Only the original run may settle its request.
 const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
@@ -17,7 +17,8 @@ const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
 export function verifiedAnswerDelivery(sessionId: string, requestId: string) {
   return openDb().prepare(`SELECT answer_policy, reply_kind, caller_identity, resident_run_id, staged_at, work_started_at FROM operator_request_deliveries
     WHERE session_id = ? AND request_id = ? AND final_record_id IS NOT NULL`).get(sessionId, requestId) as {
-      answer_policy: DirectAnswerPolicy | null; reply_kind: SpokenReplyKind; caller_identity: string; resident_run_id: string | null; staged_at: number; work_started_at: number | null;
+      // Null only for an unstaged final settled as `unstaged-single-input`.
+      answer_policy: DirectAnswerPolicy | null; reply_kind: SpokenReplyKind | null; caller_identity: string; resident_run_id: string | null; staged_at: number | null; work_started_at: number | null;
     } | undefined;
 }
 
@@ -139,14 +140,16 @@ export function stageWrittenReply(sessionId: string, identity: string, input: Sp
 /** A native final can discharge one staged request once, including after a daemon restart. */
 export function bindWrittenReply(identity: string, message: TranscriptMessage, expectedRequest?: string): string | null {
   if (message.role !== "assistant" || !message.writtenReplyReceipt || !message.id || message.tools.length) return null;
-  return settleFinal(identity, message.id, message.writtenReplyReceipt, expectedRequest);
+  return settleFinal(identity, message.id, message.writtenReplyReceipt, "receipt", expectedRequest);
 }
 
-function settleFinal(identity: string, recordId: string, receipt: string | null, requestId?: string): string | null {
-  const row = openDb().prepare(`UPDATE OR IGNORE operator_request_deliveries SET final_record_id = ?
-    WHERE caller_identity = ? AND receipt IS ? AND staged_at IS NOT NULL AND (? IS NULL OR request_id = ?)
+/** Only `unstaged-single-input` settles an unstaged row, and it never settles a staged one. */
+function settleFinal(identity: string, recordId: string, receipt: string | null, evidence: WrittenFinalEvidence, requestId?: string): string | null {
+  const row = openDb().prepare(`UPDATE OR IGNORE operator_request_deliveries
+    SET final_record_id = ?, final_evidence = ?, settle_blocker = NULL, settle_blocker_at = NULL
+    WHERE caller_identity = ? AND receipt IS ? AND (staged_at IS NULL) = (? = 'unstaged-single-input') AND (? IS NULL OR request_id = ?)
       AND ${pendingDelivery} RETURNING request_id`)
-    .get(recordId, identity, receipt, requestId ?? null, requestId ?? null) as { request_id: string } | undefined;
+    .get(recordId, evidence, identity, receipt, evidence, requestId ?? null, requestId ?? null) as { request_id: string } | undefined;
   return row?.request_id ?? null;
 }
 
@@ -182,12 +185,65 @@ function readReplyPage(requestId: string, transcript: SessionMessages, start: nu
   oversizedSearches.set(requestId, search);
   void page.finishOversizedRecord(search.controller.signal).then(result => { search.result = result; }, () => {
     if (oversizedSearches.get(requestId) === search) oversizedSearches.delete(requestId);
+    // An abort is the scan replacing or retiring its own search, not a failed one.
+    if (!search.controller.signal.aborted) recordBlocker(requestId, "oversized-abandoned");
   });
   return "searching";
 }
 
-export type WrittenFinalEvidence = "receipt" | "exact-prose" | "parent-chain" | "turn-only";
-type OnWrittenFinal = (sessionId: string, requestId: string, evidence: WrittenFinalEvidence) => void;
+/**
+ * How a written final was attributed to its request, persisted as `final_evidence`.
+ * `unstaged-single-input` settles a request whose agent never called spoken_reply, only
+ * from a native turn that held this request alone (a `turn:` or `entry:` cursor). It has
+ * no reply kind, so nothing speaks for it.
+ */
+export type WrittenFinalEvidence = "receipt" | "exact-prose" | "parent-chain" | "turn-only" | "unstaged-single-input";
+/** The confirmed final: its native record id, and its text with any trailing receipt line removed. Never logged. */
+export interface WrittenFinal { recordId: string; text: string }
+export type OnWrittenFinal = (sessionId: string, requestId: string, evidence: WrittenFinalEvidence, final: WrittenFinal) => void;
+
+/**
+ * Why the periodic scan last gave up on a pending row, persisted as `settle_blocker`. Metadata
+ * only: never transcript text, request words or a takeaway. Cleared when the row settles; a
+ * row with no code and no final is still in progress. `shared-turn` covers every final that
+ * could not be attributed to this request alone, including one final carrying several receipts.
+ */
+export type SettleBlocker = "session-gone" | "identity-changed" | "transcript-unavailable" | "file-replaced" | "transcript-shrunk"
+  | "page-misaligned" | "oversized-abandoned" | "receipt-missing" | "prose-mismatch" | "shared-turn" | "cancelled" | "scan-error";
+
+function recordBlocker(requestId: string, code: SettleBlocker): void {
+  openDb().prepare(`UPDATE operator_request_deliveries SET settle_blocker = ?, settle_blocker_at = ?
+    WHERE request_id = ? AND final_record_id IS NULL AND settle_blocker IS NOT ?`).run(code, Date.now(), requestId, code);
+}
+
+/** An unstaged request stays watched for its own final this long after delivery (D7). */
+export const UNSTAGED_FINAL_WATCH_MS = 24 * 60 * 60_000;
+/** A session that left the registry this recently marks its staged rows `session-gone`. */
+const SESSION_GONE_WINDOW_MS = UNSTAGED_FINAL_WATCH_MS;
+
+// An `entry:` cursor holds the records proven to descend from the delivered request through
+// native parent links, newest last. Claude branches inside one turn: each of several parallel
+// tool results names its own tool_use record as parent, and the next assistant record follows
+// whichever result was written last. Descent from any member is the same proof as descent
+// from the newest one. Only recent members are kept; a parent older than that breaks the chain.
+const ENTRY_CHAIN_LIMIT = 64;
+function entryChain(cursor: string | null): string[] | null {
+  if (!cursor?.startsWith("entry:")) return null;
+  const rest = cursor.slice("entry:".length);
+  // Before the chain was a list, the cursor named one record.
+  if (!rest.startsWith("[")) return [rest];
+  try {
+    const ids: unknown = JSON.parse(rest);
+    return Array.isArray(ids) && ids.length && ids.every(id => typeof id === "string") ? ids as string[] : null;
+  } catch { return null; }
+}
+const entryCursor = (ids: string[]) => "entry:" + JSON.stringify(ids.slice(-ENTRY_CHAIN_LIMIT));
+/** Extend the owned chain with a record whose parent descends from the request, or lose ownership. */
+function extendEntry(cursor: string | null, parentId: string | null | undefined, id: string): string | null {
+  const chain = entryChain(cursor);
+  if (!chain || typeof parentId !== "string" || !chain.includes(parentId)) return null;
+  return entryCursor([...chain.filter(member => member !== id), id]);
+}
 
 /** Read only the native transcript located by the registered recipient. A replaced file or episode cannot settle its predecessor. */
 export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getSession" | "operatorReplyIdentity">,
@@ -197,19 +253,34 @@ export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getS
     if (Date.now() - search.lastRead < 30_000) continue;
     search.controller.abort();
     oversizedSearches.delete(id);
+    recordBlocker(id, "oversized-abandoned");
   }
   for (const [id, entry] of takeaways) if (entry.expires <= Date.now()) takeaways.delete(id);
-  const sessions = Array.from(registry.sessionIds());
-  if (!sessions.length) return;
-  const staged = openDb().prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries
+  const now = Date.now();
+  const sessions = JSON.stringify(Array.from(registry.sessionIds()));
+  const d = openDb();
+  d.prepare(`UPDATE operator_request_deliveries SET settle_blocker = 'session-gone', settle_blocker_at = ?
+    WHERE staged_at >= ? AND final_record_id IS NULL AND settle_blocker IS NOT 'session-gone'
+      AND session_id NOT IN (SELECT value FROM json_each(?)) AND ${pendingDelivery}`).run(now, now - SESSION_GONE_WINDOW_MS, sessions);
+  if (sessions === "[]") return;
+  // An unstaged request stays watched while its native turn holds it alone, for its own
+  // final (D7). A shared, uptake or lost cursor, an ended turn or a cancel stops the watch.
+  const staged = d.prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries
     WHERE session_id IN (SELECT value FROM json_each(?))
-      AND ((work_started_at >= ? AND work_turn_ended_at IS NULL) OR staged_at IS NOT NULL OR (request_fingerprints IS NOT NULL AND request_record_id IS NULL))
-      AND ${pendingDelivery}`).all(JSON.stringify(sessions), Date.now() - ANNOUNCEMENT_FRESH_MS) as unknown as Delivery[];
+      AND ((work_started_at >= ? AND work_turn_ended_at IS NULL) OR staged_at IS NOT NULL OR (request_fingerprints IS NOT NULL AND request_record_id IS NULL)
+        OR (staged_at IS NULL AND request_record_id IS NOT NULL AND work_turn_ended_at IS NULL AND delivered_at >= ?
+          AND (native_reply_cursor LIKE 'turn:%' OR native_reply_cursor LIKE 'entry:%')))
+      AND ${pendingDelivery}`).all(sessions, now - ANNOUNCEMENT_FRESH_MS, now - UNSTAGED_FINAL_WATCH_MS) as unknown as Delivery[];
   for (const row of staged) {
     const session = registry.getSession(row.session_id);
-    if (!session || registry.operatorReplyIdentity(session.id) !== row.caller_identity) continue;
+    if (!session) continue;
+    if (registry.operatorReplyIdentity(session.id) !== row.caller_identity) {
+      recordBlocker(row.request_id, "identity-changed");
+      continue;
+    }
     const transcript = sessionMessages(session);
     if (transcript) scanDelivery(row, transcript, session.agentSessionId, onFinal);
+    else recordBlocker(row.request_id, "transcript-unavailable");
   }
 }
 
@@ -217,8 +288,14 @@ export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getS
 function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: string | null | undefined,
   onFinal?: OnWrittenFinal): boolean | "single-input" | "uptake" | "more" | "written-final" | null {
   const d = openDb();
+  // Only the periodic reader records why it gave up. A tool call's catch-up read never does.
+  const blocked = (code: SettleBlocker) => {
+    if (onFinal) recordBlocker(row.request_id, code);
+    return null;
+  };
   const snapshot = transcript.read.snapshot?.(transcript.path);
-  if (!snapshot?.fileId || (row.scan_file && snapshot.fileId !== row.scan_file)) return null;
+  if (!snapshot?.fileId) return blocked("transcript-unavailable");
+  if (row.scan_file && snapshot.fileId !== row.scan_file) return blocked("file-replaced");
   const offset = row.scan_offset ?? 0;
   let cursor = row.native_reply_cursor;
   // A start cursor has observed a Codex turn boundary but no input yet. A turn cursor
@@ -239,15 +316,15 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     if (cursor?.startsWith("entry:")) return "parent-chain";
     return cursor?.startsWith("turn:") ? "turn-only" : null;
   };
-  if (snapshot.size < offset) return null;
+  if (snapshot.size < offset) return blocked("transcript-shrunk");
   if (snapshot.size === offset) return binding();
   let page;
-  if (!transcript.read.replyEvidenceAfter) return null;
+  if (!transcript.read.replyEvidenceAfter) return blocked("transcript-unavailable");
   try { page = readReplyPage(row.request_id, transcript, offset, snapshot); }
-  catch { return null; }
+  catch { return blocked("scan-error"); }
   if (page === "searching") return "more";
   const after = transcript.read.snapshot?.(transcript.path);
-  if (page.start !== offset || after?.fileId !== snapshot.fileId || (page.partialTailEnd ?? page.end) > after.size) return null;
+  if (page.start !== offset || after?.fileId !== snapshot.fileId || (page.partialTailEnd ?? page.end) > after.size) return blocked("page-misaligned");
   if (page.skippedRecord) cursor = null;
   let seen = !!row.request_seen;
   let turnId = row.native_turn_id;
@@ -288,17 +365,24 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     }
     if (record.kind === "end") { endOwnedTurn(record.turnId); continue; }
     if (record.kind === "link") {
-      if (cursor?.startsWith("entry:")) {
-        cursor = record.parentId !== null && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
-      }
+      if (cursor?.startsWith("entry:")) cursor = extendEntry(cursor, record.parentId, record.id);
       continue;
     }
 
     let recordId: string;
     let receipt: string | null;
     let evidence: WrittenFinalEvidence | null;
+    // Why a final seen after the request could not settle it, decided with the evidence,
+    // before the turn's end retires the cursor that explains it.
+    let miss: SettleBlocker;
+    // A final naming this receipt beside another request's answers several requests at once.
+    const receiptMiss = (text: string): SettleBlocker =>
+      row.receipt && text.includes(finalReceiptLine(row.receipt)) ? "shared-turn" : "receipt-missing";
+    const proseMiss = (): SettleBlocker =>
+      row.proposed_final_hash && (ownsRequest() || cursor?.startsWith("shared:")) ? "prose-mismatch" : "shared-turn";
     if (record.kind === "complete") {
       evidence = record.turnId === turnId ? proseEvidence(record.text) : null;
+      miss = proseMiss();
       endOwnedTurn(record.turnId);
       const [digest, proseId] = legacyHash?.split("/") ?? [];
       if (!seen) continue;
@@ -308,7 +392,10 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       const untrimmedHash = trimmed === record.text ? completedHash : hashProse(record.text);
       const matchesCandidate = digest === completedHash || digest === untrimmedHash;
       const confirmsUntagged = evidence === "turn-only" && !row.receipt && (untaggedHash === completedHash || untaggedHash === untrimmedHash);
-      if (!matchesCandidate && !confirmsUntagged) continue;
+      if (!matchesCandidate && !confirmsUntagged) {
+        blocked(row.receipt ? receiptMiss(record.text) : miss);
+        continue;
+      }
       receipt = writtenReplyReceipt(record.text);
       recordId = matchesCandidate && receipt && proseId ? proseId : `turn:${record.turnId}:final`;
     } else {
@@ -329,7 +416,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
             seen = true;
           }
         }
-        if (ownsDelivery && record.parentId !== undefined && !record.confirmsUptake) cursor = "entry:" + record.id;
+        if (ownsDelivery && record.parentId !== undefined && !record.confirmsUptake) cursor = entryCursor([record.id]);
         else if (ownsDelivery && turnId && cursor === "start:" + turnId) cursor = "turn:" + turnId;
         else if (ownsDelivery && record.confirmsUptake) cursor = "uptake";
         else if (turnId && row.proposed_final_hash && !row.receipt && (cursor === "turn:" + turnId || cursor === "shared:" + turnId)) {
@@ -338,9 +425,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
         continue;
       }
       if (!seen) continue;
-      if (cursor?.startsWith("entry:")) {
-        cursor = typeof record.parentId === "string" && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
-      }
+      if (cursor?.startsWith("entry:")) cursor = extendEntry(cursor, record.parentId, record.id);
       // The owning completion must confirm untagged Codex prose. A shared turn
       // can contribute a candidate only if the prose matches its pre-steer proposal.
       const turnBound = cursor?.startsWith("turn:") || cursor?.startsWith("shared:");
@@ -363,30 +448,47 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
         continue;
       }
       evidence = record.final ? proseEvidence(record.text) : null;
+      miss = proseMiss();
       if (record.final) endOwnedTurn(record.turnId);
       if (!record.final || !record.id) continue;
       recordId = record.id;
       receipt = writtenReplyReceipt(record.text);
     }
     if (row.receipt) {
-      if (receipt !== row.receipt) continue;
+      if (receipt !== row.receipt) {
+        blocked(receiptMiss(record.text));
+        continue;
+      }
       evidence = "receipt";
     }
-    if (!evidence || row.staged_at === null) continue;
+    if (!evidence) {
+      blocked(miss);
+      continue;
+    }
+    // An unstaged request settles only on the ownership kinds that need no proposal (D7), and
+    // only through the periodic reader: a staging or work-start catch-up read skips it as before.
+    // It has no reply kind, so the callback speaks nothing for it.
+    if (row.staged_at === null) {
+      if (!onFinal || (evidence !== "parent-chain" && evidence !== "turn-only")) continue;
+      evidence = "unstaged-single-input";
+    }
     if (evidence !== "receipt" && receipt && d.prepare(`SELECT 1 FROM operator_request_deliveries
       WHERE caller_identity = ? AND receipt = ?`).get(row.caller_identity, receipt)) continue;
     // A tool retry can see the final before the periodic reader. Leave both settlement
     // and playback to that reader, which owns the notification.
     if (!onFinal) return "written-final";
-    const requestId = settleFinal(row.caller_identity, recordId, row.receipt, row.request_id);
-    if (requestId) onFinal(row.session_id, requestId, evidence);
+    const requestId = settleFinal(row.caller_identity, recordId, row.receipt, evidence, row.request_id);
+    if (requestId) onFinal(row.session_id, requestId, evidence, { recordId, text: parseWrittenReply(record.text)?.answer ?? record.text });
     break;
   }
   d.prepare(`UPDATE operator_request_deliveries SET scan_file = ?, scan_offset = ?, request_seen = ?,
     native_turn_id = ?, legacy_final_hash = ?, legacy_untagged_hash = ?, native_reply_cursor = ?, cancelled_at = ?
     WHERE request_id = ? AND final_record_id IS NULL`).run(snapshot.fileId, page.end, Number(seen), turnId, legacyHash, untaggedHash,
       cursor, cancelled ? Date.now() : null, row.request_id);
-  if (cancelled) takeaways.delete(row.request_id);
+  if (cancelled) {
+    takeaways.delete(row.request_id);
+    blocked("cancelled");
+  }
   if (!cancelled && page.end > offset && page.end < after.size && (!page.atEnd || after.size > snapshot.size)) return "more";
   if (page.end !== after.size) return null;
   return !cancelled && binding();

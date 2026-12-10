@@ -1477,6 +1477,32 @@ aloud**, and availability of that speaker's downloaded voice all apply at handof
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
 
+#### When a written final is confirmed
+
+The daemon confirms a final by following its native records back to the delivered request.
+For Claude, that path can branch: each of several parallel tool results hangs off its own tool
+call, and hook results, reminders, environment notes and other records the CLI writes on its
+own behalf sit in the path too. Any record that descends from the request continues it. Another
+person's input breaks it, for example a steer, a background task's notice or a peer agent's
+message. So do a compaction boundary and a record from another branch.
+
+A request whose agent never called `spoken_reply` is still confirmed when its native turn held
+only that request, for up to a day after delivery. Nothing is spoken for it, because the agent
+gave no reply kind. A steered or shared turn, an interruption and a cancel never confirm this
+way.
+
+A staged reply can stay unconfirmed for an expected reason, and its line then stays silent:
+
+- The agent rewrote the exact prose it proposed.
+- The agent left out the receipt line it was asked to append.
+- One final carried the receipts of several requests, so it could not answer each alone.
+- You interrupted the turn before the final.
+- The final was written to a replaced transcript file.
+- The session ended before the final, or a relaunch changed the conversation that may answer.
+
+The daemon records the latest reason on the delivery as a code, and records how each confirmed
+final was attributed. Both are metadata only and never hold request or reply text.
+
 ### Spoken inbox announcements (preview)
 
 With the **Spoken inbox announcements** preview (`voice-spoken-replies`, off by default), Voice

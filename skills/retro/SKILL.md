@@ -150,13 +150,14 @@ Then obey what comes back, literally:
 - Selected `add` with no free text: commit exactly the text you showed.
 - Selected `add` with free text: the free text wins. Commit their wording, not yours.
 - Selected `skip`: write nothing for that memory, and do not raise it again in this retro.
-- **Dismissed:** write nothing at all and commit nothing. If this is the separate post-merge
-  follow-up task whose intent names `complete_retro_no_change`, call that tool and stop. On a
-  same-session retro, stop without calling it. A dismissal is not a deferral, and it is never
-  an approval of the ones they did not get to.
+- **Dismissed:** write nothing at all and commit nothing. Report it (step 7). If this is the
+  separate post-merge follow-up task whose intent names `complete_retro_no_change`, then call
+  that tool and stop. On a same-session retro, stop without calling it. A dismissal is not a
+  deferral, and it is never an approval of the ones they did not get to.
 
 If every proposal is skipped, or there were no qualifying proposals, apply the same rule:
-the post-merge follow-up calls `complete_retro_no_change`; every other retro simply stops.
+report it (step 7), then the post-merge follow-up calls `complete_retro_no_change`; every other
+retro simply stops.
 Never manufacture a commit or review to make a no-change retro look shipped.
 
 If the tool is not available at all - the Mission Control MCP server is not connected - ask the
@@ -251,6 +252,28 @@ Where it goes from there depends on how the retro reached you:
 
 Then say, in one short message, what was committed and what was skipped. The retro is over;
 do not start on a memory the human declined.
+
+## 7. Report what happened
+
+Every retro ends by telling Mission Control what it produced, including one that stopped at
+step 3 with nothing to write. Call the Mission Control MCP tool **`report_retro_outcome`** once:
+
+| What happened | `result` | Also pass |
+|---|---|---|
+| Approved memories were committed (step 6) | `committed` | `reviewId`, and `commits`: the sha of each memory commit |
+| Every proposal was skipped | `none-approved` | `reviewId` |
+| The form was dismissed | `dismissed` | `reviewId` |
+| No proposal qualified, so no form was filed | `nothing-to-propose` | nothing else |
+
+`reviewId` is the id of the `request_plan_decisions` form from step 3: its receipt, its result
+and its answer message each name it. Mission Control checks the review and reads the commits
+itself, so pass nothing else.
+
+Call it before `complete_retro_no_change`, which a post-merge follow-up still calls afterwards
+for a no-change result. If it answers that the outcome ledger is off, say nothing about it. Any
+other refusal is information, not a failure: the commit and the pull request are unaffected, so
+say it in one line and carry on. A post-merge follow-up with a no-change result still calls
+`complete_retro_no_change` after a refusal.
 
 ## What not to do
 

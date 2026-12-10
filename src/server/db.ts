@@ -13,7 +13,7 @@ import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.t
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
-import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
+import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
@@ -417,7 +417,9 @@ let db: DatabaseSync | undefined;
 // 120: `worktree_slots.setup_stale`, set when the ignored-file sweep moves output out of a slot.
 // 121: the outcome ledger (`task_outcomes`, `task_outcome_lessons`, `session_retro_corrections`),
 //      three new empty tables written only while the `outcome-ledger` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 121;
+// 122: `retro_outcome_reports`, what each retro told the outcome ledger, a new empty table
+//      written only while the `outcome-ledger` flag is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 122;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -558,6 +560,13 @@ function createAppConfig(d: DatabaseSync): void {
   d.exec(CREATE_APP_CONFIG);
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+  // A fresh install has no allowlist anyone curated, so it starts with auto-trust on and says so
+  // in the row. An existing database has no such row until its operator saves a Workflows policy,
+  // and reads auto-trust as off (`keepPreFieldCommandConsent`): this write is the only thing that
+  // tells the two apart. `checksEnabled` is written at its shipped default so the row does not
+  // read as a policy that predates that switch.
+  d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+    .run(APP_CONFIG_ENTRIES.workflows.key, JSON.stringify({ checksEnabled: true, autoTrustRepos: true }));
 }
 
 /**
@@ -6384,6 +6393,41 @@ function migrate(d: DatabaseSync): void {
       observed_at  INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_session_retro_corrections_observed ON session_retro_corrections(observed_at);
+  `);
+
+  // What each retro told the outcome ledger (schema 122, `src/server/outcome-ledger/report.ts`
+  // checks it, `store.ts` writes it), only while the `outcome-ledger` flag is on. A report targets
+  // one completion, `(task_id, episode_key)`, where `episode_key` is the work episode id or `none`;
+  // a post-merge follow-up's report targets its SOURCE task, and `reporter_task_id` names the task
+  // whose session made it (the follow-up), whose pull request carries the lessons. `commits` and
+  // `lessons` are JSON, computed by the daemon at report time; nothing serves them until the
+  // report attaches. `outcome_id` is null until the report attaches to a `task_outcomes` row,
+  // and that is when the lesson rows are written. `retired_at` is set on the task's other waiting
+  // reports when a completion takes one: that completion ended their cycle, so a later completion
+  // never takes them. A target has at most one open (unattached, unretired) report, an outcome
+  // row at most one report.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS retro_outcome_reports (
+      id                TEXT PRIMARY KEY,
+      task_id           TEXT NOT NULL,
+      episode_key       TEXT NOT NULL,
+      session_id        TEXT NOT NULL,
+      reporter_task_id  TEXT NOT NULL,
+      review_id         TEXT,
+      result            TEXT NOT NULL CHECK (result IN (${sqlIn(RETRO_REPORT_RESULTS)})),
+      commits           TEXT NOT NULL DEFAULT '[]',
+      lessons           TEXT NOT NULL DEFAULT '[]',
+      outcome_id        TEXT REFERENCES task_outcomes(id),
+      reported_at       INTEGER NOT NULL,
+      attached_at       INTEGER,
+      retired_at        INTEGER,
+      updated_at        INTEGER NOT NULL,
+      CHECK ((outcome_id IS NULL) = (attached_at IS NULL)),
+      CHECK (outcome_id IS NULL OR retired_at IS NULL)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_unattached
+      ON retro_outcome_reports(task_id, episode_key) WHERE outcome_id IS NULL AND retired_at IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_outcome ON retro_outcome_reports(outcome_id);
   `);
 
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:
@@ -15187,6 +15231,21 @@ export function isSessionGoalSteering(noteKey: string, revision: number, instruc
   return !!openDb().prepare(`SELECT 1 FROM session_goal_steering
     WHERE note_key = ? AND revision <= ? AND instruction = ? LIMIT 1`)
     .get(noteKey, revision, instruction);
+}
+
+/**
+ * Whether every prompt revision after `after`, through `through`, resolved as recorded steering.
+ * A missing row - an amendment, a replacement, an unclear instruction that paused wrap-up, or a
+ * pruned note - answers false, so a caller can only ever widen on proof that nothing but steering
+ * came between. An unclear instruction resolved with newer prompts queued is stored as steering
+ * by `Registry.resolveGoal`, and counts.
+ */
+export function sessionGoalSteeringCovers(noteKey: string, after: number, through: number): boolean {
+  if (!Number.isSafeInteger(after) || !Number.isSafeInteger(through) || after < 0 || through < after) return false;
+  if (through === after) return true;
+  const row = openDb().prepare(`SELECT COUNT(*) AS n FROM session_goal_steering
+    WHERE note_key = ? AND revision > ? AND revision <= ?`).get(noteKey, after, through) as { n: number } | undefined;
+  return Number(row?.n) === through - after;
 }
 
 /** The caller must have observed sessions; an empty live-key set then means none remain. */

@@ -21,6 +21,8 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
+import { reportRetroOutcome } from "./outcome-ledger/report.ts";
+import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
@@ -73,6 +75,7 @@ import { sessionControlAuthorization, workflowDecisionAuthorization, type Author
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
+import { changeRepositoryTrust, WorkflowTrustChangeSchema } from "./home-dispatch/trust.ts";
 import {
   localPlanAuthorityContext,
   validatePlanReview,
@@ -3019,6 +3022,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(legacyWorkflowConfig());
   });
+  // One grant or revoke of repository trust, applied to the policy as it stands (the same update
+  // boundary as auto-trust), so `mctl trust` never replaces the allowlist with an older copy.
+  // Unlike the dashboard's same-origin settings writes, this is `mctl`'s route, so it requires the operator's
+  // daemon token like the rest of the token-guarded surface.
+  app.post("/api/workflows/trust", async (c) => {
+    if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, WorkflowTrustChangeSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    try {
+      const { policy, liveChanged, repoChanged } = changeRepositoryTrust(parsed.data);
+      return c.json({ liveEnabled: policy.liveEnabled, repoAllowlist: policy.repoAllowlist, autoTrustRepos: policy.autoTrustRepos, liveChanged, repoChanged });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    }
+  });
   app.get("/api/workflows/status", (c) => {
     const manager = workflowManager();
     return manager
@@ -5883,6 +5901,31 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ task: result.task, sourceTaskId: result.sourceTaskId, replayed: result.replayed });
   });
 
+  // FR-06: a retro tells the outcome ledger what it produced (`report_retro_outcome`). Like the
+  // no-change exit above, the body names no task: the daemon attributes the session, decides
+  // which completion the report settles, checks the review and reads the commits itself
+  // (`outcome-ledger/report.ts`). Behind the `outcome-ledger` preview.
+  app.post("/mcp/retros/outcome", requireFeature(OUTCOME_LEDGER_FLAG_ID), async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, ReportRetroOutcomeSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd, result, reviewId, commits } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    const task = registry.taskForSession(session.id, cwd);
+    if (!task) return c.json({ error: "no task is attributed to this session" }, 404);
+    const outcome = await reportRetroOutcome({
+      sessionId: session.id,
+      cwd,
+      task,
+      result,
+      reviewId: reviewId ?? null,
+      commits: commits ?? [],
+    });
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    return c.json(outcome);
+  });
+
   app.post("/mcp/questions/list", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, ListOpenQuestionsSchema);
@@ -6641,6 +6684,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true });
   });
 
+  /**
+   * A human composer send. Only the operator's own dashboard can carry a recalled spoken row back
+   * out as a voice request; any other caller's send is typed, as it always was.
+   */
+  function submitComposerMessage(manager: PendingTurnManager, c: Context, sessionId: string,
+    data: { text: string; answerAloud?: boolean; answerCommand?: boolean; recalledTurnId?: string }) {
+    const operator = sessionControlCallerRefusal(c) === null;
+    if (!operator || !data.recalledTurnId) return manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand);
+    const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand);
+    // As the spoken deliverer does: queued speech can convert an open question now, not at its next poll.
+    if (result.pendingTurn?.spokenWords !== undefined) reviews.tryFileForQueuedSpeech(sessionId);
+    return result;
+  }
+
   app.post("/api/sessions/:id/send", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
@@ -6658,7 +6715,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: refusal.error }, refusal.status);
     }
     if (origin === "human" && parsed.data.submit && pendingTurns) {
-      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
+      const result = submitComposerMessage(pendingTurns, c, session.id, parsed.data);
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
@@ -6990,7 +7047,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     // A stack prompt is never buffered: its claim settles on THIS delivery's outcome.
     if (origin === "human" && parsed.data.buffer && pendingTurns && !parsed.data.stack) {
-      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
+      const result = submitComposerMessage(pendingTurns, c, session.id, parsed.data);
       // Retained for the delivery seam, exactly as /send does: the row reaches the agent later,
       // through `onTurnDelivered`, and without this that `send` is recorded with no actor.
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));

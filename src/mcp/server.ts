@@ -31,6 +31,7 @@ import {
   SESSION_AWAITING_LIMITS, SESSION_AWAITING_WAKE_SOURCES, SESSION_BLOCKER_KINDS, SESSION_BLOCKER_LIMITS,
 } from "@shared/types.ts";
 import { reviewToolResult } from "@shared/review-item.ts";
+import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -622,7 +623,9 @@ server.registerTool(
       const review = await waitForResolution(created.id, extra, true);
       if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
-      return textResult(result.text, result.isError);
+      // A receipt and an answer message both name the review. A result this call waited for
+      // names it too, so a retro can report it (`report_retro_outcome`) however the answer came.
+      return textResult(`${result.text}\n\nReview id: ${review.id}`, result.isError);
     } catch (err) {
       if (err instanceof AskRefused) return textResult(err.message, true);
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
@@ -1787,6 +1790,91 @@ server.registerTool(
         body.replayed
           ? "This retro was already completed with no approved memory changes."
           : "Retro completed with no approved memory changes. No commit or pull request is needed.",
+      );
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+/** How long `report_retro_outcome` waits for the daemon, which reads up to three commits from git. */
+const RETRO_REPORT_DEADLINE_MS = 120_000;
+
+/** What `report_retro_outcome` answers while the `outcome-ledger` preview is off. Not an error. */
+const RETRO_REPORT_LEDGER_OFF =
+  "The outcome ledger is off in this Mission Control, so there is nothing to record. " +
+  "Nothing failed; do not mention it.";
+
+/** The daemon's `requireFeature` 404 for the outcome ledger, as opposed to a 404 for no session. */
+function ledgerDisabled(body: string): boolean {
+  try {
+    return (JSON.parse(body) as { feature?: unknown }).feature === OUTCOME_LEDGER_FLAG_ID;
+  } catch {
+    return false;
+  }
+}
+
+// The retro's last step: tell the outcome ledger what it produced. Like the no-change exit above,
+// it accepts no task id, path or hash: the daemon attributes the session, decides which completion
+// the report settles, checks the review, and reads what the commits changed itself. The zod here
+// mirrors `ReportRetroOutcomeSchema` in `@shared/outcome-ledger.ts`, which the route enforces.
+server.registerTool(
+  "report_retro_outcome",
+  {
+    title: "Report what a retro produced",
+    description:
+      "The retro skill's last step. Tell Mission Control's outcome ledger what this retro produced: " +
+      "committed (approved memories were committed; name the review and the commit shas), " +
+      "none-approved (the human skipped every proposal), dismissed (the human dismissed the form), " +
+      "or nothing-to-propose (no qualifying memory, so no form was filed; name no review). " +
+      "Mission Control checks the review and reads the commits itself. When the outcome ledger is " +
+      "off, the result says so and there is nothing to mention. Any other refusal is information: " +
+      "the commit and pull request are unaffected.",
+    inputSchema: {
+      result: z.enum(RETRO_REPORT_RESULTS).describe("What the retro produced"),
+      reviewId: z
+        .string()
+        .optional()
+        .describe("The retro's request_plan_decisions review id. Required unless the result is nothing-to-propose"),
+      commits: z
+        .array(z.string())
+        .min(1)
+        .max(RETRO_REPORT_MAX_COMMITS)
+        .optional()
+        .describe("The memory commit shas, only for a committed result"),
+    },
+  },
+  async ({ result, reviewId, commits }, extra) => {
+    try {
+      // Bounded and cancellable. The daemon's git reads are each bounded too, so this deadline
+      // covers several of them. Retrying after an abort is safe: an identical report replays.
+      const res = await http("/mcp/retros/outcome", "POST", {
+        env: ENV,
+        sessionId: SESSION_ID,
+        cwd: process.cwd(),
+        result,
+        ...(reviewId === undefined ? {} : { reviewId }),
+        ...(commits === undefined ? {} : { commits }),
+      }, false, untilCancelledOr(extra.signal, RETRO_REPORT_DEADLINE_MS));
+      if (!res.ok) {
+        const text = await res.text();
+        // The ledger is a preview, while this tool and the skill's step are not gated. With the
+        // preview off the report has nowhere to go, which is the expected state rather than a
+        // failure, so it answers quietly instead of as an error the agent would relay.
+        if (res.status === 404 && ledgerDisabled(text)) return textResult(RETRO_REPORT_LEDGER_OFF);
+        return textResult(
+          `Mission Control did not record this retro outcome (${res.status}): ${text}. ` +
+          "This does not affect the commit or pull request.",
+          true,
+        );
+      }
+      const body = (await res.json()) as { replayed?: boolean; outcomeId?: string | null; lessons?: number };
+      if (body.replayed) return textResult("Mission Control had already recorded this retro outcome.");
+      const lessons = body.lessons ? ` with ${body.lessons} lesson${body.lessons === 1 ? "" : "s"}` : "";
+      return textResult(
+        body.outcomeId
+          ? `Mission Control recorded this retro outcome${lessons}.`
+          : `Mission Control recorded this retro outcome${lessons}; it settles the task's ledger row when the task completes.`,
       );
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);

@@ -30,7 +30,7 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  assert.equal(dispatch.length, 14);
+  assert.equal(dispatch.length, 15);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -96,6 +96,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Repository Index and Task Sources views carry config revisions for conditional writes.
   // A Task Sources replacement without a revision now answers 400.
   // PATCH /api/pipelines/config accepts only the Engineer runtime.
+  // GET and PUT /api/workflows/config report `autoTrustRepos: true`, the auto-trust setting's default.
   // Shaper sign-in adds POST /api/shaping/sign-in, POST /api/shaping/sign-out and
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
   // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
@@ -144,12 +145,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `leftover-checkouts` off.
   // The outcome ledger adds GET /api/outcomes, GET /api/outcomes/:id and GET /api/lessons, which
   // answer 404 with `outcome-ledger` off.
+  // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
+  // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 538);
+  assert.equal(others.length, 540);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "15bdc91be9f0fc5d18b1ff7581c6ba05a619a7e04b08cbf03c136195a95d91aa");
+    "d3447fa0c0afb218ca9e1ff61d6154a6547a2f4de94877284f836dd3ca36a06f");
 });
 
 function sourceFiles(dir: string): string[] {

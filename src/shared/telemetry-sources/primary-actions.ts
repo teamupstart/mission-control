@@ -79,6 +79,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/mcp/awaiting/clear", "session.awaiting_clear", "sessions"],
   ["POST", "/api/sessions/:id/awaiting/clear", "session.awaiting_clear", "sessions"],
   ["POST", "/mcp/retros/no-change", "session.retro_no_change", "sessions"],
+  ["POST", "/mcp/retros/outcome", "session.retro_outcome", "sessions"],
   ["POST", "/api/sessions/:id/pending-turns/:turnId/retry", "conversation.retry", "sessions"],
   ["POST", "/api/sessions/:id/pending-turns/:turnId/resolve", "conversation.resolve", "sessions"],
   ["POST", "/api/uploads", "conversation.attach", "sessions"],

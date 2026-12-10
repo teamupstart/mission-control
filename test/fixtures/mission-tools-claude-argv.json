@@ -4,7 +4,7 @@
   "--mcp-config",
   "<STATE_HOME>/ask-channel/mcp.json",
   "--allowed-tools",
-  "mcp__mission-control__request_input,mcp__mission-control__request_plan_decisions,mcp__mission-control__submit_ensemble_result",
+  "mcp__mission-control__request_input,mcp__mission-control__request_plan_decisions,mcp__mission-control__report_retro_outcome,mcp__mission-control__submit_ensemble_result",
   "--disallowed-tools",
   "AskUserQuestion",
   "--append-system-prompt",

@@ -249,6 +249,7 @@ import {
 } from "./external-binding.ts";
 import {
   WorkflowStore,
+  WorkflowRunLifecycleError,
   WORKFLOW_RETENTION_BATCH_SIZE,
   type RunCursor,
   type ForemanCompletionStoreInput,
@@ -291,6 +292,7 @@ import {
   workflowDecisionRecordingOrder,
   newestOpenInspectorPr,
   primaryRepoPrForTask,
+  sessionGoalSteeringCovers,
   workEpisodeRepoPr,
   taskReposFor,
   workCycleFor,
@@ -4049,17 +4051,30 @@ export class WorkflowManager {
       ? { status: "waiting_for_new_head" as const, phase: "inspector_findings" as const,
           gateState: inspectorGate as unknown as WorkflowJson }
       : this.parkedRestoreForGrant(run);
-    const updated = this.store.grantRunRepairRounds(run.id, granted, restore, latest.round + 1, {
-      kind: "repair_rounds_granted",
-      payload: {
-        requestId: input.requestId,
-        from: run.maxRepairRounds,
-        to: granted,
-        round: latest.round,
-        resumed: restore?.status ?? null,
-        ...(restore?.status === "waiting_for_new_head" ? { currentObservationRequired: true } : {}),
-      },
-    }, now);
+    let updated: WorkflowRun | null;
+    try {
+      updated = this.store.grantRunRepairRounds(run.id, granted, restore, latest.round + 1, {
+        kind: "repair_rounds_granted",
+        payload: {
+          requestId: input.requestId,
+          from: run.maxRepairRounds,
+          to: granted,
+          round: latest.round,
+          resumed: restore?.status ?? null,
+          ...(restore?.status === "waiting_for_new_head" ? { currentObservationRequired: true } : {}),
+        },
+      }, now);
+    } catch (error) {
+      // Only the lifecycle table's refusal is a refusal. The transaction rolled back, so the
+      // run is untouched. Any other store failure is a server fault and keeps its 500.
+      if (!(error instanceof WorkflowRunLifecycleError)) throw error;
+      console.warn(`[workflow] run=${run.id} grant refused by lifecycle: ${error.message}`);
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "The run cannot be moved back into its parked phase after this grant. Resubmit it instead.",
+      };
+    }
     if (!updated) {
       return { ok: false, reason: "conflict", message: "The run finished before the grant landed" };
     }
@@ -5067,14 +5082,20 @@ export class WorkflowManager {
     return observed.checks === session.prChecks ? observed : null;
   }
 
-  /** The completed run's due publication handoff for this exact claim, or null. */
+  /**
+   * The completed run's due publication handoff for this exact claim, or null.
+   *
+   * The claim's intent must be the run's frozen intent, or that intent advanced only by recorded
+   * steering. Steering never changes acceptance criteria, so it cannot make unchanged accepted
+   * content need another review; any amendment, replacement or unclear revision still does.
+   */
   private completedPublication(binding: WorkflowBinding, run: WorkflowRun | null, claim: WorkflowCompletionClaim) {
     if (claim.completionKind !== "prompted" || !claim.expectedIntent || !claim.expectedWorkCycle) return null;
     const source = run?.intent?.intentSource;
     if (!run || run.status !== "completed" || run.workflowVersionId !== binding.workflowVersionId
       || source?.objectiveVersion !== claim.expectedIntent.objectiveVersion
-      || source.promptRevision !== claim.expectedIntent.promptRevision
-      || source.resolvedPromptRevision !== source.promptRevision) return null;
+      || source.resolvedPromptRevision !== source.promptRevision
+      || !sessionGoalSteeringCovers(binding.noteKey, source.promptRevision, claim.expectedIntent.promptRevision)) return null;
     const handoff = this.store.publicationHandoff(run.id, claim.expectedWorkCycle.generation);
     if (!handoff) return null;
     const terminal = this.store.latestSubmission(run.id);

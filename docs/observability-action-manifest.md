@@ -263,6 +263,7 @@ The MCP `http` boundary supplies declared agent provenance and an operation ID. 
 | `adopt_pipeline_run` | Pipeline owner, `pipeline.adopt` |
 | `report_pipeline_workspace` | Pinned workspace owner, `pipeline.workspace` |
 | `complete_retro_no_change` | Retrospective owner, `session.retro_no_change` |
+| `report_retro_outcome` | Retrospective owner, `session.retro_outcome` |
 | `submit_ensemble_result` | Generic ensemble submission owner, `ensemble.submit` |
 | `get_plan_publication_context` | Publication-context read, explicitly excluded |
 | `submit_workflow_evidence` | Evidence owner, `runs.evidence_register`; capability probe excluded |

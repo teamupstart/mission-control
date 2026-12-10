@@ -4030,6 +4030,93 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
   });
 }
 
+// Human instructions the Goal pipeline resolved while the review was in flight, or after its
+// publication and before the author's idle. Steering never changes acceptance criteria, so the
+// accepted publication still owns that idle; an amendment, even one followed by steering, does not.
+const STEERING_SCENARIOS = [
+  "no later instruction", "steering before the PR action", "steering after End", "amendment before the PR action",
+  "amendment followed by steering",
+] as const;
+for (const [index, scenario] of STEERING_SCENARIOS.entries()) {
+  test(`Foreman idle handoff after a publication with ${scenario}`, async t => {
+    const { adoptInspectorPr, readSessionGoalSteering, updateInspectorPr } = await import("../src/server/db.ts");
+    const number = 2290 + index;
+    const key = `owner/repo#${number}`;
+    const objective = "Publish the reviewed plan";
+    const h: Harness = await harness(`steering-publication-${index}`, {
+      pullRequest: true, realLedger: true, probeEvidence: true, evidenceReadinessPolicy: "criterion_mapped_v1",
+    });
+    // The refiner's own write: a steer records its durable note, anything else records none.
+    const resolve = (instruction: string, relationship: "steer" | "amend") => {
+      const revision = h.registry.getGoal(h.sessionId)!.promptRevision + 1;
+      h.registry.resolveGoal(h.sessionId, {
+        prompt: instruction, text: objective, objective, focus: instruction, relationship,
+        rationale: relationship === "steer" ? "Sequence only" : "Adds a criterion", objectiveVersion: 1,
+        promptRevision: revision, resolvedPromptRevision: revision, pendingPrompts: [], source: "model",
+      }, instruction);
+    };
+    const steeringRevisions = (noteKey: string) =>
+      readSessionGoalSteering(noteKey, Number.MAX_SAFE_INTEGER).map(note => note.revision);
+    try {
+      h.repository.root = `/repo/steering-${number}`;
+      const runId = await runToAction(h, true);
+      const noteKey = h.store.getBinding(h.store.getRun(runId)!.bindingId)!.noteKey;
+      await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "no PR action");
+      if (scenario === "steering before the PR action") resolve("Okay, I bypassed what was blocking you", "steer");
+      if (scenario.startsWith("amendment")) resolve("Also show the alias", "amend");
+      if (scenario === "amendment followed by steering") resolve("Carry on with the workflow", "steer");
+      const revisionBefore = h.registry.getGoal(h.sessionId)!.promptRevision;
+      const notesBefore = steeringRevisions(noteKey);
+      // The PR action's own echo is the daemon's words: it is neither a revision nor steering.
+      h.reportPrompt(h.store.listDeliveries(runId).find(d => d.state === "delivered")!.payload);
+      assert.equal(h.registry.getGoal(h.sessionId)!.promptRevision, revisionBefore, "the PR packet echo moved the Goal");
+      assert.deepEqual(steeringRevisions(noteKey), notesBefore, "the PR packet echo was recorded as steering");
+      h.head.sha = "published";
+      h.runActionTurn();
+      adoptInspectorPr({
+        key, url: `https://github.com/owner/repo/pull/${number}`, owner: "owner", repo: "repo", number,
+        repoRoot: h.repository.root, cwd: "/repo", sessionId: h.sessionId, source: "hook", state: "open",
+        headSha: null, reviewPosture: null, round: 0, lastReviewedAt: null, lastError: null, failCount: 0,
+        lastFailKind: null, nextAttemptAt: null, lastAttemptSha: null, mergedAt: null, mergeBlock: null,
+        observedHeadSha: null, observedState: null, observedAt: null, headRefName: null, title: null,
+        adoptedAt: Date.now(), updatedAt: Date.now(),
+      });
+      await h.manager.sweepSessionActions(SETTLED());
+      await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication did not complete");
+      assert.equal(h.store.getRun(runId)?.intent?.intentSource?.promptRevision, 1, "the run froze the opening revision");
+      const accepted = h.store.listSubmissions(runId).map(s => s.id);
+      const reading = Date.now();
+      updateInspectorPr(key, { observedHeadSha: h.full("published"), observedState: "OPEN", observedAt: reading + 1,
+        headRefName: "feature" }, reading + 1);
+
+      await h.restartDaemon();
+      if (scenario === "steering after End") resolve("Resubmit a bug report if that is a real issue", "steer");
+      h.runActionTurn();
+      const cycle = h.registry.getSession(h.sessionId)!.workCycle!;
+      const { client, cfg, claims } = configurePublicationForeman(t, h);
+      const session = h.registry.getSession(h.sessionId)!;
+      assert.ok(await processPromptedWrapup(client, cfg, session, [session], h.registry.getQueue(h.sessionId), new Set()));
+      assert.equal(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, cycle.generation);
+      const control = scenario === "no later instruction";
+      assert.ok(claims.length > 0 && claims.every(claim => (claim.expectedIntent.promptRevision > 1) !== control),
+        control ? "the control claim kept the frozen revision" : "the claim carried the later revision");
+      const binding = h.store.getRun(runId)!.bindingId;
+      const runs = h.store.listRuns().filter(run => run.bindingId === binding);
+      if (control || scenario.startsWith("steering")) {
+        assert.deepEqual(runs.map(run => run.id), [runId], `${scenario}: unchanged accepted work started no new review`);
+        assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), accepted, "and captured nothing new");
+        assert.equal(h.store.publicationHandoffTree(runId, cycle.generation), null, "the accepted handoff was spent");
+        return;
+      }
+      assert.equal(runs.length, 2, `${scenario} must earn a fresh review`);
+      const latest = h.store.latestRunForBinding(binding)!;
+      assert.notEqual(latest.id, runId);
+      assert.equal(latest.triggerSource, "foreman");
+      assert.notEqual(h.store.publicationHandoffTree(runId, cycle.generation), null, "the accepted handoff stays unspent");
+    } finally { await h.stop(); }
+  });
+}
+
 // The readback awaits Git and GitHub before the claim reaches the store. A claim whose
 // publication offers no comparison probe used to reach the store with what it read before that
 // await: a repository that became a target meanwhile was never reviewed, and a blocker or a

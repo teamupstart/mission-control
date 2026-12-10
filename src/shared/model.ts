@@ -37,6 +37,17 @@ export function coreModelId(id: string): string {
     .trim();
 }
 
+/**
+ * The model a live session runs, by the name its card shows: the model the session last reported,
+ * else the one it was launched with. Null until either is known.
+ */
+export function sessionModelLabel(session: {
+  meta: { model: string | null } | null;
+  configuredModel?: string | null;
+}): string | null {
+  return session.meta?.model ?? modelLabel(session.configuredModel);
+}
+
 /** Title-case a lowercase family token: "opus" -> "Opus". */
 function cap(s: string): string {
   return s ? s[0]!.toUpperCase() + s.slice(1) : s;

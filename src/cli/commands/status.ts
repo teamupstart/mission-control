@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { daemonBaseUrl, readDaemonToken } from "../../mod/daemon-link.ts";
+import { daemonBaseUrl } from "../../mod/daemon-link.ts";
+import { daemonCall } from "../daemon-call.ts";
 import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
 import type { CommandSpec } from "./types.ts";
@@ -11,23 +11,29 @@ export const STATUS_TIMEOUT_MS = 1500;
 
 const FLAGS = new Set(["--json", "--line"]);
 
-/** The global block from the daemon, or null when it is down, refuses, or answers something else. */
-async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<HomeDispatchGlobal | null> {
+/** The global block from the daemon, or why there is none, in words a person can act on. */
+type GlobalReading = { global: HomeDispatchGlobal } | { problem: string };
+
+async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<GlobalReading> {
+  const base = daemonBaseUrl(io.env);
+  let response: Response;
   try {
-    const token = await readDaemonToken(io.env, (path) => readFile(path, "utf8"));
-    const call = io.fetch ?? ((url, init) => fetch(url, init));
-    const response = await call(`${daemonBaseUrl(io.env)}/dispatch/inbox?repo=${encodeURIComponent("*")}`, {
-      headers: { "x-harness-token": token, "x-harness-surface": "cli" },
-      signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
-      redirect: "error",
+    response = await daemonCall({
+      env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)),
+      path: `/dispatch/inbox?repo=${encodeURIComponent("*")}`, timeoutMs: STATUS_TIMEOUT_MS,
     });
-    if (!response.ok) return null;
-    const body = (await response.json()) as { global?: unknown };
-    const parsed = HomeDispatchGlobalSchema.safeParse(body.global);
-    return parsed.success ? parsed.data : null;
   } catch {
-    return null;
+    return { problem: `the Mission Control daemon did not answer at ${base} (is the app running?)` };
   }
+  if (response.status === 401) return { problem: "the daemon refused the token (run `mctl doctor`)" };
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { feature?: unknown } | null;
+    if (response.status === 404 && body?.feature === "headless-mode") return { problem: "headless mode is off (run `mctl setup`, or turn on the headless-mode preview in Mission Control)" };
+    return { problem: `the daemon answered HTTP ${response.status} (run \`mctl doctor\`)` };
+  }
+  const body = (await response.json().catch(() => null)) as { global?: unknown } | null;
+  const parsed = HomeDispatchGlobalSchema.safeParse(body?.global);
+  return parsed.success ? { global: parsed.data } : { problem: "the daemon's answer is not one this mctl reads (run `mctl doctor`)" };
 }
 
 export const command: CommandSpec = {
@@ -42,13 +48,14 @@ export const command: CommandSpec = {
       io.stderr(`mctl status: ${unknown !== undefined ? `unexpected argument ${unknown}` : "--json and --line cannot be combined"}\nusage: ${command.usage}\n`);
       return 2;
     }
-    const global = await readGlobal(io);
+    const reading = await readGlobal(io);
     const quiet = args.length > 0;
-    if (!global) {
+    if ("problem" in reading) {
       // `--line` and `--json` feed other programs: say nothing, fail fast.
-      if (!quiet) io.stderr("mctl status: the Mission Control daemon did not answer (is the app running, and headless mode on?)\n");
+      if (!quiet) io.stderr(`mctl status: ${reading.problem}\n`);
       return 1;
     }
+    const global = reading.global;
     if (args.includes("--json")) io.stdout(`${JSON.stringify(global)}\n`);
     else if (args.includes("--line")) io.stdout(`${statusLine(global)}\n`);
     else io.stdout(`${statusLines(global).join("\n")}\n`);

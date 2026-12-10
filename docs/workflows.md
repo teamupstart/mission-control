@@ -1314,7 +1314,9 @@ The steering log consumes accepted revisions from the Goal pipeline, whose autho
 suppresses daemon-delivered prompt echoes before they enter the pending queue. A later human
 retype remains an accepted instruction even if the transcript still labels the earlier delivery
 as automation. Accepted pending revisions and recorded steering survive restarts. Amendments,
-replacements and unclear instructions are not steering. No historical steering is backfilled.
+replacements and an unclear instruction that pauses wrap-up are not steering. An unclear instruction
+judged while a newer one is already waiting is [kept as steering](sessions.md#goal). No historical
+steering is backfilled.
 
 Creating a run also CLASSIFIES the ask it just froze, in the same transaction, so no run can
 exist without a verdict. The verdict is one of `automation` (the ask matches a payload Mission
@@ -3059,6 +3061,17 @@ commit ID before the checkout probe and again when it spends the handoff. A diff
 commit starts a fresh review even if it has the same tree. Another pending observation
 can extend the handoff again. A passing observation spends the final handoff. An explicit
 **Run again** starts a separate review.
+
+The author's idle after End belongs to the completed publication while the session's intent is
+still the run's frozen intent, or that intent has advanced only by recorded steering. Steering
+never changes acceptance criteria, so a message such as "I bypassed what was blocking you",
+typed while the run is in flight or after it publishes, does not make unchanged accepted content
+earn a second review. The objective version must still match, and every later revision must be in
+the durable steering log. An amendment, a replacement, or an unclear instruction that paused
+wrap-up has no steering row, so it breaks that run and starts a fresh review, even when steering
+follows it. An unclear instruction judged while a newer one was already waiting is
+[kept as steering](sessions.md#goal), and counts like any other steering. A pruned note proves
+nothing either.
 
 Without an Inspector head, the published head comes from the completed Pull Request action. That
 action completes on adoption and keeps the head the adoption ledger held at that moment. The

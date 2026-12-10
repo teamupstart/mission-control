@@ -235,9 +235,14 @@ function scriptSleep(sleptMs: number): () => void {
   // On `performance.now()`, not `Date.now()`: a deadline of a millisecond or two can come due
   // before the millisecond wall clock has moved at all, and a clock that reads zero elapsed
   // reports zero sleep, which would let the timer fire on the wall clock after all.
+  // `setAwakeTimeout` reads the suspension and then the wall clock in two calls. While the sleep
+  // runs it must report the whole interval as asleep, so a stall between those reads (a loaded
+  // CI runner) cannot appear as awake time and trip a 1 ms deadline. The slack covers that gap;
+  // once the sleep is spent the total is capped and the awake budget runs as before.
+  const readSlackMs = 50;
   return configureHostSuspendClock({
     mark: () => ({ at: performance.now(), suspendedMs: 0 }),
-    suspendedMsSince: (since) => Math.min(sleptMs, performance.now() - since.at),
+    suspendedMsSince: (since) => Math.min(sleptMs, performance.now() - since.at + readSlackMs),
   });
 }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { act, cards, model, queued, registry, say, reviews, roster, voiceStateStore } from "./helpers/voice-http.ts";
+import { act, applyFeatureFlagIntent, cards, model, queued, registry, say, reviews, roster, voiceStateStore } from "./helpers/voice-http.ts";
+import { VOICE_CARD_FILL_FLAG } from "../src/shared/voice.ts";
 import { optionLetter } from "../src/shared/voice-answers.ts";
 import { answers, mockCaptureClock, put, question, show } from "./helpers/voice-question.ts";
 
@@ -1393,4 +1394,123 @@ test("with the Cancel window Off, a spoken answer followed by a separated Cancel
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(registry.getReview(q.id)?.status, "answered");
   assert.deepEqual(queued("Will"), ["check it"]);
+});
+
+test("pick, choose and select answer like option, and fall back to a message when no question is open", async () => {
+  await say("Steve, pick B", "no-question-pick");
+  assert.deepEqual(answers(), []);
+  await act("no-question-pick", "send-now");
+  assert.deepEqual(queued("Steve"), ["pick B"]);
+  const q = question();
+  await show([q.id]);
+  for (const text of ["Steve, pick B", "Steve, choose option two", "Steve, select the second one", "Steve, I pick two.", "Steve, pick b"]) {
+    await say(text);
+    assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["postgres"], text);
+    await say("cancel");
+  }
+  // Only a letter, number or ordinal makes a choice. Anything else is a message even beside an open question.
+  for (const [i, text] of ["pick a name for the branch", "select it", "pick up", "choose me", "pick us"].entries()) {
+    await say("Steve, " + text, "pick-message-" + i);
+    assert.deepEqual(answers(), [], text);
+    await act("pick-message-" + i, "send-now");
+    assert.equal(queued("Steve").at(-1), text, text + " stays a message");
+  }
+});
+
+test("with card fill on, unnamed speech answers only a focused question card", async t => {
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const q = question();
+  await say("option two");
+  assert.deepEqual(answers(), [], "no card is showing");
+  await show([q.id]);
+  for (const text of ["option two", "S option B", "Yeah. Pick B.", "Postgres", "the second one"]) {
+    await say(text);
+    assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["postgres"], text);
+    await say("cancel");
+  }
+  await say("we should wait for benchmarks");
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "q", selected: [], other: "we should wait for benchmarks" }]);
+  await say("cancel");
+  for (const text of ["Steve, check the build", "Steve, option B", "Steve, my answer is Postgres", "Steve, pick B"]) {
+    await say(text, "named-" + text.length);
+    assert.deepEqual(answers(), [], text);
+    await act("named-" + text.length, "send-now");
+    assert.equal(queued("Steve").at(-1), text.slice("Steve, ".length), "a call sign always sends a message");
+  }
+  assert.equal(registry.getReview(q.id)?.status, "pending");
+});
+
+test("a checkbox question takes several badges, or several options from the model", async t => {
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const q = reviews.create("sdk:Steve", "input", "Which packages?", "Which packages?", [{ id: "q", question: "Which packages?", multiSelect: true,
+    options: [{ id: "web", label: "web" }, { id: "server", label: "server" }, { id: "cli", label: "cli" }] }]);
+  await show([q.id]);
+  await say("A C");
+  assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["web", "cli"]);
+  await say("cancel");
+  const decide = t.mock.method(model, "decide", () => ({ rung: "job", detail: "", answers: [
+    { choice: "not-chosen", confidence: 1 }, { choice: "chosen", confidence: 1 }, { choice: "chosen", confidence: 1 }] }));
+  await say("the server and the command line");
+  assert.equal(decide.mock.calls[0]?.arguments[0]?.length, 3);
+  assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["server", "cli"]);
+});
+
+test("a checkbox question refuses letters past its options and keeps pending when the model fails", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const q = reviews.create("sdk:Steve", "input", "Which targets?", "Which targets?", [{ id: "q", question: "Which targets?", multiSelect: true,
+    options: [{ id: "mac", label: "macOS" }, { id: "linux", label: "Linux" }] }]);
+  await show([q.id]);
+  const decide = t.mock.method(model, "decide", () => { throw new Error("provider failed"); });
+  for (const text of ["A C", "reply, B C"]) {
+    await say(text);
+    assert.equal(cards.at(-1)?.detail, "No matching option.", text);
+    assert.deepEqual(answers(), [], text);
+  }
+  assert.equal(decide.mock.callCount(), 0, "badge letters never reach the model");
+  for (const attempt of ["exception", "exhausted ladder"]) {
+    if (attempt === "exhausted ladder") decide.mock.mockImplementation(() =>
+      ({ rung: "none" as const, answers: [{ choice: null, confidence: 0 }, { choice: null, confidence: 0 }], detail: "job timed out", failed: true }));
+    await say("both desktop platforms");
+    assert.equal(cards.at(-1)?.detail, "Could not match an option. Try again.", attempt);
+    assert.deepEqual(answers(), [], attempt);
+    assert.equal(registry.voiceRouter!.pendingVoiceActions.length, 0, attempt);
+    t.mock.timers.tick(1001);
+    assert.equal(registry.getReview(q.id)?.status, "pending", attempt);
+  }
+  await say("A B");
+  assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["mac", "linux"], "a retry with valid letters answers");
+});
+
+test("short dictated words on a checkbox question are an answer, not badges", async t => {
+  mockCaptureClock(t);
+  const q = reviews.create("sdk:Steve", "input", "Which targets?", "Which targets?", [{ id: "q", question: "Which targets?", multiSelect: true, allowOther: true,
+    options: [{ id: "mac", label: "macOS" }, { id: "linux", label: "Linux" }] }]);
+  await show([q.id]);
+  const decide = t.mock.method(model, "decide", () => ({ rung: "job" as const, detail: "", answers: [{ choice: null, confidence: 0 }, { choice: null, confidence: 0 }] }));
+  for (const text of ["do it", "up to me"]) {
+    await say("reply, " + text);
+    assert.notEqual(cards.at(-1)?.detail, "No matching option.", text);
+    assert.deepEqual(answers()[0]?.selections, [{ decisionId: "q", selected: [], other: text }], text + " becomes the written answer");
+    await say("cancel");
+  }
+  assert.equal(decide.mock.callCount(), 2, "the model reads short words before they become Other");
+});
+
+test("with card fill on, a negated choice does not answer a focused question", async t => {
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const q = question();
+  await show([q.id]);
+  const decide = t.mock.method(model, "decide");
+  for (const text of ["not option B", "don't pick B", "do not choose two"]) {
+    await say(text);
+    assert.deepEqual(answers(), [], text);
+  }
+  assert.equal(decide.mock.callCount(), 0);
+  await say("option B");
+  assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["postgres"]);
 });

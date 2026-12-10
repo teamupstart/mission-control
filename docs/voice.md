@@ -571,7 +571,10 @@ message immediately, during a hold or not.
 
 “Will, grab the door” and “Will you grab the door” both address Will. Voice compares the whole
 first word after normalizing case and boundary punctuation. The exact first word takes priority
-over a longer call sign. A later mention alone (“Please ask Will”) is ignored. With
+over a longer call sign. A later mention alone (“Please ask Will”) is ignored.
+A call sign heard twice in a row stays in the message, so “Deploy, deploy to staging” reaches
+Deploy as “deploy to staging”. Only a card command after the repeat drops it: “Saffron Saffron,
+first one A” fills the plan form and “Saffron Saffron, submit” submits it. With
 [prefix recovery](#prefix-recovery-preview) on, a call sign within the first five words also
 addresses, unless a relay word such as “ask” comes before it. Timing is
 descriptive only. Recently heard measures from the last address word to the first message word,
@@ -2998,7 +3001,10 @@ With a question card open in the focused dashboard, say “Steve, option B” or
 “Reply, neither yet” fills the text field of the focused question, including a question from an
 agent without a spoken name. If several cards from one agent are open, focus the one you mean.
 Choice-only cards show an option example in the footer. Cards that accept text also show how to dictate it.
-A bare answer matches a unique option label first. “Option two” always selects the second option. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
+A bare answer matches a unique option label first. “Option two” always selects the second option.
+“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. They count
+only before a letter, number or ordinal, so “Steve, pick a name for the branch” stays a message. With no
+open question, “Steve, pick B” goes to Steve as a message instead of showing a notice. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
 Other wording uses the option matcher. If the lookup fails, the card asks you to try again and the question stays pending.
 Asking for an unavailable option or a recommendation without a single recommended choice
 shows “No matching option.” The Other field stays as you left it and no countdown starts.
@@ -3064,10 +3070,38 @@ question. Turning voice back on refreshes the report, even when the dashboard sh
 A disconnected stream's report expires after ten seconds.
 A window that cannot confirm its state during a companion submit must answer a fresh focus request before it can take over the footer. A dashboard already showing that footer keeps it. Restarting voice preserves the clock calibration for dashboards that stay connected.
 
+### Card fill without a name (preview)
+
+Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
+default) to answer the focused card without a call sign. With a question or plan card focused in
+the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
+“first one A, second one B”, “option two”, “pick B”, “Postgres”, “my answer is Postgres” or
+“submit”. Fillers such as “Yeah.” go first. Before a choice phrase, up to two single-letter sounds
+are skipped as well, so “S option A” selects A. Other leading words are never skipped, so “I will
+submit” is not “submit”. Speech that opens with a negation (“don't submit”, “not option B”, “do not
+pick B”, “never first one A”) does nothing to the card. A lone “No.” can still answer a Yes/No card.
+
+Filling is hybrid. A fixed phrase fills the card at once, with no model. Any other speech goes to
+the [decision model](#the-model-step) with the whole card: each radio decision is one question, and
+each option of a checkbox decision is asked whether the speaker chose it, so “pick and select but
+not choose” ticks two boxes. A decision the speech does not settle keeps its draft. If the model
+settles nothing, the card shows “No matching decision” and the draft stays. The model only fills:
+a plan still sends only on a plain “submit” or a click.
+
+With the preview on, a call sign always starts a message: “Steve, option B”, “Steve, first one A”
+and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name and
+say so. `cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
+`src/server/voice/plan-forms.ts` strips the leading words, and `modelCardFill` in
+`src/server/voice/card-fill.ts` asks the model.
+
 ### Fill a plan form by voice
 
 Open the plan form in the foreground dashboard. Say “Steve, first one B, second one A”.
 The badges count decisions in display order, including a final approval question when present.
+On a checkbox decision, say several letters to tick them together: “Steve, first one A C” or
+“first one A, B and D” replaces that decision's choices. A radio decision refuses several letters
+and keeps its draft. Before option letters the word “one” is optional, so “second A, third B”
+works too. A position followed by other words still needs “one”, as in “first one the second option”.
 A blue microphone badge marks a voice selection. Say the position again to change it, or
 edit the same draft by hand. If you change a decision while a spoken choice is being matched,
 your newer choice wins. Other decisions from the same utterance can still be filled.

@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
@@ -308,6 +308,17 @@ export const FEATURE_FLAGS = [
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
       "first five words", "phantom", "push-to-talk", "who is this for"],
+  },
+  {
+    id: VOICE_CARD_FILL_FLAG,
+    label: "Voice card fill without a name",
+    description:
+      "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
+      "\"option two\", \"pick B\", \"Postgres\" or \"submit\" fills that card. A stray leading word such as \"Yeah.\" is skipped. " +
+      "Starting with a call sign still sends a message to that agent.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,

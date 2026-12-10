@@ -2,7 +2,9 @@ import { PLAN_APPROVAL_DECISION } from "../src/shared/managed-plans.ts";
 import { PLAN_DECISION_LIMITS } from "../src/shared/protocol.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cards, model, post, queued, registry, reviews, say, readHeard, act } from "./helpers/voice-http.ts";
+import { applyFeatureFlagIntent, cards, model, post, queued, registry, reviews, say, readHeard, act } from "./helpers/voice-http.ts";
+import { cardFillText, withoutRepeatedCallSign } from "../src/server/voice/plan-forms.ts";
+import { VOICE_CARD_FILL_FLAG } from "../src/shared/voice.ts";
 import { mockCaptureClock, put, question, answers } from "./helpers/voice-question.ts";
 
 async function form(count = 3) {
@@ -337,4 +339,214 @@ test("a slow option lookup preserves later picks and cannot repopulate a retired
   older.finish();
   assert.equal(later.apply([choice("cache", "b")]), null);
   assert.equal(fill(), undefined);
+});
+
+test("several badges tick a checkbox decision, a bare ordinal before badges starts a clause, and a repeated call sign still fills", async t => {
+  mockCaptureClock(t);
+  const options = ["pick", "choose", "select", "go with"].map((label, i) => ({ id: "o" + i, label }));
+  const review = reviews.create("sdk:Steve", "plan-decisions", "Verbs plan", "Choose verbs", [
+    { id: "verbs", question: "Verbs", multiSelect: true, options },
+    { id: "fallback", question: "Fallback", options: [{ id: "a", label: "Message" }, { id: "b", label: "Notice" }] },
+    { id: "bare", question: "Bare letters", options: [{ id: "a", label: "No" }, { id: "b", label: "Yes" }] },
+  ]);
+  registry.voiceRouter!.openCards.connect("dashboard");
+  assert.equal((await put("/api/voice/open-cards", { windowId: "dashboard", focused: true,
+    cards: [{ kind: "plan", id: review.id, sessionId: review.sessionId, focused: true }] })).status, 200);
+  const fill = () => registry.voiceRouter!.forms.get(review.id)?.selections.map(s => [s.decisionId, s.selected]);
+  await say("Steve Steve first one A B C second one A third A");
+  assert.deepEqual(fill(), [["verbs", ["o0", "o1", "o2"]], ["fallback", ["a"]], ["bare", ["a"]]]);
+  await say("Steve, first one A, C and D");
+  assert.deepEqual(fill()?.[0], ["verbs", ["o0", "o2", "o3"]]);
+  // A radio decision takes one option. Several badges refuse and keep the draft.
+  await say("Steve, second one A B");
+  assert.equal(cards.at(-1)?.reason, "question-notice");
+  assert.deepEqual(fill()?.[1], ["fallback", ["a"]]);
+});
+
+test("card fill text drops fillers and stray leading sounds only before a fixed card phrase", () => {
+  assert.deepEqual(cardFillText("Yeah. First one A C. Second A."), { text: "First one A C. Second A.", fixed: true });
+  assert.deepEqual(cardFillText("S option A"), { text: "option A", fixed: true });
+  assert.deepEqual(cardFillText("um so pick B"), { text: "pick B", fixed: true });
+  assert.deepEqual(cardFillText("my answer is Postgres"), { text: "my answer is Postgres", fixed: true });
+  assert.deepEqual(cardFillText("Okay."), { text: "Okay.", fixed: false });
+  assert.deepEqual(cardFillText("okay, submit"), { text: "submit", fixed: true });
+  // Only fillers come off before submit, and only single-letter sounds before a choice.
+  assert.deepEqual(cardFillText("I will submit"), { text: "I will submit", fixed: false });
+  assert.deepEqual(cardFillText("let's submit"), { text: "let's submit", fixed: false });
+  assert.deepEqual(cardFillText("I pick B"), { text: "I pick B", fixed: true }, "“I pick” is a choice verb of its own");
+  assert.deepEqual(cardFillText("maybe option B"), { text: "maybe option B", fixed: false });
+  // A negation never acts on the card.
+  for (const text of ["don't submit", "Don't submit yet.", "do not submit", "not option B", "don't pick B", "Yeah, never first one A", "no option B"]) {
+    assert.equal(cardFillText(text), null, text);
+  }
+  assert.deepEqual(cardFillText("No."), { text: "No.", fixed: false }, "a lone No can still answer a Yes/No card");
+  assert.deepEqual(cardFillText("Postgres because it already runs"), { text: "Postgres because it already runs", fixed: false });
+});
+
+test("with card fill on, unnamed speech fills and submits the focused plan, and a call sign still messages", async t => {
+  mockCaptureClock(t);
+  const { review, fill } = await form();
+  await say("first one B, second one A");
+  assert.equal(fill(), undefined, "card fill is off by default");
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  await say("Yeah. First one B, second A");
+  assert.deepEqual(fill()?.selections.map(s => s.selected), [["b"], ["a"]]);
+  let submitId = "";
+  t.after(registry.subscribe(event => { if (event.type === "voice_form_submit") submitId = event.submitId; }));
+  await say("submit");
+  assert.ok(submitId, "an unnamed submit reaches the focused form");
+  for (const text of ["Steve, check the build", "Steve, first one A", "Steve, submit"]) {
+    await say(text, "named-" + text.length);
+    await act("named-" + text.length, "send-now");
+    assert.equal(queued("Steve").at(-1), text.slice("Steve, ".length), "a call sign always sends a message");
+  }
+  assert.deepEqual(fill()?.selections.map(s => s.selected), [["b"], ["a"]]);
+  assert.equal(registry.getReview(review.id)?.status, "pending");
+});
+
+test("with card fill on, free speech for a focused plan goes to the decision model with the whole form", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const options = ["pick", "choose", "select"].map((label, i) => ({ id: "o" + i, label }));
+  const review = reviews.create("sdk:Steve", "plan-decisions", "Verbs plan", "Choose verbs", [
+    { id: "verbs", question: "Which verbs?", multiSelect: true, options },
+    { id: "fallback", question: "With no question open?", options: [{ id: "message", label: "Send a message" }, { id: "notice", label: "Show a notice" }] },
+  ]);
+  registry.voiceRouter!.openCards.connect("dashboard");
+  assert.equal((await put("/api/voice/open-cards", { windowId: "dashboard", focused: true,
+    cards: [{ kind: "plan", id: review.id, sessionId: review.sessionId, focused: true }] })).status, 200);
+  const decide = t.mock.method(model, "decide", () => ({ rung: "job", detail: "", answers: [
+    { choice: "chosen", confidence: 1 }, { choice: "not-chosen", confidence: 1 }, { choice: "chosen", confidence: 1 },
+    { choice: null, confidence: 0 },
+  ] }));
+  await say("I'd like pick and select but not choose");
+  const asked = decide.mock.calls[0]?.arguments[0];
+  assert.equal(asked?.length, 4, "one question per checkbox option and one for the radio");
+  assert.match(String(asked?.[0] && "prompt" in asked[0] ? asked[0].prompt : ""), /first one.*Which verbs.*"pick"/u);
+  const fill = () => registry.voiceRouter!.forms.get(review.id)?.selections.map(s => [s.decisionId, s.selected]);
+  assert.deepEqual(fill(), [["verbs", ["o0", "o2"]]], "the unsettled radio keeps its draft");
+  // Nothing settled: a notice, and the draft stays.
+  decide.mock.mockImplementation(() => ({ rung: "job", detail: "", answers: [0, 1, 2, 3].map(() => ({ choice: null, confidence: 0 })) }));
+  await say("hmm let me think about that");
+  assert.equal(cards.at(-1)?.reason, "question-notice");
+  assert.deepEqual(fill(), [["verbs", ["o0", "o2"]]]);
+});
+
+test("a position followed by other words needs “one”, and a numeric bare position never starts a clause", async () => {
+  const { formChoices } = await import("../src/server/voice/plan-forms.ts");
+  const review = { decisions: [
+    { id: "d1", question: "First", options: [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }] },
+    { id: "d2", question: "Second", options: [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }] },
+  ] } as unknown as Parameters<typeof formChoices>[0];
+  const heard: string[] = [];
+  const decider = { ask: async (questions: readonly { text: string }[]) => {
+    heard.push(...questions.map(q => q.text));
+    return { rung: "job" as const, detail: "", answers: questions.map(() => ({ choice: "b", confidence: 1 })) };
+  } };
+  const choose = (words: string) => formChoices(review, words, decider, null, new AbortController().signal);
+  for (const words of ["first one the second option", "first one A, second is fine", "first one A 2 B"]) {
+    heard.length = 0;
+    const selections = await choose(words);
+    assert.deepEqual(selections?.map(s => s.decisionId), ["d1"], words);
+    assert.equal(heard.length, 1, words + ": one answer, read by the matcher");
+    assert.equal(heard[0], words.slice("first one ".length), words);
+  }
+  // The accepting side of the same boundary: a spelled ordinal before badges starts a clause.
+  assert.deepEqual((await choose("first one A second B"))?.map(s => [s.decisionId, s.selected]), [["d1", ["a"]], ["d2", ["b"]]]);
+  assert.equal(await choose("second is fine"), null, "a bare position before words cannot start a command");
+});
+
+test("letters past a checkbox decision's options and a failed model each refuse and keep the draft", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const review = reviews.create("sdk:Steve", "plan-decisions", "Targets plan", "Choose targets", [
+    { id: "targets", question: "Which targets?", multiSelect: true, options: [{ id: "mac", label: "macOS" }, { id: "linux", label: "Linux" }] },
+  ]);
+  registry.voiceRouter!.openCards.connect("dashboard");
+  assert.equal((await put("/api/voice/open-cards", { windowId: "dashboard", focused: true,
+    cards: [{ kind: "plan", id: review.id, sessionId: review.sessionId, focused: true }] })).status, 200);
+  const fill = () => registry.voiceRouter!.forms.get(review.id)?.selections.map(s => [s.decisionId, s.selected]);
+  await say("first one A");
+  assert.deepEqual(fill(), [["targets", ["mac"]]]);
+  for (const text of ["first one A C", "Yeah. First one B C"]) {
+    await say(text);
+    assert.equal(cards.at(-1)?.reason, "question-notice", text);
+    assert.match(cards.at(-1)?.detail ?? "", /No matching decision/, text);
+    assert.deepEqual(fill(), [["targets", ["mac"]]], text + ": nothing is ticked");
+  }
+  const decide = t.mock.method(model, "decide", () => { throw new Error("provider failed"); });
+  for (const attempt of ["exception", "exhausted ladder"]) {
+    if (attempt === "exhausted ladder") decide.mock.mockImplementation(() =>
+      ({ rung: "none" as const, answers: [{ choice: null, confidence: 0 }, { choice: null, confidence: 0 }], detail: "job timed out", failed: true }));
+    await say("both of the desktop platforms please");
+    assert.equal(decide.mock.callCount(), attempt === "exception" ? 1 : 2, attempt);
+    assert.equal(cards.at(-1)?.reason, "question-notice", attempt);
+    assert.match(cards.at(-1)?.detail ?? "", /No matching decision/, attempt);
+    assert.deepEqual(fill(), [["targets", ["mac"]]], attempt + ": the draft is unchanged");
+    assert.equal(registry.getReview(review.id)?.status, "pending");
+  }
+});
+
+test("short words are labels, not badges: “first one no” picks the No option and “second it” starts no clause", async () => {
+  const { formChoices } = await import("../src/server/voice/plan-forms.ts");
+  const review = { decisions: [
+    { id: "ship", question: "Ship it?", options: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }] },
+    { id: "go", question: "Go or wait?", multiSelect: true, options: [{ id: "go", label: "Go" }, { id: "ok", label: "Ok" }] },
+  ] } as unknown as Parameters<typeof formChoices>[0];
+  const asked: string[] = [];
+  const decider = { ask: async (questions: readonly { text: string }[]) => {
+    asked.push(...questions.map(q => q.text));
+    return { rung: "none" as const, detail: "", answers: questions.map(() => ({ choice: null, confidence: 0 })) };
+  } };
+  const choose = (words: string) => formChoices(review, words, decider, null, new AbortController().signal);
+  assert.deepEqual((await choose("first one no"))?.map(s => [s.decisionId, s.selected]), [["ship", ["no"]]]);
+  assert.deepEqual((await choose("first one No."))?.map(s => [s.decisionId, s.selected]), [["ship", ["no"]]]);
+  // "go ok" is two labels on a checkbox decision, not badges GO and OK: the matcher reads it.
+  asked.length = 0;
+  assert.equal(await choose("second one go ok"), null);
+  assert.deepEqual(asked, ["go ok", "go ok"], "the model reads the words once per checkbox option");
+  assert.deepEqual((await choose("second one A B"))?.map(s => s.selected), [["go", "ok"]]);
+  assert.deepEqual((await choose("first one B second it"))?.map(s => s.decisionId), undefined, "“second it” is not a clause, so decision 1 reads “B second it”");
+});
+
+test("with card fill on, negated or wrapped speech neither submits nor fills a focused plan", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const { review, fill } = await form(2);
+  await say("first one A, second one A");
+  const filled = fill()?.selections.map(s => s.selected);
+  assert.deepEqual(filled, [["a"], ["a"]]);
+  let submits = 0;
+  t.after(registry.subscribe(event => { if (event.type === "voice_form_submit") submits++; }));
+  const decide = t.mock.method(model, "decide", (questions: readonly unknown[]) =>
+    ({ rung: "none" as const, detail: "", answers: questions.map(() => ({ choice: null, confidence: 0 })) }));
+  for (const text of ["don't submit", "Don't submit yet.", "do not submit", "I will submit", "let's submit",
+    "not option B", "don't pick B", "never first one B", "no option B"]) {
+    await say(text);
+    assert.equal(submits, 0, text + " must not submit");
+    assert.deepEqual(fill()?.selections.map(s => s.selected), filled, text + " must not change the draft");
+  }
+  assert.equal(decide.mock.callCount(), 2, "only the two non-negated phrases reach the model, which can only fill");
+  assert.equal(registry.getReview(review.id)?.status, "pending");
+  await say("submit");
+  assert.equal(submits, 1, "a plain submit still submits");
+});
+
+test("a repeated call sign is dropped only before a card command", async () => {
+  assert.equal(withoutRepeatedCallSign("Saffron first one A B C second one A", "Saffron"), "first one A B C second one A");
+  assert.equal(withoutRepeatedCallSign("Saffron, submit", "Saffron"), "submit");
+  assert.equal(withoutRepeatedCallSign("Saffron option B", "Saffron"), "option B");
+  assert.equal(withoutRepeatedCallSign("Release Captain, pick B", "Release Captain"), "pick B");
+  assert.equal(withoutRepeatedCallSign("deploy to staging", "Deploy"), "deploy to staging");
+  assert.equal(withoutRepeatedCallSign("test the build", "Test"), "test the build");
+  assert.equal(withoutRepeatedCallSign("Steve check the build", "Steve"), "Steve check the build");
+  assert.equal(withoutRepeatedCallSign("Steve", "Steve"), "Steve");
+  // Through the router: a repeat before ordinary words is delivered as spoken.
+  await say("Steve Steve check the build", "repeat-message");
+  await act("repeat-message", "send-now");
+  assert.equal(queued("Steve").at(-1), "Steve check the build");
 });

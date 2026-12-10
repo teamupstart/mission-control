@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,8 +11,9 @@ import {
   normalizeLayer,
   pendingLeaseOutput,
   removeLayer,
+  systemMountPoints,
 } from "../src/server/worktrees/lease-output.ts";
-import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Lease-owned slot state: whole-entry deletion of lease output, against real Git listings.
@@ -166,4 +167,69 @@ test("preserved globs never follow a symbolic link", async () => {
 
 test("normalizing a layer sorts, strips trailing slashes and drops paths inside another", () => {
   assert.deepEqual(normalizeLayer(["node_modules/", ".next/cache", "node_modules/a", ".next/cache", "b"]), [".next/cache", "b", "node_modules"]);
+});
+
+// A real mount needs privileges a test does not have: the mount table is stood in for, naming a
+// volume mounted inside `.yarn`, below the entry Git lists and the `lstat` of `.yarn` itself.
+const mountedAt = (root: string, relative: string) => async () => ["/", join(realpathSync(root), relative)];
+
+test("a volume mounted below a lease-output entry refuses the whole deletion before it starts", async () => {
+  const root = slot("lease-output-nested-mount-");
+  const dist = write(root, "dist/out.js");
+  const cached = write(root, ".yarn/cache/c.zip");
+  const result = await deleteLeaseOutput(root, [], { mountPoints: mountedAt(root, ".yarn/cache") });
+  assert.equal(!result.ok && result.category, "state");
+  assert.match(!result.ok ? result.reason : "", /Another volume is mounted at \.yarn\/cache; nothing was deleted/);
+  assert.equal(existsSync(dist), true, "no other target is deleted first");
+  assert.equal(existsSync(cached), true);
+});
+
+test("a mount outside every target, and the real mount table, leave deletion alone", async () => {
+  const mounts = await systemMountPoints();
+  assert.ok(mounts.includes("/"), `the system's mount table names the root volume: ${mounts.slice(0, 3).join(", ")}`);
+  const root = slot("lease-output-unrelated-mount-");
+  write(root, "dist/out.js");
+  const result = await deleteLeaseOutput(root, [".tools"], { mountPoints: mountedAt(root, ".tools/volume") });
+  assert.deepEqual(result, { ok: true, deleted: 1 }, "a mount inside the kept layer is not a deletion target");
+  write(root, ".yarn/cache/c.zip");
+  assert.deepEqual(await deleteLeaseOutput(root, []), { ok: true, deleted: 1 }, "the default mount table finds nothing in a temp slot");
+});
+
+test("removing a layer refuses a volume mounted below a layer path", async () => {
+  const root = slot("lease-output-layer-mount-");
+  const tool = write(root, ".tools/volume/bin");
+  const removed = await removeLayer(root, [".tools"], { mountPoints: mountedAt(root, ".tools/volume") });
+  assert.equal(!removed.ok && removed.category, "state");
+  assert.match(!removed.ok ? removed.reason : "", /Another volume is mounted at \.tools\/volume; nothing was removed/);
+  assert.equal(existsSync(tool), true);
+});
+
+test("removing a layer refuses a layer path that holds a file Git tracks, and removes an ignored one", async () => {
+  const root = slot("lease-output-layer-tracked-");
+  // A reset to a commit that commits into an old layer path leaves a tracked file inside it.
+  const tracked = write(root, ".tools/tracked.txt", "committed");
+  gitIn(root, "add", "-f", ".tools/tracked.txt");
+  gitIn(root, "commit", "-qm", "track a file under .tools");
+  const dist = write(root, "dist/out.js");
+  const removed = await removeLayer(root, [".tools", "dist"]);
+  assert.equal(!removed.ok && removed.category, "state");
+  assert.match(!removed.ok ? removed.reason : "", /holds files Git tracks \(\.tools\/tracked\.txt\); nothing was removed/);
+  assert.equal(readFileSync(tracked, "utf8"), "committed");
+  assert.equal(existsSync(dist), true, "a refusal removes nothing, the ignored layer path included");
+  assert.deepEqual(await removeLayer(root, ["dist"]), { ok: true, deleted: 1 }, "a fully ignored layer stays removable");
+});
+
+test("a slot path that is a symbolic link refuses both deletion and layer removal", async () => {
+  const real = slot("lease-output-root-link-");
+  const dist = write(real, "dist/out.js");
+  const tool = write(real, ".tools/bin");
+  const link = join(tempDir("lease-output-root-link-parent-"), "slot");
+  symlinkSync(real, link);
+  const deleted = await deleteLeaseOutput(link, []);
+  assert.equal(!deleted.ok && deleted.category, "state");
+  assert.match(!deleted.ok ? deleted.reason : "", /slot path is not a real directory/);
+  const removed = await removeLayer(link, [".tools"]);
+  assert.equal(!removed.ok && removed.category, "state");
+  assert.equal(existsSync(dist), true);
+  assert.equal(existsSync(tool), true);
 });

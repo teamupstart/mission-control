@@ -1760,6 +1760,18 @@ export class WorktreeManager {
       if (slot.state !== "available" || slot.activeLeaseId !== null) {
         throw new Error("only an available slot holding no lease can rebuild its layer");
       }
+      // The same proof a return needs before it resets: this is the pool's own registered
+      // worktree at its exact physical path, so a slot path replaced by a link to some other
+      // directory can never aim the removal there.
+      const pool = this.store.poolForSlot(slot.id);
+      if (!pool) throw new Error("native slot no longer exists");
+      const identity = this.identity(pool.mainCheckoutRoot);
+      if (!identity || !exactSlotPath(pool, identity, slot)) throw new Error("pool repository identity can no longer be proven");
+      if ((await readWorktreePoolMarker(pool.poolPath))?.poolId !== pool.id) {
+        throw new Error("native pool marker is missing or does not match");
+      }
+      const physical = await this.validateResetTarget(pool, identity, slot);
+      if (!physical.ok) throw new Error(physical.reason);
       const blocker = await this.occupancyBlocker(slot.path);
       if (blocker) throw new Error(blocker);
       const removed = await removeLayer(slot.path, slot.preparedLayer ?? []);

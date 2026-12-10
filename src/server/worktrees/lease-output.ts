@@ -1,5 +1,7 @@
-import { lstat as fsLstat, readdir } from "node:fs/promises";
-import { join, matchesGlob } from "node:path";
+import { execFile } from "node:child_process";
+import { lstat as fsLstat, readdir, readFile, realpath } from "node:fs/promises";
+import { join, matchesGlob, resolve } from "node:path";
+import { promisify } from "node:util";
 import { removeTree } from "../util/remove-tree.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
@@ -9,17 +11,76 @@ import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
  * A slot holds two kinds of ignored content. Its **prepared layer** is what the pool's setup
  * command and dependency claim produced, plus any saved Preserved dependency paths; it is
  * recorded by path and kept. Every other ignored entry is **lease output**: it belongs to the
- * lease that made it and is deleted, as whole entries, when that lease returns. Nothing here
- * walks a tree file by file: the only directories ever read are the ones on a layer path, so
- * the time a return takes does not grow with the size of what it keeps or deletes.
+ * lease that made it and is deleted, as whole entries, when that lease returns. Deciding what
+ * to delete never walks a tree file by file: the only directories ever read are the ones on a
+ * layer path, and a volume mounted inside a target is found in the system's mount table. The
+ * deletion itself (`rm -rf`) still removes every file it deletes.
  */
 
 const REASON_LIMIT = 512;
 const LISTED_LIMIT = 5;
 
-/** A test can stand in for `lstat`, as the one way to model another volume mounted in a slot. */
+/** A test can stand in for these, as the one way to model another volume mounted in a slot. */
 export interface LeaseOutputFs {
   lstat?: typeof fsLstat;
+  /** Every mount point on the system, as absolute paths. Defaults to `systemMountPoints`. */
+  mountPoints?: () => Promise<string[]>;
+}
+
+const MOUNT_TABLE_TIMEOUT_MS = 10_000;
+const MOUNT_TABLE_MAX_BYTES = 4 * 1024 * 1024;
+// macOS reports a path under the Data volume's firmlinks, such as `/Users`, at its mount point.
+const DARWIN_DATA_VOLUME = "/System/Volumes/Data";
+
+/**
+ * The system's mount points, read once from the mount table: `/proc/self/mountinfo` on Linux,
+ * `mount` on macOS. Its cost does not depend on what the slot holds. Throws when the table
+ * cannot be read, so a caller deletes nothing it could not check.
+ */
+export async function systemMountPoints(): Promise<string[]> {
+  if (process.platform === "linux") {
+    const table = await readFile("/proc/self/mountinfo", "utf8");
+    // The fifth field is the mount point, with space, tab, newline and backslash octal-escaped.
+    return table.split("\n").filter(Boolean)
+      .map((line) => (line.split(" ")[4] ?? "").replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8))))
+      .filter(Boolean);
+  }
+  if (process.platform === "darwin") {
+    const { stdout } = await promisify(execFile)("/sbin/mount", [], { timeout: MOUNT_TABLE_TIMEOUT_MS, maxBuffer: MOUNT_TABLE_MAX_BYTES });
+    return stdout.split("\n").map((line) => / on (.+) \([^()]*\)$/.exec(line)?.[1]).filter((path): path is string => Boolean(path));
+  }
+  throw new Error(`the mount table cannot be read on ${process.platform}`);
+}
+
+/**
+ * Refuse, before anything is deleted, when a volume is mounted at or below any target. `rm -rf`
+ * crosses mount points, and `--one-file-system` would still delete the target's other files
+ * before failing, so the check has to come first.
+ */
+async function refuseMountedTargets(root: string, targets: readonly string[], mountPoints: () => Promise<string[]>,
+  verb: "deleted" | "removed"): Promise<void> {
+  if (!targets.length) return;
+  const roots = [...new Set([resolve(root), await realpath(root)])];
+  const mounts = (await mountPoints()).flatMap((mount) => mount.startsWith(`${DARWIN_DATA_VOLUME}/`)
+    ? [mount, mount.slice(DARWIN_DATA_VOLUME.length)] : [mount]);
+  for (const base of roots) {
+    for (const target of targets) {
+      const absolute = join(base, target);
+      const mounted = mounts.find((mount) => mount === absolute || mount.startsWith(`${absolute}/`));
+      if (mounted) {
+        throw new LeaseOutputError("state", `Another volume is mounted at ${mounted.slice(base.length + 1)}; nothing was ${verb}.`);
+      }
+    }
+  }
+}
+
+/** The slot root itself must be a real directory, so no path below it resolves somewhere else. */
+async function slotDevice(root: string, lstat: typeof fsLstat, verb: "deleted" | "removed"): Promise<number> {
+  const info = await lstat(root);
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new LeaseOutputError("state", `The slot path is not a real directory; nothing was ${verb}.`);
+  }
+  return info.dev;
 }
 
 export type LeaseOutputFailure = { ok: false; category: "state" | "observation"; reason: string };
@@ -89,7 +150,7 @@ export async function listIgnoredTopLevel(path: string): Promise<string[]> {
  */
 async function leaseOutputTargets(root: string, layer: readonly string[], entries: readonly string[],
   lstat: typeof fsLstat): Promise<string[]> {
-  const device = (await lstat(root)).dev;
+  const device = await slotDevice(root, lstat, "deleted");
   const targets: string[] = [];
   const keep = (relative: string) => layer.some((path) => within(relative, path));
   const holdsLayer = (relative: string) => layer.some((path) => within(path, relative));
@@ -123,8 +184,9 @@ async function leaseOutputTargets(root: string, layer: readonly string[], entrie
 
 /**
  * Delete every ignored entry outside `layer`. A symbolic link is removed as a link and never
- * followed (`removeTree` runs `rm -rf`). Afterwards the slot is listed again, and any lease
- * output still there is an `observation` failure.
+ * followed (`removeTree` runs `rm -rf`). A volume mounted at or below any target refuses the
+ * whole deletion before it starts. Afterwards the slot is listed again, and any lease output
+ * still there is an `observation` failure.
  */
 export async function deleteLeaseOutput(path: string, layer: readonly string[], fs: LeaseOutputFs = {}): Promise<LeaseOutputResult> {
   const lstat = fs.lstat ?? fsLstat;
@@ -132,6 +194,7 @@ export async function deleteLeaseOutput(path: string, layer: readonly string[], 
   let targets: string[];
   try {
     targets = await leaseOutputTargets(path, kept, await listIgnoredTopLevel(path), lstat);
+    await refuseMountedTargets(path, targets, fs.mountPoints ?? systemMountPoints, "deleted");
   } catch (error) {
     return failure(error, "The slot's lease output could not be listed");
   }
@@ -183,13 +246,15 @@ export async function existingLayerPaths(path: string, layer: readonly string[])
 /**
  * Remove every layer path, so a reinstall starts from nothing. Each directory above a layer
  * path must be a real directory on the slot's device, so a symbolic link planted where one
- * stood can never aim the removal outside the slot. A failed check removes nothing.
+ * stood can never aim the removal outside the slot. A layer path that holds files Git tracks,
+ * as one can after a reset to a commit that commits into it, and a volume mounted at or below
+ * a layer path, both refuse. A failed check removes nothing.
  */
 export async function removeLayer(path: string, layer: readonly string[], fs: LeaseOutputFs = {}): Promise<LeaseOutputResult> {
   const lstat = fs.lstat ?? fsLstat;
   const targets: string[] = [];
   try {
-    const device = (await lstat(path)).dev;
+    const device = await slotDevice(path, lstat, "removed");
     paths: for (const relative of normalizeLayer(layer)) {
       const segments = relative.split("/");
       for (let depth = 1; depth < segments.length; depth++) {
@@ -205,6 +270,8 @@ export async function removeLayer(path: string, layer: readonly string[], fs: Le
       if (info.dev !== device) throw new LeaseOutputError("state", `Another volume is mounted at ${relative}; nothing was removed.`);
       targets.push(relative);
     }
+    await refuseTrackedLayer(path, targets);
+    await refuseMountedTargets(path, targets, fs.mountPoints ?? systemMountPoints, "removed");
   } catch (error) {
     return failure(error, "The prepared layer could not be checked");
   }
@@ -218,6 +285,19 @@ export async function removeLayer(path: string, layer: readonly string[], fs: Le
     }
   }
   return { ok: true, deleted };
+}
+
+/** Refuse a layer path that holds any file the slot's current commit tracks. */
+async function refuseTrackedLayer(root: string, targets: readonly string[]): Promise<void> {
+  if (!targets.length) return;
+  const result = await isolatedGit(["ls-files", "-z", "--", ...targets.map((target) => `:(literal)${target}`)], root);
+  if (!answered(result) || result.stderr) {
+    throw new Error(`git ls-files could not list the tracked files in the prepared layer: ${result.stderr.slice(0, 256)}`);
+  }
+  const tracked = result.stdout.split("\0").filter(Boolean);
+  if (tracked.length) {
+    throw new LeaseOutputError("state", `The prepared layer holds files Git tracks (${named(tracked)}); nothing was removed.`);
+  }
 }
 
 const GLOB_SEGMENT = /[*?[{]/;

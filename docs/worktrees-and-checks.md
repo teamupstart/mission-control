@@ -1719,8 +1719,12 @@ A slot holds two kinds of ignored content:
   when the lease returns, and again before a reused slot is handed to its next lease. Only an entry
   that holds a layer path is opened, one directory at a time along that path.
 
-Return and acquisition therefore take time in proportion to the number of entries Git lists,
-never to the number of files inside them. A check whose command runs `yarn install --immutable`
+Deciding what to delete therefore reads only the entries Git lists, the directories on a layer
+path and the system's mount table, never the files inside a dependency tree, so no observation
+budget can run out on a large install. The deletion itself, `rm -rf` of each whole entry, still
+removes every file it deletes, and that part of a return grows with their number. A volume
+mounted at or below an entry to delete refuses the whole deletion before it starts, and the slot
+is quarantined with nothing deleted. A check whose command runs `yarn install --immutable`
 and recreates a 141,000-file `node_modules` and a `.yarn` cache returns its slot available on
 every attempt. A new dependency package never needs a marker or an allowlist.
 
@@ -1734,20 +1738,26 @@ The layer repairs itself without a person:
 
 | What happens | What the pool does |
 | --- | --- |
-| A lease changes the lockfile or another fingerprint path | Tracked files are reset at return, and the next lease's claim sees a different fingerprint and reinstalls. |
+| A commit changes the lockfile or another fingerprint path | The next lease based on that commit computes a different fingerprint, so its claim reinstalls. |
 | A recorded layer path is missing | Every layer path is removed and the record cleared before the claim runs, so the claim installs from scratch and its output becomes the new layer. |
 | The claim fails | The layer is removed and its record cleared. The lease is granted with the claim warning, and the next lease installs from scratch. A failed claim never quarantines the slot. |
 | The record is unknown, as on every slot the first time after the flag is turned on | Every ignored entry is lease output, setup runs again, the claim runs whatever the fingerprint says, and a fresh layer is recorded. Each slot installs cold once. |
 
-A lease that edits a file inside the layer without changing a fingerprint path leaves that edit for
-the next lease with the same fingerprint. **Rebuild layer** clears it.
+A lease that changes the layer without a committed fingerprint change leaves that change for the
+next lease with the same fingerprint. That includes a lease that edits the lockfile and reinstalls:
+the return resets the lockfile, but the recorded fingerprint still matches it, so the next lease
+skips the claim and inherits the other install. **Rebuild layer** clears it.
 
 Settings > Worktrees lists each slot's layer while the flag is on. **Rebuild layer**, on an
 available slot holding no lease, previews and then removes the layer and clears its record, so
-the slot's next lease runs setup and the claim again. It is never required.
+the slot's next lease runs setup and the claim again. It is needed only for a change made inside
+the layer during a lease, as above. It first proves the slot is its pool's registered worktree at
+its exact physical path, and it refuses, removing nothing, when a layer path holds a file the
+slot's commit tracks or a volume is mounted at or below one.
 
-Before deleting anything, the pool checks each entry with `lstat`. An entry on another volume, or a
-symbolic link where a directory holding a layer path should be, holds the slot as a `state`
+Before deleting anything, the pool checks each entry with `lstat` and the mount table. An entry on
+another volume, a volume mounted anywhere below an entry, or a symbolic link where a directory
+holding a layer path should be, holds the slot as a `state`
 quarantine with nothing deleted. A deletion that leaves lease output behind is an `observation`
 quarantine, which reconciliation recovers once every check passes. A symbolic link entry is
 removed as a link and its target is never followed. With the flag on, a finished task's

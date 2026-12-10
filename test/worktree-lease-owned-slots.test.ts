@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test, type TestContext } from "node:test";
 import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
@@ -16,6 +16,7 @@ import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import type { WorktreePolicy } from "../src/server/worktrees/config.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Lease-owned slot state, end to end through the real manager, real Git and real claim steps:
 // a slot keeps only its prepared layer between leases, and everything else ignored leaves with
@@ -390,4 +391,26 @@ test("a resume whose exclusive access lapsed only observes: lease output that ap
   assert.equal((await m.release({ ...lease, slotVersion: onlySlot(m).version })).outcome, "released");
   assert.equal(existsSync(join(lease.path, "dist")), false);
   assert.equal(onlySlot(m).state, "available");
+});
+
+test("Rebuild layer refuses a slot path replaced by a link to another directory, and removes nothing there", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-rebuild-link-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal((await m.release(lease)).outcome, "released");
+  const idle = onlySlot(m);
+  assert.deepEqual(idle.preparedLayer, [".claim-cache", "deps"]);
+  // Another idle directory on the same device, holding the same layer names.
+  const decoy = tempDir("lease-owned-rebuild-decoy-");
+  mkdirSync(join(decoy, "deps"), { recursive: true });
+  writeFileSync(join(decoy, "deps/keep.js"), "not the slot's");
+  const moved = `${lease.path}.moved`;
+  renameSync(lease.path, moved);
+  symlinkSync(decoy, lease.path);
+  t.after(() => { unlinkSync(lease.path); renameSync(moved, lease.path); });
+
+  await assert.rejects(m.rebuildLayer(idle.id, idle.version), /not an exact physical directory/);
+  assert.equal(readFileSync(join(decoy, "deps/keep.js"), "utf8"), "not the slot's");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"], "the record is kept");
 });

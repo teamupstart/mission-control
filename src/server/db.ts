@@ -941,6 +941,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       pr_observed_state TEXT,
       pr_observed_at    INTEGER,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       prompted_at      INTEGER,
       awaiting_agent_rebind INTEGER NOT NULL DEFAULT 0,
       rebind_from_transcript_path TEXT,
@@ -980,6 +981,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       pr_state    TEXT,               -- open | merged, as of the last observation
       pr_head_sha TEXT,
       merged_at   INTEGER,
+      merge_commit_sha TEXT,
       updated_at  INTEGER NOT NULL,
       PRIMARY KEY (episode_id, repo_root)
     );
@@ -1006,6 +1008,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       needs_decision INTEGER NOT NULL DEFAULT 0, -- 1 when opened from a branch not built on the episode's own branch: the operator decides
       pr_state    TEXT,               -- open | merged | closed, as of the last observation
       merged_at   INTEGER,
+      merge_commit_sha TEXT,
       closed_at   INTEGER,
       resolved_at INTEGER,            -- an operator's stated completion released it
       recorded_at INTEGER NOT NULL,
@@ -1026,6 +1029,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       work_head_sha    TEXT,
       repo_changes     TEXT,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       bound_at         INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
@@ -1043,6 +1047,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       work_head_sha    TEXT,
       repo_changes     TEXT,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       bound_at         INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL,
       ended_at         INTEGER,
@@ -5334,7 +5339,9 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "historical_task_work_episode_bindings", "repo_changes", "TEXT");
   // Schema 123: the merge commit `gh` reported beside `merged_at`, written with it by
   // `markWorkEpisodeMerged`. Null on every existing row, which is exact: no build before this
-  // one asked for it. The outcome ledger reads a lesson at this sha to publish it.
+  // one asked for it. The outcome ledger reads a lesson at this sha to publish it. A fresh
+  // database already has the column from each table's CREATE block, inside the one schema
+  // transaction, so this only alters an upgraded database and costs a fresh one no commits.
   for (const table of [
     "session_work_episodes",
     "task_work_episode_bindings",

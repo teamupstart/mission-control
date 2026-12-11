@@ -154,7 +154,15 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
   // From here on, a failure leaves a user-scope v1 installed until its uninstall below succeeds.
   retiredLeft = other?.scope === "user";
   const fresh = published && before.mod ? await readInstalledMod(claude, deps) : before;
-  if ("error" in fresh) return fail(fresh.error);
+  if ("error" in fresh) {
+    // The swap may already have stopped v1 loading, so take it off before reporting the unreadable listing.
+    const hadV2 = before.mod?.scope === "user";
+    if (retiredLeft) {
+      const removed = await removeRetired(hadV2);
+      if ("failure" in removed) return removed.failure;
+    }
+    return fail(fresh.error, hadV2);
+  }
   const current: InstalledListing = fresh;
   const installed = current.mod;
   const replacing = installed?.scope === "user";

@@ -1887,6 +1887,30 @@ test("a post-publish listing that cannot be read is reported, not replaced by th
     const result = await runModStep({ live: false, deps: { env: r.env, exec } });
     assert.equal(result.status, "failed", result.message);
     assert.match(result.message, /`claude plugin list` failed: list timed out/);
+    assert.doesNotMatch(result.message, /plugin uninstall \S*mission-control@mission-control/, "no v1 here, so no v1 step");
+    assert.match(result.message, /plugin uninstall \S*mission-controller@mission-control --scope user/, "a stale v2 is uninstalled first by hand");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("when the post-publish listing fails, a v1 beside v2 is still removed", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    writeModBuild(r.source, "2.2.0", 'fetch("/api/health"); fetch("/dispatch/inbox"); /* rebuilt */');
+    let lists = 0;
+    const exec = async (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number }) => {
+      const real = await realExec(file, args, options);
+      if (args[1] !== "list" || args[2] !== "--json") return real;
+      lists += 1;
+      // The listing before publishing and the one inside the v1 removal work; the refresh in between fails.
+      return lists === 2 ? { code: 1, stdout: "", stderr: "list timed out" } : real;
+    };
+    const result = await runModStep({ live: false, deps: { env: r.env, exec } });
+    assert.equal(result.status, "failed", result.message);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID], "v1 was uninstalled before the failure was reported");
   } finally {
     await r.cleanup();
   }

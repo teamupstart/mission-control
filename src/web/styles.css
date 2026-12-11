@@ -32292,6 +32292,19 @@ span.line-run-prov {
   gap: 11px;
 }
 
+.detail-action-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 22px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg-2);
+  overflow-wrap: anywhere;
+}
+.detail-action-notice:not(.is-ok) {
+  color: var(--danger);
+}
 .detail-foot {
   flex: none;
   display: flex;

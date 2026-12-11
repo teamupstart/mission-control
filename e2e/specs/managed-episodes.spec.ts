@@ -14,7 +14,7 @@ import { readResumeAgentLaunch, readResumeLease, resumeLeaseRoot, resumeLeaseSta
 
 test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1" } });
 
-test("checkout admission explains the legacy actions and preserves dirty work after exit", async ({ dashboard: page, daemon }) => {
+test("checkout admission keeps the action row clear and preserves dirty work after exit", async ({ dashboard: page, daemon }) => {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: true }, "PUT");
   await api(daemon, "/api/tasks", {
     repoRoot: daemon.repo, extraRepoRoots: [daemon.secondRepo],
@@ -28,13 +28,30 @@ test("checkout admission explains the legacy actions and preserves dirty work af
   const sentinel = join(task.worktreePath!, "unsaved.txt");
   writeFileSync(sentinel, "unsaved checkout data");
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").filter({ hasText: task.title }).first().click();
-  await expect(page.getByText(session.managedEpisode!.refusal!, { exact: true })).toBeVisible();
-  await expect(page.locator(".act-complete")).toBeEnabled();
-  await expect(page.getByRole("button", { name: /kill$/i }).last()).toBeVisible();
+  const footer = page.locator(".detail-foot");
+  const actions = footer.locator(".actions");
+  await expect(actions.getByRole("button", { name: /complete$/i })).toBeEnabled();
+  await expect(actions.getByRole("button", { name: /kill$/i })).toBeVisible();
+  await expect(page.getByText(session.managedEpisode!.refusal!, { exact: true })).toHaveCount(0);
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(artifactsDir("managed-episodes"), { recursive: true });
-    await page.screenshot({ path: join(artifactsDir("managed-episodes"), "admission.png") });
+    await footer.screenshot({ path: join(artifactsDir("managed-episodes"), "admission.png") });
   }
+  const actionError = "Could not open the session terminal.";
+  await page.route(/\/api\/sessions\/[^/]+\/(?:focus|handoff)$/, route =>
+    route.fulfill({ status: 409, json: { error: actionError } }));
+  await actions.getByRole("button", { name: /(?:focus|terminal)$/i }).click();
+  const notice = page.getByRole("status").filter({ hasText: actionError });
+  await expect(notice).toBeVisible();
+  await expect(footer.getByRole("status")).toHaveCount(0);
+  if (process.env.MC_E2E_EVIDENCE) {
+    await page.mouse.move(0, 0);
+    await footer.locator("..").screenshot({
+      path: join(artifactsDir("managed-episodes"), "action-feedback.png"),
+    });
+  }
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect(notice).toHaveCount(0);
   await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/kill`, {});
   await expect.poll(async () => (await sessions()).some(s => s.id === session.id)).toBe(false);
   await daemon.shutdown();
@@ -391,9 +408,9 @@ test("standalone SDK completion preserves its access grant files; a mixed attach
     { timeout: 45000 }).toContain("Guarded checkout recovery unavailable");
   const rail = page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row");
   await rail.filter({ hasText: "Mixed standalone" }).click();
-  await expect(page.getByText("Guarded checkout recovery unavailable for mission.", { exact: true })).toBeVisible();
   await expect(page.locator(".act-complete")).toHaveCount(0);
   await expect(page.locator(".act-danger", { hasText: "kill" })).toBeVisible();
+  await expect(page.getByText("Guarded checkout recovery unavailable for mission.", { exact: true })).toHaveCount(0);
   const killDialog = page.getByRole("dialog", {name: "Kill session"});
   // These fixture profiles use the default selection bindings. First prove the
   // Kill chord is active on the fallback session, then switch the selection.

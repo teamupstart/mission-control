@@ -167,10 +167,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config's default body adds the `replies` inbox category, on. Answering a Reply adds
   // POST /api/voice/replies/:id/reply and POST /api/voice/replies/:id/follow-up, which answer 404
   // with Voice off.
+  // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
+  // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 564);
+  assert.equal(others.length, 565);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "d6b16b4fddcf32f3e1e5c3de5e1c36385863c6956e2ea828b87fce896c060018");
+    "023304e08f64cbd89b6270d3d114418ad2d59e4afe9f1b7a7df87d2f6fc0958b");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -541,6 +541,42 @@ test("an idle action queued before stop() ends nothing once supervision has stop
   assert.equal(s.completed.length, 0);
 });
 
+test("a restart queued before stop() ends nothing", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  const restarting = s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+  const stopping = s.supervisor.stop();
+  const restarted = await restarting;
+  await stopping;
+  assert.equal(restarted.ok, false);
+  assert.equal(liveRuns()[0]?.id, run.id);
+  assert.equal(s.completed.length, 0);
+});
+
+test("a flag turned off behind a queued restart still completes the run once that restart steps aside", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const internals = s.supervisor as unknown as {
+    waitingForIdle: "complete" | "restart" | null;
+    tryIdleAction(): void;
+    reconcile(reason: string): Promise<void>;
+  };
+  // A reconcile is queued, then a captured restart behind it, and the flag turns off before
+  // either runs: the reconcile asks for a completion while the restart still holds the action.
+  void internals.reconcile("relaunch");
+  internals.waitingForIdle = "restart";
+  internals.tryIdleAction();
+  setFlag(false);
+  await settle();
+  assert.equal(liveRuns().length, 0, "the pending completion ended the run");
+  assert.equal(s.completed.length, 1);
+});
+
 test("two restarts of the same run leave its first replacement running", async () => {
   const h = harness();
   const s = supervise(h);

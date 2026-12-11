@@ -178,6 +178,8 @@ export class CopilotSupervisor {
     if (profileId !== this.profileId) return Promise.resolve({ ok: false, error: "not a supervised system resident" });
     if (!this.deps.enabled()) return Promise.resolve({ ok: false, error: "Copilot is turned off" });
     return this.serial(async () => {
+      // Shutdown leaves the live run alone, even for a restart that was already queued.
+      if (this.stopped) return { ok: false as const, error: "Mission Control is shutting down." };
       const live = liveSystemResidentRunId(this.profileId);
       if (options.runId && live !== null && live !== options.runId) return { ok: true as const };
       const revision = getAvailableResidentProfile(this.profileId)?.revision;
@@ -273,7 +275,7 @@ export class CopilotSupervisor {
 
   private tryIdleAction(): void {
     const action = this.waitingForIdle;
-    if (!action || this.acting) return;
+    if (this.stopped || !action || this.acting) return;
     const live = liveSystemResidentRunId(this.profileId);
     if (!live) { this.waitingForIdle = null; return; }
     const run = getResidentRun(live)?.run;
@@ -300,7 +302,12 @@ export class CopilotSupervisor {
       await this.endLiveRun("Restarted on Copilot's new settings or knowledge.");
       await this.launchNow("restart");
     });
-    void work.finally(() => { this.acting = false; });
+    // An action that arrived while this one was queued (the flag turned off behind a restart)
+    // waited on `acting`: take it up now rather than at the next session or task update.
+    void work.finally(() => {
+      this.acting = false;
+      if (this.waitingForIdle) this.tryIdleAction();
+    });
   }
 
   /** Whether the live run's session, if it has one, is between turns. */

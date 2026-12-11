@@ -38,6 +38,12 @@ const { setSkillsConfig, reconcileSkills } = await import("../src/server/skills/
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { resetClaudeSessionSkillsTrust, trustClaudeSessionSkillsRoot } = await import("../src/server/harness/claude/session-skills-trust.ts");
 const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
+const { AGENT_TYPES } = await import("../src/shared/types.ts");
+
+// Every harness has declared its slot by now; read from the table, so a harness added without one
+// is held to the no-slot rules below without editing these tests.
+const UNSLOTTED = AGENT_TYPES.filter((agent) => HARNESS_CAPABILITIES[agent].sessionSkills === null);
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -168,7 +174,7 @@ test("a link in a retiring folder does not count, so the bundle takes the skill 
 });
 
 test("a harness without a sessionSkills slot gets no bundle", () => {
-  for (const agent of ["codex"] as const) {
+  for (const agent of UNSLOTTED) {
     assert.equal(bundle.materializeSessionBundle({
       agent, owner: { kind: "launch-home", path: launchHome() }, config: cfg(), catalog: catalog(),
     }), null, agent);
@@ -303,7 +309,11 @@ test("the predicates: sessionDelivery reads the flag and slot only; globalDelive
   for (const sw of [false, true]) {
     assert.equal(delivery.sessionDelivery("claude", deps(true, sw)), true);
     assert.equal(delivery.sessionDelivery("claude", deps(false, sw)), false);
-    for (const agent of ["codex"] as const) {
+    for (const agent of AGENT_TYPES.filter((a) => !UNSLOTTED.includes(a))) {
+      assert.equal(delivery.sessionDelivery(agent, deps(true, sw)), true, agent);
+      assert.equal(delivery.sessionDelivery(agent, deps(false, sw)), false, agent);
+    }
+    for (const agent of UNSLOTTED) {
       assert.equal(delivery.sessionDelivery(agent, deps(true, sw)), false, agent);
       // No per-session mechanism yet: links stay for them whatever the flag says.
       assert.equal(delivery.globalDelivery(agent, deps(true, sw)), true, agent);

@@ -989,10 +989,17 @@ export interface SdkLaunchOptions {
   extraDirs: readonly string[];
   /**
    * This session's private skill folder (`skills/session-bundle.ts`), for a driver whose harness
-   * delivers it through an SDK option (`SessionSkillsSpec.delivery.sdk.kind === "sdk-option"`).
-   * Absent or null delivers none, which is every launch while `session-scoped-skills` is off.
+   * delivers it through its embedded runtime (`SessionSkillsSpec.delivery.sdk`): the bundle root
+   * for an `sdk-option` runtime, its skills folder for an `app-server-roots` one. Absent or null
+   * delivers none, which is every launch while `session-scoped-skills` is off.
    */
   sessionSkillsDir?: string | null;
+  /**
+   * Called by a driver whose runtime refused `sessionSkillsDir`, before any thread opens, with
+   * why. The caller discards the folder so its skills no longer count as delivered, and throws
+   * when the launch requires one of them: the driver lets that end the launch.
+   */
+  sessionSkillsRefused?: (reason: string) => void;
   /**
    * The operator's REPOSITORY STANDING INSTRUCTIONS, for the harnesses whose embedded
    * driver has a channel for text that is not a conversation turn - Claude's

@@ -286,16 +286,25 @@ export type SessionSkillsDelivery =
       option: "additionalDirectories" | "additionalSkillPaths";
       liveReload: boolean;
     }
-  | { kind: "app-server-roots"; liveReload: boolean }
   | {
       /**
-       * The launch already runs from a private copy of the harness's home, whose skills folder
-       * is a real folder: a link to each of the operator's own entries plus a link to each of
-       * the bundle's skills. `overlay` names the home (`src/server/skills/delivery.ts` resolves
-       * it), which a skills change refreshes for every running session it can reach.
+       * The embedded driver hands its app-server the bundle's skills folder as an extra skill
+       * root (`skills/extraRoots/set`) after `initialize` and before it opens a thread.
+       */
+      kind: "app-server-roots";
+      liveReload: boolean;
+    }
+  | {
+      /**
+       * The launch runs from a private copy of the harness's home, whose skills folder is a real
+       * folder: a link to each of the operator's own entries plus the bundle's skills. `overlay`
+       * names the home (`src/server/skills/delivery.ts` resolves it). `codex-home` is the bundle
+       * root itself, linking back to every entry of the operator's Codex home and holding the
+       * copies in its skills folder; `gemini-cli-home` is refreshed by a skills change for every
+       * running session it can reach.
        */
       kind: "home-overlay";
-      overlay: "gemini-cli-home";
+      overlay: "codex-home" | "gemini-cli-home";
       liveReload: boolean;
     };
 
@@ -1042,7 +1051,28 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
         sources: "user, trusted workspace, system, managed and enabled plugin MCP servers",
       },
     },
-    sessionSkills: null,
+    // Measured against codex-cli 0.172.0 and 0.174.0 with no prompt sent. The bundle's
+    // `codex/skills` folder holds the copies under their frontmatter names, so `$name` is
+    // unchanged.
+    //
+    // - Embedded: `skills/extraRoots/set` adds that folder beside the default roots;
+    //   `skills/list` then lists its skills, and adding or removing one fires `skills/changed`.
+    // - Terminal: no flag or config key adds a root, so the launch runs with the bundle's
+    //   `codex` folder as its `CODEX_HOME`. It links every entry of the operator's home -
+    //   `config.toml`, `auth.json` and `sessions` included - and its `skills` is a real folder
+    //   of links to the operator's own skills plus the copies. A symlinked skill loads. With a
+    //   thread open, adding a skill fires `skills/changed`; a removal was not reported within
+    //   four seconds, though a re-scan no longer lists it.
+    //
+    // Both reload by Codex's own watcher, so neither needs a reload command.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "home-overlay", overlay: "codex-home", liveReload: true },
+        sdk: { kind: "app-server-roots", liveReload: true },
+      },
+      layout: { root: ["codex"], skills: ["skills"] },
+      readsGlobalSkillsOf: ["codex"],
+    },
     skills: {
       reloadCommand: null,
       reloadIdleSource: null,

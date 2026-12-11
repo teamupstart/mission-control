@@ -1375,6 +1375,22 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   background: color-mix(in srgb, var(--exited) 7%, var(--panel));
 }
 
+/* The Runs page's intent versions (editable intent, phase 3): the version a run reviews, whether it
+   is behind, and the intents applied to it since it started. */
+.wf-run-intent-adoption {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.wf-run-adoptions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+
 /* Statuses with a reason are hoverable and keyboard-focusable without reading as actions. */
 .wf-status-explained {
   cursor: help;
@@ -32292,6 +32308,19 @@ span.line-run-prov {
   gap: 11px;
 }
 
+.detail-action-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 22px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg-2);
+  overflow-wrap: anywhere;
+}
+.detail-action-notice:not(.is-ok) {
+  color: var(--danger);
+}
 .detail-foot {
   flex: none;
   display: flex;
@@ -39717,6 +39746,45 @@ body.foreman-sidecar-open .modal-backdrop {
 .intent-proposal-banner > span {
   flex: 1 1 260px;
 }
+/* The Intent tab's workflow run banners (phase 3): the version each live run reviews, and Apply to
+   this run when a change applied without the operator's click left it behind. */
+.intent-run-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--fg);
+  font-size: 12.5px;
+}
+.intent-run-behind {
+  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, var(--panel-2));
+}
+.intent-run-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.intent-run-text {
+  flex: 1 1 260px;
+}
+.intent-run-decisions summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.intent-run-decisions ol {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
 .intent-switch {
   display: inline-flex;
   align-items: center;
@@ -39748,23 +39816,52 @@ body.foreman-sidecar-open .modal-backdrop {
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
-.intent-card-current {
-  max-height: 220px;
+/* The card's free text (`QuestionBody`): what caused it, the current intent, and the proposed
+   intent's preview. Each scrolls inside its own bounded box, so a long report never pushes the
+   box and the answers out of reach. Scoped to the card to outrank the plan reader's padding and
+   type, which `QuestionBody` brings with it, and to style an empty box the same way. */
+.intent-card .intent-card-text {
+  max-height: 240px;
   overflow-y: auto;
   padding: 8px 10px;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   background: var(--panel-2);
-  color: var(--muted);
+  color: var(--fg);
   font-size: 12.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.intent-card-current :first-child {
-  margin-top: 0;
+/* The intent as it stands reads quieter than the text that would change it. */
+.intent-card .intent-card-current {
+  max-height: 220px;
+  color: var(--muted);
 }
-.intent-card-current :last-child {
-  margin-bottom: 0;
+/* As tall as the box it stands in for, so switching between them does not move the answers. */
+.intent-card .intent-card-preview {
+  min-height: 140px;
+}
+/* The chip keeps the plan reader's `--bg-2`, which is also the card body's colour a gap sits on,
+   so it gains an edge to stay a chip on either ground. */
+.intent-card .intent-card-text :not(pre) > code,
+.intent-card .intent-card-gap :not(pre) > code {
+  box-shadow: inset 0 0 0 1px var(--border-soft);
+}
+/* A fence in a 12.5px box: the plan reader's 12px of padding would outweigh the text. The block
+   spacing above it stays the question body's. */
+.intent-card .intent-card-text pre {
+  padding: 8px 10px;
+}
+.intent-card-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+}
+.intent-card-mode {
+  padding: 2px 8px;
+  font-size: 11.5px;
 }
 .intent-card .intent-editor-text {
   min-height: 140px;
@@ -39774,6 +39871,25 @@ body.foreman-sidecar-open .modal-backdrop {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+/* Foreman's mismatch card: the gaps it found, above the two intents. */
+.intent-card-gaps {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.intent-card-gaps li + li {
+  margin-top: 4px;
+}
+/* A gap is Markdown inside its list item: the item supplies the type and the spacing. */
+.intent-card .intent-card-gap {
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
 }
 /* The checkbox leads the row here: it qualifies both answers, not only the last button. */
 .intent-card-actions .decisions-standing-approval {

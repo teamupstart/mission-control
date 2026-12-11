@@ -1097,7 +1097,9 @@ export class Dispatcher {
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
         const sessionSkillArgs = sessionSkills.args;
-        return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
+        // A harness delivering through its own private home (Codex's `CODEX_HOME`) is handed it
+        // here, on the same channel as every other launch-scoped variable.
+        return { stateHome, advisorEnv: { ...launchEnv, ...sessionSkills.env }, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
           ...advisorArgs,

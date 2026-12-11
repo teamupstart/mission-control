@@ -25,6 +25,7 @@ export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
+export const COPILOT_FLAG_ID = "copilot" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, lstatSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { keybindingsPath, mergeShortcuts, readKeybindings, removeShortcuts, writeKeybindings } from "../src/cli/keybindings.ts";
@@ -205,4 +205,70 @@ test("doctor's keys check warns with the fix until every chord is bound in Chat"
 
   writeFileSync(r.path, "{");
   assert.equal((await checkKeys(r.deps)).status, "warn", "an unreadable file is a warning, never a failure");
+});
+
+test("a person's own typed-inbox binding in Chat is theirs: setup keeps it and --off leaves it", () => {
+  const own = { bindings: [{ context: "Chat", bindings: { "ctrl+x i": "command:mission-control-inbox" } }] };
+  const merged = mergeShortcuts(own);
+  assert.deepEqual(merged.skipped, [{ context: "Chat", chord: "ctrl+x i", action: "command:mission-control-inbox" }]);
+  assert.equal(blocksOf(merged.next)[0]!.bindings["ctrl+x i"], "command:mission-control-inbox");
+  assert.equal(removeShortcuts(own).next, null);
+  assert.equal(blocksOf(removeShortcuts(merged.next).next)[0]!.bindings["ctrl+x i"], "command:mission-control-inbox");
+});
+
+test("another spelling of a chord is the same chord: control+x D is a conflict, not a second binding", () => {
+  const own = { bindings: [{ context: "Chat", bindings: { "control+x D": null } }] };
+  const merged = mergeShortcuts(own);
+  assert.deepEqual(merged.skipped, [{ context: "Chat", chord: "ctrl+x d", action: null }]);
+  const chat = blocksOf(merged.next).find((block) => block.context === "Chat")!;
+  assert.equal(chat.bindings["control+x D"], null, "the person's spelling stays as written");
+  assert.equal("ctrl+x d" in chat.bindings, false);
+});
+
+test("a chord an earlier build left in Pane is not moved over a person's Global unbinding", () => {
+  const file = { bindings: [{ context: "Pane", bindings: { "ctrl+x d": "command:mission-key-dispatch" } }, { context: "Global", bindings: { "ctrl+x d": null } }] };
+  const merged = mergeShortcuts(file);
+  assert.deepEqual(merged.moved, []);
+  assert.ok(merged.skipped.some((s) => s.context === "Global" && s.chord === "ctrl+x d" && s.action === null));
+  assert.equal(blocksOf(merged.next).some((block) => block.context === "Chat" && "ctrl+x d" in block.bindings), false);
+});
+
+test("a reclaimed single-key ctrl+x is not turned back into a prefix: every chord under it is skipped and reported", () => {
+  const own = { bindings: [{ context: "Chat", bindings: { "ctrl+x": "chat:externalEditor" } }] };
+  const merged = mergeShortcuts(own);
+  assert.equal(merged.next, null);
+  assert.deepEqual(merged.added, []);
+  assert.equal(merged.skipped.length, HEADLESS_SHORTCUTS.length);
+  assert.ok(merged.skipped.every((s) => s.chord === "ctrl+x" && s.action === "chat:externalEditor"));
+  // An unbound (null) ctrl+x is not an active binding, so the chords bind as usual.
+  assert.equal(mergeShortcuts({ bindings: [{ context: "Chat", bindings: { "ctrl+x": null } }] }).added.length, HEADLESS_SHORTCUTS.length);
+});
+
+test("a symlinked keybindings file keeps its link and its target is replaced", async () => {
+  const dir = tempDir("mission-keybindings-link-");
+  const target = join(dir, "dotfiles-keybindings.json");
+  const link = join(dir, "keybindings.json");
+  writeFileSync(target, JSON.stringify({ bindings: [] }));
+  symlinkSync(target, link);
+  await writeKeybindings(link, { bindings: [{ context: "Chat", bindings: { "ctrl+x i": "command:mission-key-inbox" } }] });
+  assert.equal(lstatSync(link).isSymbolicLink(), true, "the link is still a link");
+  assert.deepEqual(JSON.parse(readFileSync(target, "utf8")).bindings[0].bindings, { "ctrl+x i": "command:mission-key-inbox" });
+  assert.deepEqual(readdirSync(dir).sort(), ["dotfiles-keybindings.json", "keybindings.json"], "no temporary sibling is left behind");
+});
+
+test("a rewrite keeps the file's permissions, and a new file is owner-only", async () => {
+  const dir = tempDir("mission-keybindings-mode-");
+  const existing = join(dir, "existing.json");
+  writeFileSync(existing, "{}");
+  chmodSync(existing, 0o600);
+  const previous = process.umask(0o022);
+  try {
+    await writeKeybindings(existing, { bindings: [] });
+    assert.equal(statSync(existing).mode & 0o777, 0o600);
+    const fresh = join(dir, "fresh.json");
+    await writeKeybindings(fresh, { bindings: [] });
+    assert.equal(statSync(fresh).mode & 0o777, 0o600);
+  } finally {
+    process.umask(previous);
+  }
 });

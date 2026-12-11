@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   HEADLESS_SHORTCUTS,
@@ -18,10 +18,14 @@ import {
  * written, and `--off` takes away only the entries whose action is one of the mod's commands.
  */
 
+/** The contexts an earlier build wrote its entries in. Its typed-command entry is the mod's only there. */
+const EARLIER_CONTEXTS: ReadonlySet<string> = new Set(["Global", "Pane"]);
+
 /**
  * What an earlier build wrote for the pane chord, before it had a command of its own: the inbox's
- * typed command. Only this exact chord and action is taken as the mod's, so a person who bound
- * `/mission-control-inbox` to a chord of their own keeps it.
+ * typed command. Only this exact chord and action, in the contexts that build wrote (`EARLIER_CONTEXTS`),
+ * is taken as the mod's, so a person who bound `/mission-control-inbox` to a chord of their own, in
+ * `Chat` or anywhere else, keeps it.
  */
 const EARLIER_ENTRIES: Readonly<Record<string, string>> = { "ctrl+x i": "command:mission-control-inbox" };
 
@@ -83,11 +87,29 @@ function blocksFor(list: unknown[], context: string): KeybindingBlock[] {
   return [made];
 }
 
+/**
+ * A chord as Claude Code matches it: modifier spellings folded (`control` is `ctrl`, `opt` and `option`
+ * are `alt`, `command` and `super` are `cmd`), modifiers in one order, key names lower case. Two
+ * spellings of the same keystrokes compare equal, while the file keeps the person's own spelling.
+ */
+export function normalizeChord(chord: string): string {
+  const alias: Record<string, string> = { control: "ctrl", ctl: "ctrl", opt: "alt", option: "alt", command: "cmd", super: "cmd" };
+  return chord
+    .trim()
+    .split(/\s+/)
+    .map((stroke) => {
+      const parts = stroke.toLowerCase().split("+");
+      const key = parts.pop() ?? "";
+      return [...new Set(parts.map((mod) => alias[mod] ?? mod))].sort().concat(key).join("+");
+    })
+    .join(" ");
+}
+
 /** What an entry of the mod's runs now, or null when the entry is not the mod's. */
-function modAction(chord: string, action: string | null, ours: ReadonlySet<string>): string | null {
+function modAction(context: string, chord: string, action: string | null, ours: ReadonlySet<string>): string | null {
   if (typeof action !== "string") return null;
   if (ours.has(action)) return action;
-  return EARLIER_ENTRIES[chord] === action ? commandAction(PANE_SHORTCUT_COMMAND) : null;
+  return EARLIER_CONTEXTS.has(context) && EARLIER_ENTRIES[normalizeChord(chord)] === action ? commandAction(PANE_SHORTCUT_COMMAND) : null;
 }
 
 /**
@@ -105,7 +127,7 @@ function takeModEntries(list: unknown[], keepRight: boolean): { chord: string; a
     const before = Object.keys(bindings).length;
     const here: { chord: string; action: string }[] = [];
     for (const [chord, action] of Object.entries(bindings)) {
-      const now = modAction(chord, action, ours);
+      const now = modAction(read.context, chord, action, ours);
       if (now === null || (keepRight && read.context === SHORTCUT_CONTEXT && now === action)) continue;
       delete bindings[chord];
       here.push({ chord, action: now });
@@ -118,7 +140,23 @@ function takeModEntries(list: unknown[], keepRight: boolean): { chord: string; a
 
 /** What `chord` runs in `blocks`, first block first; `undefined` when none binds it. */
 function boundIn(blocks: readonly KeybindingBlock[], chord: string): string | null | undefined {
-  return blocks.find((block) => chord in block.bindings)?.bindings[chord];
+  const wanted = normalizeChord(chord);
+  for (const block of blocks) {
+    for (const [bound, action] of Object.entries(block.bindings)) if (normalizeChord(bound) === wanted) return action;
+  }
+  return undefined;
+}
+
+/**
+ * An active single-key binding on the first stroke of a chord (`ctrl+x` for `ctrl+x d`): the person
+ * reclaimed the prefix by unbinding its default chords, and a longer chord under it would make that
+ * key wait for a second stroke again. Returns the binding, or undefined.
+ */
+function prefixBinding(blocks: readonly KeybindingBlock[], chord: string): string | undefined {
+  const strokes = normalizeChord(chord).split(" ");
+  if (strokes.length < 2) return undefined;
+  const action = boundIn(blocks, strokes[0]!);
+  return typeof action === "string" ? action : undefined;
 }
 
 /**
@@ -140,14 +178,24 @@ export function mergeShortcuts(file: unknown): MergeResult {
   const chatActions = () => new Set(chat.flatMap((block) => Object.values(block.bindings)));
 
   const moved: string[] = [];
+  const skipped: SkippedChord[] = [];
+  // A person's `Global` entry applies in `Chat` too, so both are checked.
+  const applicable = [...chat, ...global];
   for (const { chord, action } of misplaced) {
-    if (chatActions().has(action) || boundIn(chat, chord) !== undefined) continue;
-    chat[0]!.bindings[chord] = action;
-    moved.push(chord);
+    if (chatActions().has(action)) continue;
+    const taken = boundIn(chat, chord);
+    const takenGlobal = boundIn(global, chord);
+    const prefix = prefixBinding(applicable, chord);
+    if (taken !== undefined) skipped.push({ context: SHORTCUT_CONTEXT, chord, action: taken });
+    else if (takenGlobal !== undefined) skipped.push({ context: "Global", chord, action: takenGlobal });
+    else if (prefix !== undefined) skipped.push({ context: SHORTCUT_CONTEXT, chord: chord.split(/\s+/)[0]!, action: prefix });
+    else {
+      chat[0]!.bindings[chord] = action;
+      moved.push(chord);
+    }
   }
 
   const added: string[] = [];
-  const skipped: SkippedChord[] = [];
   for (const shortcut of HEADLESS_SHORTCUTS) {
     const wanted = commandAction(shortcut.command);
     if (chatActions().has(wanted)) continue;
@@ -155,7 +203,9 @@ export function mergeShortcuts(file: unknown): MergeResult {
     const inGlobal = boundIn(global, shortcut.chord);
     if (inChat !== undefined) skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord, action: inChat });
     else if (inGlobal !== undefined) skipped.push({ context: "Global", chord: shortcut.chord, action: inGlobal });
-    else {
+    else if (prefixBinding(applicable, shortcut.chord) !== undefined) {
+      skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord.split(/\s+/)[0]!, action: prefixBinding(applicable, shortcut.chord)! });
+    } else {
       chat[0]!.bindings[shortcut.chord] = wanted;
       added.push(shortcut.chord);
     }
@@ -197,11 +247,22 @@ export async function readKeybindings(path: string): Promise<KeybindingsRead> {
 
 /**
  * Writes the file through a temporary sibling and a rename, so Claude Code, which reloads it as it
- * changes, never reads half of it.
+ * changes, never reads half of it. A symlinked file is resolved first and its target is replaced, so
+ * the link (into a dotfiles checkout, say) stays in place. An existing file keeps its permissions and
+ * a new one is owner-only, whatever the umask.
  */
 export async function writeKeybindings(path: string, file: Record<string, unknown>): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const temp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(temp, `${JSON.stringify(file, null, 2)}\n`, "utf8");
-  await rename(temp, path);
+  let target = path;
+  let mode = 0o600;
+  try {
+    target = await realpath(path);
+    mode = (await stat(target)).mode & 0o777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const temp = `${target}.${randomUUID()}.tmp`;
+  await writeFile(temp, `${JSON.stringify(file, null, 2)}\n`, { encoding: "utf8", mode });
+  await chmod(temp, mode);
+  await rename(temp, target);
 }

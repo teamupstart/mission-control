@@ -21,9 +21,10 @@ import { editIntent } from "./intent/edit.ts";
 import { readSessionIntent } from "./intent/read.ts";
 import { INTENT_PROPOSAL_REFUSALS, proposeSessionIntent, sessionIntentView } from "./intent/proposals.ts";
 import { setIntentStopAsking } from "./intent/stop-asking.ts";
+import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
 import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
-import { isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -252,6 +253,7 @@ import {
   ResolveReviewSchema,
   IntentEditSchema,
   IntentStopAskingSchema,
+  FileIntentMismatchSchema,
   McpIntentProposeSchema,
   McpIntentReadSchema,
   SnoozeReviewSchema,
@@ -8427,6 +8429,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok
       ? c.json({ stopAsking: result.stopAsking, change: result.change })
       : c.json({ error: result.error }, result.status);
+  });
+
+  // Foreman's mismatch card (docs/plans/editable-intent, plan section 4c). The worker never opens
+  // SQLite, so it reads the current episode's mismatch state and files its card here. Foreman's own
+  // client only (contract C9), and only for a session Foreman is invited into.
+  app.get("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman reads an intent mismatch." }, 403);
+    const result = readIntentMismatch(registry, c.req.param("id"));
+    return result.kind === "ok" ? c.json(result.read) : c.json({ error: result.error }, result.status);
+  });
+  app.post("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman files an intent mismatch." }, 403);
+    const parsed = await parseBody(c, FileIntentMismatchSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = fileIntentMismatch(registry, reviews, c.req.param("id"), parsed.data);
+    return result.kind === "filed"
+      ? c.json({ reviewId: result.reviewId }, 201)
+      : c.json({ error: result.error, ...(result.state ? { state: result.state } : {}) }, result.status);
   });
 
   // Re-attach an orphaned queue onto this live session. Always an explicit click:

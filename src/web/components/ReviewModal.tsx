@@ -2,6 +2,7 @@ import { authorizeSessionControl } from "../lib/session-control-authorization.ts
 import { useCallback, useContext, useEffect, useId, useRef, useState, type Ref } from "react";
 import {
   dropsOperatorHandoffHold,
+  INTENT_MISMATCH_KEEP_LABEL,
   INTENT_PROPOSAL_ACCEPT,
   INTENT_PROPOSAL_DECISION,
   INTENT_PROPOSAL_KEEP,
@@ -652,6 +653,9 @@ function IntentProposalCard({
   const boxId = useId();
   const liftsHold = dropsOperatorHandoffHold(details.currentIntent, text);
   const trigger = details.source === "session" ? "The session's reason" : details.source === "foreman" ? "Foreman's reason" : "Your message";
+  // Foreman's mismatch card (phase 4): its gaps sit above the two intents, and Keep also sends them.
+  const foreman = details.source === "foreman";
+  const keepLabel = foreman ? INTENT_MISMATCH_KEEP_LABEL : "Keep current intent";
 
   async function answer(choice: typeof INTENT_PROPOSAL_ACCEPT | typeof INTENT_PROPOSAL_KEEP): Promise<void> {
     const requestId = crypto.randomUUID();
@@ -662,7 +666,7 @@ function IntentProposalCard({
     const r = await api.resolveReview(
       review.id,
       "answer",
-      accept ? "Accept" : "Keep current intent",
+      accept ? "Accept" : keepLabel,
       [{ decisionId: INTENT_PROPOSAL_DECISION, selected: [choice], other: null }],
       false,
       undefined,
@@ -697,6 +701,14 @@ function IntentProposalCard({
           <div className="intent-card-field">
             <span className="intent-card-label">{trigger}</span>
             <p className="intent-quote">{details.instruction}</p>
+          </div>
+        )}
+        {foreman && (
+          <div className="intent-card-field" role="group" aria-label="Gaps Foreman found">
+            <span className="intent-card-label">Gaps Foreman found</span>
+            {details.gaps && details.gaps.length > 0
+              ? <ol className="intent-card-gaps">{details.gaps.map((gap, i) => <li key={i}>{gap}</li>)}</ol>
+              : <p className="detail-empty">Foreman reported no specific gaps.</p>}
           </div>
         )}
         <div className="intent-card-field" role="group" aria-label="Current intent">
@@ -773,9 +785,11 @@ function IntentProposalCard({
           </label>
         )}
         <span className="actions-spacer" />
-        <Tooltip label="Leave the intent as it is; the message is recorded as steering">
+        <Tooltip label={foreman
+          ? "Leave the intent as it is and send the session these gaps once; Foreman will not ask again about this intent"
+          : "Leave the intent as it is; the message is recorded as steering"}>
           <button type="button" className="btn" disabled={busy} onClick={() => void answer(INTENT_PROPOSAL_KEEP)}>
-            Keep current intent
+            {keepLabel}
           </button>
         </Tooltip>
         <Tooltip label={text.trim() ? "Make the text in the box the session's intent" : "Write the intent first"}>

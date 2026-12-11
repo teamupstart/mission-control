@@ -2,7 +2,7 @@ import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-propos
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import {
   INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_LEDGER_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX, distinctIntentAlternatives,
-  INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
+  INTENT_MISMATCH_TRIGGERS, INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
   type IntentNoticeStatus, type IntentProposalAlternative, type IntentProposalDetails, type IntentProposalOutcome,
   type IntentProposalSource, type IntentStopAsking, type IntentSurface, type SessionIntentChange,
 } from "@shared/intent.ts";
@@ -15951,6 +15951,18 @@ export function loadOpenIntentProposal(noteKey: string): IntentProposalRecord | 
 }
 
 /**
+ * The Foreman card filed for one intent episode of a conversation, open or settled, with its review's
+ * status (phase 4). The unique index allows at most one.
+ */
+export function loadForemanIntentProposal(noteKey: string, episodeKey: string): (IntentProposalRecord & { reviewStatus: string | null }) | null {
+  const r = openDb().prepare(`SELECT p.*, r.status AS review_status FROM intent_proposals p LEFT JOIN reviews r ON r.id = p.review_id
+      WHERE p.note_key = ? AND p.episode_key = ? AND p.source = 'foreman' LIMIT 1`).get(noteKey, episodeKey) as
+    | unknown as (IntentProposalRow & { review_status: string | null }) | undefined;
+  const p = r ? rowToIntentProposal(r) : null;
+  return p ? { ...p, reviewStatus: r!.review_status } : null;
+}
+
+/**
  * Every card the operator answered with Keep at one intent version, so a session is not asked
  * twice. Scoped by version rather than capped by count: a cap applied before the text is matched
  * would let an old kept wording through once enough newer ones were kept. Each row took an
@@ -15989,6 +16001,8 @@ export function intentProposalDetails(p: IntentProposalRecord): IntentProposalDe
     // The grant covers classifier and session cards (plan D7). A session with no task has nowhere to keep it.
     canStopAsking: p.taskId !== null && p.source !== "foreman",
     outcome: p.outcome,
+    gaps: p.source === "foreman" ? p.gaps ?? [] : null,
+    mismatchTrigger: p.source === "foreman" ? readPersistedEnum(INTENT_MISMATCH_TRIGGERS, p.mismatchTrigger) : null,
   };
 }
 

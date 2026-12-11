@@ -28,6 +28,7 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
+import { registerCopilotDocsRoutes } from "./copilot/routes.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -10583,6 +10584,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
   registerOutcomeLedgerRoutes(app);
+
+  // ---- Copilot ----
+
+  // The read-only docs lookup behind `copilot_search_docs` and `copilot_read_doc`, behind the
+  // `copilot` preview. See `docs/copilot.md#looking-things-up`.
+  registerCopilotDocsRoutes(app, registry);
 
   // ---- achievements ----
 

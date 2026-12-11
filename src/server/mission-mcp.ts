@@ -103,6 +103,8 @@ export const MISSION_MCP_TOOLS = [
   "clear_awaiting",
   "get_intent",
   "propose_intent_change",
+  "copilot_search_docs",
+  "copilot_read_doc",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
   // scrapes `registerTool("...")` out of the server and compares the two lists by value, and
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module

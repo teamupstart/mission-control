@@ -38,6 +38,7 @@ import {
 import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
+import { COPILOT_SEARCH_LIMIT, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
   WORKFLOW_IMAGE_LIMITS,
@@ -1689,6 +1690,67 @@ server.registerTool(
       return textResult(body.kind === "joined"
         ? "Added to the intent card already waiting for the operator. Keep working; the answer arrives later as a message."
         : "Filed for the operator in the inbox. Keep working; the answer arrives later as a message.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's docs lookup (docs/copilot.md#looking-things-up): the docs of the build the daemon is
+// running, split at their headings. Read-only, local and lexical. Both answer behind the `copilot`
+// preview, and only to a live session Mission Control registered.
+server.registerTool(
+  "copilot_search_docs",
+  {
+    title: "Search Mission Control's docs",
+    description:
+      "Search Mission Control's own documentation for a question or topic. Returns up to eight sections, " +
+      "best first, each with its title, its `docs/<file>.md#<anchor>` key and a short excerpt. Read a " +
+      "match in full with copilot_read_doc, and cite its key in your answer.",
+    inputSchema: {
+      query: CopilotSearchDocsInputSchema.shape.query.describe("What to look for, in plain words"),
+      limit: CopilotSearchDocsInputSchema.shape.limit.describe(`How many matches, 1 to ${COPILOT_SEARCH_LIMIT}; default ${COPILOT_SEARCH_LIMIT}`),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ query, limit }) => {
+    try {
+      const res = await http("/mcp/copilot/docs/search", "POST", { query, limit }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { matches?: CopilotDocMatch[]; error?: string; message?: string };
+      if (!res.ok) return textResult(`Search refused (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      const matches = body.matches ?? [];
+      if (matches.length === 0) return textResult("No section of the docs matches that. Try other words.");
+      return textResult(matches.map((match, n) => `${n + 1}. ${match.title} - ${match.key}\n   ${match.excerpt}`).join("\n"));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_read_doc",
+  {
+    title: "Read a section of Mission Control's docs",
+    description:
+      "Read one section of Mission Control's documentation, subsections included, by the path and anchor " +
+      "of its key (`docs/<file>.md#<anchor>`, as copilot_search_docs returns it). A long section comes in " +
+      "pages of about six thousand tokens; the reply says how many there are.",
+    inputSchema: {
+      path: CopilotReadDocInputSchema.shape.path.describe("The doc's path, for example docs/voice.md"),
+      anchor: CopilotReadDocInputSchema.shape.anchor.describe("The heading anchor, for example turning-voice-on"),
+      page: CopilotReadDocInputSchema.shape.page.describe("The page to read, from 1; default 1"),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ path, anchor, page }) => {
+    try {
+      const res = await http("/mcp/copilot/docs/read", "POST", { path, anchor, page }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as Partial<CopilotDocPage> & { error?: string; message?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      const more = body.page !== undefined && body.pages !== undefined && body.page < body.pages
+        ? `\n\n(Page ${body.page} of ${body.pages}. Call copilot_read_doc with page ${body.page + 1} for more.)`
+        : "";
+      return textResult(`${body.key} (page ${body.page} of ${body.pages})\n\n${body.text ?? ""}${more}`);
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

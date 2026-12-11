@@ -113,6 +113,13 @@ export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
  */
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 
+/**
+ * The one owner of the Copilot preview's id (C4 in `docs/plans/copilot/phased-plan.md`). Its
+ * docs lookup routes gate on it today; the Copilot resident and console gate on it as they land.
+ * Copilot itself can never switch it off. See `docs/copilot.md`.
+ */
+export const COPILOT_FLAG_ID = "copilot" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
@@ -414,6 +421,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change whether task outcomes are recorded.",
     keywords: ["ledger", "retro", "lesson", "outcome", "learning"],
+  },
+  {
+    id: COPILOT_FLAG_ID,
+    label: "Copilot",
+    description: "Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.",
+    stage: "preview",
+    sessionSetting: "Copilot cannot switch itself off.",
+    keywords: ["copilot", "guide", "help", "docs", "how do i", "assistant"],
   },
   {
     id: GEMINI_INTEGRATION_FLAG_ID,

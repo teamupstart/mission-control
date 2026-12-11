@@ -172,10 +172,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // with Voice off.
   // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
   // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
+  // Copilot's docs lookup adds POST /mcp/copilot/docs/search and POST /mcp/copilot/docs/read,
+  // which answer 404 with `copilot` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 569);
+  assert.equal(others.length, 571);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "553985a291a140eb5eb214053f1738678995df5f1f3f9823661a588d4597766d");
+    "7d6b1d6c64805e092a32b8d6e39cd6d8c08d4440f8d6a40f183d19fac721442f");
 });
 
 function sourceFiles(dir: string): string[] {

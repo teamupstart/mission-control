@@ -1,0 +1,151 @@
+{
+  "sections": [
+    {
+      "id": "rules",
+      "title": "Copilot's rules",
+      "budgetTokens": 1200,
+      "source": { "doc": "copilot/rules.md" }
+    },
+    {
+      "id": "concepts",
+      "title": "Concepts and glossary",
+      "budgetTokens": 5000,
+      "source": { "doc": "docs/glossary.md", "anchors": ["glossary"] }
+    },
+    {
+      "id": "overview",
+      "title": "What Mission Control does",
+      "budgetTokens": 2700,
+      "source": { "doc": "docs/overview.md", "anchors": ["what-it-does"] }
+    },
+    {
+      "id": "routes",
+      "title": "Screens and their routes",
+      "budgetTokens": 1000,
+      "source": { "registry": "routes" }
+    },
+    {
+      "id": "screens",
+      "title": "The Line, the palette and tours",
+      "budgetTokens": 4600,
+      "source": {
+        "doc": "docs/ui.md",
+        "anchors": [
+          { "anchor": "the-line-the-pipeline-strip-above-the-fleet", "intro": true },
+          { "anchor": "the-palette-k", "intro": true }
+        ]
+      }
+    },
+    {
+      "id": "keyboard",
+      "title": "Keyboard shortcuts",
+      "budgetTokens": 2800,
+      "source": { "registry": "keyboard" }
+    },
+    {
+      "id": "voice",
+      "title": "Voice commands",
+      "budgetTokens": 5200,
+      "source": {
+        "doc": "docs/voice.md",
+        "anchors": [
+          "turning-voice-on",
+          "who-can-be-addressed",
+          "reference-names",
+          "call-signs",
+          { "anchor": "mission-control-voices", "intro": true }
+        ]
+      }
+    },
+    {
+      "id": "residents",
+      "title": "Built-in residents",
+      "budgetTokens": 1000,
+      "source": { "registry": "residents" }
+    },
+    {
+      "id": "residents-guide",
+      "title": "Running residents",
+      "budgetTokens": 4400,
+      "source": {
+        "doc": "docs/residents.md",
+        "anchors": [
+          { "anchor": "residents", "intro": true },
+          { "anchor": "launching-a-resident", "intro": true },
+          "lifecycle",
+          "on-call-residents",
+          "active-hours"
+        ]
+      }
+    },
+    {
+      "id": "tasks",
+      "title": "Dispatch, the backlog and task kinds",
+      "budgetTokens": 5800,
+      "source": {
+        "doc": "docs/dispatch-and-backlog.md",
+        "anchors": [
+          { "anchor": "dispatch-an-agent", "intro": true },
+          "task-kinds",
+          "hold-a-backlog-item-back"
+        ]
+      }
+    },
+    {
+      "id": "workflows",
+      "title": "Workflows, review and shipping",
+      "budgetTokens": 3400,
+      "source": {
+        "doc": "docs/inspector-and-shipping.md",
+        "anchors": [
+          { "anchor": "github-inspector-automated-pr-review", "intro": true },
+          { "anchor": "shipping-yolo-mode", "intro": true },
+          "it-needs-the-github-inspector-fully-on",
+          "why-it-did-not-merge"
+        ]
+      }
+    },
+    {
+      "id": "workflow-library",
+      "title": "Workflows and runs",
+      "budgetTokens": 2600,
+      "source": {
+        "doc": "docs/workflows.md",
+        "anchors": [
+          "workflow-drafts-and-published-versions",
+          { "anchor": "built-in-workflows", "intro": true }
+        ]
+      }
+    },
+    {
+      "id": "settings",
+      "title": "Settings",
+      "budgetTokens": 2800,
+      "source": { "registry": "settings" }
+    },
+    {
+      "id": "flags",
+      "title": "Feature flags",
+      "budgetTokens": 4200,
+      "source": { "registry": "flags" }
+    },
+    {
+      "id": "recipes",
+      "title": "How do I: recipes",
+      "budgetTokens": 8000,
+      "source": { "recipes": "copilot/recipes" }
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Troubleshooting: symptoms",
+      "budgetTokens": 700,
+      "source": { "doc": "docs/troubleshooting.md", "anchors": ["troubleshooting"], "outline": true }
+    },
+    {
+      "id": "docs",
+      "title": "The docs",
+      "budgetTokens": 1400,
+      "source": { "registry": "docs" }
+    }
+  ]
+}

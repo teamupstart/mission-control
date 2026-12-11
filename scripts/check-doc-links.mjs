@@ -1,5 +1,6 @@
 import { access, readFile, readdir } from "node:fs/promises";
 import { dirname, extname, normalize, resolve } from "node:path";
+import { anchors } from "./doc-anchors.mjs";
 
 const root = process.cwd();
 const initialFiles = ["README.md", "AGENTS.md", "e2e/README.md"];
@@ -13,30 +14,6 @@ async function markdownFiles(dir) {
     else if (entry.isFile() && extname(entry.name) === ".md") files.push(path);
   }
   return files;
-}
-
-// GitHub lowercases a heading, hyphenates its whitespace, and keeps `[\w-]`, so an underscore
-// survives into the anchor. It is the one marker character that is also an ordinary identifier
-// character - `MODULE_NOT_FOUND` and `app_config` reach the slugger intact - so stripping it
-// alongside the emphasis markers produced anchors GitHub never renders.
-function slug(heading) {
-  return heading
-    .toLowerCase()
-    .replace(/<[^>]+>/g, "")
-    .replace(/[`*~]/g, "")
-    .trim()
-    .replace(/\s+/g, "-")
-    .replace(/[^\p{L}\p{N}_-]/gu, "");
-}
-
-function anchors(markdown) {
-  const result = new Set();
-  for (const line of markdown.split("\n")) {
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (heading) result.add(slug(heading[2]));
-    for (const match of line.matchAll(/<a\s+[^>]*\bid=["']([^"']+)["'][^>]*>/gi)) result.add(match[1]);
-  }
-  return result;
 }
 
 function maskInlineCode(line) {

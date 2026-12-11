@@ -1,5 +1,5 @@
 import { ConsoleSwitch } from "./settings-console.tsx";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChordCapture } from "../lib/useChordCapture.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
@@ -606,11 +606,18 @@ export function VoiceSettingsPanel({
   }, [jumpRequestId, jumpTab, selection.seen]);
   const customWords = useFeatureFlag(VOICE_CUSTOM_WORDS_FLAG);
   // Fix a word in Recently heard opens a new custom word, prefilled, on Names & routing.
+  // The group clears the draft once it has opened it, so returning to the tab does not open it
+  // again; the request count lives here because the group remounts with its tab.
   const [wordDraft, setWordDraft] = useState<CustomWordDraft | null>(null);
+  const wordRequests = useRef(0);
   const fixWord = (heardAs: string): void => {
-    setWordDraft((current) => ({ heardAs, request: (current?.request ?? 0) + 1 }));
+    wordRequests.current += 1;
+    setWordDraft({ heardAs, request: wordRequests.current });
     setSelection((current) => ({ ...current, tab: "routing" }));
   };
+  const draftOpened = useCallback((request: number): void => {
+    setWordDraft((current) => (current?.request === request ? null : current));
+  }, []);
   const tabRefs = useRef(new Map<VoiceSettingsTabId, HTMLButtonElement>());
   const choose = (next: VoiceSettingsTabId, focus = false): void => {
     setSelection((current) => ({ ...current, tab: next }));
@@ -795,7 +802,7 @@ export function VoiceSettingsPanel({
       </div>
     </FasterRoutingGroup>
     <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} tasks={tasks} />
-    {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} />}
+    {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} onDraftOpened={draftOpened} />}
   </>;
 
   const replies = <>

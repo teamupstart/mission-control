@@ -57,10 +57,12 @@ function Warnings({ warnings }: { warnings: readonly string[] }) {
  * form with its word, whole words only, in dictation, routed messages and the live preview. The
  * list is saved as one replacement, like every other voice setting, and stays on this machine.
  */
-export function VoiceCustomWords({ state, roster, draft }: {
+export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
   state: VoiceConfigState;
   roster: readonly SpokenName[];
   draft?: CustomWordDraft | null;
+  /** Called once a draft has opened the editor, so its owner can drop it. */
+  onDraftOpened?: (request: number) => void;
 }): React.JSX.Element {
   const list = state.config?.customWords ?? [];
   const separator = state.config?.separatorWord ?? null;
@@ -87,7 +89,8 @@ export function VoiceCustomWords({ state, roster, draft }: {
     setProblem(null);
     groupRef.current?.scrollIntoView?.({ block: "nearest" });
     setFocusWord(count => count + 1);
-  }, [draft]);
+    onDraftOpened?.(draft.request);
+  }, [draft, onDraftOpened]);
 
   const save = async (next: VoiceCustomWord[]): Promise<boolean> => {
     setSaveError(null);
@@ -179,13 +182,17 @@ export function VoiceCustomWords({ state, roster, draft }: {
                 <td><Warnings warnings={customWordWarnings(entry, { roster, separator, others: list.slice(0, index) })
                   .map(customWordWarningText)} /></td>
                 <td className="voice-custom-words-actions">
-                  <button type="button" className="btn rh-btn-sm" aria-label={`Edit ${entry.word}`} disabled={!state.config}
-                    onClick={() => open({ index, word: entry.word, heardAs: entry.heardAs.join(", "), boost: entry.boost })}>Edit</button>
-                  <button type="button" className="btn rh-btn-sm" aria-label={`Remove ${entry.word}`} disabled={!state.config}
-                    onClick={() => {
-                      if (editor?.index === index) setEditor(null);
-                      void save(list.filter((_, at) => at !== index));
-                    }}>Remove</button>
+                  <Tooltip label={`Change ${entry.word}, its heard-as forms or its boost`}>
+                    <button type="button" className="btn rh-btn-sm" aria-label={`Edit ${entry.word}`} disabled={!state.config}
+                      onClick={() => open({ index, word: entry.word, heardAs: entry.heardAs.join(", "), boost: entry.boost })}>Edit</button>
+                  </Tooltip>
+                  <Tooltip label={`Take ${entry.word} off the list`}>
+                    <button type="button" className="btn rh-btn-sm" aria-label={`Remove ${entry.word}`} disabled={!state.config}
+                      onClick={() => {
+                        if (editor?.index === index) setEditor(null);
+                        void save(list.filter((_, at) => at !== index));
+                      }}>Remove</button>
+                  </Tooltip>
                 </td>
               </tr>
             ))}
@@ -211,10 +218,12 @@ export function VoiceCustomWords({ state, roster, draft }: {
           </label>
           <label className="voice-custom-words-field">
             <span>Boost</span>
-            <select className="settings-select" value={editor.boost} onKeyDown={cancelOnEscape}
-              onChange={event => setEditor({ ...editor, boost: event.target.value as VoiceCustomWordBoost })}>
-              {VOICE_CUSTOM_WORD_BOOSTS.map(boost => <option key={boost} value={boost}>{VOICE_CUSTOM_WORD_BOOST_LABEL[boost]}</option>)}
-            </select>
+            <Tooltip label="How strongly a listener that can favor words while it listens should favor this one">
+              <select className="settings-select" value={editor.boost} onKeyDown={cancelOnEscape}
+                onChange={event => setEditor({ ...editor, boost: event.target.value as VoiceCustomWordBoost })}>
+                {VOICE_CUSTOM_WORD_BOOSTS.map(boost => <option key={boost} value={boost}>{VOICE_CUSTOM_WORD_BOOST_LABEL[boost]}</option>)}
+              </select>
+            </Tooltip>
           </label>
           <p className="settings-hint" id="voice-custom-words-forms-hint">
             Up to {VOICE_CUSTOM_WORD_FORMS_MAX} forms, separated by commas: what voice wrote instead of the word. Boost is how
@@ -223,8 +232,12 @@ export function VoiceCustomWords({ state, roster, draft }: {
           {problem && <p role="alert" className="settings-error">{problem}</p>}
           {editorWarnings.length > 0 && <Warnings warnings={editorWarnings} />}
           <div className="voice-custom-words-buttons">
-            <button type="submit" className="btn btn-primary rh-btn-sm">Save word</button>
-            <button type="button" className="btn rh-btn-sm" onClick={() => { setEditor(null); setProblem(null); }}>Cancel</button>
+            <Tooltip label="Save this word to the list">
+              <button type="submit" className="btn btn-primary rh-btn-sm">Save word</button>
+            </Tooltip>
+            <Tooltip label="Close the editor without saving">
+              <button type="button" className="btn rh-btn-sm" onClick={() => { setEditor(null); setProblem(null); }}>Cancel</button>
+            </Tooltip>
           </div>
         </form>
       ) : (
@@ -255,8 +268,12 @@ export function VoiceCustomWords({ state, roster, draft }: {
           {transferResult && <p role={transferResult.failed ? "alert" : "status"} className={transferResult.failed ? "settings-error" : "settings-hint"}>
             {transferResult.text}</p>}
           <div className="voice-custom-words-buttons">
-            <button type="button" className="btn rh-btn-sm" onClick={() => void runImport()}>Import</button>
-            <button type="button" className="btn rh-btn-sm" onClick={() => void navigator.clipboard?.writeText(formatCustomWords(list))}>Copy list</button>
+            <Tooltip label="Add the words in the box, and update the forms of words already listed">
+              <button type="button" className="btn rh-btn-sm" onClick={() => void runImport()}>Import</button>
+            </Tooltip>
+            <Tooltip label="Copy the list as text">
+              <button type="button" className="btn rh-btn-sm" onClick={() => void navigator.clipboard?.writeText(formatCustomWords(list))}>Copy list</button>
+            </Tooltip>
           </div>
         </div>
       )}

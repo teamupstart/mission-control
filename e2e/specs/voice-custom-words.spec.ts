@@ -172,4 +172,9 @@ test("Fix a word in Recently heard opens a new word from the selected span, and 
   await sayAccepted(daemon, "Please deploy it to cube a net ease again.");
   await openVoiceTab(page, "Recently heard");
   await expect(history.getByRole("row").filter({ hasText: "Please deploy it to Kubernetes again." })).toBeVisible();
+
+  // The request was used once: coming back to Names & routing shows the list, not a second new word.
+  await openVoiceTab(page, "Names & routing");
+  await expect(group.getByRole("row").filter({ hasText: "Kubernetes" })).toBeVisible();
+  await expect(group.getByRole("form", { name: "New custom word" })).toHaveCount(0);
 });

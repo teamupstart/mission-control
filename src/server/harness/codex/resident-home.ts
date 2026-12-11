@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -302,6 +302,87 @@ export function residentCodexConfig(
 }
 
 /**
+ * What a `CODEX_HOME` overlay owns itself instead of linking back to the operator's home.
+ *
+ * - `resident`: its `config.toml`, generated per start with the run's MCP snapshot.
+ * - `session-skills`: its `skills` folder, a real folder holding links to each of the
+ *   operator's own skills beside the session's copies. Everything else is linked unchanged,
+ *   `config.toml` and `auth.json` included.
+ */
+export type CodexHomeOverlayMode = "resident" | "session-skills";
+
+const OWNED: Record<CodexHomeOverlayMode, ReadonlySet<string>> = {
+  resident: GENERATED,
+  "session-skills": new Set(["skills"]),
+};
+
+/** Point `link` at `target`, replacing whatever stands there unless it already does. */
+function relink(link: string, target: string): void {
+  let current: string | null = null;
+  try {
+    current = lstatSync(link).isSymbolicLink() ? readlinkSync(link) : "";
+  } catch {
+    current = null;
+  }
+  if (current === target) return;
+  // A real file Codex created in the overlay before the operator's home had it: keep the
+  // operator's copy, which is the one every other session reads.
+  if (current !== null) rmSync(link, { recursive: true, force: true });
+  symlinkSync(target, link);
+}
+
+/** Remove the links in `dir` that `keep` does not name. Never a real file or folder. */
+function unlinkOthers(dir: string, keep: (name: string) => boolean): void {
+  for (const name of readdirSync(dir)) {
+    if (keep(name)) continue;
+    const link = join(dir, name);
+    if (lstatSync(link).isSymbolicLink()) unlinkSync(link);
+  }
+}
+
+/**
+ * The shared half of every Codex home overlay: link each entry of the operator's home into
+ * `overlay`, except the ones `mode` owns (`OWNED`), and drop links to entries that have gone.
+ * Writes only inside `overlay`. Idempotent, so a refresh links what appeared since.
+ */
+export function linkCodexHomeOverlay(overlay: string, operator: string, mode: CodexHomeOverlayMode): void {
+  const owned = OWNED[mode];
+  mkdirSync(overlay, { recursive: true, mode: 0o700 });
+  const wanted = new Set<string>();
+  for (const name of readdirSync(operator)) {
+    if (owned.has(name)) continue;
+    wanted.add(name);
+    relink(join(overlay, name), join(operator, name));
+  }
+  unlinkOthers(overlay, (name) => owned.has(name) || wanted.has(name));
+}
+
+/**
+ * The `session-skills` overlay's own `skills` folder: a link to each of the operator's skills,
+ * `.system` included, beside the copies the session skill bundle keeps there. An operator entry
+ * named like one of ours (`mission-` or `fleet-`) is not linked: that name belongs to the copies,
+ * and the bundle removes any entry under it that it does not hold.
+ */
+export function linkCodexSessionSkills(skillsDir: string, operator: string, ours: (name: string) => boolean): void {
+  try {
+    if (lstatSync(skillsDir).isSymbolicLink()) unlinkSync(skillsDir);
+  } catch {
+    // Absent: made below.
+  }
+  mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
+  const source = join(operator, "skills");
+  let names: string[] = [];
+  try {
+    if (statSync(source).isDirectory()) names = readdirSync(source);
+  } catch {
+    // The operator has no skills of their own.
+  }
+  const wanted = new Set(names.filter((name) => !ours(name)));
+  for (const name of wanted) relink(join(skillsDir, name), join(source, name));
+  unlinkOthers(skillsDir, (name) => wanted.has(name));
+}
+
+/**
  * Build or refresh the overlay at `overlay` and write its `config.toml`. Called on every start,
  * so a native entry added since the last one is linked and the configuration is regenerated
  * from the operator's file as it is now - never its MCP table, which is the snapshot's alone.
@@ -317,29 +398,7 @@ export function prepareResidentCodexHome(input: {
   // The rollouts Mission Control reads live in the operator's home; create the directory there
   // first so Codex writes through the link rather than into the overlay.
   mkdirSync(join(operator, "sessions"), { recursive: true });
-  const wanted = new Set<string>();
-  for (const name of readdirSync(operator)) {
-    if (GENERATED.has(name)) continue;
-    wanted.add(name);
-    const link = join(input.overlay, name);
-    const target = join(operator, name);
-    let current: string | null = null;
-    try {
-      current = lstatSync(link).isSymbolicLink() ? readlinkSync(link) : "";
-    } catch {
-      current = null;
-    }
-    if (current === target) continue;
-    // A real file Codex created in the overlay before the operator's home had it: keep the
-    // operator's copy, which is the one every other session reads.
-    if (current !== null) rmSync(link, { recursive: true, force: true });
-    symlinkSync(target, link);
-  }
-  for (const name of readdirSync(input.overlay)) {
-    if (GENERATED.has(name) || wanted.has(name)) continue;
-    const link = join(input.overlay, name);
-    if (lstatSync(link).isSymbolicLink()) unlinkSync(link);
-  }
+  linkCodexHomeOverlay(input.overlay, operator, "resident");
   const configPath = join(operator, "config.toml");
   const operatorConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
   const overlayConfig = join(input.overlay, "config.toml");

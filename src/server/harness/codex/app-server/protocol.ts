@@ -789,6 +789,14 @@ export type ModelListResponse = { data: Array<Model>,
  */
 nextCursor: string | null, };
 
+// ---- v2/SkillsExtraRootsSetParams --------------------------------------------------------
+
+export type SkillsExtraRootsSetParams = { extraRoots: Array<AbsolutePathBuf>, };
+
+// ---- v2/SkillsExtraRootsSetResponse ------------------------------------------------------
+
+export type SkillsExtraRootsSetResponse = Record<string, never>;
+
 // ---- v2/ThreadCompactStartParams ---------------------------------------------------------
 
 export type ThreadCompactStartParams = { threadId: string, };

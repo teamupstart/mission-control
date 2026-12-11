@@ -1088,7 +1088,9 @@ export class Dispatcher {
         const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
         if (undeliveredSkills) throw new Error(undeliveredSkills);
         const sessionSkillArgs = sessionSkills.args;
-        return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
+        // A harness delivering through its own private home (Codex's `CODEX_HOME`) is handed it
+        // here, on the same channel as every other launch-scoped variable.
+        return { stateHome, advisorEnv: { ...launchEnv, ...sessionSkills.env }, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
           ...advisorArgs,

@@ -72,7 +72,7 @@ async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
   const row = flags.getByRole("button", { name: /^Session-scoped skills:/ });
   await expect(row).toHaveAttribute("aria-pressed", "false");
-  await expect(flags.getByText("Give each Claude session Mission Control starts or resumes its enabled skills from a private folder of its own.", { exact: false })).toBeVisible();
+  await expect(flags.getByText("Give each Claude and Codex session Mission Control starts or resumes its enabled skills from a private folder of its own.", { exact: false })).toBeVisible();
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
     await page.screenshot({ path: join(EVIDENCE, "flag-row-off.png") });

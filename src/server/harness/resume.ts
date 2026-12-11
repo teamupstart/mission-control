@@ -160,18 +160,19 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));
     // A resumed terminal agent gets a fresh private skill folder, owned by this lease's home,
     // which its guard holds for as long as the agent runs. Nothing unless session delivery holds.
-    argv.push(...prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
+    const sessionSkills = prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
       trustTarget: await sessionSkillsTrustTarget(session.agent, "terminal", {
         forwardsAgentEnvironment: context.forwardsAgentEnvironment ?? context.resolveNamedEnvironment !== undefined,
       }),
-    }).args);
+    });
+    argv.push(...sessionSkills.args);
     const advisor = context.advisorModel && harness.advisor
       ? { args: harness.advisor.launchArgs(context.advisorModel), env: harness.advisor.launchEnv(context.advisorModel) }
       : { args: [], env: {} };
     argv.push(...advisor.args);
     const workUnitId = context.workUnitId ?? null;
     const env = agentSubprocessEnv({}, { stateHome: lease.home, loopbackAccess: true, cwd: session.cwd,
-      extraEnv: { ...advisor.env, ...toolsEnv, ...workUnitEnv(workUnitId) } });
+      extraEnv: { ...advisor.env, ...toolsEnv, ...sessionSkills.env, ...workUnitEnv(workUnitId) } });
     dropPaneIdentityEnv(env);
     delete env.MISSION_SESSION_ID;
     env.MISSION_AGENT_SESSION_ID = session.agentSessionId;

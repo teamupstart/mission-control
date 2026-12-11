@@ -444,6 +444,15 @@ export function discardSessionBundle(key: string): void {
   removeBundle(key, join(sessionSkillsRoot(), key));
 }
 
+/**
+ * Discard the bundle an embedded session was launched with, for a runtime that refused it after
+ * `prepareSessionSkills` had already handed it over. Keyed the way that launch keyed it.
+ */
+export function discardEmbeddedSessionBundle(sessionId: string): void {
+  const key = keyFor({ kind: "session", sessionId });
+  if (!key.startsWith("launch-")) discardSessionBundle(key);
+}
+
 /** Remove every bundle whose owner has gone. Run at daemon start and after a session leaves. */
 export function sweepSessionBundles(now = Date.now()): string[] {
   const removed: string[] = [];

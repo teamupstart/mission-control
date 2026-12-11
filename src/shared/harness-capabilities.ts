@@ -282,8 +282,24 @@ export type SessionSkillsDelivery =
       option: "additionalDirectories";
       liveReload: boolean;
     }
-  | { kind: "app-server-roots"; liveReload: boolean }
-  | { kind: "home-overlay"; liveReload: boolean };
+  | {
+      /**
+       * The embedded driver hands its app-server the bundle's skills folder as an extra skill
+       * root (`skills/extraRoots/set`) after `initialize` and before it opens a thread.
+       */
+      kind: "app-server-roots";
+      liveReload: boolean;
+    }
+  | {
+      /**
+       * The launch runs with a private home folder for the harness: the bundle root, which
+       * links back to every entry of the operator's own home and holds the copies in its
+       * skills folder. Named here, built by the daemon (`src/server/skills/delivery.ts`).
+       */
+      kind: "home-overlay";
+      overlay: "codex-home";
+      liveReload: boolean;
+    };
 
 /**
  * Per-session skill delivery: the enabled catalog skills copied into a private folder for one
@@ -1028,7 +1044,28 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
         sources: "user, trusted workspace, system, managed and enabled plugin MCP servers",
       },
     },
-    sessionSkills: null,
+    // Measured against codex-cli 0.172.0 and 0.174.0 with no prompt sent. The bundle's
+    // `codex/skills` folder holds the copies under their frontmatter names, so `$name` is
+    // unchanged.
+    //
+    // - Embedded: `skills/extraRoots/set` adds that folder beside the default roots;
+    //   `skills/list` then lists its skills, and adding or removing one fires `skills/changed`.
+    // - Terminal: no flag or config key adds a root, so the launch runs with the bundle's
+    //   `codex` folder as its `CODEX_HOME`. It links every entry of the operator's home -
+    //   `config.toml`, `auth.json` and `sessions` included - and its `skills` is a real folder
+    //   of links to the operator's own skills plus the copies. A symlinked skill loads. With a
+    //   thread open, adding a skill fires `skills/changed`; a removal was not reported within
+    //   four seconds, though a re-scan no longer lists it.
+    //
+    // Both reload by Codex's own watcher, so neither needs a reload command.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "home-overlay", overlay: "codex-home", liveReload: true },
+        sdk: { kind: "app-server-roots", liveReload: true },
+      },
+      layout: { root: ["codex"], skills: ["skills"] },
+      readsGlobalSkillsOf: ["codex"],
+    },
     skills: {
       reloadCommand: null,
       reloadIdleSource: null,

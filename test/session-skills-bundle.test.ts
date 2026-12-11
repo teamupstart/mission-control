@@ -168,7 +168,7 @@ test("a link in a retiring folder does not count, so the bundle takes the skill 
 });
 
 test("a harness without a sessionSkills slot gets no bundle", () => {
-  for (const agent of ["codex", "pi", "gemini"] as const) {
+  for (const agent of ["pi", "gemini"] as const) {
     assert.equal(bundle.materializeSessionBundle({
       agent, owner: { kind: "launch-home", path: launchHome() }, config: cfg(), catalog: catalog(),
     }), null, agent);
@@ -303,7 +303,7 @@ test("the predicates: sessionDelivery reads the flag and slot only; globalDelive
   for (const sw of [false, true]) {
     assert.equal(delivery.sessionDelivery("claude", deps(true, sw)), true);
     assert.equal(delivery.sessionDelivery("claude", deps(false, sw)), false);
-    for (const agent of ["codex", "pi", "gemini"] as const) {
+    for (const agent of ["pi", "gemini"] as const) {
       assert.equal(delivery.sessionDelivery(agent, deps(true, sw)), false, agent);
       // No per-session mechanism yet: links stay for them whatever the flag says.
       assert.equal(delivery.globalDelivery(agent, deps(true, sw)), true, agent);

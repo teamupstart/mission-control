@@ -1519,17 +1519,19 @@ Daniel), and 41 clips that name none. Those include sound-alikes such as “my s
 “apple pie and a torch”, “an honor” and “lay the sod”, Cancel and focus commands, roster
 addresses, and the recorded fixture `test/fixtures/voice/steve-check-the-build.wav`. Each clip is
 decoded without and with the custom words at each boost. A control clip that decodes differently
-counts as a false replacement.
+counts as a false replacement, and so does a word clip that changes anything besides writing its
+word. No word clip did, on either platform, at any boost.
 
 To reproduce:
 
 ```sh
 python3 scripts/voice-custom-words/corpus.py
-# macOS: the release listener's recognizer, with the installed FluidAudio models
-cd native/voice-listener && MISSION_VOICE_MODEL_DIR=<fluidaudio model dir> \
+# macOS: the release listener's recognizer, with the installed FluidAudio models. The subshell
+# keeps the next command at the checkout root.
+(cd native/voice-listener && MISSION_VOICE_MODEL_DIR=<fluidaudio model dir> \
   MISSION_CUSTOM_WORDS_CORPUS="$PWD/../../.tmp/voice-custom-words/audio" \
   MISSION_CUSTOM_WORDS_REPORT=/tmp/custom-words-macos.json \
-  swift test --filter ListenerTests/testCustomWordFalseReplacementsOnRecordedSpeech
+  swift test --filter ListenerTests/testCustomWordFalseReplacementsOnRecordedSpeech)
 # Linux path: sherpa-onnx with the listener's scored hotwords
 node --import tsx scripts/voice-custom-words/sherpa-measure.ts <sherpa model dir> \
   .tmp/voice-custom-words/audio /tmp/custom-words-linux.json

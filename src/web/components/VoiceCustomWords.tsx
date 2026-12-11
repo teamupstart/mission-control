@@ -21,7 +21,14 @@ import { Tooltip } from "./Tooltip.tsx";
 /** A new entry asked for from Recently heard: the misheard words, and a counter so a repeat opens it again. */
 export interface CustomWordDraft { heardAs: string; request: number }
 
-interface Editor { index: number | null; word: string; heardAs: string; boost: VoiceCustomWordBoost }
+/** The editor's fields, and the word being edited by its key, or null for a new word. */
+interface Editor { editing: string | null; word: string; heardAs: string; boost: VoiceCustomWordBoost }
+
+/** Where the edited word is in `list` now, or -1 for a new word or one no longer listed. */
+function editedIndex(editor: Editor | null, list: readonly VoiceCustomWord[]): number {
+  if (editor?.editing == null) return -1;
+  return list.findIndex(entry => customWordKey(entry.word) === editor.editing);
+}
 
 const NOT_SAVED = "The custom words were not saved. Try again.";
 
@@ -40,7 +47,7 @@ function entryFrom(editor: Editor, list: readonly VoiceCustomWord[]): { entry: V
     return { problem: issue.path[0] === "heardAs" ? `Heard as: ${issue.message}` : issue.message };
   }
   const duplicate = list.findIndex(entry => customWordKey(entry.word) === customWordKey(parsed.data.word));
-  if (duplicate >= 0 && duplicate !== editor.index) return { problem: `“${list[duplicate]!.word}” is already in the list.` };
+  if (duplicate >= 0 && duplicate !== editedIndex(editor, list)) return { problem: `“${list[duplicate]!.word}” is already in the list.` };
   return { entry: parsed.data };
 }
 
@@ -85,7 +92,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
   useEffect(() => {
     if (!draft || handled.current === draft.request) return;
     handled.current = draft.request;
-    setEditor({ index: null, word: "", heardAs: draft.heardAs, boost: "normal" });
+    setEditor({ editing: null, word: "", heardAs: draft.heardAs, boost: "normal" });
     setProblem(null);
     groupRef.current?.scrollIntoView?.({ block: "nearest" });
     setFocusWord(count => count + 1);
@@ -106,12 +113,14 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
       setProblem(result.problem);
       return;
     }
+    // The list may have changed while the editor was open, so the word is found again by its key.
     const next = [...list];
-    if (editor.index === null) next.push(result.entry);
-    else next[editor.index] = result.entry;
+    const at = editedIndex(editor, list);
+    if (at < 0) next.push(result.entry);
+    else next[at] = result.entry;
     setProblem(null);
-    setEditor(null);
-    await save(next);
+    // A failed save keeps the editor and what was typed, so Try again needs no retyping.
+    if (await save(next)) setEditor(current => current === editor ? null : current);
   };
 
   const open = (next: Editor) => {
@@ -148,7 +157,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
   };
   const editorEntry = editor && { word: editor.word.trim(), heardAs: formsOf(editor.heardAs) };
   const editorWarnings = editorEntry?.word
-    ? customWordWarnings(editorEntry, { roster, separator, others: list.filter((_, index) => index !== editor?.index) }).map(customWordWarningText)
+    ? customWordWarnings(editorEntry, { roster, separator, others: list.filter((_, index) => index !== editedIndex(editor, list)) }).map(customWordWarningText)
     : [];
   const full = list.length >= VOICE_CUSTOM_WORDS_MAX;
 
@@ -184,12 +193,12 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
                 <td className="voice-custom-words-actions">
                   <Tooltip label={`Change ${entry.word}, its heard-as forms or its boost`}>
                     <button type="button" className="btn rh-btn-sm" aria-label={`Edit ${entry.word}`} disabled={!state.config}
-                      onClick={() => open({ index, word: entry.word, heardAs: entry.heardAs.join(", "), boost: entry.boost })}>Edit</button>
+                      onClick={() => open({ editing: customWordKey(entry.word), word: entry.word, heardAs: entry.heardAs.join(", "), boost: entry.boost })}>Edit</button>
                   </Tooltip>
                   <Tooltip label={`Take ${entry.word} off the list`}>
                     <button type="button" className="btn rh-btn-sm" aria-label={`Remove ${entry.word}`} disabled={!state.config}
                       onClick={() => {
-                        if (editor?.index === index) setEditor(null);
+                        if (editedIndex(editor, list) === index) setEditor(null);
                         void save(list.filter((_, at) => at !== index));
                       }}>Remove</button>
                   </Tooltip>
@@ -202,7 +211,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
       {saveError && <p role="alert" className="settings-error">{saveError}</p>}
 
       {editor ? (
-        <form className="voice-custom-words-editor" aria-label={editor.index === null ? "New custom word" : `Edit ${list[editor.index]?.word ?? "word"}`}
+        <form className="voice-custom-words-editor" aria-label={editor.editing === null ? "New custom word" : `Edit ${list[editedIndex(editor, list)]?.word ?? editor.word}`}
           onSubmit={event => { event.preventDefault(); void commitEditor(); }}>
           <label className="voice-custom-words-field">
             <span>Word</span>
@@ -244,7 +253,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
         <div className="voice-custom-words-buttons">
           <Tooltip label={full ? `The list holds at most ${VOICE_CUSTOM_WORDS_MAX} words` : "Add a word voice mishears"}>
             <button type="button" className="btn rh-btn-sm" disabled={!state.config || full}
-              onClick={() => open({ index: null, word: "", heardAs: "", boost: "normal" })}>Add word</button>
+              onClick={() => open({ editing: null, word: "", heardAs: "", boost: "normal" })}>Add word</button>
           </Tooltip>
           <Tooltip label="Copy the list as text, or paste words to add them">
             <button type="button" className="btn rh-btn-sm" aria-expanded={transfer !== null} disabled={!state.config}

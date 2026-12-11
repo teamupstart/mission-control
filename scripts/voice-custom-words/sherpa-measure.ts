@@ -1,6 +1,7 @@
 // Linux custom-words measurement: decode every corpus clip with sherpa-onnx, without hotwords and
 // with the custom words as the listener's scored hotwords, at each boost. A clip naming no custom
-// word that decodes differently is a false replacement. Writes the counts and every decode as JSON.
+// word that decodes differently is a false replacement; a clip naming one that changes anything
+// besides writing it is an other change. Writes the counts and every decode as JSON.
 //
 //   python3 scripts/voice-custom-words/corpus.py
 //   node --import tsx scripts/voice-custom-words/sherpa-measure.ts <model dir> .tmp/voice-custom-words/audio <report.json>
@@ -26,7 +27,21 @@ const recognizer = new sherpa.OfflineRecognizer({
 });
 interface Corpus { words: { word: string; heardAs: string[] }[]; clips: { id: string; text: string; word?: string }[] }
 const corpus = JSON.parse(readFileSync(join(corpusDir, "corpus.json"), "utf8")) as Corpus;
-const bare = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(" ");
+const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const bare = (text: string) => words(text).join(" ");
+/** Whether every word the boosted decode changed lies inside one written `target`. */
+function onlyWrote(target: string[], plain: string[], boosted: string[]): boolean {
+  if (plain.join(" ") === boosted.join(" ")) return true;
+  let head = 0;
+  while (head < Math.min(plain.length, boosted.length) && plain[head] === boosted[head]) head++;
+  let tail = 0;
+  while (tail < Math.min(plain.length, boosted.length) - head && plain.at(-1 - tail) === boosted.at(-1 - tail)) tail++;
+  for (let at = 0; at + target.length <= boosted.length; at++) {
+    const here = target.every((word, offset) => boosted[at + offset] === word);
+    if (here && at <= head && at + target.length >= boosted.length - tail) return true;
+  }
+  return false;
+}
 async function decode(samples: Float32Array, hotwords: string | undefined): Promise<string> {
   const stream = recognizer.createStream(hotwords);
   stream.acceptWaveform({ samples, sampleRate: 16000 });
@@ -36,7 +51,7 @@ const report: Record<string, unknown> = { clips: corpus.clips.length, withWord: 
 const rows: unknown[] = [];
 for (const boost of VOICE_CUSTOM_WORD_BOOSTS) {
   const hotwords = listenerHotwords([], corpus.words.map(entry => ({ ...entry, boost })), vocabulary);
-  let falseReplacements = 0, hits = 0, plainHits = 0;
+  let falseReplacements = 0, otherChanges = 0, hits = 0, plainHits = 0;
   for (const clip of corpus.clips) {
     const samples = readRecording(join(corpusDir, clip.id + ".wav"));
     const plain = await decode(samples, undefined), boosted = await decode(samples, hotwords);
@@ -45,11 +60,12 @@ for (const boost of VOICE_CUSTOM_WORD_BOOSTS) {
       const has = (text: string) => ` ${bare(text)} `.includes(` ${bare(clip.word!)} `);
       if (has(plain)) plainHits++;
       if (has(boosted)) hits++;
-      else if (changed) falseReplacements++;
+      // Changing anything besides writing the custom word is still a false replacement.
+      if (changed && !onlyWrote(words(clip.word), words(plain), words(boosted))) otherChanges++;
     } else if (changed) falseReplacements++;
     rows.push({ boost, id: clip.id, plain, boosted });
   }
-  report[boost] = { falseReplacements, hits, plainHits };
+  report[boost] = { falseReplacements, otherChanges, hits, plainHits };
 }
 writeFileSync(out, JSON.stringify({ ...report, rows }, null, 2) + "\n");
 console.log(JSON.stringify(report));

@@ -162,7 +162,8 @@ interface Form { parts: FormPart[]; word: string }
 
 /** The words of a form as typed, each compared in full. */
 function formParts(text: string): FormPart[] {
-  return text.trim().split(/\s+/u).filter(Boolean).map(part => ({ key: customWordKey(part), length: part.length }));
+  return text.trim().split(/\s+/u).filter(Boolean)
+    .map(part => ({ key: customWordKey(part), length: part.normalize("NFC").length }));
 }
 
 /** Every applicable form, longest first and then in list order, indexed by its first word without marks. */
@@ -193,7 +194,9 @@ const AROUND = /^[^\p{L}\p{M}\p{N}+#&]*$/u;
  * "c++" with a trailing comma, "c-" holds "c" with a trailing hyphen, and "c" never holds "c-".
  */
 function holds(heard: Token, part: FormPart): Token | null {
-  const body = heard.core + heard.trail;
+  // Compared composed, so "cafe" plus a combining accent holds the form "café". Only the trailing
+  // marks and the heard case are read back, and neither changes under NFC.
+  const body = (heard.core + heard.trail).normalize("NFC");
   const core = body.slice(0, part.length);
   const trail = body.slice(part.length);
   return customWordKey(core) === part.key && AROUND.test(trail) ? { lead: heard.lead, core, trail } : null;
@@ -390,7 +393,8 @@ export function importCustomWords(text: string, current: readonly VoiceCustomWor
     const line = raw.trim();
     if (!line || line.startsWith("#")) return;
     const colon = line.indexOf(":");
-    const word = (colon < 0 ? line : line.slice(0, colon)).trim();
+    // Spaced as the schema saves it, so "VS  Code" finds and updates "VS Code".
+    const word = (colon < 0 ? line : line.slice(0, colon)).trim().replace(/\s+/gu, " ");
     const forms = colon < 0 ? [] : line.slice(colon + 1).split(",").map(form => form.trim()).filter(Boolean);
     const at = list.findIndex(entry => customWordKey(entry.word) === customWordKey(word));
     const parsed = VoiceCustomWordSchema.safeParse({ word, heardAs: forms, boost: at >= 0 ? list[at]!.boost : "normal" });

@@ -132,6 +132,39 @@ test("custom words are added, warned about, edited, tried, imported, exported an
   await page.reload();
   await openVoiceTab(page, "Names & routing");
   await expect(page.getByRole("group", { name: "Custom words" }).getByRole("row").filter({ hasText: "MySQL" })).toContainText("Strong");
+
+  // An edit follows its word, even when a word above it is removed while the editor is open.
+  await group.getByRole("button", { name: "Add word" }).click();
+  await editor.getByRole("textbox", { name: "Word" }).fill("Zod");
+  await editor.getByRole("textbox", { name: "Heard as" }).fill("zed");
+  await editor.getByRole("button", { name: "Save word" }).click();
+  await expect.poll(() => savedWords(page, daemon)).toEqual([
+    { word: "MySQL", heardAs: ["my sequel"], boost: "strong" },
+    { word: "Zod", heardAs: ["zed"], boost: "normal" },
+  ]);
+  await table.getByRole("button", { name: "Edit Zod" }).click();
+  const editZod = group.getByRole("form", { name: "Edit Zod" });
+  await table.getByRole("button", { name: "Remove MySQL" }).click();
+  await expect.poll(() => savedWords(page, daemon)).toEqual([{ word: "Zod", heardAs: ["zed"], boost: "normal" }]);
+  await editZod.getByRole("textbox", { name: "Word" }).fill("ZodJS");
+  await editZod.getByRole("button", { name: "Save word" }).click();
+  await expect.poll(() => savedWords(page, daemon)).toEqual([{ word: "ZodJS", heardAs: ["zed"], boost: "normal" }]);
+  await expect(editZod).toHaveCount(0);
+
+  // A save that fails keeps the editor and what was typed, so trying again needs no retyping.
+  await page.route("**/api/voice/config", route => route.request().method() === "PUT"
+    ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ ok: false, error: "unavailable" }) })
+    : route.fallback());
+  await table.getByRole("button", { name: "Edit ZodJS" }).click();
+  const editZodJs = group.getByRole("form", { name: "Edit ZodJS" });
+  await editZodJs.getByRole("textbox", { name: "Heard as" }).fill("zed, zod jay ess");
+  await editZodJs.getByRole("button", { name: "Save word" }).click();
+  await expect(group.getByRole("alert").filter({ hasText: "not saved" })).toHaveText("The custom words were not saved. Try again.");
+  await expect(editZodJs.getByRole("textbox", { name: "Heard as" })).toHaveValue("zed, zod jay ess");
+  await page.unroute("**/api/voice/config");
+  await editZodJs.getByRole("button", { name: "Save word" }).click();
+  await expect.poll(() => savedWords(page, daemon)).toEqual([{ word: "ZodJS", heardAs: ["zed", "zod jay ess"], boost: "normal" }]);
+  await expect(editZodJs).toHaveCount(0);
 });
 
 test("Fix a word in Recently heard opens a new word from the selected span, and voice then writes it", async ({ dashboard: page, daemon }) => {

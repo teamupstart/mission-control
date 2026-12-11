@@ -55,12 +55,20 @@ const HEARD_COLUMN_TITLES: Record<(typeof HEARD_COLUMNS)[number], string> = {
   ago: "Ago", heard: "Heard", matched: "Matched", rule: "Decided by", outcome: "Outcome",
 };
 
-/** The words selected inside `element`, without the marks around them, or "" when none are. */
+/**
+ * The words selected inside `element`, without the marks around them, or "" when none are.
+ * `+ # &` end a spelling rather than mark it, so a selected "C++," is "C++".
+ */
 function selectedWords(element: HTMLElement | null): string {
   const selection = window.getSelection();
   if (!element || !selection || selection.isCollapsed || selection.rangeCount === 0) return "";
   if (!element.contains(selection.getRangeAt(0).commonAncestorContainer)) return "";
-  return selection.toString().replace(/\s+/gu, " ").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  return trimSelectedWords(selection.toString());
+}
+
+/** A selection as a heard-as form: single spaces, and no marks before its first or after its last word. */
+export function trimSelectedWords(text: string): string {
+  return text.replace(/\s+/gu, " ").replace(/^[^\p{L}\p{N}]+/u, "").replace(/[^\p{L}\p{M}\p{N}+#&]+$/u, "");
 }
 
 /**

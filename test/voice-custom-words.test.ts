@@ -39,6 +39,10 @@ test("a heard-as form is replaced by its word, whole words only and case-insensi
   assert.equal(applyCustomWords("post grasses", LIST), "post grasses");
   assert.equal(applyCustomWords("my seequel", LIST), "my seequel");
   assert.equal(applyCustomWords("nothing to change", []), "nothing to change");
+  // A heard word and a form that differ only in Unicode composition still match, either way round.
+  const accents = words(["Café Nord", ["cafe\u0301 nord"]], ["Brûlé", ["brûlé"]]);
+  assert.equal(applyCustomWords("meet at caf\u00e9 nord, then", accents), "meet at Café Nord, then");
+  assert.equal(applyCustomWords("a bru\u0302le\u0301.", accents), "a Brûlé.");
 });
 
 test("surrounding punctuation stays where it was, and marks inside a form break the match", () => {
@@ -209,6 +213,12 @@ test("import and export use one word per line, as Word: heard as, heard as", () 
     { word: "Postgres", heardAs: [], boost: "normal" },
   ]);
   assert.deepEqual(importCustomWords(formatCustomWords(result.list), []).list, result.list.map(entry => ({ ...entry, boost: "normal" })));
+  // A word spaced differently from its saved spelling updates it, keeping its boost.
+  const spaced = importCustomWords("VS  Code: code editor", words(["VS Code", ["vs code"], "strong"]));
+  assert.deepEqual(spaced.problems, []);
+  assert.equal(spaced.updated, 1);
+  assert.deepEqual(spaced.list, [{ word: "VS Code", heardAs: ["code editor"], boost: "strong" }]);
+  assert.equal(VoiceCustomWordListSchema.safeParse(spaced.list).success, true);
   const refused = importCustomWords("Good: fine\nBad word!: x\nKansas: cancel\nToo: a, b, c, d, e, f", []);
   assert.deepEqual(refused.problems, [
     "Line 2: Use letters, numbers, single spaces, and ' . + # & - only. Start with a letter or number.",

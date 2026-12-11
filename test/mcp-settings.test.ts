@@ -567,9 +567,12 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
         "invalid_value");
       assert.deepEqual(await call(claude, { ...set, key, expectedVersion: read.version, value: next }), { ok: true, operation: "set", key, value: next });
       assert.deepEqual(getVoiceConfig().customWords, next);
-      // A dashboard edit in between moves the voice config's revision: the stale write is refused.
+      // A dashboard edit to another voice setting moves the revision: a version read just before
+      // it, and current until then, is refused afterwards.
+      const fresh = await call(claude, { ...get, key });
+      assert.ok(fresh.ok && fresh.operation === "get" && fresh.version);
       setVoiceConfig({ endOfSpeechMs: 1000 });
-      await call(claude, { ...set, key, expectedVersion: read.version, value: [] }, "stale_version");
+      await call(claude, { ...set, key, expectedVersion: fresh.version, value: [] }, "stale_version");
       assert.deepEqual(getVoiceConfig().customWords, next);
     } finally {
       setVoiceConfig({ customWords: [], endOfSpeechMs: VOICE_CONFIG_DEFAULTS.endOfSpeechMs });

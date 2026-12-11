@@ -60,6 +60,16 @@ extension ListenerTests {
                                      ASRConstants.maxDurationSeconds)
         }
         XCTAssertEqual(Recognizer.rescoreWindows([]), [])
+
+        // A word longer than the window stands alone, and the words after it start a window of their own.
+        var long = [TokenTiming(token: "▁lo", tokenId: 1, startTime: 0, endTime: 0.5, confidence: 1)]
+        for piece in 1...20 {
+            let start = Double(piece)
+            long.append(TokenTiming(token: "ng", tokenId: 2, startTime: start, endTime: start + 0.5, confidence: 1))
+        }
+        long.append(TokenTiming(token: "▁after", tokenId: 3, startTime: 21, endTime: 21.5, confidence: 1))
+        long.append(TokenTiming(token: "▁that", tokenId: 4, startTime: 22, endTime: 22.5, confidence: 1))
+        XCTAssertEqual(Recognizer.rescoreWindows(long), [0..<21, 21..<23])
     }
 
     func testCustomWordReplacesAHeardSpanAnywhereInThePhrase() {
@@ -134,7 +144,8 @@ extension ListenerTests {
 
     /// Opt-in measurement on real speech: every clip is decoded plainly and with the custom words
     /// primed at each boost, and the changed words are counted. A clip whose text names no custom
-    /// word must come out unchanged; one that does should gain it. Writes the counts as JSON.
+    /// word must come out unchanged (`falseReplacements`); one that does should gain it and change
+    /// nothing else (`otherChanges`). Writes the counts as JSON.
     func testCustomWordFalseReplacementsOnRecordedSpeech() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let models = env["MISSION_VOICE_MODEL_DIR"], let corpus = env["MISSION_CUSTOM_WORDS_CORPUS"] else {
@@ -147,12 +158,25 @@ extension ListenerTests {
         let spec = try JSONDecoder().decode(Corpus.self, from: Data(contentsOf: root.appending(path: "corpus.json")))
         let recognizer = try await Recognizer(directory: URL(fileURLWithPath: models))
         func bare(_ text: String) -> [String] { text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init) }
+        /// Whether every word the boosted decode changed lies inside one written `target`: the
+        /// words before and after the changed span must match the plain decode.
+        func onlyWrote(_ target: [String], plain: [String], boosted: [String]) -> Bool {
+            if plain == boosted { return true }
+            var head = 0
+            while head < min(plain.count, boosted.count), plain[head] == boosted[head] { head += 1 }
+            var tail = 0
+            while tail < min(plain.count, boosted.count) - head, plain[plain.count - 1 - tail] == boosted[boosted.count - 1 - tail] { tail += 1 }
+            guard boosted.count >= target.count else { return false }
+            return (0...(boosted.count - target.count)).contains { at in
+                Array(boosted[at..<(at + target.count)]) == target && at <= head && at + target.count >= boosted.count - tail
+            }
+        }
         var report: [String: Any] = ["clips": spec.clips.count, "words": spec.words.count]
         var rows: [[String: Any]] = []
         for boost in Recognizer.boostLevels {
             let vocabulary = spec.words.map { VocabularyWord(word: $0.word, heardAs: $0.heardAs, boost: boost) }
             let primed = try await recognizer.prime([], words: vocabulary)
-            var falseReplacements = 0, hits = 0, misses = 0, plainHits = 0
+            var falseReplacements = 0, otherChanges = 0, hits = 0, misses = 0, plainHits = 0
             for clip in spec.clips {
                 let file = try AVAudioFile(forReading: root.appending(path: clip.id + ".wav"))
                 let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
@@ -170,14 +194,15 @@ extension ListenerTests {
                     }
                     if contains(plain) { plainHits += 1 }
                     if contains(boosted) { hits += 1 } else { misses += 1 }
-                    // Changing anything besides the custom word is still a false replacement.
-                    if changed && !contains(boosted) { falseReplacements += 1 }
+                    // Changing anything besides writing the custom word is still a false replacement.
+                    if changed && !onlyWrote(target, plain: bare(plain), boosted: bare(boosted)) { otherChanges += 1 }
                 } else if changed {
                     falseReplacements += 1
                 }
                 rows.append(["boost": boost, "id": clip.id, "plain": plain, "boosted": boosted])
             }
-            report[boost] = ["falseReplacements": falseReplacements, "hits": hits, "misses": misses, "plainHits": plainHits]
+            report[boost] = ["falseReplacements": falseReplacements, "otherChanges": otherChanges, "hits": hits, "misses": misses,
+                             "plainHits": plainHits]
         }
         report["rows"] = rows
         if let out = env["MISSION_CUSTOM_WORDS_REPORT"] {

@@ -127,17 +127,18 @@ struct Recognizer {
         while start < tokens.endIndex {
             let origin = tokens[start].startTime
             var end = start + 1
-            var cut = tokens.endIndex
+            var cut: Int?
             while end < tokens.endIndex {
                 if isWordBoundary(tokens[end].token) { cut = end }
                 if tokens[end].endTime - origin > maxSeconds { break }
                 end += 1
             }
             if end == tokens.endIndex { cut = end }
-            // A single word longer than the window is rescored with what fits.
-            if cut <= start { cut = end }
-            windows.append(start..<cut)
-            start = cut
+            // A single word longer than the window is its own window, rescored with what fits; the
+            // next window starts at the following word, so later words keep their own audio.
+            let stop = cut ?? (tokens[end...].firstIndex { isWordBoundary($0.token) } ?? tokens.endIndex)
+            windows.append(start..<stop)
+            start = stop
         }
         return windows
     }

@@ -6715,14 +6715,18 @@ export class WorkflowManager {
         if (ledger.headSha !== newHead
           || loadInspectorComments(state.prKey!).some((row) => row.status !== "resolved")
           || (ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== newHead)) return;
-        if (this.adoptionAwaitsFullReview(run)) {
-          await this.restartFullForAdoptedIntent(run, binding, submission, newHead, now);
+        // Re-read: the Git reads above yield, so an intent applied meanwhile is not in `run`.
+        const current = this.store.getRun(run.id) ?? run;
+        if (this.adoptionAwaitsFullReview(current)) {
+          await this.restartFullForAdoptedIntent(current, binding, submission, newHead, now);
           return;
         }
       } else {
         if (priorHeads.has(newHead)) return;
-        if (this.adoptionAwaitsFullReview(run)) {
-          await this.restartFullForAdoptedIntent(run, binding, submission, newHead, now);
+        // Re-read: the Git reads above yield, so an intent applied meanwhile is not in `run`.
+        const current = this.store.getRun(run.id) ?? run;
+        if (this.adoptionAwaitsFullReview(current)) {
+          await this.restartFullForAdoptedIntent(current, binding, submission, newHead, now);
           return;
         }
         if (submission.round > run.maxRepairRounds) {
@@ -9599,9 +9603,8 @@ export class WorkflowManager {
        */
       const adoptionSequence = runRow.intentAdoption?.sequence ?? 0;
       const criteriaClaimKey = `${run.id}:${adoptionSequence}`;
-      const basisMoved = (): boolean => (this.store.getRun(run.id)?.intentAdoption?.sequence ?? 0) !== adoptionSequence;
       const runCriteria = frozenIntent
-        ? (basisMoved() ? runRow.criteria ?? null : this.store.getRun(run.id)?.criteria ?? null)
+        ? this.store.getRunForRound(run.id, submission.round)?.criteria ?? null
         : null;
       const reuseParent = !frozenIntent
         && submission.refinementReason === "evidence_preflight"
@@ -9729,7 +9732,7 @@ export class WorkflowManager {
             ? workflowRunCriteriaFrom(context, submission.id, Date.now())
             : null;
           const effective = frozen
-            ? basisMoved() ? frozen : this.store.freezeRunCriteria(run.id, frozen)
+            ? this.store.freezeRunCriteria(run.id, frozen, adoptionSequence)
             : null;
           if (effective && effective.compactedFromSubmissionId !== submission.id) {
             context = reuseRunCriteria(effective, effective.compactedFromSubmissionId);
@@ -9757,7 +9760,7 @@ export class WorkflowManager {
       }
       // Old runs already have their criterion identities. Classify only missing timing metadata,
       // against that frozen intent, rather than recompacting or reusing a broad override.
-      const fulfillmentSource = basisMoved() ? undefined : this.store.getRun(run.id)?.criteria;
+      const fulfillmentSource = frozenIntent ? this.store.getRunForRound(run.id, submission.round)?.criteria : undefined;
       if (context.compaction.status === "model" && fulfillmentSource && version
           && workflowHasPendingPullRequestAction(version.graph, submission.continuationNodeId)) {
         let classified = fulfillmentSource;
@@ -9772,7 +9775,7 @@ export class WorkflowManager {
           }), "capture");
           if (classifications && this.captureIsActive(run.id, submission.id)) {
             classified = this.store.freezeRunCriterionFulfillment({ runId: run.id, source: fulfillmentSource,
-              classifications, submissionId: submission.id, now: Date.now() }) ?? fulfillmentSource;
+              classifications, submissionId: submission.id, now: Date.now(), adoptionSequence }) ?? fulfillmentSource;
           }
         }
         // A recovery child's context may predate the successful classification. Copy only

@@ -2767,11 +2767,12 @@ function setEditableIntent(t: TestContext, enabled: boolean): void {
 }
 
 /** A run parked after round 1 against intent version 1, with the live Goal as its basis. */
-async function adoptionHarness(t: TestContext, id: string) {
+async function adoptionHarness(t: TestContext, id: string, duringCompaction?: (rawPrompt: string) => void) {
   setEditableIntent(t, true);
   const compacted: string[] = [];
   const h = await repairHarness(t, id, async (raw) => {
     compacted.push(raw.primaryGoal.rawPrompt);
+    duringCompaction?.(raw.primaryGoal.rawPrompt);
     return compactWorkflowContext(raw, {
       runner: "claude",
       model: "fake",
@@ -3094,6 +3095,31 @@ test("a session listener that throws cannot keep an applied intent off the run's
   assert.ok(thrown > 0, "the session listener never ran");
   assert.deepEqual(published, [1], "the run that adopted the intent was not published");
   assert.equal(h.store.runSummary(h.runId)?.intentAdoptionSequence, 1);
+});
+
+test("criteria compacted while a newer intent is applied are kept for the round's own intent", async (t) => {
+  let applyDuring: (() => void) | null = null;
+  const h = await adoptionHarness(t, "adopt-criteria-race", (prompt) => {
+    if (prompt === ASK_V2 && applyDuring) { const apply = applyDuring; applyDuring = null; apply(); }
+  });
+  assert.equal(editIntent(h.registry, "adopt-criteria-race", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human).ok, true);
+  // Round 2 compacts version 2; the operator applies version 3 while it does.
+  applyDuring = () => assert.equal(
+    editIntent(h.registry, "adopt-criteria-race", { objective: ASK_V3, expectedObjectiveVersion: 2 }, human).ok, true);
+  const round2 = await h.repair(2);
+  assert.equal(round2.primaryGoal.rawPrompt, ASK_V2);
+  assert.deepEqual(h.store.listRunIntentAdoptions(h.runId).map((adoption) => [adoption.sequence, adoption.afterRound]), [[1, 1], [2, 2]]);
+  const stored = openDb().prepare(
+    "SELECT criteria_json FROM workflow_run_intent_adoptions WHERE run_id = ? AND sequence = 1",
+  ).get(h.runId) as { criteria_json: string | null };
+  assert.ok(stored.criteria_json, "round 2's criteria were not kept for its own intent");
+  assert.deepEqual(h.store.getRunForRound(h.runId, 2)?.criteria?.acceptanceCriteria, [`Satisfies: ${ASK_V2}`]);
+  assert.deepEqual(round2.canonicalCriteria, h.store.getRunForRound(h.runId, 2)?.criteria?.canonicalCriteria);
+  // The next round compacts the newer intent once, onto its own adoption.
+  const round3 = await h.repair(3);
+  assert.equal(round3.primaryGoal.rawPrompt, ASK_V3);
+  assert.deepEqual(h.compacted, [ASK_V1, ASK_V2, ASK_V3]);
+  assert.deepEqual(h.store.getRun(h.runId)?.criteria?.acceptanceCriteria, [`Satisfies: ${ASK_V3}`]);
 });
 
 test("a round is judged against the intent it began with, and an adoption applies from the next round", async (t) => {

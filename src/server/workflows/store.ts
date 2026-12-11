@@ -5738,6 +5738,23 @@ export class WorkflowStore {
    * round reads this, so a continuation segment captured after an adoption still judges the intent
    * its round began with, and the adoption applies from the next round on.
    */
+  /**
+   * A run as one intent basis reads it: `sequence` 0 is the intent it was created with, a later
+   * sequence that adoption. What a round's criteria are frozen onto and checked against.
+   */
+  private getRunAtBasis(id: string, sequence: number): WorkflowRun | null {
+    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    if (!row) return null;
+    const adoption = sequence > 0 ? this.db.prepare(
+      `SELECT intent_json AS adopted_intent_json, criteria_json AS adopted_criteria_json,
+              sequence AS adoption_sequence, objective_version AS adoption_objective_version,
+              after_round AS adoption_after_round, created_at AS adoption_created_at
+         FROM workflow_run_intent_adoptions WHERE run_id = ? AND sequence = ?`,
+    ).get(id, sequence) : undefined;
+    if (sequence > 0 && !adoption) return null;
+    return parseWorkflowRunRow(adoption ? { ...(row as object), ...adoption } : row);
+  }
+
   getRunForRound(id: string, round: number): WorkflowRun | null {
     const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
     if (!row) return null;
@@ -8609,7 +8626,12 @@ export class WorkflowStore {
    * Validated on write for the reason `frozenIntentJson` is: criteria that store fine and
    * fail to parse would silently return every later submission to per-submission compaction.
    */
-  freezeRunCriteria(id: string, criteria: WorkflowRunCriteria): WorkflowRunCriteria | null {
+  freezeRunCriteria(
+    id: string,
+    criteria: WorkflowRunCriteria,
+    /** The intent basis the criteria were compacted from (`getRunForRound`); its newest when absent. */
+    adoptionSequence?: number,
+  ): WorkflowRunCriteria | null {
     const payload = durableRunJson(
       id,
       "run_criteria_json",
@@ -8628,7 +8650,7 @@ export class WorkflowStore {
        * no ask to distil them from and would become the mixed row `readRunIntent` refuses; a
        * run whose ask cannot be read has no basis to check them against.
        */
-      const run = this.getRun(id);
+      const run = adoptionSequence === undefined ? this.getRun(id) : this.getRunAtBasis(id, adoptionSequence);
       if (!run || run.intentState !== "frozen" || !run.intent) {
         throw new WorkflowRowError(
           "workflow_runs",
@@ -8643,8 +8665,9 @@ export class WorkflowStore {
           "run_criteria_json: criteria were distilled from different intent than this run froze",
         );
       }
-      // A run that adopted a later intent compacts criteria for its newest adoption, under the
-      // same compare-and-set; the creation column keeps whatever the run first froze.
+      // Criteria belong to the intent basis they were compacted from, under the same
+      // compare-and-set: an adoption's own row, or the creation column for a round that began
+      // before any adoption. A round keeps them even when a newer intent was applied meanwhile.
       if (run.intentAdoption) {
         this.db.prepare(
           `UPDATE workflow_run_intent_adoptions SET criteria_json = ?
@@ -8656,7 +8679,7 @@ export class WorkflowStore {
             WHERE id = ? AND run_criteria_json IS NULL`,
         ).run(payload, id);
       }
-      return this.getRun(id)?.criteria ?? null;
+      return (adoptionSequence === undefined ? this.getRun(id) : this.getRunAtBasis(id, adoptionSequence))?.criteria ?? null;
     });
   }
 
@@ -8667,9 +8690,12 @@ export class WorkflowStore {
     classifications: Array<{ criterionId: string; fulfilledByAction: "pull_request" | null }>;
     submissionId: string;
     now: number;
+    /** The intent basis the criteria belong to; the run's newest when absent. */
+    adoptionSequence?: number;
   }): WorkflowRunCriteria | null {
     return transaction(this.db, () => {
-      const run = this.getRun(input.runId);
+      const run = input.adoptionSequence === undefined
+        ? this.getRun(input.runId) : this.getRunAtBasis(input.runId, input.adoptionSequence);
       if (!run?.criteria || run.intentState !== "frozen") return null;
       const stable = (criteria: WorkflowRunCriteria) => ({ ...criteria,
         canonicalCriteria: criteria.canonicalCriteria.map(({ fulfilledByAction: _timing, ...criterion }) => criterion),

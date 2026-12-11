@@ -2092,15 +2092,16 @@ test("sessionless Inspector-only findings still wait for a new head", async () =
 // Editable intent, phase 3: an intent the operator applies while a run waits for its Inspector-only
 // repair head is new work for every judge. The head it was waiting for opens a full round, so the
 // Personas that reviewed the old intent run again; with no adoption the bypass is unchanged.
-for (const adopted of [false, true]) {
-  test(`a new head after Inspector-only findings opens ${adopted ? "a full round when an intent was applied" : "an Inspector-only round"}`, async () => {
+for (const when of ["never", "before", "during"] as const) {
+  const adopted = when !== "never";
+  test(`a new head after Inspector-only findings opens ${adopted ? `a full round when an intent was applied ${when} the gate's Git read` : "an Inspector-only round"}`, async () => {
     const seeded = await seed({ policy: "inspector_only" });
     try {
       updateInspectorPr(seeded.key, {
         headSha: seeded.head, lastAttemptSha: seeded.head, reviewPosture: "live", round: 1, lastReviewedAt: Date.now(),
       }, Date.now());
       upsertInspectorComment({
-        id: `adopted-wait-comment-${serial}-${adopted}`, prKey: seeded.key, fingerprint: `adopted-wait-${serial}-${adopted}`,
+        id: `adopted-wait-comment-${serial}-${when}`, prKey: seeded.key, fingerprint: `adopted-wait-${serial}-${when}`,
         path: "src/file.ts", line: 10, title: "Fix it", body: "Repair this.", severity: "major", round: 1,
         status: "open", replies: 0, answeredCommentId: null, createdAt: Date.now(), updatedAt: Date.now(),
       });
@@ -2110,7 +2111,7 @@ for (const adopted of [false, true]) {
         () => seeded.store.getRun(seeded.ids.run)?.status === "waiting_for_new_head",
         "the findings did not park on a new head",
       );
-      if (adopted) {
+      const adopt = (): void => {
         const run = seeded.store.getRun(seeded.ids.run)!;
         assert.equal(run.intentState, "frozen");
         const adoption = seeded.store.adoptRunIntent(seeded.ids.run, {
@@ -2118,8 +2119,20 @@ for (const adopted of [false, true]) {
           changeId: null, actor: "human", surface: "desktop",
         });
         assert.equal(adoption.ok, true);
+      };
+      if (when === "before") adopt();
+      if (when === "during") {
+        // The gate read the run before this await: the adoption lands while it reads Git.
+        const gate = seeded.manager as unknown as { priorInspectorHeads(runId: string, root: string | null): Promise<Set<string>> };
+        const read = gate.priorInspectorHeads.bind(seeded.manager);
+        let applied = false;
+        gate.priorInspectorHeads = async (runId, root) => {
+          const heads = await read(runId, root);
+          if (!applied) { applied = true; adopt(); }
+          return heads;
+        };
       }
-      signal(seeded, `head-${serial}-adopted-${adopted}`);
+      signal(seeded, `head-${serial}-adopted-${when}`);
       await waitFor(
         () => seeded.store.latestSubmission(seeded.ids.run)?.round === 2,
         "the new head did not open round 2",

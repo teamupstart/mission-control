@@ -160,12 +160,21 @@ correct it. Use whatever way this session has of asking the user a question; if 
 none, ask in the conversation. Wait for the answer. A question nobody answered is not
 answered.
 
-- **Round 1, always.** The proposed facts as a table of key, value and evidence, asking the
-  user to confirm or correct each value and to fill in the unknown ones. In the same round:
-  for a monorepo, which package to cover; when `CLAUDE.md` exists without `AGENTS.md`, how
-  to arrange the two (step 5); and any conflict that decides what `AGENTS.md` will say.
-- **Round 2, only if needed.** Commands you could not find or that conflict, and one open
-  question: is there a rule agents keep breaking here that is not written down?
+A table or list the user answers item by item counts as one question: the facts table is
+one, and so is a list of conflicts with your recommended answer for each.
+
+- **Round 1, always.** Ask these in order, and stop at three:
+  1. The proposed facts as a table of key, value and evidence, asking the user to confirm
+     or correct each value and to fill in the unknown ones.
+  2. For a monorepo, which package to cover.
+  3. When `CLAUDE.md` exists without `AGENTS.md`, how to arrange the two (step 5).
+  4. The conflicts that decide what `AGENTS.md` will say, as one list. When 1 to 3 all
+     apply, there is no room for this one: it is the first question of round 2.
+- **Round 2, only if needed.** Ask these in order, and stop at three: the conflicts list,
+  if round 1 had no room for it; the commands you could not find or that conflict, as one
+  list; and one open question: is there a rule agents keep breaking here that is not
+  written down?
+- **Round 3, only if an answer needs a follow-up.**
 - **At most three questions a round, and at most three rounds.** Give each question your
   recommended answer. What is still open after that goes into the summary as an open
   question, never into a file as a guess.

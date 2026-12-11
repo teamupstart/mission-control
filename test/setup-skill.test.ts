@@ -145,6 +145,17 @@ test("the skill leaves its changes in the working tree and covers one package at
   assert.match(skillText, /never edit `CODEOWNERS`, CI configuration, other\nagents' rule files, or source code/);
 });
 
+test("round 1 asks at most three questions, and the one that does not fit opens round 2", () => {
+  const step4 = skillText.slice(skillText.indexOf("## 4. Ask the user"), skillText.indexOf("## 5. "));
+  const round1 = step4.slice(step4.indexOf("**Round 1, always.**"), step4.indexOf("**Round 2, only if needed.**"));
+  assert.match(step4, /the facts table is\none, and so is a list of conflicts/);
+  assert.match(round1, /Ask these in order, and stop at three:/);
+  assert.deepEqual([...round1.matchAll(/^ {2}(\d)\. /gm)].map((m) => m[1]), ["1", "2", "3", "4"]);
+  assert.match(round1, /When 1 to 3 all\n {5}apply, there is no room for this one: it is the first question of round 2\./);
+  assert.match(step4, /\*\*Round 2, only if needed\.\*\* Ask these in order, and stop at three: the conflicts list,\n {2}if round 1 had no room for it;/);
+  assert.match(step4, /\*\*At most three questions a round, and at most three rounds\.\*\*/);
+});
+
 test("every relative link in the skill resolves", () => {
   for (const file of skillFiles().filter((f) => f.endsWith(".md"))) {
     // Fenced blocks and inline code hold templates and formats, not links.

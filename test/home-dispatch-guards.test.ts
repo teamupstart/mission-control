@@ -175,10 +175,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
   // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
   // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
+  // The bundled setup skill adds a `setup` entry to GET /api/skills's skill list (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 572);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a5343099c36571283d903635eae6c08b8afc42ab208ddb3cb3b883573c6f76a3");
+    "9313d9af468f123689f4c8b89529fba0e4225172be3dff27f38347d72b6d547a");
 });
 
 function sourceFiles(dir: string): string[] {

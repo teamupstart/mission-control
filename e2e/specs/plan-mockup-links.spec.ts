@@ -272,34 +272,50 @@ test("a managed plan opened from Files previews the checkout mock-ups its HTML a
   await expect(article.getByRole("heading", { name: "Phases" })).toBeVisible();
   await reader.close();
 
-  // The reader's checkout list fails once, then answers late after Retry. The failure is shown
-  // with Retry, and a link clicked while the list is still loading opens once it arrives.
+  // The reader's checkout list answers late and fails, then answers late again after Retry.
+  // A link clicked while the list loads is dropped when the reader chooses another plan file,
+  // a failed list never calls a file missing, and a held link opens once the list arrives.
   let listings = 0;
-  let release = (): void => undefined;
-  const held = new Promise<void>((resolve) => { release = resolve; });
+  const gates = [0, 1].map(() => {
+    let open = (): void => undefined;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    return { open, opened };
+  });
   await page.context().route(`**/api/sessions/${encodeURIComponent(session.id)}/files`, async (route) => {
     let fromReader = false;
     try { fromReader = route.request().frame().url().includes("plan="); } catch { /* a worker request */ }
     if (!fromReader) return route.fallback();
     listings += 1;
+    await gates[Math.min(listings, 2) - 1]!.opened;
     if (listings === 1) {
       return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "listing unavailable" }) });
     }
-    await held;
     return route.fallback();
   });
   const reopened = page.waitForEvent("popup");
   await link.click();
   const retried = await reopened;
+  const planFiles = retried.getByRole("navigation", { name: "Plan revision files" });
+  await planFiles.getByRole("button", { name: "plan.md", exact: true }).click();
+  await retried.locator("article").getByRole("link", { name: "Placement options" }).click();
+  await planFiles.getByRole("button", { name: "phases.md", exact: true }).click();
+  gates[0]!.open();
   const failure = retried.getByRole("alert").filter({ hasText: "Could not list this session's checkout files" });
   await expect(failure).toContainText("listing unavailable");
+  // The later choice stands: the dropped link did not replace phases.md with a preview.
+  await expect(retried.locator("article").getByRole("heading", { name: "Phases" })).toBeVisible();
+  await expect(retried.getByRole("button", { name: "Back to the plan" })).toHaveCount(0);
+  // With the list failed, a link to a file that exists is not reported as missing.
+  await planFiles.getByRole("button", { name: "plan.html", exact: true }).click();
+  await retried.frameLocator('iframe[title="Plan preview: plan.html"]').getByRole("link", { name: "Intent view" }).click();
+  await expect(retried.getByText("is not in this session's checkout")).toHaveCount(0);
   await failure.getByRole("button", { name: "Retry" }).click();
   await expect(failure).toHaveCount(0);
-  await retried.getByRole("navigation", { name: "Plan revision files" }).getByRole("button", { name: "plan.md", exact: true }).click();
+  await planFiles.getByRole("button", { name: "plan.md", exact: true }).click();
   await retried.locator("article").getByRole("link", { name: "Placement options" }).click();
   // Still loading: the click is held rather than sent off to the raw path.
   await expect(retried.locator("article").getByRole("heading", { name: "Editable intent" })).toBeVisible();
-  release();
+  gates[1]!.open();
   await expect(retried.frameLocator(`iframe[title="Checkout preview: ${PLACEMENT}"]`).getByRole("heading", { name: "Placement options" })).toBeVisible();
   expect(listings).toBe(2);
   await page.context().unrouteAll({ behavior: "ignoreErrors" });

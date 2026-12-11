@@ -91,6 +91,9 @@ export function ManagedPlanReader({
   const checkoutPath = checkout?.path ?? null;
   // Choosing a plan file always shows it, so it also closes any checkout preview open over it.
   const openFile = useCallback((name: string) => {
+    // A newer choice than any link still waiting for the listing, so that link is dropped.
+    setPendingLink(null);
+    setMissingLink(null);
     setCheckout(null);
     setFile(name);
   }, []);
@@ -142,9 +145,10 @@ export function ManagedPlanReader({
       if (target !== checkoutPath) setCheckout({ path: target, state: "loading" });
       return true;
     }
-    if (fragment) setMissingLink(href.slice(CHECKOUT_FRAGMENT_PREFIX.length));
+    // Only a listing that answered can say a file is absent; a failed one is reported on its own.
+    if (fragment && (listing === null || listing.state === "ready")) setMissingLink(href.slice(CHECKOUT_FRAGMENT_PREFIX.length));
     return false;
-  }, [checkoutPath, checkoutPaths, listing?.state, openFile, plan]);
+  }, [checkoutPath, checkoutPaths, listing, openFile, plan]);
   useEffect(() => {
     if (!pendingLink || listing?.state === "loading") return;
     setPendingLink(null);
@@ -198,7 +202,7 @@ export function ManagedPlanReader({
     </header>
     {listing?.state === "failed" && <p role="alert">
       Could not list this session's checkout files, so links to them cannot open here: {listing.error}{" "}
-      <Tooltip label="Ask for the session's checkout file list again"><button className="btn" onClick={() => setListingAttempt((n) => n + 1)}>Retry</button></Tooltip>
+      <Tooltip label="Ask for the session's checkout file list again"><button className="btn" onClick={() => { setMissingLink(null); setListingAttempt((n) => n + 1); }}>Retry</button></Tooltip>
     </p>}
     {missingLink !== null && <p role="status">{session
       ? `${decodeLinkText(missingLink)} is not in this session's checkout.`

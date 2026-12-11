@@ -137,6 +137,14 @@ test("plan save stores a plain checkout link as a #checkout: fragment, and leave
   assert.equal(validateStaticReportHtml(typo.html, bundle, true).ok, false);
   assert.deepEqual(checkoutLinkTarget("#checkout:docs/plan.md%3A12", new Set(["docs/plan.md"])), { path: "docs/plan.md", line: 12, column: null });
   assert.equal(checkoutLinksAsFragments(`<a href="${MOCKUP}">A</a>`, bundle).rewritten.length, 0);
+  // A root file at a line reads like a scheme, and is still linked; a real URL scheme is not.
+  const rootLine = checkoutLinksAsFragments(
+    `<a href="README.md:12">At</a><a href="./README.md:12">Dot</a><a href="mailto:x@example.com">Mail</a><a href="localhost:8080">Host</a>`,
+    bundle,
+    (path) => path === "README.md",
+  );
+  assert.equal(rootLine.html, `<a href="#checkout:README.md%3A12">At</a><a href="#checkout:README.md%3A12">Dot</a><a href="mailto:x@example.com">Mail</a><a href="localhost:8080">Host</a>`);
+  assert.deepEqual(checkoutLinkTarget("#checkout:README.md%3A12", new Set(["README.md"])), { path: "README.md", line: 12, column: null });
   // A bare name is a checkout root file only when the checkout holds it: README.md is linked,
   // the bundle typo still is not, and without a checkout answer nothing bare is rewritten.
   const root = checkoutLinksAsFragments(

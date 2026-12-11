@@ -110,6 +110,8 @@ const HTML_WHITESPACE = new Set(["\t", "\n", "\f", "\r", " "]);
 
 /** A scheme, per RFC 3986, is what turns a reference into somewhere else entirely. */
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+/** A checkout root file at a line (`README.md:12`), which `SCHEME_RE` alone would take for a URL. */
+const ROOT_LOCATION_RE = /^[^/:?#]+:\d+(?::\d+)?(?:[?#]|$)/;
 
 /** Bounded inline images: big enough for a chart, small enough not to be a payload. */
 const MAX_DATA_URL_CHARS = 4 * 1024 * 1024;
@@ -462,7 +464,8 @@ export function checkoutLinksAsFragments(
       const name = attributeName(attr);
       if (!isClickableDestination(tag, name)) continue;
       const value = attr.value.trim();
-      if (!value || value.startsWith("#") || value.startsWith("//") || SCHEME_RE.test(value)) continue;
+      // `README.md:12` reads like a scheme but is a root file at a line; any other scheme is a URL.
+      if (!value || value.startsWith("#") || value.startsWith("//") || (SCHEME_RE.test(value) && !ROOT_LOCATION_RE.test(value))) continue;
       const path = resolveInsideReport(value);
       // The checkout answers whether this is a link to one of its files: a file that exists is
       // linked, and anything else - a misspelled bundle name or checkout path - stays refused.

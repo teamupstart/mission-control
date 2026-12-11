@@ -50,15 +50,16 @@ const ok = (stdout: string): RunResult => stubRun({ stdout, stderr: "", code: 0 
  * without a screen showing one it refuses for want of a menu and never reaches the
  * guard at all - an assertion that passes whether or not the guard exists.
  */
-function harness(inMode: string, mode = "copy-mode", screen = ""): { deps: InjectDeps; argv: string[] } {
+function harness(inMode: string | ((probe: number) => string), mode = "copy-mode", screen = ""): { deps: InjectDeps; argv: string[] } {
   const argv: string[] = [];
+  let probes = 0;
   // The REAL tmux adapter, built on a fake subprocess. Faking the pane itself would assert
   // that the policy asks its questions in the right order and nothing about the argv those
   // questions turn into - and the argv is half the claim here, since "nothing was written"
   // is only a fact about commands that were never run.
   const exec: TerminalExec = async (bin, args) => {
     const line = [bin, ...args].join(" ");
-    if (args.includes("display-message")) return ok(`${inMode} ${mode}`);
+    if (args.includes("display-message")) return ok(`${typeof inMode === "function" ? inMode(probes++) : inMode} ${mode}`);
     argv.push(line);
     return ok("");
   };
@@ -71,6 +72,9 @@ function harness(inMode: string, mode = "copy-mode", screen = ""): { deps: Injec
     },
   };
 }
+
+// A person starting to scroll mid-walk: free at the walk's up-front probe, in copy-mode at every key.
+const enteredAfterFirstProbe = (probe: number): string => (probe === 0 ? "0" : "1");
 
 /** The `PaneDeps` half, for the writers that need no clock. */
 const paneDeps = (h: { deps: InjectDeps }): PaneDeps => ({ pane: h.deps.pane, capture: h.deps.capture });
@@ -187,7 +191,8 @@ test("the Enter that answers a menu is refused when the pane is in a mode", asyn
   // The production shape of the original bug: a real menu IS on screen with the cursor
   // already on the target row, so the walk is a no-op and Enter - the one irreversible
   // keystroke - is all that remains. Nothing but the guard can stop it here.
-  const h = harness("1", "copy-mode", menu(1));
+  // The pane enters the mode after the up-front probe, so only the per-key guard in `sendKeys` sees it.
+  const h = harness(enteredAfterFirstProbe, "copy-mode", menu(1));
   const r = await selectPaneOption(tmuxSession(), { number: 1, label: "Ship it" }, paneDeps(h));
 
   assert.equal(r.ok, false);
@@ -200,7 +205,7 @@ test("the arrow that walks onto a menu row is refused when the pane is in a mode
   // Cursor on row 1, target row 2: the first keystroke is an arrow, so this covers the
   // other half of the menu walk. An arrow commits nothing, but a swallowed one strands
   // the walk into pressing Enter on whatever row it wrongly believes it reached.
-  const h = harness("1", "copy-mode", menu(1));
+  const h = harness(enteredAfterFirstProbe, "copy-mode", menu(1));
   const r = await selectPaneOption(tmuxSession(), { number: 2, label: "Hold it" }, paneDeps(h));
 
   assert.equal(r.ok, false);

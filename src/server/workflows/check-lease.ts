@@ -1379,7 +1379,7 @@ function* indexEntries(listing: string): Generator<IndexEntry> {
 
 // A deleted file's inode number is soon handed out again, so a match must also be born by the
 // entry's ctime; where a filesystem keeps no birth time it reads 0 and the inode alone decides.
-function isRecordedFile(
+export function isRecordedFile(
   stat: Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">,
   entry: Pick<IndexEntry, "dev" | "ino" | "ctimeNs">,
 ): boolean {

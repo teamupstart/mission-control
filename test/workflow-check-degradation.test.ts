@@ -19,7 +19,7 @@ const home = realpathSync(tempDir("mission-check-degrade-"));
 process.env.HARNESS_HOME = home;
 
 const { openDb } = await import("../src/server/db.ts");
-const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, directoryIdentity, removeEntryAnchored, withRegistrationLock } =
+const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, directoryIdentity, isRecordedFile, removeEntryAnchored, withRegistrationLock } =
   await import("../src/server/workflows/check-lease.ts");
 const { CheckRuntime } = await import("../src/server/workflows/check-runtime.ts");
 const { provisionWorktree, verifyPinnedBase } =
@@ -923,14 +923,16 @@ test("a pre-upgrade remnant whose file was given a checked-out file's freed inod
   const { repo, head } = mkRepo("git-provider-repair-legacy-reused-inode");
   let path = "";
   let compared = false;
+  let keepsBirthTime = true;
   const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     const result = await runCommand(bin, args, options);
     if (!args.includes("ls-files")) return result;
     // The filesystem gave the deleted file.txt's inode number to the replacement's file.txt,
-    // which was born after git last recorded the deleted one.
+    // which was born after git last recorded the deleted one, when birth times are kept.
     compared = true;
     const replacement = lstatSync(join(path, "file.txt"), { bigint: true });
-    const recordedNs = replacement.birthtimeNs - 1n;
+    keepsBirthTime = replacement.birthtimeNs > 0n;
+    const recordedNs = keepsBirthTime ? replacement.birthtimeNs - 1n : replacement.ctimeNs;
     return {
       ...result,
       stdout: result.stdout
@@ -950,13 +952,36 @@ test("a pre-upgrade remnant whose file was given a checked-out file's freed inod
   assert.ok(compared, "the checkout was never compared");
   assert.match(
     leaseRows.get(ref.attemptId)?.attention ?? "",
-    /none of its files is one Git checked out for this attempt, so it cannot be proven/,
+    keepsBirthTime
+      ? /none of its files is one Git checked out for this attempt, so it cannot be proven/
+      // Without birth times a reused inode cannot be told apart, so the inode alone decides.
+      : /it holds files Git checked out for this attempt, but the directory itself cannot be proven/,
   );
   assert.equal(readFileSync(join(path, "file.txt"), "utf8"), "someone else's\n");
 
   rmSync(path, { recursive: true, force: true });
   await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) }).reclaimLeaked();
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
+
+test("a file is the one an index entry recorded only when born by its ctime, or by its inode where birth times are not kept", () => {
+  const recorded = { dev: 16777234n, ino: 629758241n, ctimeNs: 1796306404119112661n };
+  const file = { dev: recorded.dev, ino: recorded.ino, birthtimeNs: recorded.ctimeNs - 5n };
+  assert.equal(isRecordedFile(file, recorded), true);
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: recorded.ctimeNs }, recorded), true, "git stats in the tick it creates");
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: recorded.ctimeNs + 1n }, recorded), false, "a reused inode passed");
+  assert.equal(isRecordedFile({ ...file, ino: recorded.ino + 1n }, recorded), false);
+  assert.equal(isRecordedFile({ ...file, dev: recorded.dev + 1n }, recorded), false);
+  // A filesystem that keeps no birth time reads 0: the inode alone decides, as before.
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: 0n }, recorded), true);
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: 0n, ino: recorded.ino + 1n }, recorded), false);
+  // The index keeps only the low 32 bits of device, inode and ctime seconds.
+  const wide = {
+    dev: recorded.dev + (1n << 32n),
+    ino: recorded.ino + (1n << 32n),
+    birthtimeNs: file.birthtimeNs + (1n << 32n) * 1_000_000_000n,
+  };
+  assert.equal(isRecordedFile(wide, recorded), true);
 });
 
 test("a replacement whose .git names this registration is never handed to git, across a restart", async () => {

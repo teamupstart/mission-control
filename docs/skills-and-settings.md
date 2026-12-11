@@ -364,8 +364,9 @@ reported within four seconds, though Codex no longer lists it once it re-scans.
   launch or resume runs with `CODEX_HOME=<folder>/codex`. That folder links every entry of the
   operator's Codex home (`CODEX_HOME`, else `~/.codex`) unchanged: `config.toml`, `auth.json`,
   `sessions`, the databases and the rest. Only its `skills` is a real folder, holding a link to
-  each of the operator's own skills (`.system` included) beside the copies; an operator skill
-  named `mission-*` or `fleet-*` is not linked, because those names belong to the copies. The
+  each of the operator's own skills (`.system` included) beside the copies. Only a name the
+  session holds a copy under is left unlinked, so an operator skill named `mission-*` or
+  `fleet-*` with no copy still loads, and a toggle that adds the copy replaces its link. The
   launch also sets `CODEX_SQLITE_HOME` to the operator's home, unless the daemon already carries
   one, so Codex's databases stay there even when one does not exist yet. A `sqlite_home` in the
   operator's `config.toml` still wins.

@@ -1,7 +1,6 @@
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
-import { skillIdFromDirName } from "@shared/skills.ts";
 import { sessionSkillsRoot } from "../../skills/session-bundle.ts";
 import { linkCodexHomeOverlay, linkCodexSessionSkills, operatorCodexHome, operatorRolloutPath } from "./resident-home.ts";
 
@@ -49,7 +48,7 @@ export function prepareCodexSessionHome(
   const operator = options.operatorHome ?? operatorCodexHome(env);
   ensureRolloutsFolder(operator);
   linkCodexHomeOverlay(overlay, operator, "session-skills");
-  linkCodexSessionSkills(join(overlay, "skills"), operator, (name) => skillIdFromDirName(name) !== null);
+  linkCodexSessionSkills(join(overlay, "skills"), operator);
   return { CODEX_HOME: overlay, CODEX_SQLITE_HOME: env.CODEX_SQLITE_HOME?.trim() || operator };
 }
 

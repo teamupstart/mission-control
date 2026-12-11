@@ -489,6 +489,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // that exports them would point the fixture at another Mission Control's token.
     MISSION_API_TOKEN: undefined,
     MISSION_API_TOKEN_FILE: undefined,
+    // A Codex session's private home passes an inherited value on rather than the fixture's Codex
+    // home, so a runner that exports it would see another database location than the specs expect.
+    CODEX_SQLITE_HOME: undefined,
     CLAUDE_SETTINGS_PATH: join(home, ".claude", "settings.json"),
     MISSION_HOME: home,
     MISSION_PORT: String(port),

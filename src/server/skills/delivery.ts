@@ -215,6 +215,11 @@ export function undeliveredSkillProblem(
   deps: DeliveryDeps = defaultDeliveryDeps,
 ): string | null {
   if (required.length === 0 || !sessionDelivery(agent, deps)) return null;
+  return missingSkillsProblem(agent, launch, required);
+}
+
+/** The refusal itself, once session delivery is known to hold for this launch. */
+function missingSkillsProblem(agent: AgentType, launch: SessionSkillsLaunch, required: readonly string[]): string | null {
   const missing = required.filter((id) => !launch.skills.includes(id) && !globalLinkDelivers(agent, id));
   if (missing.length === 0) return null;
   const why = launch.problems.length > 0 ? ` (${launch.problems.join("; ")})` : "";
@@ -229,18 +234,22 @@ export function undeliveredSkillProblem(
  * treats its skills as delivered, and answers what `undeliveredSkillProblem` would have answered
  * had the launch carried no folder: why a launch that requires one of those skills must not
  * start, or null when it may.
+ *
+ * Not asked again whether session delivery holds: a folder was handed over, so it held when this
+ * launch passed its gate, and turning the preview off since must not let the launch start
+ * without a skill it requires.
  */
 export function refusedSessionSkills(
   agent: AgentType,
   sessionId: string,
   reason: string,
   required: readonly string[],
-  deps: DeliveryDeps = defaultDeliveryDeps,
 ): string | null {
   try {
     discardEmbeddedSessionBundle(sessionId);
   } catch (err) {
     console.error("[skills] couldn't discard the refused session skill folder:", err);
   }
-  return undeliveredSkillProblem(agent, { ...NOTHING, problems: [reason] }, required, deps);
+  if (required.length === 0) return null;
+  return missingSkillsProblem(agent, { ...NOTHING, problems: [reason] }, required);
 }

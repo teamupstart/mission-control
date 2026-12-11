@@ -359,11 +359,12 @@ export function linkCodexHomeOverlay(overlay: string, operator: string, mode: Co
 
 /**
  * The `session-skills` overlay's own `skills` folder: a link to each of the operator's skills,
- * `.system` included, beside the copies the session skill bundle keeps there. An operator entry
- * named like one of ours (`mission-` or `fleet-`) is not linked: that name belongs to the copies,
- * and the bundle removes any entry under it that it does not hold.
+ * `.system` included, beside the copies the session skill bundle keeps there. Only a name the
+ * bundle holds a copy under (a real folder here, never a link) is left unlinked, so an operator
+ * skill named like one of ours (`mission-` or `fleet-`) with no copy still loads, as it would
+ * without the overlay.
  */
-export function linkCodexSessionSkills(skillsDir: string, operator: string, ours: (name: string) => boolean): void {
+export function linkCodexSessionSkills(skillsDir: string, operator: string): void {
   try {
     if (lstatSync(skillsDir).isSymbolicLink()) unlinkSync(skillsDir);
   } catch {
@@ -377,7 +378,8 @@ export function linkCodexSessionSkills(skillsDir: string, operator: string, ours
   } catch {
     // The operator has no skills of their own.
   }
-  const wanted = new Set(names.filter((name) => !ours(name)));
+  const copies = new Set(readdirSync(skillsDir).filter((name) => !lstatSync(join(skillsDir, name)).isSymbolicLink()));
+  const wanted = new Set(names.filter((name) => !copies.has(name)));
   for (const name of wanted) relink(join(skillsDir, name), join(source, name));
   unlinkOthers(skillsDir, (name) => wanted.has(name));
 }

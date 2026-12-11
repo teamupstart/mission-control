@@ -313,7 +313,9 @@ test("with the flag on, a terminal launch is handed its private CODEX_HOME and a
   assert.equal(overlay, realpathSync(overlay));
   assert.match(overlay, /\/session-skills\/launch-[^/]+\/codex$/);
   assert.equal(terminal.env?.CODEX_SQLITE_HOME, operator);
-  assert.deepEqual(readdirSync(join(overlay, "skills")).sort(), [".system", "mine", "mission-beta"]);
+  // The operator's own `mission-alpha` has no copy beside it here, so it is linked and loads.
+  assert.deepEqual(readdirSync(join(overlay, "skills")).sort(), [".system", "mine", "mission-alpha", "mission-beta"]);
+  assert.equal(readlinkSync(join(overlay, "skills", "mission-alpha")), join(operator, "skills", "mission-alpha"));
   assert.equal(readlinkSync(join(overlay, "sessions")), join(operator, "sessions"));
   assert.deepEqual(snapshot(operator), before);
 
@@ -354,6 +356,8 @@ test("an SDK launch whose app-server refuses its folder loses the bundle, and a 
 
   // What the supervisor's `sessionSkillsRefused` asks, with the driver's reason.
   const reason = "codex did not accept the session skill folder: method not found";
+  // Asked after the gate: the preview turned off meanwhile does not let the launch through.
+  flag(false);
   const refused = delivery.refusedSessionSkills("codex", id, reason, ["beta"]);
   assert.match(refused ?? "", /requires the beta skill/);
   assert.match(refused ?? "", /method not found/);
@@ -363,6 +367,34 @@ test("an SDK launch whose app-server refuses its folder loses the bundle, and a 
   // A launch that needs nothing, or only what a global link delivers, still starts.
   assert.equal(delivery.refusedSessionSkills("codex", id, reason, []), null);
   assert.equal(delivery.refusedSessionSkills("codex", id, reason, ["alpha"]), null);
+});
+
+test("an operator skill named like ours is linked unless a copy holds the name, and toggles keep its link", () => {
+  // The operator also has `mission-gamma`, a name no catalog skill takes.
+  mkdirSync(join(operator, "skills", "mission-gamma"), { recursive: true });
+  writeFileSync(join(operator, "skills", "mission-gamma", "SKILL.md"), "---\nname: gamma\n---\n");
+  const made = bundle.materializeSessionBundle({
+    agent: "codex", owner: { kind: "launch-home", path: launchHome() }, config: cfg({ skills: { alpha: false } }), catalog: catalog(),
+  })!;
+  sessionHome.prepareCodexSessionHome(made.root, { env: {}, operatorHome: operator });
+  const skills = join(made.root, "skills");
+  assert.equal(readlinkSync(join(skills, "mission-alpha")), join(operator, "skills", "mission-alpha"));
+  assert.equal(readlinkSync(join(skills, "mission-gamma")), join(operator, "skills", "mission-gamma"));
+  assert.equal(lstatSync(join(skills, "mission-beta")).isSymbolicLink(), false);
+
+  // A toggle that drops our copy of beta prunes only that copy: the operator's links stay.
+  bundle.updateLiveBundles(cfg({ skills: { alpha: false, beta: false } }), catalog(), 5);
+  assert.deepEqual(readdirSync(skills).sort(), [".system", "mine", "mission-alpha", "mission-gamma"]);
+  assert.equal(readlinkSync(join(skills, "mission-gamma")), join(operator, "skills", "mission-gamma"));
+
+  // A toggle that adds a copy under an operator link's name replaces the link, never its target.
+  bundle.updateLiveBundles(cfg({ skills: { beta: false } }), catalog(), 6);
+  assert.equal(lstatSync(join(skills, "mission-alpha")).isSymbolicLink(), false);
+  assert.match(readFileSync(join(skills, "mission-alpha", "SKILL.md"), "utf8"), /Say alpha\./);
+  assert.match(readFileSync(join(operator, "skills", "mission-alpha", "SKILL.md"), "utf8"), /operator's/);
+  // A refresh then keeps the copy and leaves the operator's same-named entry unlinked.
+  sessionHome.prepareCodexSessionHome(made.root, { env: {}, operatorHome: operator });
+  assert.equal(lstatSync(join(skills, "mission-alpha")).isSymbolicLink(), false);
 });
 
 test("a toggle changes the overlay's copies and leaves the operator's links alone", () => {

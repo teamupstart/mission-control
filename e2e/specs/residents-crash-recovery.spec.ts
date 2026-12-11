@@ -148,3 +148,32 @@ test("a resident an older build left stranded in Session history recovers on upg
   await expect(page.getByText("Recoverable", { exact: true })).toHaveCount(0);
   await capture(page, "stranded-recovered-on-upgrade");
 });
+
+test("a resident whose agent process the OS kills while Mission Control keeps running reopens in place by itself", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  const { task, session } = await launchManagedResident(daemon);
+  const [run] = openRuns(daemon);
+  const child = withDaemonDb(daemon, (db) => db.prepare(`SELECT c.pid AS pid FROM sdk_child_lifetimes c JOIN sdk_sessions s
+    ON s.id = c.session_id AND s.driver_instance = c.driver_instance WHERE s.id = ? AND c.closed = 0`).get(session.id) as { pid: number } | undefined);
+  expect(child, "the resident's agent runs as a tracked child of the daemon").toBeTruthy();
+  const before = withDaemonDb(daemon, (db) => (db.prepare("SELECT driver_instance AS d FROM sdk_sessions WHERE id = ?").get(session.id) as { d: string }).d);
+
+  // What macOS did to every agent on 2026-12-09: the daemon stays up, its child dies.
+  process.kill(Number(child!.pid), "SIGKILL");
+
+  // A new driver adopts the SAME session and conversation; no new run or task.
+  await expect.poll(() => withDaemonDb(daemon, (db) =>
+    (db.prepare("SELECT driver_instance AS d FROM sdk_sessions WHERE id = ?").get(session.id) as { d: string }).d), { timeout: 90_000 }).not.toBe(before);
+  await expect.poll(async () => {
+    const back = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.id === session.id);
+    return back ? { state: back.state, agentSessionId: back.agentSessionId, task: back.task?.id } : null;
+  }, { timeout: 90_000 }).toEqual({ state: "idle", agentSessionId: session.agentSessionId, task: task.id });
+  expect(openRuns(daemon)).toEqual([run]);
+
+  await openBoard(page, daemon);
+  await expect(page.getByRole("button", { name: "Residents - 1 live", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Managed session history" })).toHaveCount(0);
+  await expect(page.getByText("Unexpected exit")).toHaveCount(0);
+  await capture(page, "reopened-after-os-kill");
+});

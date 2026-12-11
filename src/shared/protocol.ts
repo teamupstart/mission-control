@@ -6090,6 +6090,21 @@ export const IntentStopAskingSchema = z.strictObject({
 export type IntentStopAskingRequest = z.infer<typeof IntentStopAskingSchema>;
 export const DispatchIntentStopAskingSchema = z.strictObject({ enabled: z.boolean() });
 
+/**
+ * `POST /api/workflow-runs/:id/adopt-intent` (plan section 6): apply the conversation's current
+ * intent to a run in progress that is behind. `expectedObjectiveVersion` must still be the Goal's;
+ * `intentClick` labels a desktop click armed for the run's session (contract C7). `mctl` sends
+ * `{ expectedObjectiveVersion }` to `POST /dispatch/tasks/:taskId/adopt-intent`.
+ */
+export const IntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  intentClick: z.uuid().optional(),
+});
+export type IntentAdoptRequest = z.infer<typeof IntentAdoptSchema>;
+export const DispatchIntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+});
+
 /** The most a session's reason for proposing an intent change may hold. */
 export const INTENT_PROPOSAL_REASON_MAX = 2000;
 

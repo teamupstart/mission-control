@@ -174,7 +174,7 @@ test("the upgrade to schema 123 marks the lesson rows recorded before approval k
     { path: ".agents/memory/keyed.md", receipt_problem: null },
     { path: ".agents/memory/old.md", receipt_problem: "recorded before approval keys" },
   ]);
-  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 125);
+  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 126);
   // A row written after the upgrade is its own receipt's, however many times the database reopens.
   lesson(".agents/memory/new.md", null);
   closeDb();

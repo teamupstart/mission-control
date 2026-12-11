@@ -245,6 +245,7 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
+  IntentAdoptSchema,
   IntentEditSchema,
   IntentStopAskingSchema,
   McpIntentProposeSchema,
@@ -3689,6 +3690,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     const result = manager.recordOperatorDecision(runId, parsed.data);
     return result.ok ? c.json(result.value, result.idempotent ? 200 : 201) : workflowRuntimeFailure(c, result);
+  });
+  // **Apply to this run** (docs/plans/editable-intent, plan section 6): adopt the conversation's
+  // current intent into a run in progress that is behind. The operator's alone (contract C9); `mctl`
+  // has its own door under `/dispatch`. A desktop click armed for the run's session labels the
+  // adoption `desktop`; without one it is recorded as `browser` (contract C7).
+  app.post("/api/workflow-runs/:id/adopt-intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can apply an intent to a workflow run." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, IntentAdoptSchema);
+    if (!parsed.ok) return parsed.res;
+    const runId = c.req.param("id");
+    const run = manager.store.getRun(runId);
+    const sessionId = run ? manager.store.getBinding(run.bindingId)?.sessionId ?? null : null;
+    const click = parsed.data.intentClick;
+    const desktop = !!click && !!sessionId && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: click, enabled: true, sessionId, intentClick: true,
+    });
+    const result = manager.adoptIntent(runId, parsed.data.expectedObjectiveVersion,
+      { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ adoption: result.adoption, run: result.run })
+      : c.json({ error: result.error }, result.status);
   });
   app.post("/api/workflow-runs/:id/resubmit", async (c) => {
     const manager = workflowManager();

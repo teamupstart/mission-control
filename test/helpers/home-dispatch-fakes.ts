@@ -17,7 +17,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ZodType } from "zod";
-import { DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
+import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
   HOME_DISPATCH_ROUTES,
   HomeDispatchAnswerRequestSchema,
@@ -28,6 +28,7 @@ import {
   HomeDispatchDraftSummarySchema,
   HomeDispatchDraftUpdateSchema,
   HomeDispatchInboxSchema,
+  HomeDispatchIntentAdoptResultSchema,
   HomeDispatchIntentEditResultSchema,
   HomeDispatchIntentReadSchema,
   HomeDispatchIntentStopAskingResultSchema,
@@ -282,11 +283,20 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/tasks/:taskId/transcript/stream": () => ({ raw: "event: ping\ndata: \n\n", contentType: "text/event-stream" }),
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
-  "GET /dispatch/tasks/:taskId/intent": json({ goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [] }),
+  "GET /dispatch/tasks/:taskId/intent": json({
+    goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [],
+    runs: [{
+      runId: "run-1", workflowName: "Review", status: "waiting_for_session", repoRoot: "/repo", frozen: true,
+      reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true, adoptions: 0,
+    }],
+  }),
   "POST /dispatch/tasks/:taskId/intent": json({ goal: CANNED_INTENT_GOAL, change: CANNED_INTENT_CHANGE, notice: "sent" }),
   "POST /dispatch/tasks/:taskId/intent-stop-asking": json({
     stopAsking: { taskId: "task-1", enabled: true, grantedAt: 1_700_000_005_000 },
     change: { ...CANNED_INTENT_CHANGE, id: 2, origin: "stop_asking_granted" },
+  }),
+  "POST /dispatch/tasks/:taskId/adopt-intent": json({
+    adoptions: [{ runId: "run-1", adoption: { sequence: 1, objectiveVersion: 2, afterRound: 1 } }],
   }),
 };
 
@@ -310,6 +320,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/tasks/:taskId/intent": HomeDispatchIntentReadSchema,
   "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
+  "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -324,6 +335,7 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendRequestSchema,
   "POST /dispatch/tasks/:taskId/intent": IntentEditSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": DispatchIntentStopAskingSchema,
+  "POST /dispatch/tasks/:taskId/adopt-intent": DispatchIntentAdoptSchema,
 };
 
 /**

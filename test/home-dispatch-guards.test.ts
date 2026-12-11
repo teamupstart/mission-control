@@ -30,9 +30,9 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent and its
-  // POST /dispatch/tasks/:taskId/intent-stop-asking.
-  assert.equal(dispatch.length, 18);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
+  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent.
+  assert.equal(dispatch.length, 19);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -161,10 +161,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
   // /api/tasks/:id/intent-stop-asking, which answer 404 with `editable-intent` off, and the session
   // tools' POST /mcp/intent/read and POST /mcp/intent/propose, which answer 401 without a token.
+  // Its phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 553);
+  assert.equal(others.length, 554);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "9636dbe0ca30e260338de6033de7469923dadb064a84fcf50f8ebec51e4da053");
+    "1baf6b3ab1a3ee70e1112d392bdefb07e48f769670b74d94b3315a372d90c821");
 });
 
 function sourceFiles(dir: string): string[] {

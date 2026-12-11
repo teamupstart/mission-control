@@ -2411,6 +2411,13 @@ The edit is the operator's alone: an agent, a session acting through session con
 Foreman cannot edit or revert an intent. `mctl` reaches the same edit through
 [its own door](headless-mode.md).
 
+**Workflow runs** lists each live workflow run of the conversation with the intent version it
+reviews. Your edit, your revert and an intent card you accept reach every such run: its next
+round is judged against the new intent and every judge runs again. A change made with no click
+does not, so the run is shown behind the current version, with **Apply to this run** to apply
+it, and **Open run** goes to the run. See
+[a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
+
 #### Intent cards (preview)
 
 With the **Editable intent** preview on, a large change to a judged session's intent asks you

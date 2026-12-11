@@ -2119,6 +2119,29 @@ function withheldReasons(h: Harness, runId: string): string[] {
  * it took a human to give up and click - and clicking spent a round to discover the tree was
  * untouched. Runs sat like that for most of a working day.
  */
+test("an intent applied after the parked round lifts the unchanged-checkout hold, and nothing else", async () => {
+  // Editable intent, phase 3: a parked run whose checkout did not move still resumes once the
+  // operator applied a newer intent to it, the way a newly recorded decision lets it.
+  const h = await personaFeedbackRun("adopted-parked", "v-adopted-parked", "auto");
+  reportIdle(h, "adopted-parked", h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.deepEqual(withheldReasons(h, h.runId), ["repository_unchanged"]);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.intentState, "frozen");
+  const adopted = h.store.adoptRunIntent(h.runId, {
+    intent: { ...run.intent!, rawGoal: "The intent the operator applied", frozenAt: Date.now() },
+    changeId: null, actor: "human", surface: "desktop",
+  });
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.ok && adopted.adoption.afterRound, 1);
+  await h.manager.sweepResumptions(SETTLED());
+  await waitFor(() => h.store.listSubmissions(h.runId).length === 2, "the parked run never resumed after the adoption");
+  assert.deepEqual(withheldReasons(h, h.runId), ["repository_unchanged"], "the adoption was not withheld as unchanged");
+  await h.manager.stop();
+});
+
 test("the observer records why it withheld, as a transition rather than a tick", async () => {
   const h = await personaFeedbackRun("withheld", "v-withheld", "auto");
   reportIdle(h, "withheld", h.agentSessionId, h.paneId);

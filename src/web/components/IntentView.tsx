@@ -5,6 +5,7 @@ import {
   revertableIntentChange,
   type SessionIntentChange,
   type SessionIntentRead,
+  type SessionIntentRun,
 } from "@shared/intent.ts";
 import { lineDiff } from "@shared/line-diff.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
@@ -27,12 +28,15 @@ export function IntentView({
   sessionId,
   refreshStamp,
   onOpenReview,
+  onOpenRun,
 }: {
   sessionId: string;
-  /** Changes whenever the Goal's version or revisions move, or a card opens or closes, so the tab rereads. */
+  /** Changes whenever the Goal's version or revisions move, a card opens or closes, or a run moves, so the tab rereads. */
   refreshStamp: string;
   /** Open the review modal on an intent card (the banner's button). */
   onOpenReview?: (reviewId: string) => void;
+  /** Open a workflow run on the Runs page (a run banner's link). */
+  onOpenRun?: (runId: string) => void;
 }): React.JSX.Element {
   const { read, failed, reload } = useSessionIntent(sessionId, refreshStamp);
 
@@ -47,7 +51,7 @@ export function IntentView({
       </div>
     );
   }
-  return <IntentDocument sessionId={sessionId} read={read} reload={reload} onOpenReview={onOpenReview} />;
+  return <IntentDocument sessionId={sessionId} read={read} reload={reload} onOpenReview={onOpenReview} onOpenRun={onOpenRun} />;
 }
 
 /**
@@ -89,11 +93,13 @@ function IntentDocument({
   read,
   reload,
   onOpenReview,
+  onOpenRun,
 }: {
   sessionId: string;
   read: SessionIntentRead;
   reload: () => void;
   onOpenReview?: (reviewId: string) => void;
+  onOpenRun?: (runId: string) => void;
 }): React.JSX.Element {
   const { goal, history, opening, steering, proposal } = read;
   // The version and text the open Edit box was started from, or null while it is closed. An edit
@@ -258,6 +264,16 @@ function IntentDocument({
         )}
       </section>
 
+      {(read.runs ?? []).length > 0 && (
+        <IntentRuns
+          sessionId={sessionId}
+          runs={read.runs}
+          objectiveVersion={goal.objectiveVersion}
+          reload={reload}
+          onOpenRun={onOpenRun}
+        />
+      )}
+
       {read.stopAsking.taskId !== null && (
         <IntentStopAskingSwitch
           sessionId={sessionId}
@@ -301,6 +317,99 @@ function IntentDocument({
       </section>
     </div>
   );
+}
+
+/**
+ * The conversation's live workflow runs and the intent version each reviews (phase 3). A change you
+ * click reaches every run at its next round; one applied without your click leaves the run behind,
+ * and **Apply to this run** adopts it then. The decisions a run's snapshot holds are shown read-only.
+ */
+function IntentRuns({
+  sessionId,
+  runs,
+  objectiveVersion,
+  reload,
+  onOpenRun,
+}: {
+  sessionId: string;
+  runs: SessionIntentRun[];
+  objectiveVersion: number;
+  reload: () => void;
+  onOpenRun?: (runId: string) => void;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function apply(runId: string): Promise<void> {
+    const requestId = crypto.randomUUID();
+    const clicked = authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
+    setBusy(runId);
+    setError(null);
+    const res = await api.adoptRunIntent(runId, {
+      expectedObjectiveVersion: objectiveVersion,
+      ...(clicked ? { intentClick: requestId } : {}),
+    });
+    setBusy(null);
+    reload();
+    if (!res.ok) setError(`The intent was not applied: ${res.error.replace(/[.\s]+$/, "")}.`);
+  }
+  return (
+    <section className="intent-section intent-runs" aria-label="Workflow runs">
+      <h3 className="intent-section-title">Workflow runs</h3>
+      {runs.map((run) => (
+        <div key={run.runId} className={`intent-run-banner${run.behind ? " intent-run-behind" : ""}`} role="status">
+          <div className="intent-run-line">
+            <span className="intent-run-text">
+              {intentRunSentence(run)}
+            </span>
+            {run.canApply && (
+              <Tooltip label="Judge this run's next round against the current intent. Every judge runs again">
+                <button type="button" className="btn btn-send" disabled={busy !== null} onClick={() => void apply(run.runId)}>
+                  {busy === run.runId ? "Applying…" : "Apply to this run"}
+                </button>
+              </Tooltip>
+            )}
+            {onOpenRun && (
+              <Tooltip label="Open this run on the Runs page">
+                <button type="button" className="btn" onClick={() => onOpenRun(run.runId)}>Open run</button>
+              </Tooltip>
+            )}
+          </div>
+          {run.decisions.length > 0 && (
+            <details className="intent-run-decisions">
+              <Tooltip label="Show the decisions this run's intent snapshot holds">
+                <summary>
+                  Decisions on record ({run.decisions.length})
+                </summary>
+              </Tooltip>
+              <ol>
+                {run.decisions.map((decision) => (
+                  <li key={`${decision.source.kind}:${decision.source.id}`}>
+                    <p className="intent-quote">{decision.decision}</p>
+                    {decision.rationale && <span className="intent-meta">{decision.rationale}</span>}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+        </div>
+      ))}
+      {error && (
+        <p className="wf-error intent-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** What one run banner says about the intent its next round is judged against. */
+function intentRunSentence(run: SessionIntentRun): string {
+  const name = run.workflowName;
+  if (!run.frozen) return `${name} was created before intents were frozen. It reads the current intent at each round.`;
+  const reviewing = run.reviewingVersion === null ? "the intent it started with" : `version ${run.reviewingVersion}`;
+  const adopted = run.adoptions > 0 ? ` You applied ${run.adoptions === 1 ? "one later intent" : `${run.adoptions} later intents`} to it.` : "";
+  if (!run.behind) return `${name} reviews ${reviewing}, the current intent.${adopted}`;
+  return `${name} reviews ${reviewing}, behind version ${run.liveVersion}. It keeps reviewing ${reviewing} until you apply the current intent to it.${adopted}`;
 }
 
 /**

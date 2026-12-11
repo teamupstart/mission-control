@@ -1404,6 +1404,27 @@ evaluation before completing the run.
 Runs from before snapshots existed keep their prior live prompt (falling back to the compact goal),
 without adopting the durable objective or its new provenance fields mid-run.
 
+<a id="a-run-adopts-an-approved-intent"></a>
+
+**A run adopts an approved intent.** With the `editable-intent` preview on, a run in progress
+reviews the intent the operator approved. When the operator edits the intent in the session's
+Intent tab, reverts a change, or accepts an intent card, every live run of that conversation
+takes the new intent in the same write: its next round is judged against it, its criteria are
+compacted once for it, and every judge runs again, with no pass from an earlier round reused.
+The intent the run was created with is kept as it was; the change is recorded as an adoption,
+listed under **Intent adoptions** in the run's Intent tab with the round it took effect after.
+Each round's Intent tab shows **Judged against intent vN**.
+
+A change made without the operator's click (an amendment the classifier made, or one applied
+under the task's stop-asking grant) leaves the run as it was. The session's Intent tab and the
+run's Intent tab then show the run is behind, and **Apply to this run** adopts the current
+intent. `mctl` reaches the same action through its door (see
+[the intent door](headless-mode.md#one-global-status)). An adoption starts no round by itself: the next
+round starts the way rounds start, and a parked run whose checkout is unchanged may resume once
+it has adopted an intent newer than its last judged round. A finished run and a run created
+before intents were frozen cannot adopt. With the preview off no adoption is written and the
+apply routes are closed, while adoptions already written stay in force.
+
 A deterministic intent fingerprint covers only the raw/refined goal and deduplicated genuine
 human decision content, and on a snapshot-bearing run it is the frozen one on every submission. A
 cheap provider-neutral compaction call receives only those fields and extracts stable constraints

@@ -27,13 +27,13 @@ test("a schema 124 database gains the intent card tables and keeps its reviews",
   db.closeDb();
 
   const upgraded = db.openDb();
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 125);
-  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 125);
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 126);
+  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 126);
   assert.ok(tables().includes("intent_proposals"));
   assert.ok(tables().includes("intent_standing_approvals"));
   assert.equal(db.loadOpenIntentProposal("agent:nobody"), null);
   assert.deepEqual(db.loadIntentStopAsking("task-none"), { taskId: "task-none", enabled: false, grantedAt: null });
 
   db.closeDb();
-  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 125);
+  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 126);
 });

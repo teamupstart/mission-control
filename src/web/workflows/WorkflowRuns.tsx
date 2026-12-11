@@ -1,6 +1,11 @@
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
+import {
+  EDITABLE_INTENT_FLAG_ID,
+  LOCAL_INSPECTOR_FLAG_ID,
+  PERSONA_REPOSITORY_ACCESS_FLAG_ID,
+  WORKFLOW_DECISION_RECORDING_FLAG,
+} from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { repositoryCitationLabel } from "@shared/repository-access.ts";
 import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQueryHistory.tsx";
@@ -23,6 +28,7 @@ import type {
   WorkflowGoalProvenanceVerdict,
   WorkflowNodeAttempt,
   WorkflowRunDetail,
+  WorkflowRunIntentAdoption,
   WorkflowRunPage,
   WorkflowRunStatus,
   WorkflowRunSummary,
@@ -47,7 +53,7 @@ import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-auth
 import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
 import { nodeLabel } from "@shared/workflow-stages.ts";
 import { workflowRequest } from "./workflowApi.ts";
-import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
+import { authorizeSessionControl, authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { RunPipeline } from "./RunPipeline.tsx";
 import { PersonaDirectiveEditor } from "./PersonaDirectiveEditor.tsx";
 import type { PipelineStatus } from "./pipeline-bits.tsx";
@@ -3053,6 +3059,91 @@ function RecordWorkflowDecision({ runId }: { runId: string }): React.JSX.Element
   );
 }
 
+/** How the Runs page names who applied an intent to a run. */
+function adoptionActorLabel(adoption: WorkflowRunIntentAdoption): string {
+  if (adoption.actor === "mctl") return "mctl";
+  if (adoption.actor === "human") return adoption.surface === "desktop" ? "you, in the desktop app" : "you, in the browser";
+  return adoption.actor;
+}
+
+/**
+ * The intent versions a run reviews (editable intent, phase 3): the version its next round is
+ * judged against, whether its conversation's intent moved on without it, **Apply to this run**
+ * when it did, and every intent the operator applied to the run since it started.
+ */
+function RunIntentAdoptions({
+  detail,
+  onApply,
+}: {
+  detail: WorkflowRunDetail;
+  onApply?: (expectedObjectiveVersion: number, intentClick?: string) => Promise<void>;
+}): React.JSX.Element | null {
+  const [busy, setBusy] = useState(false);
+  // With the preview off a run shows no currency, as before adoptions existed; adoptions already
+  // written stay listed, because they stay in force.
+  const currency = useFeatureFlag(EDITABLE_INTENT_FLAG_ID) ? detail.intentCurrency ?? null : null;
+  const adoptions = detail.intentAdoptions ?? [];
+  if (!currency && adoptions.length === 0) return null;
+  const apply = async (): Promise<void> => {
+    if (!onApply || !currency?.liveVersion || busy) return;
+    const requestId = crypto.randomUUID();
+    const sessionId = detail.binding.sessionId;
+    const clicked = !!sessionId && authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
+    setBusy(true);
+    try {
+      await onApply(currency.liveVersion, clicked ? requestId : undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reviewing = currency?.reviewingVersion ?? detail.run.intentAdoption?.objectiveVersion ?? null;
+  return (
+    <section className="wf-run-intent-adoption" aria-label="Intent versions">
+      <p className="wf-run-chiprow">
+        {reviewing !== null && (
+          <span className="workflow-chip workflow-stopped">Reviews intent v{reviewing}</span>
+        )}
+        {currency?.behind && currency.liveVersion !== null && (
+          <span className="workflow-chip workflow-waiting" role="status">
+            Behind: the intent is now v{currency.liveVersion}
+          </span>
+        )}
+      </p>
+      {currency?.behind && (
+        <div className="wf-run-actions">
+          <p className="wf-run-meta">
+            The intent changed after this run took it, so the run still reviews the earlier version.
+            Applying it judges the next round against the current intent, and every judge runs again.
+          </p>
+          {currency.canApply && onApply && (
+            <Tooltip label="Judge this run's next round against the current intent. Every judge runs again">
+              <button type="button" className="btn" disabled={busy} onClick={() => void apply()}>
+                {busy ? "Applying…" : "Apply to this run"}
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      )}
+      {adoptions.length > 0 && (
+        <RunDisclosure
+          title="Intent adoptions"
+          meta={`${adoptions.length}`}
+          tooltip="Show each later intent applied to this run, and the round it took effect after"
+        >
+          <ol className="wf-run-adoptions">
+            {adoptions.map((adoption) => (
+              <li key={adoption.sequence}>
+                Intent v{adoption.objectiveVersion} applied after round {adoption.afterRound} by {adoptionActorLabel(adoption)}
+                {" · "}<time dateTime={new Date(adoption.createdAt).toISOString()}>{when(adoption.createdAt)}</time>
+              </li>
+            ))}
+          </ol>
+        </RunDisclosure>
+      )}
+    </section>
+  );
+}
+
 /**
  * What this round was trying to do, and who decided it.
  *
@@ -3077,6 +3168,7 @@ function IntentPane({
   context: WorkflowContextSnapshot | null;
   evidenceFingerprint: string | undefined;
 }): React.JSX.Element {
+  const editableIntent = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
   if (intent.state === "not_captured") {
     return (
       <>
@@ -3114,6 +3206,8 @@ function IntentPane({
   return (
     <>
       <p className="wf-run-chiprow">
+        {editableIntent && context.primaryGoal.intentSource
+          && chip(`Judged against intent v${context.primaryGoal.intentSource.objectiveVersion}`)}
         {chip(context.compaction.status === "model"
           ? `Compacted by ${context.compaction.model ?? context.compaction.runner ?? "a model"}`
           : "Deterministic fallback")}
@@ -3568,6 +3662,7 @@ export function WorkflowRunView({
   onToggleNodesDisabled,
   onSetPersonaDirective,
   onRemovePersonaDirective,
+  onApplyIntent,
   evidenceScopeOptions = [{ value: "repo-01", label: "Primary repository" }],
   onRestageImage,
   actionError = null,
@@ -3658,6 +3753,12 @@ export function WorkflowRunView({
   onToggleNodesDisabled?: (nodeIds: string[], disabled: boolean) => void;
   onSetPersonaDirective?: (nodeId: string, feedback: string, intentKey: string) => void;
   onRemovePersonaDirective?: (nodeId: string, revision: number) => void;
+  /**
+   * **Apply to this run** (editable intent, phase 3): adopt the conversation's current intent.
+   * `intentClick` is the desktop click armed inside the button's handler. Absent on a read-only
+   * host, which then shows the run's intent versions without the button.
+   */
+  onApplyIntent?: (expectedObjectiveVersion: number, intentClick?: string) => Promise<void>;
   evidenceScopeOptions?: readonly { value: string; label: string }[];
   onRestageImage?: (
     image: WorkflowEvidenceImage,
@@ -4528,6 +4629,7 @@ export function WorkflowRunView({
             blocking: record.intent.blocking,
             render: () => (
               <>
+                <RunIntentAdoptions detail={detail} onApply={onApplyIntent} />
                 {isLatest && detail.run.intent && workflowRunIsOpen(detail.run.status)
                   && detail.binding.state === "active" && detail.binding.sessionId && decisionRecordingPreview && canAuthorizeWorkflowDecision()
                   && <RecordWorkflowDecision key={detail.run.id} runId={detail.run.id} />}
@@ -5579,6 +5681,12 @@ export function WorkflowRuns({
               : undefined}
             onLoadEvents={loadMoreEvents}
             onLoadCalls={loadMoreCalls}
+            onApplyIntent={async (expectedObjectiveVersion, intentClick) => {
+              await mutate(`/api/workflow-runs/${encodeURIComponent(detail.run.id)}/adopt-intent`, {
+                expectedObjectiveVersion,
+                ...(intentClick ? { intentClick } : {}),
+              });
+            }}
             onRestartFull={async (confirmation) => {
               await mutate(`/api/workflow-runs/${detail.run.id}/restart-full`, {
                 requestId: crypto.randomUUID(),

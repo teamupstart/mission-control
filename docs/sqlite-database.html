@@ -685,6 +685,7 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_decision_recording_order</code><p>Shared recording sequence for human input answers and direct run decisions.</p></div>
                 <div class="table-row"><code>workflow_run_retained_review_answers</code><p>Links eligible review answers from former session attachments to the run.</p></div>
                 <div class="table-row"><code>workflow_run_review_attachment_boundaries</code><p>Start time and recording order for a run's current session attachment.</p></div>
+                <div class="table-row"><code>workflow_run_intent_adoptions</code><p>Append-only: each later intent the operator applied to a run in progress, with the frozen snapshot, its criteria once compacted, the change-log row that caused it, who applied it and from where, and the newest round when it was written. The run reviews its newest adoption; the intent it was created with stays in <code>workflow_runs</code>.</p></div>
                 <div class="table-row"><code>workflow_expired_review_owners</code><p>The newest expired review owner for each pull request, including one Inspector adopts after history cleanup.</p></div>
                 <div class="table-row"><code>workflow_expired_submission_receipts</code><p>Accepted manual request keys and external result keys with their pinned commits, kept on the binding after run history expires.</p></div>
                 <div class="table-row"><code>workflow_binding_claims</code><p>Idempotent external-orchestrator ownership of a workflow binding.</p></div>

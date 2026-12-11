@@ -134,6 +134,18 @@ function useIntentChanges(): { rows: IntentLedgerEntry[] | null; reload: () => v
   return { rows, reload };
 }
 
+/**
+ * What a failed Revert tells the operator. A save that got no answer (a timeout or a dropped
+ * connection) may still have committed, so it is reported as unknown, as the Intent tab does,
+ * rather than as a revert that did not happen; the list rereads, so the row shows which.
+ */
+export function intentRevertFailure(res: { error: string; unknown?: true }): string {
+  const reason = res.error.replace(/[.\s]+$/, "");
+  return res.unknown
+    ? `No answer came back (${reason}), so the revert may or may not have been saved. The list rereads to show which; check the row before reverting again.`
+    : `The change was not reverted: ${reason}.`;
+}
+
 export function IntentChangesLedger({
   onOpenSessionIntent,
 }: {
@@ -165,7 +177,7 @@ export function IntentChangesLedger({
     });
     setBusy(null);
     reload();
-    if (!res.ok) setError(`The change was not reverted: ${res.error.replace(/[.\s]+$/, "")}.`);
+    if (!res.ok) setError(intentRevertFailure(res));
   }
 
   return (

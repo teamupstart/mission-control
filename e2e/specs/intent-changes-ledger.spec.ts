@@ -169,7 +169,20 @@ test("a live session's unclicked change is reverted from the list, and Open land
     mkdirSync(dir, { recursive: true });
     await ledger.screenshot({ path: `${dir}live-revertable.png` });
   }
+  // A Revert whose request never gets an answer may still have been saved, so the list says it
+  // does not know rather than that nothing changed. Here the request never left the browser.
+  const intentRoute = `**/api/sessions/${encodeURIComponent(sessionId)}/intent`;
+  await dashboard.route(intentRoute, (route) => (route.request().method() === "PUT" ? route.abort() : route.fallback()));
   await amended.getByRole("button", { name: "Revert" }).click();
+  await expect(ledger.getByRole("alert")).toContainText("No answer came back");
+  await expect(ledger.getByRole("alert")).toContainText("the revert may or may not have been saved");
+  await expect(ledger.getByRole("alert")).not.toContainText("not reverted");
+  expect((await api<Goal>(daemon, `/api/sessions/${sessionId}/goal`)).objectiveVersion).toBe(2);
+  await expect(amended.getByRole("button", { name: "Revert" })).toBeVisible();
+  await dashboard.unroute(intentRoute);
+
+  await amended.getByRole("button", { name: "Revert" }).click();
+  await expect(ledger.getByRole("alert")).toHaveCount(0);
   // The revert is the operator's click, so the row stays listed but is no longer the newest change.
   await expect(amended.getByRole("button", { name: "Revert" })).toHaveCount(0);
   const goal = await api<Goal>(daemon, `/api/sessions/${sessionId}/goal`);

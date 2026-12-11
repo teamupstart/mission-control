@@ -19,6 +19,7 @@ import {
   INTENT_LEDGER_BUCKETS,
   intentLedgerBucket,
   intentLedgerTallies,
+  intentRevertFailure,
 } from "../src/web/components/IntentChangesLedger.tsx";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { INTENT_CHANGE_ORIGINS, type IntentLedgerEntry } from "../src/shared/intent.ts";
@@ -364,6 +365,14 @@ test("every intent change origin lands in a bucket with a tile, and the tallies 
   assert.equal(intentLedgerBucket(intentRow("carry_over", 1)), "carried");
   assert.equal(intentLedgerBucket(intentRow("replace_auto", 1)), "classifier");
   assert.equal(intentLedgerBucket(intentRow("proposal_auto_approved", 1)), "approved");
+});
+
+test("a Revert that got no answer is reported as unknown, and a refusal as not reverted", () => {
+  assert.equal(intentRevertFailure({ error: "That change can no longer be reverted." }),
+    "The change was not reverted: That change can no longer be reverted.");
+  const unknown = intentRevertFailure({ error: "the daemon did not answer in time", unknown: true });
+  assert.match(unknown, /^No answer came back \(the daemon did not answer in time\), so the revert may or may not have been saved\./);
+  assert.doesNotMatch(unknown, /not reverted/);
 });
 
 test("the Foreman panel draws the Intent changes ledger only with editable-intent on", () => {

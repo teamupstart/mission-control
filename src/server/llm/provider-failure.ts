@@ -14,6 +14,12 @@ const CONTEXT_EXHAUSTION_MESSAGES = [
   /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i,
 ];
 
+/** True when a provider says one CONVERSATION is out of context, whatever else it ends with. */
+export function isContextExhaustion(message: string, code?: string | null): boolean {
+  if (code && CONTEXT_EXHAUSTION_CODES.has(code.toLowerCase())) return true;
+  return CONTEXT_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message));
+}
+
 /**
  * The account out of usage, in each provider's words. The one list both predicates read, so a
  * phrase added here moves a resident to its fallback and fails a one-shot call alike. Never a
@@ -47,8 +53,7 @@ export function isUsageExhaustion(message: string, code?: string | null): boolea
  */
 export function isTokenExhaustion(message: string, code?: string | null): boolean {
   const normalized = code?.toLowerCase() ?? null;
-  if (normalized && CONTEXT_EXHAUSTION_CODES.has(normalized)) return true;
-  return isUsageExhaustion(message, code) || CONTEXT_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message));
+  return isContextExhaustion(message, normalized) || isUsageExhaustion(message, code);
 }
 
 /**

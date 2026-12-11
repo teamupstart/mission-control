@@ -2,7 +2,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ServerEvent, Session, Task, TranscriptMessage } from "../src/shared/types.ts";
-import { RESIDENT_COMPACTION_FOCUS, residentRunSummary, ResidentProfileRevisionSchema, type ResidentLoopSettings } from "../src/shared/residents.ts";
+import { RESIDENT_COMPACTION_FOCUS, residentRunSummary, ResidentProfileRevisionSchema, type ResidentLoopSettings, type ResidentRun } from "../src/shared/residents.ts";
 import type { ResidentScheduleSection } from "../src/shared/resident-schedule.ts";
 import { foldAttention } from "../src/web/lib/attention.ts";
 import { residentWakeMarker } from "../src/shared/resident-turn.ts";
@@ -75,10 +75,10 @@ test("the inbox draws no row for a stale needs-you hold, while a guardrail pause
   assert.equal(row?.kind === "session_blocked" ? row.activity : null, "Spend guardrail reached");
 });
 
-function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, launched = true, schedule?: Partial<ResidentScheduleSection>, start = 1_800_000_000_000) {
+function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, launched = true, schedule?: Partial<ResidentScheduleSection>, start = 1_800_000_000_000, extra: { execution?: object; returnToPrimary?: (run: ResidentRun) => Promise<boolean> } = {}) {
   let now = start;
   const profileId = "settings" in options ? options.id : "profile";
-  const settings = "settings" in options ? options.settings : ResidentProfileRevisionSchema.parse({ identity: { name: "Watcher" }, persona: { personaId: "p" }, loop: options, ...(schedule ? { schedule } : {}) });
+  const settings = "settings" in options ? options.settings : ResidentProfileRevisionSchema.parse({ identity: { name: "Watcher" }, persona: { personaId: "p" }, loop: options, ...(schedule ? { schedule } : {}), ...(extra.execution ? { execution: extra.execution } : {}) });
   if ("settings" in options) store.reconcileBuiltinResidentProfiles([options], now);
   else store.createResidentProfile({ id: profileId, settings, at: now });
   store.reserveResidentRun({ id: "run", profileId, profileRevision: 1, taskId: "task", launchRequestId: "request",
@@ -138,7 +138,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
       transcript += turn.text;
       return "started" as const;
     },
-  } };
+  }, ...(extra.returnToPrimary ? { returnToPrimary: extra.returnToPrimary } : {}) };
   function loop() { const value = new ResidentLoop(deps); loops.push(value); value.start(); return value; }
   const emit = () => { for (const fn of listeners) fn({ type: "session_upsert", session }); };
   return { loop, calls, focuses, published, settings, get session() { return session; }, get now() { return now; }, advance: (ms: number) => { now += ms; },
@@ -287,6 +287,30 @@ for (const threshold of [70, 45]) test(`context threshold ${threshold}%: compact
   assert.match(f.calls[2]!, /mission-resident:run:3/);
   assert.equal(f.run().iteration, 3);
   assert.equal(f.rows().length, 3);
+});
+
+test("a scheduled wake on a capped fallback run pauses at the cap instead of returning to the primary", async () => {
+  for (const iterationCap of [1, 200]) {
+    openDb().exec("DELETE FROM resident_iterations; DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
+    const returns: string[] = [];
+    const f = fixture({ iterationCap }, true, undefined, undefined, {
+      execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra", effort: "medium" } },
+      returnToPrimary: async (run) => { returns.push(run.id); return true; },
+    });
+    openDb().prepare("UPDATE resident_runs SET execution_slot = 'fallback', fallback_reason = 'Claude Code usage limit' WHERE id = 'run'").run();
+    assert.equal(f.run().executionSlot, "fallback");
+    const first = f.loop(); await flush(); await first.stop();
+    f.advance(301_000);
+    f.loop();
+    if (iterationCap === 1) {
+      await settled(() => f.run().loopState === "paused");
+      assert.match(f.run().pauseReason ?? "", /Iteration guardrail/);
+      assert.deepEqual(returns, [], "a capped chain never launches the return's opening turn");
+    } else {
+      await settled(() => returns.length > 0);
+      assert.ok(returns.every((id) => id === "run"), "under its cap, the wake returns the run to its primary");
+    }
+  }
 });
 
 test("an overdue wake refreshes context after restore before deciding whether to compact", async () => {

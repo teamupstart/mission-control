@@ -845,8 +845,9 @@ Two things move a resident to its fallback, and the profile can turn off either:
   or spend limit (Claude's usage limit, including a `blocking_limit` turn whatever its wording,
   and Codex's `usageLimitExceeded` and spend limits) ends the run and launches the same profile
   revision on the fallback. A prompt that outgrew the model's context window is not a usage
-  limit and moves nothing. The message you sent that the exhausted turn never answered is sent
-  again, once, to the new conversation.
+  limit and moves nothing, even when Claude Code closes it as `blocking_limit`. The message you
+  sent that the exhausted turn never answered is sent again, once, to the new conversation,
+  including when that turn ended before the message's delivery was recorded.
 
 A move ends the run it replaces only once the replacement has launched. The launch path's own
 checks run first, then whether the target's harness is installed and signed in. When either
@@ -872,7 +873,9 @@ turn and never because you sent a message:
 
 - At each scheduled wake, the daemon first asks whether the primary is available again: it is
   installed, signed in, and no usage window it used up is still to reset. When it is, the
-  resident relaunches on its primary instead of waking, and the new run takes the wake.
+  resident relaunches on its primary instead of waking, and the new run takes the wake. The
+  wake's iteration and spend caps are checked first, so a capped resident pauses rather than
+  returning. A run that takes a turn while the primary is checked stays where it is.
 - A run that moved because of a usage limit records when the limit was hit. Its return waits for
   a usage reading taken after that moment. Until one arrives, it waits for the stored five-hour
   window's reset, or five hours from the limit when the stored reset is older than the limit.

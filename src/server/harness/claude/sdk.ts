@@ -29,7 +29,7 @@ import type {
   SessionRequest,
   SessionRequestAnswer,
 } from "../types.ts";
-import { claudeProviderFailure, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import { claudeProviderFailure, isContextExhaustion, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { claudeEnvelopeModels, claudeEnvelopeTurnId } from "./envelope.ts";
 import type {
@@ -1442,7 +1442,9 @@ export function claudeResultExhaustion(message: ClaudeSdkMessage): SdkTurnFailur
   const failure = claudeProviderFailure(message as Record<string, unknown>);
   if (!failure) return null;
   const reason = typeof message.terminal_reason === "string" ? message.terminal_reason : null;
-  if (reason === "prompt_too_long") return null;
+  // Checked before `blocking_limit`: Claude Code has ended an over-context turn with that reason
+  // and the text "Prompt is too long", which no other harness would answer either.
+  if (isContextExhaustion(failure.message, reason)) return null;
   return reason === "blocking_limit" || isUsageExhaustion(failure.message, reason)
     ? { kind: "exhausted", message: failure.message }
     : null;

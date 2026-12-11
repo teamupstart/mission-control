@@ -1982,6 +1982,12 @@ test("a turn Claude ended at its usage limit reports exhausted on turn_done; an 
     assert.deepEqual(closed?.kind === "turn_done" && closed.failure, { kind: "exhausted", message: `Claude success (blocking_limit): ${words}` }, words);
   }
 
+  // An over-context turn Claude Code closed on `blocking_limit` is the conversation's problem.
+  assert.equal(await handle.sendIfIdle({ text: "long" }), "started");
+  query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "blocking_limit", result: "Prompt is too long", session_id: "agent-1" });
+  const overflow = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
+  assert.notEqual(overflow?.kind === "turn_done" && overflow.failure?.kind, "exhausted", "a context overflow never moves a resident");
+
   // A spent budget is exhausted too.
   assert.equal(await handle.sendIfIdle({ text: "again" }), "started");
   query.emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "budget_exhausted", result: "Budget spent", session_id: "agent-1" });

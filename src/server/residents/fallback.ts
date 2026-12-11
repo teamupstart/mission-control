@@ -161,6 +161,9 @@ type RelaunchOutcome = ResidentLaunchOutcome | { ok: false; refused: string };
  * The fallback's daemon half: it watches resident sessions' turns, moves a run whose primary ran
  * out of usage to its fallback, and moves a fallback run back once its primary is available again.
  */
+/** How long after an exhausted turn its late-recorded message still counts as that turn's. */
+const RESIDENT_LATE_DELIVERY_MS = 60_000;
+
 export class ResidentFallback {
   private readonly availability: ResidentHarnessAvailability;
   private readonly enabled: () => boolean;
@@ -172,6 +175,12 @@ export class ResidentFallback {
    * memory only. Kept for resident sessions alone, and dropped when the session leaves.
    */
   private readonly unanswered = new Map<string, string>();
+  /**
+   * Resident sessions whose exhausted turn ended before its message's delivery was recorded: a
+   * quick turn can finish before the driver's send resolves. The delivery that follows is that
+   * turn's message, re-sent to the run the move launched. By session id, with when it ended.
+   */
+  private readonly exhaustedBeforeDelivery = new Map<string, { runId: string; at: number }>();
   /** Relaunches in flight, by request id, so a second trigger joins the first. */
   private readonly inFlight = new Map<string, Promise<RelaunchOutcome>>();
   /** Fallback runs whose re-sent message this daemon already queued. */
@@ -194,13 +203,24 @@ export class ResidentFallback {
     this.subscriptions.push(this.deps.registry.onTurnDelivered((event) => {
       if (event.humanText === undefined) return;
       if (this.deps.registry.getSession(event.sessionId)?.task?.kind !== "resident") return;
+      const late = this.exhaustedBeforeDelivery.get(event.sessionId);
+      this.exhaustedBeforeDelivery.delete(event.sessionId);
+      if (late && this.now() - late.at <= RESIDENT_LATE_DELIVERY_MS) {
+        void this.resendLate(late.runId, event.humanText).catch((error: unknown) => {
+          console.error(`[residents] could not re-send the message of run ${late.runId}'s exhausted turn:`, error);
+        });
+        return;
+      }
       this.unanswered.set(event.sessionId, event.humanText);
     }));
     this.subscriptions.push(this.deps.registry.onDriverTurnDone((event) => this.turnDone(event)));
     this.subscriptions.push(this.deps.registry.subscribe((event) => {
       if (event.type === "resident_run_upsert") this.armReturnCheck(event.run.id);
       else if (event.type === "resident_run_remove") this.disarmReturnCheck(event.id);
-      else if (event.type === "session_remove") this.unanswered.delete(event.id);
+      else if (event.type === "session_remove") {
+        this.unanswered.delete(event.id);
+        this.exhaustedBeforeDelivery.delete(event.id);
+      }
       else if (event.type === "session_upsert" && event.session.task?.kind === "resident") {
         const run = residentRunForTask(event.session.task.id)?.run;
         if (run && this.returnDue.has(run.id)) void this.returnCheck(run.id);
@@ -258,6 +278,7 @@ export class ResidentFallback {
     if (!this.enabled() || run.executionSlot !== "primary") return;
     if (!residentFallbackFor(run.settings.execution, "provider-exhausted")) return;
     this.unanswered.delete(event.sessionId);
+    if (unanswered === undefined) this.exhaustedBeforeDelivery.set(event.sessionId, { runId: run.id, at: this.now() });
     void this.relaunchOnFallback(run.id, residentUsageLimitReason(run.settings.execution.agent), unanswered, this.now())
       .then((outcome) => {
         if (!outcome.ok) console.error(`[residents] could not move run ${run.id} to its fallback: ${"refused" in outcome ? outcome.refused : "error" in outcome ? outcome.error : outcome.result.error}`);
@@ -287,11 +308,36 @@ export class ResidentFallback {
     });
   }
 
-  /** End a fallback run and launch its pinned revision on the primary again. Idempotent on the run. */
-  relaunchOnPrimary(runId: string): Promise<RelaunchOutcome> {
+  /**
+   * Re-send a message whose delivery was recorded only after its exhausted turn had ended, once
+   * the move that turn started has launched. Once per new run, like the ordinary re-send.
+   */
+  private async resendLate(runId: string, text: string): Promise<void> {
+    const requestId = residentFallbackRequestId(runId);
+    await this.inFlight.get(requestId)?.catch(() => null);
+    const identity = residentRunIdentityByRequest(requestId);
+    if (!identity) return;
+    const settled = await this.deps.residents.settledLaunch(identity.id);
+    const next = "result" in settled ? settled.result.run : null;
+    if (next?.launchState !== "launched" || this.requeued.has(next.id)) return;
+    this.requeued.add(next.id);
+    await this.requeue(next.taskId, text);
+  }
+
+  /**
+   * End a fallback run and launch its pinned revision on the primary again. Idempotent on the run.
+   * A return only leaves an idle run: `stillIdle` and the run's own session are asked again after
+   * the availability probe, just before the run is paused.
+   */
+  relaunchOnPrimary(runId: string, stillIdle: () => boolean = () => true): Promise<RelaunchOutcome> {
     return this.move(runId, residentReturnRequestId(runId), {
       slot: "primary",
       reason: null,
+      ready: () => {
+        const current = getResidentRun(runId)?.run;
+        const session = current && this.sessionOf(current);
+        return stillIdle() && !!session && idle(session) ? null : "The run took a turn while its return was checked.";
+      },
       pauseReason: RESIDENT_RETURN_PAUSE_REASON,
       eligible: (run) => run.executionSlot === "fallback" ? null : "This run is already on its primary.",
       outcome: () => "Returned to its primary harness.",
@@ -302,6 +348,8 @@ export class ResidentFallback {
     slot: ResidentExecutionSlot;
     reason: string | null;
     exhaustedAt?: number;
+    /** Asked after the availability probe, just before the pause: why the move must not go ahead. */
+    ready?: () => string | null;
     pauseReason: string;
     message?: string;
     eligible(run: ResidentRun): string | null;
@@ -349,6 +397,8 @@ export class ResidentFallback {
       // The probe awaited: re-read, so a run that ended or moved meanwhile is not ended twice.
       const current = getResidentRun(runId)?.run;
       if (!current || current.endedAt !== null) return { ok: false, refused: "The run has already ended." };
+      const unready = plan.ready?.();
+      if (unready) return { ok: false, refused: unready };
       // The replaced run stops waking at once, before the launch awaits. It ends only once its
       // replacement has launched; a launch that fails resumes it (`settleMove`).
       if (!residentRunIdentityByRequest(requestId)) this.deps.pause(run.id, plan.pauseReason);
@@ -459,7 +509,7 @@ export class ResidentFallback {
     if (!stillIdle()) return false;
     // Handled only when the return launched or is launching: a failed return resumed this run,
     // so the wake goes ahead on the fallback.
-    const outcome = await this.relaunchOnPrimary(run.id);
+    const outcome = await this.relaunchOnPrimary(run.id, stillIdle);
     return outcome.ok;
   }
 
@@ -533,8 +583,8 @@ export class ResidentFallback {
           return;
         }
         this.returnDue.delete(runId);
-        await this.relaunchOnPrimary(runId);
-        return;
+        // A refused or failed return emits nothing that would arm the next check: arm it here.
+        if ((await this.relaunchOnPrimary(runId)).ok) return;
       }
     } catch (error) {
       console.error(`[residents] the return check for run ${runId} failed:`, error);

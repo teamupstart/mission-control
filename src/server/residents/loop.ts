@@ -318,6 +318,10 @@ export class ResidentLoop {
     // A run on its fallback returns to its primary at a scheduled wake, at this idle moment, when
     // the primary can take it back; the new run's opening turn is the wake. Never on Run now.
     if (trigger === "loop" && run.executionSlot === "fallback" && this.deps.returnToPrimary) {
+      // The caps first, as for any wake: a return's opening turn is this wake, and a capped chain
+      // pauses here rather than launching it.
+      const capped = residentGuardrail(run, this.now());
+      if (capped) { this.pause(id, capped); return; }
       const current = session;
       if (await this.deps.returnToPrimary(run, () => this.blocker(run, current) === null)) return;
       run = liveRun(id);

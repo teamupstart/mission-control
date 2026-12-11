@@ -476,6 +476,65 @@ test("only a resident session's unanswered message is kept, and it is dropped wh
   assert.deepEqual(submitted, [], "nothing is re-sent for a session that left");
 });
 
+test("a message whose delivery is recorded after its exhausted turn ended is re-sent to the fallback run", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { submitted } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "req-late-delivery");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  // The quick turn ends before the driver's send resolved, so no message is known yet.
+  view.endTurn(sessionId, { kind: "exhausted", message: "You've hit your limit" });
+  view.deliverHuman(sessionId, "triage the backlog");
+  const moved = await until(() => store.residentRunIdentityByRequest(residentFallbackRequestId(run.id)), "the move");
+  const next = await until(() => {
+    const stored = store.getResidentRun(moved.id)?.run;
+    return stored?.launchState === "launched" ? stored : null;
+  }, "the fallback run to launch");
+  await until(() => submitted.length > 0, "the late message's re-send");
+  await delay(30);
+  assert.deepEqual(submitted, [{ sessionId: h.registry.getTask(next.taskId)!.sessionId!, text: "triage the backlog" }], "sent once, to the new run");
+});
+
+test("a return is refused, and the run left running, when it takes a turn during the availability check", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const run = await onFallback(h, { name: "Busy during probe" });
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  let checks = 0;
+  // Idle when the wake asks, busy by the time the move asks again after its probe.
+  const stillIdle = () => { checks += 1; return checks === 1; };
+  assert.equal(await fallback.returnAtWake(run, stillIdle), false);
+  assert.equal(store.residentRunIdentityByRequest(`resident-return:${run.id}`), null, "nothing reserved");
+  const kept = store.getResidentRun(run.id)!.run;
+  assert.equal(kept.endedAt, null);
+  assert.equal(kept.pauseReason, null, "not paused");
+  // The same holds when the session itself turns busy.
+  view.overrides.set(sessionId, { state: "working" });
+  const refused = await fallback.relaunchOnPrimary(run.id);
+  assert.equal("refused" in refused && refused.refused, "The run took a turn while its return was checked.");
+  assert.equal(store.getResidentRun(run.id)!.run.pauseReason, null);
+});
+
+test("an armed return check whose return is refused arms the next check", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const run = await onFallback(h, { name: "Refused return", loop: { enabled: false } });
+  // The launch path refuses the return after the primary reads as available again.
+  h.residents.launchProblem = () => "refused for this test";
+  const { fallback } = fallbackFor(h, view);
+  const internals = fallback as unknown as { returnTimers: Map<string, NodeJS.Timeout>; disarmReturnCheck(id: string): void };
+  await until(() => internals.returnTimers.has(run.id), "the check the daemon-start refusal armed");
+  internals.disarmReturnCheck(run.id);
+  await fallback.returnCheck(run.id);
+  assert.equal(store.residentRunIdentityByRequest(`resident-return:${run.id}`), null, "the return was refused");
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+  await until(() => internals.returnTimers.has(run.id), "the next check, armed after the refusal");
+});
+
 test("with the flag off, an exhausted turn ends like any other", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, false);
   const h = harness();

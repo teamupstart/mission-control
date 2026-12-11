@@ -6070,6 +6070,12 @@ export const INTENT_MAX = 8000;
  */
 const IntentEditBase = {
   expectedObjectiveVersion: z.number().int().nonnegative(),
+  /**
+   * The id of the newest History row when the draft was opened, or null for none. Optional; when
+   * given, an edit is refused as stale unless it still names the newest row, which also catches a
+   * text change that kept the version and a rebound conversation that restarted at version 1.
+   */
+  expectedChangeId: z.number().int().positive().nullable().optional(),
   intentClick: z.uuid().optional(),
 };
 export const IntentEditSchema = z.union([

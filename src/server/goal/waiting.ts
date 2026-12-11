@@ -28,3 +28,14 @@ export function waitingHandoffChange(goal: SessionGoal, waiting: readonly GoalPr
   return waiting.some(({ prompt }) => prompt &&
     (isStandaloneHandoffRelease(prompt) || (!held && explicitHandoffRestriction(prompt))));
 }
+
+/**
+ * Whether saving `objective` would drop a handoff restriction an instruction in `waiting` still
+ * carries. Capture copies the opening instruction into the provisional objective, so a restriction
+ * there ("Do not open a PR.") counts as held and `waitingHandoffChange` lets an edit proceed; this
+ * keeps that edit from settling the instruction as steering with the restriction deleted.
+ */
+export function editDropsWaitingRestriction(waiting: readonly GoalPromptRevision[], objective: string): boolean {
+  if (hasOperatorHandoffHold(objective) || explicitHandoffRestriction(objective)) return false;
+  return waiting.some(({ prompt }) => !!prompt && !!explicitHandoffRestriction(prompt));
+}

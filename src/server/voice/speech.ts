@@ -99,6 +99,12 @@ export interface AnnouncementJob {
    * speaker's call sign is the manager's to add, after that budget: never render it here.
    */
   render(): string;
+  /**
+   * Words the manager appends after the rendered line passed the budget, like the call sign is
+   * added before it: where the rest of the reply is ("More is in your inbox."). Never counted
+   * against the speaker's own words, and null for none. Must answer the same way for one line.
+   */
+  tail?(): string | null;
   /** Check ownership before handoff and before serving the first audio fetch. Pending withholds audio. */
   checkHandoff?(): boolean | "pending";
   /** Told once the handoff is recorded, so the producer can freeze what was said. */
@@ -128,12 +134,15 @@ export type AnnouncementOutcome = "finished" | "stopped" | "failed" | "timed-out
 
 /**
  * The line an announcement speaks: the producer's rendered line within the shared budget, then
- * the call sign before it. Null when the rendered line is over budget. The budget is checked
- * before the name is added, so the name never counts against the speaker's own words.
+ * the call sign before it and its tail after it. Null when the rendered line is over budget. The
+ * budget is checked before the name and the tail are added, so neither counts against the
+ * speaker's own words.
  */
 function spokenLine(announcement: AnnouncementJob, callSign: string | null): string | null {
   const line = boundedSpokenLine(announcement.render());
-  return line === null ? null : withCallSign(line, callSign);
+  if (line === null) return null;
+  const tail = announcement.tail?.()?.trim();
+  return withCallSign(line, callSign) + (tail ? " " + tail : "");
 }
 
 interface HandoffClock {
@@ -400,8 +409,15 @@ export class VoiceSpeechManager {
     return item.wav;
   }
 
-  open(purpose: Exclude<VoiceSpeechJob["purpose"], "announcement">, text: string, cardId: string | null): VoiceSpeechJob | null;
+  open(purpose: Exclude<VoiceSpeechJob["purpose"], "announcement" | "reply">, text: string, cardId: string | null): VoiceSpeechJob | null;
   open(purpose: "announcement", text: string, cardId: null, announcement: AnnouncementJob): VoiceSpeechJob | null;
+  /**
+   * The operator's Play on a stored inbox Reply: a speaker's line in that speaker's own voice, with
+   * every check an announcement has, but repeatable. It takes no announcement claim, so the claims
+   * ledger never records it and a later Play is heard again. Its `eventKey` only keeps one press
+   * from queueing the same Reply twice. `cardId` names the Reply, so a dashboard can draw Stop.
+   */
+  open(purpose: "reply", text: string, cardId: string, announcement: AnnouncementJob): VoiceSpeechJob | null;
   open(purpose: VoiceSpeechJob["purpose"], text: string, cardId: string | null, announcement?: AnnouncementJob) {
     // An announcement may wait behind a line that is stopping: it starts only once the listener
     // confirms silence. Routing questions and samples are refused then, as before.
@@ -412,9 +428,10 @@ export class VoiceSpeechManager {
     if (announcement?.priority !== "background" && this.items().filter(item => !background(item)).length >= 1 + MAX_PENDING_JOBS) return null;
     // The one logical claim, before anything is evicted for it: an event already claimed is never
     // heard again, and a refused repeat must not cost a valid waiting notice its place.
-    if (announcement && !this.deps.claims?.admit(announcement.eventKey)) return null;
-    // A call holds it: the held list owns the claimed line from here, and nothing plays it now.
-    if (announcement && this.deps.divert?.(announcement)) return null;
+    if (announcement && purpose === "announcement" && !this.deps.claims?.admit(announcement.eventKey)) return null;
+    // A call holds it: the held list owns the claimed line from here, and nothing plays it now. An
+    // operator's Play of a stored Reply is never held: it is refused while the call lasts.
+    if (announcement && purpose === "announcement" && this.deps.divert?.(announcement)) return null;
     if (announcement?.priority === "background") {
       const queued = waiting.filter(background);
       // Under pressure the oldest pending notice is the stalest: drop it, never the active line.
@@ -476,7 +493,8 @@ export class VoiceSpeechManager {
       // A stop below can publish, and that publication holds lines too: each is offered once.
       if (!announcement || item.callHeld || !this.jobs.has(item.job.id) || item.job.state === "stopping") continue;
       item.callHeld = true;
-      if (!announcement.heldLineId) hold(announcement, !!item.delivered);
+      // A Reply's Play is the operator's own replay of a stored line: stopped, never held again.
+      if (!announcement.heldLineId && item.job.purpose === "announcement") hold(announcement, !!item.delivered);
       if (!item.hold) item.dropped = true;
       this.stop(item.job.id);
     }
@@ -589,7 +607,7 @@ export class VoiceSpeechManager {
         this.arm(item, Math.min(100, deadline - this.deps.now()), () => this.handOff(item, deadline));
         return;
       }
-      if (ready === false || !this.deps.claims?.handOff(announcement.eventKey)) {
+      if (ready === false || (job.purpose === "announcement" && !this.deps.claims?.handOff(announcement.eventKey))) {
         return this.finish(item, "stopped");
       }
       announcement.handedOff?.();

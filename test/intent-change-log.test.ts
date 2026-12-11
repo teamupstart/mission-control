@@ -171,6 +171,9 @@ test("an operator edit replaces the intent, logs a clicked row, confirms it and 
   assert.equal(result.goal.operatorConfirmedVersion, 2);
   assert.ok((result.goal.operatorConfirmedAt ?? 0) >= before);
   assert.equal(result.notice, "sent", "the caller learns the session was told");
+  const stored = db.getSessionGoal(noteKeyFor(s))!;
+  assert.deepEqual([stored.objective, stored.objectiveVersion, stored.relationship, stored.operatorConfirmedVersion],
+    ["Ship the parser and its docs", 2, "replace", 2], "the edit is persisted, not only held in memory");
   const row = history(s)[0]!;
   assert.deepEqual([row.origin, row.actor, row.surface, row.clicked, row.notice], ["operator_edit", "human", "browser", true, "sent"]);
   assert.equal(sent.length, 1);
@@ -287,6 +290,7 @@ test("a revert that would lift the operator's handoff hold is refused, and nothi
   const result = editIntent(registry, s.id, { revertChangeId: held!.id, expectedObjectiveVersion: 2 }, OPERATOR);
   assert.deepEqual(result.ok ? null : [result.status, result.error], [409, INTENT_EDIT_ERRORS.revertLiftsHold]);
   assert.deepEqual(registry.getGoal(s.id), before, "the Goal keeps its hold");
+  assert.deepEqual(db.getSessionGoal(noteKeyFor(s)), before, "and so does its stored row");
   assert.equal(history(s).length, rowsBefore, "no change-log row");
   assert.deepEqual(sent, [], "no notice sent");
 
@@ -300,6 +304,7 @@ test("History is capped, task rows go with their task, and task-less rows go wit
   const registry = new Registry();
   const s = sdkSession(registry, "retention");
   const key = noteKeyFor(s);
+  registry.upsertTask(mkTask({ id: "retention-task" }));
   for (let i = 0; i < INTENT_HISTORY_LIMIT + 5; i++) {
     db.insertSessionIntentChange({
       noteKey: key, sessionId: s.id, taskId: i % 2 ? "retention-task" : null, objectiveVersion: i + 1, previousVersion: i,
@@ -312,10 +317,19 @@ test("History is capped, task rows go with their task, and task-less rows go wit
   assert.equal(rows.length, INTENT_HISTORY_LIMIT);
   assert.equal(rows[0]!.objective, `v${INTENT_HISTORY_LIMIT + 5}`, "newest first");
 
-  registry.upsertTask(mkTask({ id: "retention-task" }));
   db.deleteTask("retention-task");
   const count = (): number => (db.openDb().prepare("SELECT COUNT(*) AS n FROM session_intent_changes WHERE note_key = ?").get(key) as { n: number }).n;
   assert.equal(count(), Math.ceil((INTENT_HISTORY_LIMIT + 5) / 2), "the deleted task's rows are gone");
+
+  // A session whose task was deleted while it ran still logs its change, as a task-less row,
+  // never as a foreign-key failure inside the Goal write.
+  const orphan = db.insertSessionIntentChange({
+    noteKey: key, sessionId: s.id, taskId: "retention-task", objectiveVersion: 99, previousVersion: 98,
+    objective: "after the task went", previousObjective: "before", origin: "amend_auto", source: null,
+    actor: "classifier", surface: null, clicked: false, instruction: null, reviewId: null,
+    revertedChangeId: null, createdAt: 9_000,
+  });
+  assert.equal(orphan.taskId, null, "a deleted task is stored as no task");
 
   seedGoalRow(registry, s.id);
   db.pruneSessionGoals(["some-other-live-key"], Date.now() + 60_000);
@@ -339,4 +353,94 @@ test("a prompt edit stamps intentEditedAt and other task edits leave it alone", 
   await tasks.update("stamp", { labels: ["infra"] });
   assert.equal(registry.getTask("stamp")?.intentEditedAt, stamp);
   assert.equal(db.getTask("stamp")?.intentEditedAt, stamp, "and it persists");
+});
+
+test("an edit that drops a restriction still waiting to be reconciled is refused; one that keeps it goes through", () => {
+  const registry = new Registry();
+  const s = sdkSession(registry, "edit-keeps-restriction");
+  const sent = outbox();
+  // Capture copies the opening instruction, restriction included, into the provisional objective.
+  registry.captureAcceptedPrompt(s.id, "Implement the fix. Do not open a PR.", "agent:edit-keeps-restriction");
+  const before = structuredClone(registry.getGoal(s.id)!);
+  assert.ok(before.resolvedPromptRevision < before.promptRevision, "precondition: the instruction is waiting");
+  const rowsBefore = history(s).length;
+
+  const dropped = editIntent(registry, s.id, { objective: "Implement the fix", expectedObjectiveVersion: before.objectiveVersion }, OPERATOR);
+  assert.deepEqual(dropped.ok ? null : [dropped.status, dropped.error], [409, INTENT_EDIT_ERRORS.dropsWaitingRestriction]);
+  assert.deepEqual(registry.getGoal(s.id), before, "the Goal is unchanged");
+  assert.deepEqual(db.getSessionGoal(noteKeyFor(s)), before, "and so is its stored row");
+  assert.equal(history(s).length, rowsBefore, "no change-log row");
+  assert.deepEqual(sent, [], "no notice sent");
+
+  const kept = editIntent(registry, s.id, {
+    objective: "Implement the fix and its test. Do not open a PR.", expectedObjectiveVersion: before.objectiveVersion,
+  }, OPERATOR);
+  assert.ok(kept.ok, kept.ok ? "" : kept.error);
+  assert.match(kept.goal.objective ?? "", /Do not open a PR/);
+});
+
+test("an edit naming an older change is stale even when the version still matches", () => {
+  const registry = new Registry();
+  const s = sdkSession(registry, "edit-change-token");
+  outbox();
+  registry.captureAcceptedPrompt(s.id, "ship the parser", "agent:edit-change-token");
+  const opened = history(s)[0]!;
+  // The classifier's first verdict rewrites the provisional text and keeps version 1.
+  registry.resolveGoal(s.id, {
+    objective: "Ship the parser with tests", text: "Ship the parser with tests", source: "model", relationship: "initial",
+    rationale: "opening request", objectiveVersion: 1, resolvedPromptRevision: 1, pendingPrompts: [],
+  }, "ship the parser");
+  assert.equal(registry.getGoal(s.id)!.objectiveVersion, 1, "precondition: the version did not move");
+  assert.notEqual(history(s)[0]!.id, opened.id, "precondition: the text change logged a row");
+
+  const stale = editIntent(registry, s.id, {
+    objective: "Ship the parser", expectedObjectiveVersion: 1, expectedChangeId: opened.id,
+  }, OPERATOR);
+  assert.deepEqual(stale.ok ? null : [stale.status, stale.error], [409, INTENT_EDIT_ERRORS.stale]);
+  assert.equal(registry.getGoal(s.id)!.objective, "Ship the parser with tests", "the refined text survives");
+
+  const fresh = editIntent(registry, s.id, {
+    objective: "Ship the parser", expectedObjectiveVersion: 1, expectedChangeId: history(s)[0]!.id,
+  }, OPERATOR);
+  assert.ok(fresh.ok);
+});
+
+test("a subscriber that throws after the edit commits does not fail the edit or its notice", () => {
+  const registry = new Registry();
+  const s = opened(registry, "edit-publish-throws");
+  const sent = outbox();
+  const stop = registry.subscribe((event) => {
+    if (event.type === "session_upsert") throw new Error("subscriber failed");
+  });
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const result = editIntent(registry, s.id, { objective: "Ship the parser and docs", expectedObjectiveVersion: 1 }, OPERATOR);
+    assert.ok(result.ok);
+    assert.equal(result.notice, "sent");
+  } finally {
+    console.error = quiet;
+    stop();
+  }
+  assert.equal(db.getSessionGoal(noteKeyFor(s))!.objectiveVersion, 2);
+  assert.equal(sent.length, 1, "the session is still told");
+});
+
+test("Revert restores the exact previous text, however long", () => {
+  const registry = new Registry();
+  const long = `Ship the parser. ${"Keep every requirement. ".repeat(400)}`.trim();
+  assert.ok(long.length > 8_000, "precondition: longer than the edit route's limit");
+  const s = opened(registry, "revert-long", long);
+  const sent = outbox();
+  registry.captureAcceptedPrompt(s.id, "Resume automatic handoff", "agent:revert-long");
+  registry.resolveGoal(s.id, {
+    objective: "Ship the parser", text: "Ship the parser", source: "model", relationship: "replace",
+    rationale: "shortened", objectiveVersion: 2, resolvedPromptRevision: 2, pendingPrompts: [],
+  }, "Resume automatic handoff");
+  const change = revertableIntentChange(history(s))!;
+  assert.equal(change.previousObjective, long, "the log keeps the previous text whole");
+  const result = editIntent(registry, s.id, { revertChangeId: change.id, expectedObjectiveVersion: 2 }, OPERATOR);
+  assert.ok(result.ok, result.ok ? "" : result.error);
+  assert.equal(result.goal.objective, long);
+  assert.equal(sent.length, 1);
 });

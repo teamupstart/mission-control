@@ -658,8 +658,11 @@ export class Dispatcher {
         throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
+      // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
+      // even if the preview is toggled while this launch provisions.
+      const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
       const missionMcp = withOperatorInputTools(
-        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
         capabilitiesFor(task.agent).missionTools?.mechanism,
       );
       // Which runtime this launch takes, resolved ONCE and read twice: the guard below and
@@ -944,6 +947,7 @@ export class Dispatcher {
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           workflowEvidence,
           planDiscovery,
+          editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
           stackInstruction: stackPrInstruction(provisioned, undefined),
@@ -2503,7 +2507,8 @@ export class Dispatcher {
       mcp,
       // The intent tools a judged task's launch pre-approves while the preview is on, as the
       // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
-      preapprovedMissionTools: intentMissionMcpTools(task, featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+      // Decided with the requirement this launch already carries, so they cannot disagree.
+      preapprovedMissionTools: intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
       residentMcp,
       extraDirs,
       requiredSkills,

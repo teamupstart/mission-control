@@ -62,3 +62,14 @@ test("no caller may file a review carrying the intent card's decision id", () =>
   assert.equal(reserved.success, false);
   assert.match(JSON.stringify(reserved.error?.issues), /reserved/);
 });
+
+test("a launch's prompt guidance follows the preview state the launch read, not a later toggle", async () => {
+  const { withTaskKindContract } = await import("../src/server/task-contract.ts");
+  const { INTENT_PROPOSAL_GUIDANCE } = await import("../src/shared/intent.ts");
+  const task = mkTask({ id: "task-contract", kind: "ship", status: "running" });
+  setFlag(true);
+  assert.equal(withTaskKindContract(task, "Ship it", { editableIntent: false }).includes(INTENT_PROPOSAL_GUIDANCE), false);
+  setFlag(false);
+  assert.equal(withTaskKindContract(task, "Ship it", { editableIntent: true }).includes(INTENT_PROPOSAL_GUIDANCE), true);
+  assert.equal(withTaskKindContract(task, "Ship it").includes(INTENT_PROPOSAL_GUIDANCE), false, "absent: read now");
+});

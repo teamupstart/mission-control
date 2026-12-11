@@ -1681,10 +1681,14 @@ export class SdkSupervisor {
    * lookup would otherwise fall back to the launch task.
    */
   private restoreWorkUnitId(row: SdkSessionRow, ownerTaskId: string | null = null): string | null {
+    return launchWorkUnitId(this.restoreOwnerTask(row, ownerTaskId));
+  }
+
+  /** The task that owns a restored session now, with its launch task only as the fallback. */
+  private restoreOwnerTask(row: SdkSessionRow, ownerTaskId: string | null = null): Task | null {
     const ownerId = ownerTaskId ?? taskIdForSession(row.id) ?? row.taskId;
     // The registry first, then SQLite: the registry may already have dropped a finished task.
-    const owner = ownerId ? (this.registry.getTask(ownerId) ?? getDurableTask(ownerId) ?? null) : null;
-    return launchWorkUnitId(owner);
+    return ownerId ? (this.registry.getTask(ownerId) ?? getDurableTask(ownerId) ?? null) : null;
   }
 
   /**
@@ -1705,7 +1709,9 @@ export class SdkSupervisor {
   ): Promise<void> {
     if (row.extraDirs === null) throw new ResumeDeferred("additional checkout grants could not be read");
     const task = row.taskId ? this.registry.getTask(row.taskId) : null;
-    const preapprovedMissionTools = task ? intentMissionMcpTools(task, featureEnabled(EDITABLE_INTENT_FLAG_ID)) : [];
+    // The owning task decides, like the work unit: launch provenance does not track reassignment.
+    const owner = this.restoreOwnerTask(row, ownerTaskId) ?? task;
+    const preapprovedMissionTools = owner ? intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)) : [];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);

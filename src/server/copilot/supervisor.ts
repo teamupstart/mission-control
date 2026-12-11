@@ -167,25 +167,34 @@ export class CopilotSupervisor {
    * once (C6). Clears a stop after three failures: an operator's restart is a fresh start.
    * `runId` names the run the operator asked to restart: once another run has replaced it, the
    * restart already happened, so a second request for the same run leaves the replacement alone.
+   * `expectedRevision`, when given, must still be the profile's revision, checked before anything
+   * ends. A replacement the manager refuses is answered as a refusal; its retries stay scheduled.
    */
   restartSystemResident(
     profileId: string,
     reason: "restart" | "reset",
-    options: { resetState?: boolean; runId?: string } = {},
+    options: { resetState?: boolean; runId?: string; expectedRevision?: number } = {},
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (profileId !== this.profileId) return Promise.resolve({ ok: false, error: "not a supervised system resident" });
     if (!this.deps.enabled()) return Promise.resolve({ ok: false, error: "Copilot is turned off" });
     return this.serial(async () => {
+      // Shutdown leaves the live run alone, even for a restart that was already queued.
+      if (this.stopped) return { ok: false as const, error: "Mission Control is shutting down." };
       const live = liveSystemResidentRunId(this.profileId);
       if (options.runId && live !== null && live !== options.runId) return { ok: true as const };
+      const revision = getAvailableResidentProfile(this.profileId)?.revision;
+      if (options.expectedRevision !== undefined && revision !== options.expectedRevision) {
+        return { ok: false as const, error: `The profile is now at revision ${revision ?? "unknown"}, not the revision ${options.expectedRevision} this restart was for.` };
+      }
       this.cancelTimer();
       this.waitingForIdle = null;
       writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
       await this.endLiveRun(reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.");
       let resetError: string | null = null;
       if (options.resetState) resetError = await this.resetState();
-      await this.launchNow(reason);
-      return resetError ? { ok: false as const, error: resetError } : { ok: true as const };
+      const refused = await this.launchNow(reason);
+      const error = resetError ?? refused;
+      return error ? { ok: false as const, error } : { ok: true as const };
     });
   }
 
@@ -226,7 +235,7 @@ export class CopilotSupervisor {
 
   // ---- decisions ----
 
-  /** Bring the world in line with the flag, the profile and the live run. */
+  /** Bring the world in line with the flag, the profile and the live run. Never rejects. */
   private reconcile(reason: CopilotLaunchReason): Promise<void> {
     return this.serial(async () => {
       if (this.stopped) return;
@@ -250,7 +259,7 @@ export class CopilotSupervisor {
       if (stored?.stoppedReason) return;
       if (this.timer) return; // A relaunch or retry is already due.
       await this.launchNow(reason);
-    });
+    }).catch(() => {}); // `serial` logged it; callers fire and forget, so nothing may reject.
   }
 
   /** A live run on a revision behind the profile's, or launched with other inputs (digest, version, Persona). */
@@ -266,7 +275,7 @@ export class CopilotSupervisor {
 
   private tryIdleAction(): void {
     const action = this.waitingForIdle;
-    if (!action || this.acting) return;
+    if (this.stopped || !action || this.acting) return;
     const live = liveSystemResidentRunId(this.profileId);
     if (!live) { this.waitingForIdle = null; return; }
     const run = getResidentRun(live)?.run;
@@ -275,14 +284,40 @@ export class CopilotSupervisor {
     if (!sessionIdle(session)) return;
     this.acting = true;
     this.waitingForIdle = null;
-    const work = action === "complete"
-      ? this.serial(() => this.endLiveRun("Copilot was turned off."))
-      : this.serial(async () => {
-        if (!this.deps.enabled()) return;
-        await this.endLiveRun("Restarted on Copilot's new settings or knowledge.");
-        await this.launchNow("restart");
-      });
-    void work.finally(() => { this.acting = false; });
+    const work = this.serial(async () => {
+      // Checked again once it is this action's turn: work queued ahead of it may have let the
+      // session start a turn, the flag change back, or another run replace this one. A daemon
+      // that stopped supervising meanwhile leaves the run as it is.
+      if (this.stopped) return;
+      if (action === "complete" ? this.deps.enabled() : !this.deps.enabled()) return;
+      if (liveSystemResidentRunId(this.profileId) !== live) return;
+      if (!this.liveRunIdle()) {
+        this.waitingForIdle = action;
+        return;
+      }
+      if (action === "complete") {
+        await this.endLiveRun("Copilot was turned off.");
+        return;
+      }
+      await this.endLiveRun("Restarted on Copilot's new settings or knowledge.");
+      await this.launchNow("restart");
+    });
+    // An action that arrived while this one was queued (the flag turned off behind a restart)
+    // waited on `acting`: take it up now rather than at the next session or task update.
+    // `serial` logged a failed step; handled here so it never becomes an unhandled rejection.
+    void work.catch(() => {}).finally(() => {
+      this.acting = false;
+      if (this.waitingForIdle) this.tryIdleAction();
+    });
+  }
+
+  /** Whether the live run's session, if it has one, is between turns. */
+  private liveRunIdle(): boolean {
+    const live = liveSystemResidentRunId(this.profileId);
+    const run = live ? getResidentRun(live)?.run : undefined;
+    const task = run && this.deps.registry.getTask(run.taskId);
+    const session = task?.sessionId ? this.deps.registry.getSession(task.sessionId) : undefined;
+    return sessionIdle(session);
   }
 
   // ---- actions ----
@@ -325,10 +360,12 @@ export class CopilotSupervisor {
 
   /**
    * One launch attempt. Its request id is stored before the launch, so a daemon that dies
-   * mid-launch replays the same id and finds the run it already reserved.
+   * mid-launch replays the same id and finds the run it already reserved. Answers why the
+   * launch was refused, or null when it was accepted (or another live run already holds the slot).
    */
-  private async launchNow(reason: CopilotLaunchReason): Promise<void> {
-    if (this.stopped || !this.deps.enabled()) return;
+  private async launchNow(reason: CopilotLaunchReason): Promise<string | null> {
+    if (this.stopped) return "Mission Control is shutting down.";
+    if (!this.deps.enabled()) return "Copilot is turned off";
     this.cancelTimer();
     const stored = readSystemResidentSupervision(this.profileId);
     let requestId = stored?.requestId ?? null;
@@ -349,8 +386,9 @@ export class CopilotSupervisor {
       );
     } catch (error) {
       writeSystemResidentSupervision(this.profileId, { requestId: null, requestReason: null }, this.now());
-      this.recordFailure(error instanceof Error ? error.message : String(error));
-      return;
+      const why = error instanceof Error ? error.message : String(error);
+      this.recordFailure(why);
+      return why;
     }
     if (outcome.ok) {
       writeSystemResidentSupervision(this.profileId, {
@@ -359,16 +397,18 @@ export class CopilotSupervisor {
         runId: outcome.result.run.id,
         runDigestHash: this.digestHash,
       }, this.now());
-      return;
+      return null;
     }
     if ("code" in outcome && outcome.code === "system_resident_live") {
       writeSystemResidentSupervision(this.profileId, { requestId: null, requestReason: null }, this.now());
-      return;
+      return null;
     }
     writeSystemResidentSupervision(this.profileId, { requestId: null, requestReason: null }, this.now());
-    if ("code" in outcome && outcome.code === "not_found") return; // Turned off or unavailable.
-    if ("result" in outcome) this.recordFailure(outcome.result.error, outcome.result.run.id);
-    else this.recordFailure(outcome.error);
+    if ("code" in outcome && outcome.code === "not_found") return outcome.error; // Turned off or unavailable.
+    const why = "result" in outcome ? outcome.result.error : outcome.error;
+    if ("result" in outcome) this.recordFailure(why, outcome.result.run.id);
+    else this.recordFailure(why);
+    return why;
   }
 
   /** Runs whose failure is already counted: a failed launch is reported by its outcome and its run event. */

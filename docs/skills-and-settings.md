@@ -219,6 +219,31 @@ leaves it out; the session confirms instead that it sits in the plan's directory
 links it. The contract lives in
 [`skills/mockups/SKILL.md`](../skills/mockups/SKILL.md).
 
+The **Setup** row sets up or refines a repository for coding agents when someone asks for it.
+The session reads the repository first, without installing, building or running anything. It
+then asks only what the files cannot answer, in at most three short rounds. After that it
+creates or refines a short root `AGENTS.md` with commands, constraints and links. In a
+monorepo it does the same for the one package the person chooses, and never walks every
+package. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
+overwritten. When only `CLAUDE.md` exists, the person chooses between moving its content
+into `AGENTS.md` and keeping it with a short `AGENTS.md` that points at it.
+
+Once the person confirms the facts, it writes `.agents/repo-facts.json`: one flat JSON object
+whose keys are `archetype`, `api_style`, `language`, `framework`, `domain` and `sub_domain`,
+each a string or a list of strings. This is the shape the
+[`repository-files` gatherer](task-shaping.md#the-built-in-gatherer) reads as a repository's
+facts. It also initializes the [repository memory](repository-memory.md) layout: a
+header-only index and the pointer line in the root doc. Setup never writes a lesson, never
+edits `CODEOWNERS`, and never commits, pushes or opens a pull request. It leaves its changes
+in the working tree and ends with a summary of what changed and what is still open.
+
+The skill text names no Mission Control tool, so the same text runs in any harness that
+loads skills. Mission Control does not start it by itself: noticing a repository that has
+not been set up, and offering a setup task, is not part of this row. Its routing metadata
+(`metadata.routing` in the frontmatter) gives a lifecycle point of `on-request`. The route
+stage of [task shaping](task-shaping.md) records a skill routed with that point as
+`unsupported` and never announces it inside another task. The procedure lives in [`skills/setup/SKILL.md`](../skills/setup/SKILL.md).
+
 **Being loaded and being noticed are two capabilities, and only the second differs.** A
 Claude session re-reads its directory only when told, so the daemon types `/reload-skills`
 into its pane when it next goes quiet. Codex declares no reload command, because it

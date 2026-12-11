@@ -1237,6 +1237,17 @@ export class ResidentManager {
   // ---- session control: the grant a desktop Launch click gives a run ----
 
   /**
+   * A run's session was reopened after an unexpected exit, so its recorded grant is owed again:
+   * watched like a restored one and decided on the reopened session's identity. Call it once the
+   * session is registered. With the session absent, the decision reads it as gone and forgets the
+   * record.
+   */
+  rewatchGrantForReopen(runId: string): void {
+    this.decidedGrants.delete(runId);
+    this.watchRestoredGrants();
+  }
+
+  /**
    * After SDK restore, watch every open run that recorded a complete grant. A run missing any of
    * the four recorded fields - including every run from before they existed - stays ungranted.
    *

@@ -254,7 +254,9 @@ Incorrect:
 
 A status notice hides when it is clicked. That is a transient card, toast or popup that reports an
 outcome that has already happened ("Sent to Steve", "Not sent. No recipients are running.") and
-offers no control of its own. Decide this with one shared rule, from whether the surface drew a
+offers no control that still needs the operator. An offer to start something new after the outcome,
+such as **Relaunch** or **Start a follow-up task** on "Nova has finished", keeps the card a status
+notice: the button runs its own action, and the card closes once that action is accepted. Decide this with one shared rule, from whether the surface drew a
 control, never with a list of the kinds that may close. That way a new status notice closes on a
 click without being opened up for it, and it stops closing only by drawing a control. Keep its words
 selectable: a drag that selects text is not a click. Give the keyboard the same path through one
@@ -262,7 +264,7 @@ selectable: a drag that selects text is not a click. Give the keyboard the same 
 
 The rule does not reach:
 
-- Anything that still needs the operator: a countdown, a choice, a pending question or a recovery action.
+- Anything that still needs the operator: a countdown, a choice, a pending question or a held message to recall.
 - A live indicator of work still in progress, such as the live voice transcript or "Muting voice…". It leaves when the work ends.
 - Persistent page content, such as banners and empty states.
 

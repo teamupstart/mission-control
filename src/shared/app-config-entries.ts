@@ -363,6 +363,7 @@ const voiceFields = {
   inputDevice: "setting",
   decisionProvider: "setting",
   backend: "setting",
+  customWords: "setting",
 } satisfies Record<keyof VoiceConfig, AppConfigValueClass>;
 
 const repoIndexFields = {

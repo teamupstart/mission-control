@@ -10,6 +10,7 @@ import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "../src/shared/voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 
 /** The status line sits above the tabs, so it is the one Voice anchor no tab holds. */
@@ -70,7 +71,8 @@ function render(jumpAnchor: string | null, jumpRequestId: number | null, flags =
 }
 
 /** Preview-gated controls render too, so a jump to any of them is checked against its panel. */
-const PREVIEWS_ON = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: true, [VOICE_INBOX_REPLIES_FLAG]: true, [VOICE_ANSWER_LENGTH_FLAG]: true } };
+const PREVIEWS_ON = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: true, [VOICE_INBOX_REPLIES_FLAG]: true, [VOICE_ANSWER_LENGTH_FLAG]: true,
+  [VOICE_CUSTOM_WORDS_FLAG]: true } };
 
 test("the panel opens on Listening, with the status line above the tabs", () => {
   const html = render(null, null);

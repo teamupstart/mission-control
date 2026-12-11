@@ -1684,6 +1684,22 @@ These rules hold across phases:
    transaction. Foreman and `session:` actors are refused before the answer settles. Never add an
    agent-facing route or tool that writes `resident_profile_revisions` or a Persona's guidance
    directly; a live run still reads only its pinned revision (rule 2).
+9. **An unexpected exit recovers only through `ResidentRecovery`** (`src/server/residents/recovery.ts`).
+   It acts only on a session `SdkSupervisor.endedUnexpectedly` names, which reads the durable
+   `sdk_sessions.ended_unexpectedly_at`. That covers a driver that ended with no stop,
+   hibernation, handoff or shutdown in progress, and a live managed row that a dead daemon left
+   behind for `prepareRestore`. Adoption clears the mark. The migration that added the column
+   backfilled it once, for resident episodes an older build left recoverable with their task
+   still running. A deliberate end is never in that set, so
+   recovery can never undo one. It reopens in place only after
+   `TaskManager.managedRuntimeDepartureBlocker` clears and `claimEpisodeInPlaceReopen` wins the
+   episode. Otherwise it relaunches through `ResidentManager.launch` with
+   `residentRecoveryRequestId(oldRunId)`, so it relaunches at most once, and then completes the
+   old episode. The departure wait is a deadline per run with one retry timer, never a count of
+   scans, because a scan runs on every `session_remove`. A run reopened `DEFAULT_REOPEN_LIMIT`
+   times inside the window is left in Session history instead of reopened or relaunched. A
+   relaunch never consumes a Launch click (rule 5). `prepareRestore` keeps the
+   guarded behaviour for every managed episode, so never add a resident branch there.
 
 Repo-less residents use the existing workspace section and resident creation capability.
 `tasks.workspace_kind = resident-workspace` is interpreted only by `taskHasRepository`; null

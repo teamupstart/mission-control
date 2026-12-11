@@ -9,6 +9,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`) and
+[Voice custom words](voice.md#custom-words-preview) (`voice-custom-words`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
 [Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
@@ -386,6 +387,8 @@ removing read access. [Workflow instructions](workflows.md#give-a-persona-read-a
 
 **Managed session completion** (`managed-session-completion`) preserves eligible work
 episodes across unexpected exits. The Board's Session history offers Resume or Complete.
+Residents are the exception: they ship nothing, so Mission Control reopens or relaunches them itself
+([after an unexpected exit](residents.md#after-an-unexpected-exit)) rather than leaving them in Session history.
 The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
 The Board shows an episode while it can be resumed or completed, shutdown or launch confirmation is pending, a checkout still needs to be returned, or an unexpired recovery diff still needs to be restored. The column disappears when the last item resolves. A history read error stays visible while the Board retries.
 The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.

@@ -203,6 +203,8 @@ test("without randomUUID a pending card can cancel and a stopped resident can re
   await card.getByRole("button", { name: 'Relaunch "Marlowe"' }).click();
   await expect(card).toContainText("Try the launch again");
   await card.getByRole("button", { name: 'Relaunch "Marlowe"' }).click();
+  // An accepted relaunch takes the card away at once; the refused one above kept it with its reason.
+  await expect(card).toHaveCount(0, { timeout: 5000 });
   await expect.poll(async () => ((await (await page.request.get(daemon.baseURL + "/api/sessions")).json()) as Session[]).some(s => s.task?.kind === "resident")).toBe(true);
   expect(launches).toHaveLength(2);
   expect(launches[0]).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
@@ -301,7 +303,10 @@ test("a finished task opens a separate follow-up draft and preserves the regular
   await expect(dialog).toHaveCount(0);
   await expect(nameField).toHaveValue("Unfinished reviewer");
   await followUp.click();
+  // The superseded opening left the card; the one that opens the draft closes it.
+  await expect(done).toBeVisible();
   await leave.getByRole("button", { name: "Discard and leave" }).click();
+  await expect(done).toHaveCount(0);
   await expectContentClearsBorder(dialog);
   await expect(repo).toHaveValue(daemon.repo);
   await expect(intent).toHaveValue("");

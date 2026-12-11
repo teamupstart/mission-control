@@ -27,10 +27,17 @@ export function isPageTour(id: TourId): id is PageTourId {
 
 export type TourSide = "top" | "bottom" | "left" | "right";
 
+/** What a definition entry's description is, when its tour draws the two kinds differently. */
+export type TourStopDetailKind = "speech" | "action";
+
 /** A term/definition pair rendered under a stop's copy, such as Dispatch's Kind list. */
 export interface TourStopDetail {
   label: string;
   description: string;
+  /** From a trailing `<!-- kind: … -->`: words to say aloud, or something to do. */
+  kind?: TourStopDetailKind;
+  /** From a trailing `<!-- mode: … -->`: the entry is shown only in this mode of its page. */
+  mode?: string;
 }
 
 /**

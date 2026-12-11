@@ -60,8 +60,11 @@ function markerFor(field: string): { card: ResidentEditorSection["id"]; label: s
 }
 
 /** A sentence on what the supervisor is doing with Copilot right now. */
-function supervisionLine(status: CopilotStatus | null, live: boolean): string {
-  if (!status) return live ? "Running." : "Checking whether Copilot is running…";
+function supervisionLine(status: CopilotStatus | null, live: boolean, unavailable: boolean): string {
+  if (!status) {
+    if (live) return "Running.";
+    return unavailable ? "Could not read whether Copilot is running. Trying again…" : "Checking whether Copilot is running…";
+  }
   if (status.stoppedReason) return `${status.stoppedReason} Save a change or restart Mission Control to try again.`;
   if (status.waitingForIdle === "restart") return "Restarting on its new settings as soon as it is idle.";
   if (status.waitingForIdle === "complete") return "Turned off: ending its run as soon as it is idle.";
@@ -121,20 +124,28 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
   // While Copilot has no run and has not stopped, read again: when a scheduled attempt is due, or
   // shortly while one is in flight. A launch that fails creates no run, so nothing else would
   // replace a passed retry time with the next one, or with the reason relaunching stopped.
+  // A read that fails is tried again too, so a passing outage cannot leave the line stuck.
   const [statusReads, setStatusReads] = useState(0);
+  const [statusUnavailable, setStatusUnavailable] = useState(false);
   useEffect(() => {
     let live = true;
     fetchCopilotStatus()
-      .then((next) => { if (live) setStatus(next); })
-      .catch(() => { if (live) setStatus(null); });
+      .then((next) => { if (live) { setStatus(next); setStatusUnavailable(false); } })
+      .catch(() => { if (live) { setStatus(null); setStatusUnavailable(true); } });
     return () => { live = false; };
   }, [profile.revision, liveRunId, statusReads]);
   useEffect(() => {
-    if (!status || !status.enabled || status.runId !== null || status.stoppedReason !== null) return;
-    const wait = status.nextAttemptAt === null ? STATUS_REREAD_MS : Math.max(0, status.nextAttemptAt - Date.now()) + STATUS_REREAD_MS;
+    let wait: number;
+    if (!status) {
+      if (!statusUnavailable) return;
+      wait = STATUS_REREAD_MS;
+    } else {
+      if (!status.enabled || status.runId !== null || status.stoppedReason !== null) return;
+      wait = status.nextAttemptAt === null ? STATUS_REREAD_MS : Math.max(0, status.nextAttemptAt - Date.now()) + STATUS_REREAD_MS;
+    }
     const timer = window.setTimeout(() => setStatusReads((reads) => reads + 1), wait);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [status, statusUnavailable, statusReads]);
 
   const overrides = view ? residentOverridesFromDraft(view.defaults, draft) : null;
   // A field outside the overridable set (a description, a loop prompt) cannot be saved: say so
@@ -223,7 +234,7 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
         you have not changed, and Reset to defaults removes them all. Its Persona and knowledge are
         Mission Control&apos;s and cannot be edited.
       </p>
-      <p className="resident-system-status" role="status">{supervisionLine(status, runs.length > 0)}</p>
+      <p className="resident-system-status" role="status">{supervisionLine(status, runs.length > 0, statusUnavailable)}</p>
       {error && <p className="resident-error" role="alert">{error}</p>}
       {!error && dirty && problem && <p className="field-hint resident-problem">{problem}</p>}
       <div className="resident-cards">

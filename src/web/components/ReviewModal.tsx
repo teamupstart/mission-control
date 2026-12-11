@@ -2,6 +2,8 @@ import { authorizeSessionControl } from "../lib/session-control-authorization.ts
 import { useCallback, useContext, useEffect, useRef, useState, type Ref } from "react";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { VOICE_CARD_FILL_FLAG } from "@shared/voice.ts";
 import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { DiffView } from "./DiffView.tsx";
 import { PlanView } from "./PlanView.tsx";
@@ -184,6 +186,7 @@ export function ReviewCard({
    */
   namesAsker?: boolean;
 }): React.JSX.Element {
+  const cardFill = useFeatureFlag(VOICE_CARD_FILL_FLAG);
   // Everything typed or picked lives in the review-draft map, not in this mount, so closing
   // the modal, folding the inbox or reloading the page brings it back on the next open.
   const [draft, updateDraft] = useReviewDraft(review.id);
@@ -563,7 +566,7 @@ export function ReviewCard({
           </Tooltip>
         </div>
       )}
-      {voiceQuestion && !pendingAnswer && <QuestionVoiceHint name={speaker} decision={decisions?.[0]} />}
+      {voiceQuestion && !pendingAnswer && <QuestionVoiceHint name={speaker} decision={decisions?.[0]} unnamed={cardFill} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
       {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">

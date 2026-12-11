@@ -368,6 +368,33 @@ test.describe("credential repair", () => {
     await screenshot(card, "credential-repair");
     expect(existsSync(join(daemon.home, "repository-provider-invoked"))).toBe(false);
   });
+
+  test("a Codex login rotated during the review is read again, and the review completes with a timeline note", async ({ dashboard, daemon }) => {
+    test.setTimeout(90_000);
+    const login = join(daemon.home, ".codex", "auth.json");
+    mkdirSync(dirname(login), { recursive: true });
+    writeFileSync(login, JSON.stringify({ tokens: { access_token: "fixture-stale-login", id_token: "fixture-id", account_id: "fixture-account" } }));
+    writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+    const run = await start(dashboard, daemon, { marker: "E2E_INSPECTOR_ROTATED_LOGIN" });
+    await expect.poll(async () => (await run.detail()).run.status, { timeout: 30_000 }).toBe("waiting_for_session");
+    const detail = await run.detail();
+    expect(detail.llmCalls.filter(c => c.purpose === "inspector_review").map(c => [c.attempt, c.state, c.errorCode]).sort())
+      .toEqual([[1, "failed", "provider_authentication_required"], [2, "succeeded", null]]);
+    expect(JSON.parse(readFileSync(login, "utf8")).tokens.access_token).toBe("fixture-fresh-login");
+    expect(JSON.stringify(detail)).not.toContain("fixture-stale-login");
+    expect(JSON.stringify(detail)).not.toContain("fixture-fresh-login");
+
+    await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+    const card = dashboard.getByRole("article").filter({ hasText: "Command · Local Inspector" });
+    await expect(card).toContainText("Replace the local placeholder");
+    await expect(card).not.toContainText("Sign in to Codex");
+    const timeline = dashboard.locator("section").filter({ has: dashboard.getByRole("heading", { name: "Timeline", exact: true }) });
+    const note = timeline.getByRole("listitem").filter({ hasText: "Local inspector login refreshed" });
+    await expect(note).toContainText("reason the provider rejected the login this review copied, so the review read the login again and completed");
+    // The review summary reads at the card's prose size, not the page's larger default.
+    await expect(card.getByText(/^Blocking severity:/)).toHaveCSS("font-size", "12px");
+    await screenshot(note, "login-refreshed-note");
+  });
 });
 
 for (const provider of ["claude", "codex"] as const) {
@@ -384,7 +411,12 @@ for (const provider of ["claude", "codex"] as const) {
     const card = dashboard.getByRole("article").filter({ hasText: "Command · Local Inspector" });
     await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
     await expect(card).toContainText(provider === "claude" ? "Not logged in" : "401 Unauthorized");
-    await expect(card).toContainText(provider === "claude" ? "Sign in to Claude" : "Sign in to Codex");
+    // The automatic retry read the daemon's key again, found the refused one, and did not relaunch.
+    await expect(card).toContainText(provider === "claude"
+      ? "Claude rejected the ANTHROPIC_API_KEY configured for the daemon"
+      : "Codex rejected the OPENAI_API_KEY configured for the daemon");
+    expect(blocked.llmCalls.filter(c => c.purpose === "inspector_review").map(c => [c.attempt, c.errorCode]).sort())
+      .toEqual([[1, "provider_authentication_required"], [2, "provider_authentication_required"]]);
     expect(readFileSync(join(daemon.home, "repository-provider-invoked"), "utf8")).toBe(provider);
     expect(blocked.summary.recovery.operations).toContain("retry");
     expect(blocked.summary.recovery.primary).toBeNull();

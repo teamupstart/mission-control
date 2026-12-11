@@ -1,7 +1,8 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -45,6 +46,13 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+/**
+ * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
+ * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
+ * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
+ */
+export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 
 /**
  * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
@@ -191,6 +199,14 @@ export const FEATURE_FLAGS = [
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
   },
   {
+    id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
+    label: "Lease-owned slot state",
+    description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
+    stage: "preview",
+    sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
+    keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
+  },
+  {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
     description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
@@ -326,6 +342,17 @@ export const FEATURE_FLAGS = [
       "first five words", "phantom", "push-to-talk", "who is this for"],
   },
   {
+    id: VOICE_CARD_FILL_FLAG,
+    label: "Voice card fill without a name",
+    description:
+      "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
+      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
+      "Starting with a call sign still sends a message to that agent.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
+  },
+  {
     id: VOICE_SPOKEN_REPLIES_FLAG,
     label: "Spoken inbox announcements",
     description:
@@ -333,6 +360,17 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: VOICE_INBOX_REPLIES_FLAG,
+    label: "Voice replies in the inbox",
+    description:
+      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, " +
+      "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
+      "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
+    keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play"],
   },
   {
     id: ACHIEVEMENTS_FLAG_ID,

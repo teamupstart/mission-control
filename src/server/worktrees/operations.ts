@@ -55,7 +55,7 @@ import {
   type NativePoolStatus,
   type NativeSlotStatus,
 } from "./manager.ts";
-import { ignoredSweepMode } from "./native-lease-return.ts";
+import { ignoredSweepMode, leaseOwnedSlotState } from "./native-lease-return.ts";
 import { depsCutOff, quarantineAutoRecoverable, type WorktreeSlotRow } from "./store.ts";
 import {
   isLeftoverRequest,
@@ -497,6 +497,7 @@ export class WorktreeOperationsService {
       }
     }
     const running = new Map(this.manager.claims.list().map((claim) => [claim.slotId, claim]));
+    const leaseOwned = leaseOwnedSlotState();
     const repositories: WorktreeRepositoryView[] = [];
     for (const pool of shown) {
       const slots = pool.slots
@@ -511,7 +512,7 @@ export class WorktreeOperationsService {
           // Git cannot speak for an orphaned slot, so `exact` never holds for one. Destroy is
           // the one way out, and the preview names exactly what it cannot verify.
           const orphaned = provenOrphan(pool, entry);
-          const actions: Array<"return" | "destroy" | "recover"> = [];
+          const actions: Array<"return" | "destroy" | "recover" | "rebuildLayer"> = [];
           // A `warm` lease belongs to a maintenance operation, which returns it the moment it
           // ends. Nothing an operator could do to it here would be safer than that.
           if (entry.slot.state === "leased") {
@@ -524,6 +525,10 @@ export class WorktreeOperationsService {
           // Recovery re-proves the slot through Git, which an orphaned slot can never pass.
           if (entry.slot.state === "quarantined" && !orphaned && entry.slot.activeLeaseId === null &&
             entry.slot.activeOwnerKind === null && entry.slot.activeOwnerKey === null) actions.push("recover");
+          const preparedLayer = leaseOwned ? entry.slot.preparedLayer : null;
+          if (preparedLayer?.length && entry.slot.state === "available" && entry.slot.activeLeaseId === null && exact) {
+            actions.push("rebuildLayer");
+          }
           return {
             id: entry.slot.id,
             poolId: pool.pool.id,
@@ -556,6 +561,7 @@ export class WorktreeOperationsService {
             diagnostic: compact(entry.slot.lastError),
             orphaned,
             actions,
+            ...(preparedLayer && { preparedLayer }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),
               slot: entry.slot,
@@ -1093,6 +1099,24 @@ export class WorktreeOperationsService {
           quarantinedAt: slot.quarantinedAt, checks } };
     }
 
+    if (request.action === "rebuildLayer") {
+      const target = this.nativeTargets(observed).find(({ slot }) => slot.slot.id === request.slotId);
+      if (!target) throw new WorktreeOperationError(404, "native worktree target was not found", "not-found");
+      const { slot, occupancy } = target.slot;
+      const layer = slot.preparedLayer ?? [];
+      if (!leaseOwnedSlotState()) blockers.push("Lease-owned slot state is off.");
+      if (slot.state !== "available" || slot.activeLeaseId !== null) blockers.push("Only an available slot holding no lease can rebuild its layer.");
+      if (occupancy.status !== "known") blockers.push(`Slot processes are unknown: ${occupancy.reason}`);
+      else if (occupancy.occupants.length > 0) blockers.push(`One or more processes occupy the slot: ${describeWorktreeOccupants(occupancy.occupants)}`);
+      if (observed.pending.has(slot.path)) blockers.push("A cleanup for this slot is already queued.");
+      if (layer.length === 0) blockers.push("This slot has no recorded prepared layer to rebuild.");
+      affected.push({ provider: "mission", id: slot.id, path: slot.path, owner: null, version: slot.version,
+        safetyRevision: digest({ id: slot.id, version: slot.version, state: slot.state, lease: slot.activeLeaseId, layer }),
+        diskBytes: null });
+      consequences.push(`Removes the prepared layer (${layer.join(", ") || "none"}). The slot's next lease runs its setup and dependency claim again and records a new layer.`);
+      return this.finish(request, observed.inventory.revision, affected, risks, blockers, consequences);
+    }
+
     if (request.action === "legacyReturn") {
       const ref: LegacyOwnerRef = request.owner;
       const item = observed.legacy.find((candidate) => candidate.owners.some((owner) =>
@@ -1544,6 +1568,15 @@ export class WorktreeOperationsService {
       }
       return;
     }
+    if (request.action === "rebuildLayer") {
+      const target = preview.affected[0]!;
+      try {
+        await this.manager.rebuildLayer(target.id, target.version!);
+      } catch (error) {
+        throw new WorktreeOperationError(409, error instanceof Error ? error.message : String(error), "changed");
+      }
+      return;
+    }
     if (request.action === "reconcile") {
       if (!(await this.manager.reconcilePoolById(request.poolId))) {
         throw new WorktreeOperationError(409, "native pool disappeared before reconciliation", "changed");
@@ -1678,6 +1711,7 @@ export class WorktreeOperationsService {
     switch (action) {
       case "recover": return "Quarantined worktree recovered to warm capacity.";
       case "return": return "Worktree returned to warm capacity.";
+      case "rebuildLayer": return "Prepared layer removed; the slot's next lease reinstalls it.";
       case "prune": return "Safe candidate set pruned.";
       case "reconcile": return "Pool re-observed; uncertainty remains quarantined.";
       case "destroy": return "Fixed worktree target destroyed.";

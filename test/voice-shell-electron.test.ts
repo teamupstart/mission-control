@@ -1308,6 +1308,68 @@ test("the desktop shell expires a held hotkey at the daemon's 330-second watchdo
   } finally { await shell.close(); }
 });
 
+// The listener opens a direct hold only on the desktop's pipe edge. When the desktop cannot write
+// that edge, the daemon must be told, or it authorizes a hold that nothing is capturing.
+test("a dedicated press the desktop cannot hand to the listener is reported undelivered and logged", {
+  skip: process.platform !== "darwin", timeout: 30_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const root = tempDir("voice-shell-undelivered-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "token"), ensureToken());
+  writeFileSync(join(root, "input.cjs"), `
+    exports.hostTimeUs = () => Date.now() * 1000;
+    exports.register = (_, send) => { globalThis.keyEdge = down => send(down, exports.hostTimeUs()); return true; };
+    exports.unregister = () => {};
+  `);
+  for (const addon of ["voice-hotkey.node", "state-lock.node"]) symlinkSync("input.cjs", join(root, addon));
+  // No listener binary and no ready model: the shell has no running listener to write the edge to.
+  const entry = buildVoiceShellFixture(root, `
+    import { app, systemPreferences } from "electron";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    app.whenReady().then(() => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const voice = startShellVoice(${JSON.stringify(join(root, "voice-listener"))}, () => {});
+      app.on("before-quit", () => { void voice.stop(); });
+    });
+  `);
+  const state = { ...voiceStateOff(), mode: "waiting-for-key", configuredHotkey: "ctrl+k",
+    pushToTalkSession: crypto.randomUUID(), holdLimitMs: 330_000, localHoldPolicy: { autoMuteDuringCalls: true } };
+  const reports: VoiceShellReport[] = [];
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  await serveDesktopVoice(async (req, res) => {
+    if (req.url === "/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('data: {"type":"snapshot"}\n\n');
+      res.write("data: " + JSON.stringify({ type: "voice_state", state }) + "\n\n");
+      return;
+    }
+    if (req.url === "/voice/shell-report") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      reports.push(JSON.parse(body));
+    }
+    res.end("{}");
+  }, desktopVoiceEndpointPath(root), lifetime.signal);
+  const shell = await launchVoiceShellFixture(root, entry);
+  try {
+    const edge = (down: boolean) => shell.evaluate((_, down) => (globalThis as unknown as { keyEdge(down: boolean): void }).keyEdge(down), down);
+    await t.waitFor(() => assert.equal(reports.at(-1)?.pushToTalkSession, state.pushToTalkSession));
+    assert.ok(reports.every(report => report.pushToTalkUndelivered === undefined), "an idle report carries no flag");
+    await edge(true);
+    await t.waitFor(() => assert.equal(reports.at(-1)?.pushToTalk, true));
+    const press = reports.at(-1)!.pushToTalkPressedAtHostUs;
+    assert.ok(press);
+    assert.equal(reports.at(-1)!.pushToTalkUndelivered, true);
+    const log = readFileSync(join(root, "daemon.log"), "utf8");
+    assert.match(log, new RegExp(`Voice push-to-talk press not delivered to the listener pressUs=${press} listener=not-running`, "u"));
+    await edge(false);
+    await t.waitFor(() => assert.ok(reports.at(-1)?.pushToTalkReleasedAtHostUs));
+    assert.equal(reports.at(-1)!.pushToTalkUndelivered, undefined, "the key-up carries no flag");
+  } finally { await shell.close(); }
+});
+
 test("Carbon shortcut opens and closes Swift capture across a stalled daemon only with direct holds enabled", {
   skip: process.platform !== "darwin" || process.arch !== "arm64", timeout: 60_000,
 }, async t => {
@@ -1497,34 +1559,29 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
         (globalThis as unknown as { voice: { state: ShellVoiceState } }).voice.state.localHoldPolicy?.autoMuteDuringCalls),
       autoMuteDuringCalls));
     };
-    await t.test("an already-active call blocks both shortcut edges from capturing until the call clears",
+    // Call auto-mute is an Always-on preference. A dedicated push-to-talk hold is a deliberate act and
+    // captures during a call whatever that saved preference says: the indicator already says
+    // "Listening while held", so withholding the hold would leave it claiming to listen.
+    await t.test("an already-active call never keeps a dedicated hold from capturing, with auto-mute saved on",
       { skip: !reports.at(-1)?.capabilities["call-detection"]?.available }, async () => {
         await setAutoMuteDuringCalls(true);
         await setCall(true);
         const before = lifecycle();
         const beforeUtterances = utterances;
         const beforePress = reports.length;
-        await post(true);
-        await t.waitFor(() => assert.ok(reports.slice(beforePress).some(r => r.callActive && r.pushToTalk)));
-        assert.deepEqual(lifecycle(), before);
-        const beforeRelease = reports.length;
-        await post(false);
-        await t.waitFor(() => assert.ok(reports.slice(beforeRelease).some(r => r.callActive && !r.pushToTalk && r.pushToTalkReleasedAtHostUs)));
-        await setCall(false);
-        assert.deepEqual(lifecycle(), before);
-        assert.equal(utterances, beforeUtterances);
-
         const opening = before.filter(line => line.startsWith("opened")).length + 1;
         await post(true);
+        await t.waitFor(() => assert.ok(reports.slice(beforePress).some(r => r.callActive && r.pushToTalk)));
         await t.waitFor(() => assert.deepEqual(lifecycle(), [...before, "opened " + opening]));
         await post(false);
         await t.waitFor(() => assert.equal(utterances, beforeUtterances + 1));
         assert.deepEqual(lifecycle(), [...before, "opened " + opening, "stopped " + opening]);
+        await setCall(false);
         assert.equal(poll, pending);
         assert.equal(pending.writableEnded, false);
       });
     for (const autoMuteDuringCalls of [true, false]) {
-      await t.test(`call activity during direct capture with auto-mute ${autoMuteDuringCalls ? "on" : "off"}`,
+      await t.test(`call activity during direct capture keeps the hold with auto-mute ${autoMuteDuringCalls ? "on" : "off"}`,
         { skip: !reports.at(-1)?.capabilities["call-detection"]?.available }, async () => {
           await setAutoMuteDuringCalls(autoMuteDuringCalls);
           const opening = lifecycle().filter(line => line.startsWith("opened")).length + 1;
@@ -1532,17 +1589,12 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
           await post(true);
           await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened " + opening));
           await setCall(true);
-          if (autoMuteDuringCalls) {
-            await t.waitFor(() => assert.equal(lifecycle().at(-1), "stopped " + opening));
-            await post(false);
-          } else {
-            assert.equal(lifecycle().at(-1), "opened " + opening);
-            await post(false);
-            await t.waitFor(() => assert.equal(lifecycle().at(-1), "stopped " + opening));
-            await t.waitFor(() => assert.equal(utterances, before + 1));
-          }
+          assert.equal(lifecycle().at(-1), "opened " + opening);
+          await post(false);
+          await t.waitFor(() => assert.equal(lifecycle().at(-1), "stopped " + opening));
+          await t.waitFor(() => assert.equal(utterances, before + 1));
           await setCall(false);
-          assert.equal(utterances, before + (autoMuteDuringCalls ? 0 : 1));
+          assert.equal(utterances, before + 1);
           assert.equal(poll, pending);
           assert.equal(pending.writableEnded, false);
         });

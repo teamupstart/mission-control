@@ -34,6 +34,33 @@ export function practiceNameRefusal(title: string, name: string, result: { error
     : `Mission Control could not confirm whether “${title}” got a new call sign (${result.error ?? "no answer"}). It drops out of this list once it has one; if it is still here, try again.`;
 }
 
+/** A **New call sign** press that did not come back as a success: the task it was for, and the answer. */
+export interface PracticeNameFailure {
+  taskId: string;
+  result: { error?: string; status?: number };
+}
+
+/**
+ * What to say about a failed press, read against the task as it is now rather than as it was when
+ * the button was pressed. A task that still holds a practice name gets the refusal (or, with no
+ * answer, the unconfirmed message); one that no longer holds it, because a rename whose answer was
+ * lost did land or another window renamed it, gets the name it answers to now. A task that is gone
+ * or finished leaves nothing to say.
+ */
+export function practiceNameFailureNotice(
+  tasks: readonly Task[],
+  failure: PracticeNameFailure,
+): { role: "alert" | "status"; text: string } | null {
+  const task = tasks.find((candidate) => candidate.id === failure.taskId);
+  if (!task || isTerminalTask(task.status)) return null;
+  const held = heldPracticeCallSign(task);
+  if (held) return { role: "alert", text: practiceNameRefusal(task.title, held, failure.result) };
+  return {
+    role: "status",
+    text: task.callSign ? `“${task.title}” now answers to ${task.callSign}.` : `“${task.title}” has no call sign now. Set one in its editor.`,
+  };
+}
+
 /**
  * Says which agents kept a practice name from before Echo and Nova were reserved: each keeps
  * working, but does not answer to it. Nothing renames one on its own, so the operator is never
@@ -43,18 +70,20 @@ export function practiceNameRefusal(title: string, name: string, result: { error
 export function PracticeNameHolders({ tasks }: { tasks: readonly Task[] }): React.JSX.Element | null {
   const holders = practiceNameHolders(tasks);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<PracticeNameFailure | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
-  if (holders.length === 0 && !outcome && !error) return null;
+  // Read on every render, so the message follows the live task once its update arrives.
+  const failed = failure ? practiceNameFailureNotice(tasks, failure) : null;
+  if (holders.length === 0 && !outcome && !failed) return null;
 
-  const replace = async ({ task, name }: PracticeNameHolder): Promise<void> => {
+  const replace = async ({ task }: PracticeNameHolder): Promise<void> => {
     setBusy(task.id);
-    setError(null);
+    setFailure(null);
     setOutcome(null);
     try {
       const result = await api.replacePracticeCallSign(task.id);
       if (!result.ok) {
-        setError(practiceNameRefusal(task.title, name, result));
+        setFailure({ taskId: task.id, result: { ...(result.error !== undefined ? { error: result.error } : {}), ...(result.status !== undefined ? { status: result.status } : {}) } });
         return;
       }
       setOutcome(result.callSign
@@ -91,7 +120,8 @@ export function PracticeNameHolders({ tasks }: { tasks: readonly Task[] }): Reac
         </ul>
       )}
       {outcome && <p className="practice-name-holders-outcome" role="status">{outcome}</p>}
-      {error && <p className="settings-error" role="alert">{error}</p>}
+      {failed?.role === "alert" && <p className="settings-error" role="alert">{failed.text}</p>}
+      {failed?.role === "status" && <p className="practice-name-holders-outcome" role="status">{failed.text}</p>}
     </div>
   );
 }

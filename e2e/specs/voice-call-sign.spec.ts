@@ -306,6 +306,61 @@ test("a task saved with Echo before the reservation keeps it through a restart, 
   await expect(advancedOf(editor)).toContainText(`Call sign: ${renamed}`);
 });
 
+test("a New call sign whose answer is lost follows the live task, and the button comes back for another try", async ({ dashboard: page, daemon }) => {
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await turnVoiceOn(daemon);
+  const landed = await api<Task>(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, intent: "Renamed but never told", title: "Lost answer", kind: "ship", workflowId: null, backlog: true, callSign: "Marlowe",
+  });
+  const dropped = await api<Task>(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, intent: "Never reached the daemon", title: "No answer", kind: "ship", workflowId: null, backlog: true, callSign: "Quill",
+  });
+  await daemon.shutdown();
+  // The rows a build from before the reservation could have written.
+  withDaemonDb(daemon, (db) => {
+    db.prepare("UPDATE tasks SET call_sign = 'Echo' WHERE id = ?").run(landed.id);
+    db.prepare("UPDATE tasks SET call_sign = 'Nova' WHERE id = ?").run(dropped.id);
+  });
+  await daemon.restart();
+  await page.reload();
+  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  const notice = page.getByRole("region", { name: "Agents holding a practice name" });
+  await expect(notice).toContainText("“Lost answer” was named Echo");
+  await expect(notice).toContainText("“No answer” was named Nova");
+
+  // The daemon renames the task, but its answer never reaches the page.
+  await page.route(`**/api/tasks/${landed.id}/call-sign/replace`, async (route) => {
+    await route.fetch();
+    await route.abort("connectionreset");
+  });
+  await notice.getByRole("button", { name: "New call sign for “Lost answer”" }).click();
+  const callSignOfLanded = async () => (await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === landed.id)?.callSign ?? null;
+  await expect.poll(callSignOfLanded, { message: "the rename landed on the daemon" }).not.toBe("Echo");
+  const renamed = await callSignOfLanded();
+  expect(renamed).not.toBeNull();
+  // Never "kept Echo": the notice reads the live task and says the name it answers to now.
+  await expect(notice.getByRole("status")).toHaveText(`“Lost answer” now answers to ${renamed}.`);
+  await expect(notice.getByRole("alert")).toHaveCount(0);
+  await expect(notice.getByRole("button", { name: "New call sign for “Lost answer”" })).toHaveCount(0);
+  await shoot(page.locator(".voice-roster"), "17-lost-answer-follows-live-task");
+
+  // A request that never gets an answer (the deadline's abort) gives the button back, unchanged task and all.
+  await page.route(`**/api/tasks/${dropped.id}/call-sign/replace`, (route) => route.abort("timedout"));
+  const again = notice.getByRole("button", { name: "New call sign for “No answer”" });
+  await again.click();
+  await expect(notice.getByRole("alert")).toContainText("could not confirm whether “No answer” got a new call sign");
+  await expect(notice.getByRole("alert")).not.toContainText("kept Nova");
+  await expect(again).toBeEnabled();
+  await shoot(page.locator(".voice-roster"), "18-no-answer-button-back");
+  expect((await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === dropped.id)?.callSign).toBe("Nova");
+
+  // And it works on the next press, once the daemon is reachable again.
+  await page.unroute(`**/api/tasks/${dropped.id}/call-sign/replace`);
+  await again.click();
+  await expect(notice.getByRole("status")).toContainText(/^“No answer” now answers to \w+\.$/);
+  await expect(notice.getByRole("alert")).toHaveCount(0);
+});
+
 test("a shelved task's call sign survives a restart, reads back in the editor, and the roster leaves it out until it launches", async ({ dashboard: page, daemon }) => {
   await page.setViewportSize({ width: 1280, height: 1200 });
   await turnVoiceOn(daemon);

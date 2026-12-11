@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
 import { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } from "../src/shared/voice-practice.ts";
-import { PracticeNameHolders, practiceNameHolders, practiceNameRefusal } from "../src/web/components/PracticeNameHolders.tsx";
+import { PracticeNameHolders, practiceNameFailureNotice, practiceNameHolders, practiceNameRefusal } from "../src/web/components/PracticeNameHolders.tsx";
 import { api, PRACTICE_CALL_SIGN_REQUEST_MS } from "../src/web/lib/api.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 
@@ -74,4 +74,24 @@ test("New call sign gives up on a daemon that never answers, so the button comes
     globalThis.fetch = realFetch;
     AbortSignal.timeout = realTimeout;
   }
+});
+
+test("a failed press is read against the live task: only a task still holding the name is said to have kept it", () => {
+  const holding = mkTask({ id: "h", title: "Fix the parser", callSign: "Echo", status: "running" });
+  const refused = { taskId: "h", result: { error: "The change was refused.", status: 409 } };
+  const lost = { taskId: "h", result: { error: "Failed to fetch" } };
+  assert.deepEqual(practiceNameFailureNotice([holding], refused), { role: "alert", text: "“Fix the parser” kept Echo. The change was refused." });
+  assert.match(practiceNameFailureNotice([holding], lost)!.text, /could not confirm/);
+
+  // The rename landed though its answer was lost, or another window made it: the notice says so.
+  const renamed = { ...holding, callSign: "Kestrel" };
+  assert.deepEqual(practiceNameFailureNotice([renamed], lost), { role: "status", text: "“Fix the parser” now answers to Kestrel." });
+  assert.deepEqual(
+    practiceNameFailureNotice([renamed], { taskId: "h", result: { error: "Fix the parser does not hold a voice practice call sign.", status: 409 } }),
+    { role: "status", text: "“Fix the parser” now answers to Kestrel." },
+    "a 409 for a task that no longer holds the name never says it kept it",
+  );
+  assert.deepEqual(practiceNameFailureNotice([{ ...holding, callSign: null }], lost), { role: "status", text: "“Fix the parser” has no call sign now. Set one in its editor." });
+  assert.equal(practiceNameFailureNotice([], lost), null, "a task that is gone leaves nothing to say");
+  assert.equal(practiceNameFailureNotice([{ ...holding, status: "done" }], lost), null);
 });

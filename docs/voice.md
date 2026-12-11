@@ -64,14 +64,19 @@ A settled card stays visible while one of its controls has focus or its action i
 progress, including when the dashboard reconnects to the daemon. Once both end, the card
 gives you another eight seconds to read the result or retry.
 When a queued message changes to Sent, its reading interval starts again before the card fades.
-Click anywhere on a **Sent to**, **Queued** or **Cancelled** receipt, on the dashboard, the pill or the tray popover, to
-dismiss it at once. That includes a Cancelled card that names where a resend took its words (“Resent to Luna”).
-The receipt is also one **Dismiss** button that Tab reaches, as does
+Click anywhere on a card that only reports a status to dismiss it at once, on the dashboard, the pill or the tray popover.
+That is every settled card with no action of its own: **Sent to**, **Queued**, **Cancelled** (including one that names
+where a resend took its words, “Resent to Luna”), **Failed to send**, an unavailable recipient, a submitted voice answer
+or inbox action, and every notice that leads with a sentence, such as “Not sent. No recipients are running.”, the other
+push-to-talk **Not sent** notices, the resend, plan-form and focus notices and a capture that ran too long.
+A notice that shows a hold's words keeps them selectable: drag across them to copy, and the drag does not dismiss the card.
+The words also stay in Recently heard after the card closes. A **Recently heard** link on a notice opens it, not the dismissal.
+Each of these cards is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
-Only that receipt closes: the cards around it close the gap and keep their own countdowns and
-reading intervals. Cards still counting down, choosing a recipient, held or offering a recovery
-action do not dismiss on click. Neither does a notice that keeps a hold's words on screen to copy,
-such as “Not sent. No recipients are running.” Every settled card, Cancelled included, also leaves on its own after its reading interval.
+Only that card closes: the cards around it close the gap and keep their own countdowns and
+reading intervals. Cards that still need you do not dismiss on click: those counting down or sending, working out
+or choosing a recipient (**Who is this for?**), held (**Open question**, **Cancel message**), stopping, or offering a
+recovery action such as **Relaunch** or **Start a follow-up task**. Every settled card also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -726,7 +731,8 @@ sessions. The most recently addressed recipient comes first. Click a recipient o
 start the ordinary cancel window with the whole capture as the message. Nothing is sent until then.
 Voice displays **Not sent** with the transcript instead when no recipient is running, when five
 unsure cards are already open or when all 50 delivery slots are taken. A bare name with no message
-(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. Recently heard records the rule
+(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. A click on a notice hides it, and a
+drag across its words selects them without hiding it. Recently heard keeps the words and records the rule
 `unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
 ignored, as before.
 
@@ -2833,7 +2839,10 @@ bare name, lone noise words, a name glued on as the sixth word and a mention tha
 [`e2e/specs/voice-local-holds.spec.ts`](../e2e/specs/voice-local-holds.spec.ts) covers Push-to-talk.
 It checks the reported messages after a released hold, the **Who is this for?** picker, and the
 **Not sent** notices with no recipient, a bare name and full cards. The same words in Always-on
-are ignored. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
+are ignored.
+[`e2e/specs/voice-notice-dismiss.spec.ts`](../e2e/specs/voice-notice-dismiss.spec.ts) covers dismissing those
+notices on a click, on the dashboard, the pill and the tray popover, while a drag selects their words and a countdown
+or **Who is this for?** card beside them ignores a click. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
 until it is said with commas (“Uh, Stevie, check the build.”).
 [`e2e/specs/voice-hold-without-capture.spec.ts`](../e2e/specs/voice-hold-without-capture.spec.ts) covers a dedicated hold during
 a call and a hold whose grant is revoked while the key is down.

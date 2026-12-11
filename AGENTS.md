@@ -252,6 +252,30 @@ Incorrect:
 </Overlay>
 ```
 
+A notice or overlay that offers no action of its own only reports a status, so a click anywhere
+on it hides it. Decide this with one shared rule, from whether the surface drew an action, never
+with a list of the kinds that may close. That way a new status notice closes on a click without
+being opened up for it, and a card gains an action only by drawing a control. Keep its words
+selectable: a drag that selects text is not a click. Give the keyboard the same path through one
+**Dismiss** button that Tab reaches. Anything that still needs the operator - a countdown, a
+choice, a pending question or a recovery action - never hides on a plain click. Voice cards
+follow this rule in `src/web/components/VoiceCardView.tsx`, and
+[the voice guide](docs/voice.md) lists which cards it covers.
+
+Correct:
+
+```tsx
+// Every action goes through `button()`, so a settled card that drew none is a status notice.
+const dismiss = settled && !offersAction && actions.dismiss;
+```
+
+Incorrect:
+
+```tsx
+// A new notice kind stays stuck on screen until someone remembers to add it here.
+const dismiss = settled && (card.state === "sent" || card.state === "queued") && actions.dismiss;
+```
+
 Tests in `test/` use `node:test` and `node:assert/strict`. React rendering tests use
 `renderToStaticMarkup`. Oxlint bans jsdom, Testing Library, Vitest, Jest, and bare
 `node:assert` in `test/` and `e2e/` (`repository/test-imports`).

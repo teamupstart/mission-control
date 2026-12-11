@@ -12,42 +12,15 @@ import {
   executableSpecForCommand,
   type ExecutableSpec,
 } from "./catalog.ts";
+import {
+  executableEnvironmentFor,
+  LOGIN_SHELL_PATH_MARKER,
+  loginShellVariableMarker,
+} from "../platform/executable-environment.ts";
+import { processLifetime } from "../platform/process-lifetime.ts";
 
 export const EXECUTABLE_REFRESH_COOLDOWN_MS = 30_000;
 export const LOGIN_SHELL_TIMEOUT_MS = 5_000;
-const PATH_MARKER = "__MISSION_PATH__";
-
-/**
- * Brackets one named variable's value in the same read. The name sits between colons, which
- * no variable name contains, so one name's marker is never a prefix of another's (`A` and
- * `A__B` would otherwise collide).
- */
-export function loginShellVariableMarker(name: string): string {
-  return `__MISSION_VAR:${name}:__`;
-}
-
-/**
- * Only plain identifiers reach the shell command, so a name can never be shell syntax. The
- * worktree claim schema already refuses anything else; this is the leaf's own guard.
- */
-const SHELL_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * The login shell's PATH read, with each requested variable appended between its own
- * markers. With no variables the command is exactly the PATH read, byte for byte. Each value
- * is printed with `"$NAME"`, the one spelling fish and POSIX shells share, so asking for a
- * variable cannot turn a login shell that reads PATH today into one that fails to parse. The
- * price is that an empty value and an unset one look the same, and both are reported missing.
- */
-function loginShellReadCommand(variables: readonly string[]): string {
-  const reads = [`printf '${PATH_MARKER}%s${PATH_MARKER}' "$PATH"`];
-  for (const name of variables) {
-    if (!SHELL_VARIABLE_NAME.test(name)) continue;
-    const marker = loginShellVariableMarker(name);
-    reads.push(`printf '${marker}%s${marker}' "$${name}"`);
-  }
-  return reads.join("; ");
-}
 
 interface PathEntry {
   directory: string;
@@ -179,8 +152,12 @@ export async function probeLoginShellPath(
   env: NodeJS.ProcessEnv = process.env,
   timeoutMs = LOGIN_SHELL_TIMEOUT_MS,
   variables: readonly string[] = [],
+  platform: NodeJS.Platform = process.platform,
 ): Promise<LoginShellResult> {
-  const shell = env.SHELL?.trim() || "/bin/zsh";
+  const { command: shell, args } = executableEnvironmentFor(platform).loginShellPathRead(
+    env,
+    variables,
+  );
   return await new Promise((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -195,9 +172,9 @@ export async function probeLoginShellPath(
       // Spawn directly so startup-file grandchildren cannot outlive the discovery bound.
       const child = spawn(
         shell,
-        ["-ilc", loginShellReadCommand(variables)],
+        args,
         {
-          detached: process.platform !== "win32",
+          ...(process.platform !== "win32" ? processLifetime.treeRootOptions : {}),
           env,
           // Login startup files may emit substantial diagnostics. The probe does not
           // consume them, so discard stderr instead of allowing pipe backpressure to
@@ -208,7 +185,7 @@ export async function probeLoginShellPath(
       let stdout = "";
       const terminate = (): void => {
         try {
-          if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+          if (child.pid && process.platform !== "win32") processLifetime.signalTree(child.pid, "SIGKILL");
           else child.kill("SIGKILL");
         } catch {
           try {
@@ -239,10 +216,11 @@ export async function probeLoginShellPath(
           });
           return;
         }
-        const start = stdout.indexOf(PATH_MARKER);
-        const end = start < 0 ? -1 : stdout.indexOf(PATH_MARKER, start + PATH_MARKER.length);
+        const marker = LOGIN_SHELL_PATH_MARKER;
+        const start = stdout.indexOf(marker);
+        const end = start < 0 ? -1 : stdout.indexOf(marker, start + marker.length);
         const path = start >= 0 && end >= 0
-          ? stdout.slice(start + PATH_MARKER.length, end).trim()
+          ? stdout.slice(start + marker.length, end).trim()
           : "";
         const result: LoginShellResult = path
           ? { path, problem: null }
@@ -297,7 +275,8 @@ export class ExecutableLocator {
     this.platform = deps.platform ?? process.platform;
     this.now = deps.now ?? Date.now;
     this.probe = deps.probeLoginShell ??
-      ((env, variables) => probeLoginShellPath(env, LOGIN_SHELL_TIMEOUT_MS, variables));
+      ((env, variables) =>
+        probeLoginShellPath(env, LOGIN_SHELL_TIMEOUT_MS, variables, this.platform));
     this.isExecutable = deps.executable ?? executableFile;
   }
 
@@ -619,23 +598,13 @@ export class ExecutableLocator {
       }
       return kept;
     };
-    const context = executableCandidateContext(this.env);
-    const dataHome = this.env.XDG_DATA_HOME?.trim() || join(context.home, ".local", "share");
-    const miseData = this.env.MISE_DATA_DIR?.trim() || join(dataHome, "mise");
-    const miseShims = this.env.MISE_SHIMS_DIR?.trim() || join(miseData, "shims");
-    const asdfData = this.env.ASDF_DATA_DIR?.trim() || join(context.home, ".asdf");
-    const voltaHome = this.env.VOLTA_HOME?.trim() || join(context.home, ".volta");
+    const { home } = executableCandidateContext(this.env);
+    const platform = executableEnvironmentFor(this.platform);
     groups.push(
       // Keep managed toolchains ahead of a Finder/Dock launch's system PATH, including
       // for child hooks that resolve their interpreter through /usr/bin/env.
       {
-        values: [
-          join(context.home, ".local", "bin"),
-          miseShims,
-          join(asdfData, "shims"),
-          join(voltaHome, "bin"),
-          join(context.home, "go", "bin"),
-        ],
+        values: platform.userToolDirectories(home, this.env),
         source: "version-manager",
         detail: "supported per-user tool locations",
       },
@@ -647,12 +616,12 @@ export class ExecutableLocator {
       {
         values: ranked(splitPath(shell.path ?? undefined)),
         source: "login-shell",
-        detail: this.env.SHELL?.trim() || "/bin/zsh",
+        detail: platform.loginShellPathRead(this.env).command,
       },
       {
         values: this.platform === "win32"
           ? []
-          : ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
+          : platform.osDefaultDirectories,
         source: "os-default",
         detail: `${this.platform} supported defaults`,
       },

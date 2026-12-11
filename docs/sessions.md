@@ -2462,7 +2462,18 @@ session, and the classifier reads no further messages for that conversation: the
 and are classified once you answer. The tactical focus still updates at once.
 
 The card shows what caused it, the current intent read-only and the proposed intent in an
-editable box. **Accept** applies whatever is in the box as a new version, tagged **your click**
+editable box. Each text section renders as Markdown, the way a question's body does: headings,
+bold, lists and code read as such, raw HTML stays inert text, and a path in the checkout opens
+Files. A long section scrolls inside its own box, so the answers stay in reach. The box holds the
+Markdown source; **Preview** shows it rendered, and **Edit** goes back to the box.
+
+Only an instruction you sent is classified, so only your words appear as **Your message**.
+Another agent speaking into the conversation is not you: when Claude Code hands a background
+subagent's final report back to its parent, it arrives as an `<agent-message>` prompt, and
+Mission Control reads it as the agent's own plumbing, as it does a `<task-notification>`. It
+changes neither the focus nor the intent and files no card.
+
+**Accept** applies whatever is in the box as a new version, tagged **your click**
 in History, and sends the session an intent notice. Accept with the current text unchanged is
 treated as **Keep current intent**, and so is dismissing the card. **Keep current intent** leaves
 the intent as it is and records a classifier card's message as a steering note whose rationale

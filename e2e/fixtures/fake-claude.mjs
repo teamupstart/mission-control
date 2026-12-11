@@ -767,7 +767,7 @@ function headlessAnswer(prompt) {
       complete: false,
       summary: "The parser is built, but the operator now wants the lexer",
       gaps: [{ id: "lexer-missing", severity: "blocking", kind: "incomplete", path: "src/lexer.ts",
-        detail: "No lexer exists yet", fix: "Build the lexer" }],
+        detail: "No `Lexer` exists yet", fix: "Build the lexer" }],
       resolved: [],
       confidence: 0.9,
       ...(asked ? { intentStale: { reason: "The operator asked for the lexer after the intent was written." } } : {}),

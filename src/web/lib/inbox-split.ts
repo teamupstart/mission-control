@@ -91,6 +91,40 @@ export type InboxSplitEntry =
   | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
+/**
+ * The session a row is about, for the list's follow-on rule: a row from the same session as the
+ * row above it in its group draws the session name muted. Null for a row about no session.
+ */
+export function entrySubjectKey(entry: InboxSplitEntry): string | null {
+  switch (entry.type) {
+    case "pinned":
+      return entry.report.sessionId;
+    case "snoozed":
+      return entry.snoozed.session.id;
+    case "snoozedStuck":
+      return entry.stuck.session.id;
+    case "item": {
+      const { item } = entry;
+      if ("session" in item) return item.session.id;
+      if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
+      if (item.kind === "voice_replies") return item.replies[0]?.sessionId ?? null;
+      return null;
+    }
+  }
+}
+
+/** Whether each entry repeats the session of the entry above it, as the list groups them. */
+export function followOnEntries(entries: readonly InboxSplitEntry[], headingFor: (entry: InboxSplitEntry) => string): ReadonlySet<string> {
+  const keys = new Set<string>();
+  entries.forEach((entry, index) => {
+    const above = entries[index - 1];
+    if (!above || headingFor(above) !== headingFor(entry)) return;
+    const subject = entrySubjectKey(entry);
+    if (subject !== null && subject === entrySubjectKey(above)) keys.add(entry.key);
+  });
+  return keys;
+}
+
 function itemTitle(item: AttentionItem): string {
   switch (item.kind) {
     case "ensemble_decision":

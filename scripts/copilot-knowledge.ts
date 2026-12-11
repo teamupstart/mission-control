@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { anchors, markdownSections, type MarkdownSection } from "./doc-anchors.mjs";
+import { markdownSections, type MarkdownSection } from "./doc-anchors.mjs";
 import {
   COPILOT_DIGEST_TOKEN_CAP,
   COPILOT_DIGEST_TOKEN_WARN,
@@ -132,10 +132,9 @@ function rootRelativeLinks(markdown: string, path: string): string {
   });
 }
 
+/** A section's text up to its first subheading, found outside fenced code. */
 function introOf(section: MarkdownSection): string {
-  const lines = section.text.split("\n");
-  const child = lines.findIndex((line, index) => index > 0 && /^#{1,6}\s/.test(line));
-  return (child < 0 ? lines : lines.slice(0, child)).join("\n").trimEnd();
+  return section.ownText;
 }
 
 function anchorName(entry: CopilotManifestAnchor): string {
@@ -199,8 +198,9 @@ const CITATION = /^(docs\/[a-z0-9][a-z0-9-]*\.md)#([\p{L}\p{N}_-]+)$/u;
  * Every recipe under `<root>/copilot/recipes`, in filename order, checked against the docs.
  *
  * A recipe is a `# ` title, numbered steps, and a closing `Source:` line citing one or more
- * `docs/<file>.md#<anchor>`, comma separated. A citation must resolve with the same anchor rule
- * `scripts/check-doc-links.mjs` applies, so a renamed heading fails here.
+ * `docs/<file>.md#<anchor>`, comma separated. A citation must name a heading anchor as
+ * `markdownSections` resolves it, the rule the docs index keys by and `scripts/check-doc-links.mjs`
+ * shares, so a renamed heading fails here and every citation is a key `copilot_read_doc` serves.
  */
 export function readCopilotRecipes(root = repoRoot, problems: string[] = []): CopilotRecipe[] {
   const dir = join(root, "copilot", "recipes");
@@ -227,7 +227,9 @@ export function readCopilotRecipes(root = repoRoot, problems: string[] = []): Co
       const [, path, anchor] = parsed as unknown as [string, string, string];
       if (!anchorCache.has(path)) {
         const target = join(root, path);
-        anchorCache.set(path, existsSync(target) ? anchors(readFileSync(target, "utf8")) : null);
+        anchorCache.set(path, existsSync(target)
+          ? new Set(markdownSections(readFileSync(target, "utf8")).map((section) => section.anchor))
+          : null);
       }
       const known = anchorCache.get(path);
       if (!known) problems.push(`copilot/recipes/${file}: ${path} does not exist`);
@@ -377,10 +379,27 @@ function renderRoutes(): string {
   ].join("\n");
 }
 
+/**
+ * Each guide's label as `docs/README.md` links it, first link wins. A doc's own first heading is a
+ * poor label: several docs open on one feature's heading (`docs/ui.md` on "Dialog keyboard
+ * actions"), and the README is where each guide is described as a whole.
+ */
+function readmeLabels(root: string): Map<string, string> {
+  const labels = new Map<string, string>();
+  const readme = join(root, "docs", "README.md");
+  if (!existsSync(readme)) return labels;
+  for (const match of readFileSync(readme, "utf8").matchAll(/\[([^\]]+)\]\(([a-z0-9][a-z0-9-]*\.md)\)/g)) {
+    const [, label, file] = match as unknown as [string, string, string];
+    if (!labels.has(`docs/${file}`)) labels.set(`docs/${file}`, label);
+  }
+  return labels;
+}
+
 function renderDocsMap(root: string, docs: Map<string, LoadedDoc>): string {
+  const labels = readmeLabels(root);
   const rows = docFiles(root).map((path) => {
     const doc = loadDoc(root, path, docs);
-    const title = doc?.sections[0]?.title ?? path;
+    const title = labels.get(path) ?? doc?.sections.find((section) => section.level === 1)?.title ?? path;
     return `- \`${path}\`: ${cell(title)}`;
   });
   return [

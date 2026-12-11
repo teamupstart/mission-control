@@ -8,6 +8,7 @@ import {
   INBOX_SPLIT_TABS,
   entriesForTab,
   entryReport,
+  followOnEntries,
   inboxSplitTabCounts,
   nextSplitSelection,
   reportSyncKey,
@@ -244,6 +245,7 @@ export function InboxSplitView({
     if (last?.heading === heading) last.entries.push(entry);
     else groups.push({ heading, entries: [entry] });
   }
+  const followOn = followOnEntries(visible, headingFor);
   const at = current ? keys.indexOf(current.key) : -1;
   const upNext = at < 0 ? [] : visible.slice(at + 1, at + 3);
 
@@ -283,6 +285,7 @@ export function InboxSplitView({
                   key={entry.key}
                   entry={entry}
                   selected={entry.key === selected}
+                  followOn={followOn.has(entry.key)}
                   subject={renderSubject(entry)}
                   onSelect={() => select(entry.key)}
                 />
@@ -366,11 +369,14 @@ function onKeyDown(event: KeyboardEvent, step: (delta: number) => void): void {
 function SplitRow({
   entry,
   selected,
+  followOn,
   subject,
   onSelect,
 }: {
   entry: InboxSplitEntry;
   selected: boolean;
+  /** The row above it in its group is about the same session: its session name is drawn muted. */
+  followOn: boolean;
   subject: ReactNode;
   onSelect: () => void;
 }): React.JSX.Element {
@@ -382,7 +388,7 @@ function SplitRow({
       role="option"
       aria-selected={selected}
       tabIndex={selected ? 0 : -1}
-      className={`inbox-split-row${selected ? " is-selected" : ""}${quiet ? " is-quiet" : ""}${unread ? " is-unread" : ""}`}
+      className={`inbox-split-row${selected ? " is-selected" : ""}${quiet ? " is-quiet" : ""}${unread ? " is-unread" : ""}${followOn ? " is-follow-on" : ""}`}
       data-entry-key={entry.key}
       onClick={onSelect}
       onKeyDown={(event) => {
@@ -395,16 +401,21 @@ function SplitRow({
         }
       }}
     >
-      <span className="inbox-split-row-title">
+      {/* Line one names who it is about (the call sign chip, then the session name); line two is
+          the item itself and its kind. */}
+      <span className="inbox-split-row-subject">
         {unread && <span className="inbox-split-unread" role="img" aria-label="Unread" />}
-        {entry.title}
+        {subject}
       </span>
       <span className="inbox-split-row-age">{relativeTime(entry.at)}</span>
-      <span className="inbox-split-row-meta">
-        {subject}
-        <span className="dim"> · {INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}</span>
-        {entry.type === "item" && entry.position && <span className="dim"> · {entry.position}</span>}
-        {entry.group === "elsewhere" && <span className="dim"> ↗</span>}
+      {/* Only the item is cut short: its kind, position and ↗ always stay whole after it. */}
+      <span className="inbox-split-row-title">
+        <span className="inbox-split-row-item">{entry.title}</span>
+        <span className="inbox-split-row-kind dim">
+          {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
+          {entry.type === "item" && entry.position && ` · ${entry.position}`}
+          {entry.group === "elsewhere" && " ↗"}
+        </span>
       </span>
     </div>
     </Tooltip>

@@ -1742,7 +1742,8 @@ server.registerTool(
       const res = await http("/mcp/copilot/docs/search", "POST", { query, limit }, true, AbortSignal.timeout(30_000));
       const body = (await res.json().catch(() => ({}))) as { matches?: CopilotDocMatch[]; error?: string; message?: string };
       if (!res.ok) return textResult(`Search refused (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
-      const matches = body.matches ?? [];
+      if (!Array.isArray(body.matches)) return textResult("Search failed: Mission Control's reply held no matches list.", true);
+      const matches = body.matches;
       if (matches.length === 0) return textResult("No section of the docs matches that. Try other words.");
       return textResult(matches.map((match, n) => `${n + 1}. ${match.title} - ${match.key}\n   ${match.excerpt}`).join("\n"));
     } catch (err) {
@@ -1771,10 +1772,12 @@ server.registerTool(
       const res = await http("/mcp/copilot/docs/read", "POST", { path, anchor, page }, true, AbortSignal.timeout(30_000));
       const body = (await res.json().catch(() => ({}))) as Partial<CopilotDocPage> & { error?: string; message?: string };
       if (!res.ok) return textResult(`Not read (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
-      const more = body.page !== undefined && body.pages !== undefined && body.page < body.pages
-        ? `\n\n(Page ${body.page} of ${body.pages}. Call copilot_read_doc with page ${body.page + 1} for more.)`
-        : "";
-      return textResult(`${body.key} (page ${body.page} of ${body.pages})\n\n${body.text ?? ""}${more}`);
+      const { key, text, page: at, pages } = body;
+      if (typeof key !== "string" || typeof text !== "string" || typeof at !== "number" || typeof pages !== "number") {
+        return textResult("Not read: Mission Control's reply was not a doc page.", true);
+      }
+      const more = at < pages ? `\n\n(Page ${at} of ${pages}. Call copilot_read_doc with page ${at + 1} for more.)` : "";
+      return textResult(`${key} (page ${at} of ${pages})\n\n${text}${more}`);
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

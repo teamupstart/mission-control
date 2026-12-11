@@ -351,10 +351,13 @@ an edit tagged **your click**, the session's **Intent notice**, a classifier ame
 **no click** and reverted, and no tab with the flag off.
 `e2e/specs/intent-proposal-card.spec.ts` checks a classifier `replace` in a Foreman-invited
 session filing one card with the tab's pip at 1, a refused workflow submission, and an edited
-Accept tagged **your click**. `e2e/specs/intent-stop-asking.spec.ts` checks the card's checkbox,
+Accept tagged **your click**. `e2e/specs/intent-proposal-card-markdown.spec.ts` checks that a
+subagent hand-back files no card, and that the card in the title-bar Inbox renders your message's
+Markdown with its raw HTML inert, scrolls a long message in its box, and previews and accepts an
+edited box. `e2e/specs/intent-stop-asking.spec.ts` checks the card's checkbox,
 the Intent tab's switch, and a later `replace` applied with no card and tagged **no click**.
 `e2e/specs/intent-foreman-mismatch.spec.ts` checks the real Foreman worker filing one mismatch
-card with its reason, gaps and draft, Keep sending the gaps with no second card for the episode,
+card with its reason, its gaps rendered as Markdown and its draft, Keep sending the gaps with no second card for the episode,
 and an edited Accept tagged **your click**.
 `e2e/specs/intent-carry-over.spec.ts`
 checks that a task's next conversation starts from the edited intent with a **Carried over**

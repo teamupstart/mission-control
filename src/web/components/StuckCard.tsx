@@ -10,7 +10,9 @@ import { api } from "../lib/api.ts";
 import { parkedMissingStep, parkedStep, STUCK_RULE_LABELS, useStallActions } from "../lib/stall-actions.ts";
 import { interruptReport, type InterruptOutcome } from "../lib/interrupting.ts";
 import type { AgentNameView } from "../lib/agent-names.ts";
-import { AgentNameWithCallSign, InboxActionButton } from "./AgentName.tsx";
+import { InboxActionButton } from "./AgentName.tsx";
+import { InboxHead } from "./InboxHead.tsx";
+import { relativeTime } from "../lib/format.ts";
 import { AgentDot } from "./session-bits.tsx";
 import { REVIEW_SNOOZE_DELAYS, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { reminderClock } from "../lib/review-snooze.ts";
@@ -130,12 +132,13 @@ export function StuckCard({
 
   return (
     <section data-voice-kind={voice ? "stuck" : undefined} data-voice-id={session.id} data-voice-session={session.id} data-voice-key={speaker?.key} className="inbox-item inbox-stuck" aria-label={`${name} is stuck`}>
-      <div className="inbox-head">
-        <AgentDot agent={session.agent} />
-        <AgentNameWithCallSign view={title} />
-        <span className="inbox-meta">{STUCK_RULE_LABELS[stall.kind]}</span>
-        {context && <span className="inbox-context">{context}</span>}
-        <span className="inbox-spacer" />
+      <InboxHead
+        subject={title}
+        lead={<AgentDot agent={session.agent} />}
+        context={context}
+        facts={[relativeTime(stall.since ?? null), "Stuck", STUCK_RULE_LABELS[stall.kind]]}
+        actions={
+          <>
         <InboxActionButton
           action="open-session"
           name={subject}
@@ -162,7 +165,9 @@ export function StuckCard({
           ariaLabel={`Dismiss ${name} from the inbox`}
           onClick={onDismiss}
         />
-      </div>
+          </>
+        }
+      />
       {onRemindLater && laterOpen && (
         <RemindLaterPicker id={`stuck-later-${session.id}`} name={subject} onPick={remindLater} />
       )}

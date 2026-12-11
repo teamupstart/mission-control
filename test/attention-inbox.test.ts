@@ -399,7 +399,7 @@ test("the inbox is a registered overlay and draws the shared review card", () =>
   assert.match(inbox, /<ReviewCard[^/]*checkoutPaths=\{checkoutPaths\}\s+onOpenPath=\{openPath\}/);
   assert.match(inbox, /useWorkspacePaths\(files, session\.id, Boolean\(session\.cwd && onOpenPath\)\)/);
   // And the progress rendering is Phase 3's one leaf, not a second row of squares.
-  assert.match(inbox, /<EnsembleProgressDots summary=\{item\.summary\} \/>/);
+  assert.match(inbox, /<EnsembleProgressDots key="progress" summary=\{item\.summary\} \/>/);
 });
 
 test("the inbox renders every item kind the fold can produce", () => {
@@ -1009,11 +1009,12 @@ test("with voice on, a Stuck row drawn by the inbox is headed by the title with 
   );
   const html = draw(true);
   const stuck = html.match(/<section[^>]*class="inbox-item inbox-stuck"[\s\S]*?<\/section>/)![0];
-  const head = stuck.match(/<div class="inbox-head">([\s\S]*?)<span class="inbox-meta">/)![1]!;
-  // The header: the title, then the call sign in quotes in the board's badge, never the call sign alone.
-  assert.match(head, /<strong>Fix the parser<\/strong><span class="cs-mark cs-badge">/);
-  assert.match(head, /<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>$/);
-  assert.doesNotMatch(head, /<strong>Granite<\/strong>/);
+  const head = stuck.match(/<header class="inbox-head">([\s\S]*?)<\/header>/)![1]!;
+  // The header: the title on its own line, then the call sign in quotes on the line below, never
+  // the call sign alone.
+  assert.match(head, /<strong class="inbox-head-name">Fix the parser<\/strong>/);
+  assert.match(head, /<div class="inbox-head-facts"><span class="cs-mark cs-inline">[\s\S]*?<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>/);
+  assert.doesNotMatch(head, />Granite<\/strong>/);
   // Accessible names follow the visible title.
   assert.match(stuck, /aria-label="Fix the parser is stuck"/);
   assert.match(stuck, /aria-label="Dismiss Fix the parser from the inbox"/);
@@ -1024,7 +1025,7 @@ test("with voice on, a Stuck row drawn by the inbox is headed by the title with 
 
   // Voice off: the title alone, with no pill.
   const off = draw(false).match(/<section[^>]*class="inbox-item inbox-stuck"[\s\S]*?<\/section>/)![0];
-  assert.match(off, /<div class="inbox-head">[\s\S]*?<strong>Fix the parser<\/strong><span class="inbox-meta">/);
+  assert.match(off, /<header class="inbox-head">[\s\S]*?<strong class="inbox-head-name">Fix the parser<\/strong>/);
   assert.doesNotMatch(off, /cs-mark/);
   assert.match(off, /aria-label="Fix the parser is stuck"/);
 });
@@ -1051,11 +1052,11 @@ test("with voice on, an inbox row whose call sign reads the same as its title st
         reports: mkReportControls(null).controls,
       }))),
   );
-  const badge = /<strong>Granite<\/strong><span class="cs-mark cs-badge">[\s\S]*?<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>/;
-  // The list row and its pane header.
+  // The list row leads with the call sign chip, then the title.
   const split = draw({ voice: true });
-  assert.match(split, /<span class="inbox-split-row-meta"><strong>Granite<\/strong><span class="cs-mark cs-rail">[\s\S]*?&quot;Granite&quot;<\/span>/);
-  assert.match(split, badge);
+  assert.match(split, /<span class="inbox-subject"><span class="cs-mark cs-chip">[\s\S]*?&quot;Granite&quot;<\/span><strong class="inbox-subject-name" aria-describedby="[^"]+">Granite<\/strong><span id="[^"]+" class="tt-desc">Granite<\/span>/);
+  // The pane header: the title on its own line, the call sign on the line below.
+  assert.match(split, /<strong class="inbox-head-name">Granite<\/strong>[\s\S]*?<div class="inbox-head-facts"><span class="cs-mark cs-inline">[\s\S]*?&quot;Granite&quot;<\/span>/);
   // Voice off: the title alone.
   assert.doesNotMatch(draw({ voice: false }), /cs-mark/);
 });

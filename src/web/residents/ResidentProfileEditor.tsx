@@ -33,7 +33,8 @@ import {
 import { RESIDENT_EDITOR_SECTIONS } from "./editor-sections.tsx";
 import { WorkflowConfirmModal, type WorkflowConfirmRequest } from "../workflows/WorkflowConfirmModal.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
-import { authorizeResidentLaunch } from "../lib/session-control-authorization.ts";
+import { authorizeResidentLaunch, canAuthorizeSessionControl } from "../lib/session-control-authorization.ts";
+import { CLICK_AUTHORIZATION_TTL_MS } from "@shared/session-control-authorization.ts";
 import { ResidentRestartPromptContext } from "./restart-prompt.ts";
 import { ResidentModeConfirm } from "./ResidentModeConfirm.tsx";
 
@@ -63,29 +64,47 @@ export function residentDraftProblem(draft: ResidentProfileRevision): string | n
  * Each replacement is a new launch that needs the operator's click, and the desktop shell honours
  * a click only while it is being dispatched. So every replacement is armed synchronously, before
  * the save is awaited, for the revision the save writes: compare-and-set on `profile`, so exactly
- * the next one. A save that lands on any other revision restarts nothing.
+ * the next one. Each restart then names that revision, and the daemon refuses it if the profile
+ * has moved on. Where the shell grants authority (`canAuthorize`), nothing is restarted on
+ * authority it no longer holds: a grant the shell refused to arm (an earlier one for the same run
+ * is still pending), or one that will have expired by the time a restart is sent. Those runs are
+ * left for Restart on new profile on their cards, which arms a fresh click.
  */
-export async function saveAndRestartResidentRuns({ profile, runs, save, authorize, restart }: {
+export async function saveAndRestartResidentRuns({ profile, runs, save, authorize, canAuthorize, restart, now = Date.now }: {
   profile: Pick<ResidentProfile, "id" | "revision">;
   runs: readonly Pick<ResidentRunSummary, "id" | "taskId">[];
   save: () => Promise<Pick<ResidentProfile, "id" | "revision"> | null>;
-  authorize: (input: { requestId: string; profileId: string; revision: number }) => unknown;
-  restart: (runId: string) => Promise<unknown>;
+  authorize: (input: { requestId: string; profileId: string; revision: number }) => boolean;
+  canAuthorize: boolean;
+  restart: (runId: string, expectedRevision: number) => Promise<unknown>;
+  now?: () => number;
 }): Promise<{ kind: "not-saved" } | { kind: "failed"; message: string } | { kind: "restarted"; runs: readonly Pick<ResidentRunSummary, "id" | "taskId">[] }> {
   const revision = profile.revision + 1;
-  for (const run of runs) authorize({ requestId: residentRestartRequestId(run.id), profileId: profile.id, revision });
+  const armedAt = now();
+  const refused = runs.filter((run) => !authorize({ requestId: residentRestartRequestId(run.id), profileId: profile.id, revision }));
   const saved = await save();
   if (!saved) return { kind: "not-saved" };
   if (saved.revision !== revision) {
     return { kind: "failed", message: `Saved as revision ${saved.revision}, not the revision this click armed. Restart each run from its card.` };
   }
+  if (canAuthorize && refused.length > 0) {
+    return { kind: "failed", message: "Saved, but this click could not authorize every restart. Restart each run from its card." };
+  }
   let failure: string | null = null;
   for (const run of runs) {
-    try { await restart(run.id); }
+    // Leave margin for the daemon to consume the grant once the request arrives.
+    if (canAuthorize && now() - armedAt > CLICK_AUTHORIZATION_TTL_MS - RESTART_GRANT_MARGIN_MS) {
+      failure = "the save took too long for this click to restart every run. Restart the rest from their cards";
+      break;
+    }
+    try { await restart(run.id, revision); }
     catch (cause) { failure = cause instanceof Error ? cause.message : String(cause); }
   }
   return failure ? { kind: "failed", message: `Saved, but a restart failed: ${failure}` } : { kind: "restarted", runs };
 }
+
+/** How much of a click's lifetime a restart must have left when it is sent. */
+const RESTART_GRANT_MARGIN_MS = 3_000;
 
 /**
  * The editor for one resident profile, or for a new one.
@@ -243,7 +262,8 @@ export function ResidentProfileEditor({
     if (!base) return;
     const outcome = await saveAndRestartResidentRuns({
       profile: base, runs: [...liveRuns], save, authorize: authorizeResidentLaunch,
-      restart: (runId) => controlResident(runId, "restart"),
+      canAuthorize: canAuthorizeSessionControl(),
+      restart: (runId, revision) => controlResident(runId, "restart", revision),
     });
     if (outcome.kind === "failed") setError(outcome.message);
     // One replaced run is offered for completion here; with several, each old session's band offers it.

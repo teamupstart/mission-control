@@ -99,7 +99,8 @@ export function ResidentLoopControls({ mark, menu = false, feedback, sessionId, 
     setFeedback({ busy: true, error: null });
     let failure: string | null = null;
     try {
-      await controlResident(mark.runId, action);
+      // A restart launches exactly the revision its click armed, or is refused.
+      await controlResident(mark.runId, action, action === "restart" && mark.changedTo !== null ? mark.changedTo : undefined);
       // Restart leaves the original task open; offer to complete it now, from wherever this was.
       if (action === "restart") promptToComplete?.(mark.taskId);
     }

@@ -97,3 +97,6 @@ export interface ResidentLaunchAuthorizationReply {
 export const SESSION_CONTROL_DESKTOP_REQUIRED =
   "Changing session control requires the Mission Control desktop app and its own daemon. " +
   "Stop any standalone daemon, then reopen the desktop app.";
+
+/** How long the shell keeps a trusted click armed before the daemon must consume it. */
+export const CLICK_AUTHORIZATION_TTL_MS = 15_000;

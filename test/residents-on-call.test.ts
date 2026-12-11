@@ -152,29 +152,49 @@ test("on call, a hidden loop field that would block Save stays shown, marked inv
   assert.doesNotMatch(render({}), /Loop prompt|requested delay/, "nothing extra once it is valid");
 });
 
-test("Save and restart arms every replacement within the click, before the save is awaited, for the revision the save writes", async () => {
+test("Save and restart arms every replacement within the click, before the save is awaited, and names the revision the save writes", async () => {
   const events: string[] = [];
   let finishSave: (value: { id: string; revision: number }) => void = () => {};
   const pending = saveAndRestartResidentRuns({
     profile: { id: "desk", revision: 3 },
     runs: [{ id: "r1", taskId: "t1" }, { id: "r2", taskId: "t2" }],
     save: () => { events.push("save"); return new Promise((resolve) => { finishSave = resolve; }); },
-    authorize: (input) => { events.push(`authorize ${input.requestId} ${input.profileId}@${input.revision}`); },
-    restart: async (runId) => { events.push(`restart ${runId}`); },
+    authorize: (input) => { events.push(`authorize ${input.requestId} ${input.profileId}@${input.revision}`); return true; },
+    canAuthorize: true,
+    restart: async (runId, revision) => { events.push(`restart ${runId}@${revision}`); },
   });
   // Synchronously, still inside the click: both armed for revision 4, then the save started.
   assert.deepEqual(events, ["authorize resident-restart:r1 desk@4", "authorize resident-restart:r2 desk@4", "save"]);
   finishSave({ id: "desk", revision: 4 });
   assert.deepEqual(await pending, { kind: "restarted", runs: [{ id: "r1", taskId: "t1" }, { id: "r2", taskId: "t2" }] });
-  assert.deepEqual(events.slice(3), ["restart r1", "restart r2"]);
+  assert.deepEqual(events.slice(3), ["restart r1@4", "restart r2@4"], "each restart is bound to the revision this save wrote");
+});
 
-  const raced = await saveAndRestartResidentRuns({
-    profile: { id: "desk", revision: 3 }, runs: [{ id: "r1", taskId: "t1" }],
-    save: async () => ({ id: "desk", revision: 5 }), authorize: () => {}, restart: async () => { throw new Error("never"); },
-  });
-  assert.equal(raced.kind, "failed", "a save on another revision restarts nothing the click did not arm");
-  assert.deepEqual(await saveAndRestartResidentRuns({
-    profile: { id: "desk", revision: 3 }, runs: [{ id: "r1", taskId: "t1" }],
-    save: async () => null, authorize: () => {}, restart: async () => { throw new Error("never"); },
-  }), { kind: "not-saved" });
+test("Save and restart never restarts on authority the click no longer holds", async () => {
+  const never = async () => { throw new Error("restarted without authority"); };
+  const base = { profile: { id: "desk", revision: 3 }, runs: [{ id: "r1", taskId: "t1" }] };
+  // A save that lands on another revision.
+  assert.equal((await saveAndRestartResidentRuns({ ...base, save: async () => ({ id: "desk", revision: 5 }),
+    authorize: () => true, canAuthorize: true, restart: never })).kind, "failed");
+  // An unsaved draft.
+  assert.deepEqual(await saveAndRestartResidentRuns({ ...base, save: async () => null,
+    authorize: () => true, canAuthorize: true, restart: never }), { kind: "not-saved" });
+  // The shell refused to arm (an earlier grant for this run is still pending): saved, nothing restarted.
+  const refused = await saveAndRestartResidentRuns({ ...base, save: async () => ({ id: "desk", revision: 4 }),
+    authorize: () => false, canAuthorize: true, restart: never });
+  assert.equal(refused.kind, "failed");
+  assert.match(refused.kind === "failed" ? refused.message : "", /could not authorize every restart/);
+  // A save slower than the click's lifetime allows: the restart is not sent on an expiring grant.
+  let clock = 0;
+  const slow = await saveAndRestartResidentRuns({ ...base, now: () => clock,
+    save: async () => { clock += 13_000; return { id: "desk", revision: 4 }; },
+    authorize: () => true, canAuthorize: true, restart: never });
+  assert.match(slow.kind === "failed" ? slow.message : "", /took too long/);
+  // In a browser there is no click authority to hold: the restarts go ahead, bound to the revision.
+  const sent: string[] = [];
+  const browser = await saveAndRestartResidentRuns({ ...base, now: () => clock,
+    save: async () => { clock += 60_000; return { id: "desk", revision: 4 }; },
+    authorize: () => false, canAuthorize: false, restart: async (id, revision) => { sent.push(`${id}@${revision}`); } });
+  assert.equal(browser.kind, "restarted");
+  assert.deepEqual(sent, ["r1@4"]);
 });

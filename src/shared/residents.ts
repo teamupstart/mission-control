@@ -731,6 +731,16 @@ export interface ResidentRunSummary extends ResidentLoopStatus {
 }
 
 /** The launch request id Restart on new profile uses: one replacement per replaced run. */
+/**
+ * A restart's optional body: the profile revision the operator armed it for. When given, the
+ * restart is refused unless that is the revision it would launch, so a save that lands between
+ * the click and the restart never starts a replacement on a revision nobody chose.
+ */
+export const ResidentRestartRequestSchema = z.object({
+  expectedRevision: z.number().int().positive().optional(),
+});
+export type ResidentRestartRequest = z.infer<typeof ResidentRestartRequestSchema>;
+
 export function residentRestartRequestId(runId: string): string {
   return `resident-restart:${runId}`;
 }

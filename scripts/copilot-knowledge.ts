@@ -305,14 +305,28 @@ function renderSettings(): string {
   return parts.join("\n\n");
 }
 
+/**
+ * How a built-in resident runs, and which caps hold it. The rolling iteration and spend caps
+ * hold only loop wakes, so an on-call resident has none (docs/residents.md#on-call-residents):
+ * its stored cap is reported only as what a copy put on a loop would keep.
+ */
+export function residentLoopLine(loop: { enabled: boolean; spendCapUsd?: number | null }): string {
+  const cap = typeof loop.spendCapUsd === "number" ? `$${loop.spendCapUsd}` : null;
+  if (loop.enabled) {
+    return cap ? `Loops on its own schedule, with a ${cap} spend cap per rolling 24 hours.` : "Loops on its own schedule, with no spend cap.";
+  }
+  const copy = cap ? ` A copy you put on a loop keeps its ${cap} spend cap per rolling 24 hours.` : "";
+  return `On call: acts only when you talk to it after its opening turn, so no iteration or spend cap applies.${copy}`;
+}
+
 function renderResidents(): string {
   const rows = [...BUILTIN_RESIDENTS].sort(byLabel((resident) => resident.settings.identity.name)).map(({ id, settings }) => {
     const call = settings.identity.referenceName ? ` Reference name "${settings.identity.referenceName}".` : "";
-    const loop = settings.loop.enabled ? "Loops on its own schedule" : "Acts only when you talk to it after its opening turn";
+    const loop = residentLoopLine(settings.loop);
     const control = settings.authority.controlOtherSessions ? " Can control other sessions once your desktop Launch click grants it." : "";
     const flag = residentProfileFlag(id);
     const gate = flag ? ` Offered only with the \`${flag}\` flag on.` : "";
-    return `- **${settings.identity.name}** (\`${id}\`): ${cell(settings.identity.description)}${call} Runs ${settings.execution.agent} \`${settings.execution.model}\`. ${loop}, with a $${settings.loop.spendCapUsd} cap per rolling 24 hours.${control}${gate}`;
+    return `- **${settings.identity.name}** (\`${id}\`): ${cell(settings.identity.description)}${call} Runs ${settings.execution.agent} \`${settings.execution.model}\`. ${loop}${control}${gate}`;
   });
   return [
     "Mission Control ships these resident profiles. Launch one from Residents (`#/residents`); edit a copy with **Duplicate to edit**, because built-ins cannot be edited.",

@@ -11,10 +11,11 @@ import { tempDir } from "./temp-root.mjs";
 const root = resolve(import.meta.dirname, "..");
 const {
   COPILOT_RECIPE_RANGE, CopilotKnowledgeError, readCopilotManifest, readCopilotRecipes, renderCopilotDocsIndex,
-  renderCopilotKnowledge,
+  renderCopilotKnowledge, residentLoopLine,
 } = await import("../scripts/copilot-knowledge.ts");
 const { COPILOT_DIGEST, COPILOT_DIGEST_HASH } = await import("../src/server/copilot/knowledge.generated.ts");
-const { COPILOT_DIGEST_TOKEN_CAP, CopilotDocsIndexSchema, estimateCopilotTokens } = await import("../src/shared/copilot.ts");
+const { COPILOT_BYTES_PER_TOKEN, COPILOT_DIGEST_TOKEN_CAP, CopilotDocsIndexSchema, estimateCopilotTokens } = await import("../src/shared/copilot.ts");
+const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
 
 const fixtures: string[] = [];
 after(() => {
@@ -136,12 +137,51 @@ test("a missing doc or heading fails rather than rendering an empty section", ()
 // own output and the framing a one-character control result added. Tests never call a tokenizer.
 const FIXTURE_MEASURED_TOKENS = 2_761;
 
-test("the bytes / 3.5 estimate is within 15% of a measured token count", () => {
+// This pins the divisor against that one measurement. It cannot notice the real tokenizer drifting,
+// or the digest's text drifting from the fixture's density: re-measure when either is in doubt.
+test("the divisor is pinned at three bytes a token, which does not undercount the hand-measured fixture", () => {
   const fixture = readFileSync(join(root, "test", "fixtures", "copilot-token-fixture.md"), "utf8");
   const estimate = estimateCopilotTokens(fixture);
-  assert.equal(estimate, Math.ceil(Buffer.byteLength(fixture) / 3.5));
-  const error = Math.abs(estimate - FIXTURE_MEASURED_TOKENS) / FIXTURE_MEASURED_TOKENS;
-  assert.ok(error <= 0.15, `estimate ${estimate} is ${(error * 100).toFixed(1)}% from ${FIXTURE_MEASURED_TOKENS}`);
+  assert.equal(COPILOT_BYTES_PER_TOKEN, 3);
+  assert.equal(estimate, Math.ceil(Buffer.byteLength(fixture) / 3));
+  assert.ok(estimate >= FIXTURE_MEASURED_TOKENS, `estimate ${estimate} undercounts the measured ${FIXTURE_MEASURED_TOKENS}`);
+  const error = (estimate - FIXTURE_MEASURED_TOKENS) / FIXTURE_MEASURED_TOKENS;
+  assert.ok(error <= 0.15, `estimate ${estimate} is ${(error * 100).toFixed(1)}% over ${FIXTURE_MEASURED_TOKENS}`);
+});
+
+// The rolling iteration and spend caps hold only loop wakes (docs/residents.md#on-call-residents),
+// so Copilot must never tell anyone an on-call resident's spending is capped.
+const CAP_CLAIM = /\$\d[\d,.]*\s+(?:spend\s+)?cap|spend cap is/i;
+
+test("a built-in resident's line states a spend cap only when the resident loops", () => {
+  const lines = COPILOT_DIGEST.split("\n");
+  for (const { id, settings } of BUILTIN_RESIDENTS) {
+    const line = lines.find((candidate) => candidate.startsWith(`- **${settings.identity.name}** (\`${id}\`)`));
+    assert.ok(line, `${id} has a line in the residents section`);
+    if (settings.loop.enabled) {
+      if (settings.loop.spendCapUsd != null) assert.match(line, new RegExp(`\\$${settings.loop.spendCapUsd} spend cap per rolling 24 hours`));
+      continue;
+    }
+    assert.match(line, /no iteration or spend cap applies/, line);
+    const claims = line.split(/(?<=\.)\s+/).filter((sentence) => CAP_CLAIM.test(sentence));
+    for (const sentence of claims) assert.match(sentence, /copy you put on a loop/, `${id}: "${sentence}" states a cap an on-call resident does not have`);
+  }
+  assert.equal(residentLoopLine({ enabled: false, spendCapUsd: 40 }),
+    "On call: acts only when you talk to it after its opening turn, so no iteration or spend cap applies. A copy you put on a loop keeps its $40 spend cap per rolling 24 hours.");
+  assert.equal(residentLoopLine({ enabled: true, spendCapUsd: null }), "Loops on its own schedule, with no spend cap.");
+});
+
+test("a recipe that names an on-call built-in states its cap only for a copy on a loop", () => {
+  const onCall = BUILTIN_RESIDENTS.filter(({ settings }) => !settings.loop.enabled).map(({ settings }) => settings.identity.name);
+  assert.ok(onCall.length > 0, "a built-in ships on call");
+  const recipes = readCopilotRecipes(root, []);
+  for (const recipe of recipes) {
+    if (!onCall.some((name) => recipe.markdown.includes(name))) continue;
+    const sentences = recipe.markdown.replace(/\n(?!\n)/g, " ").split(/(?<=\.)\s+/);
+    for (const sentence of sentences.filter((candidate) => CAP_CLAIM.test(candidate))) {
+      assert.match(sentence, /copy you put on a loop/, `${recipe.file}: "${sentence}" states a cap an on-call resident does not have`);
+    }
+  }
 });
 
 test("the docs index keys every heading of every docs/*.md once, and holds each document once", () => {

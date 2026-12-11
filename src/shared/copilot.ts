@@ -9,11 +9,11 @@ export const COPILOT_DIGEST_TOKEN_CAP = 45_000;
 /** The generator warns above this, so growth is noticed before it fails a build. */
 export const COPILOT_DIGEST_TOKEN_WARN = 40_000;
 /**
- * Bytes per token for the estimate. Measured once against Claude's tokenizer on a docs fixture
- * (`test/copilot-knowledge.test.ts`), dense Markdown runs nearer three bytes a token, so the
- * estimate reads about 14% low there; the test holds it within 15%.
+ * Bytes per token for the estimate, chosen so the cap holds in real tokens. A docs fixture measured
+ * once against Claude's tokenizer (`test/copilot-knowledge.test.ts`) came to 3.02 bytes a token, so
+ * three bytes a token reads slightly high on dense Markdown rather than low.
  */
-export const COPILOT_BYTES_PER_TOKEN = 3.5;
+export const COPILOT_BYTES_PER_TOKEN = 3;
 /** The most `copilot_read_doc` returns in one page, in estimated tokens. */
 export const COPILOT_DOC_PAGE_TOKENS = 6_000;
 /** The most matches `copilot_search_docs` returns. */
@@ -23,7 +23,7 @@ export const COPILOT_EXCERPT_CHARS = 300;
 
 const utf8 = new TextEncoder();
 
-/** The size estimate every budget in the knowledge pack is measured in: `ceil(bytes / 3.5)`. */
+/** The size estimate every budget in the knowledge pack is measured in: `ceil(bytes / 3)`. */
 export function estimateCopilotTokens(text: string): number {
   return Math.ceil(utf8.encode(text).length / COPILOT_BYTES_PER_TOKEN);
 }

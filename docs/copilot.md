@@ -66,9 +66,11 @@ generator fails.
 
 The digest may be at most **45,000 estimated tokens**. The generator warns above 40,000 and fails
 above 45,000, and it fails any section over its own budget, so one growing doc cannot crowd out the
-others. The estimate is `ceil(bytes / 3.5)`. A docs fixture measured once with Claude's tokenizer came to
-2,761 tokens against an estimate of 2,382, so on dense Markdown the estimate runs about 14% low;
-the test fails if it drifts beyond 15%. Tests never call a tokenizer service.
+others. The estimate is `ceil(bytes / 3)`, chosen so the cap holds in real tokens: a docs fixture
+measured once with Claude's tokenizer came to 2,761 tokens, about 3.02 bytes a token, and three
+bytes a token estimates it at 2,779. The test pins the divisor against that one measurement and
+fails if the estimate would undercount it. It cannot notice the tokenizer changing, so measure
+again if that is in doubt. Tests never call a tokenizer service.
 
 ### Keeping it fresh
 

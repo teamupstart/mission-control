@@ -642,12 +642,6 @@ async function smokeModPlugin(name) {
 }
 
 /**
- * Prove the second Vite entry is a real isolated document and Mermaid remains outside
- * the dashboard's initial static import graph. A missing file would otherwise be answered
- * by the daemon's SPA fallback, which looks like a successful HTTP load until the bridge
- * times out in front of a checkout file.
- */
-/**
  * Copilot's docs index (`dist/copilot/docs-index.json`): the packaged app has no `docs/`, so the
  * lookup tools answer only from this file. A build that skipped it ships a Copilot that can search
  * nothing.
@@ -667,6 +661,12 @@ async function smokeCopilotDocsIndex() {
   console.log(`[smoke] Copilot docs index carries ${keys.size} doc sections`);
 }
 
+/**
+ * Prove the second Vite entry is a real isolated document and Mermaid remains outside
+ * the dashboard's initial static import graph. A missing file would otherwise be answered
+ * by the daemon's SPA fallback, which looks like a successful HTTP load until the bridge
+ * times out in front of a checkout file.
+ */
 async function smokeMermaidRenderer() {
   const webRoot = resolve("dist/web");
   const rendererHtmlPath = join(webRoot, "mermaid-renderer.html");

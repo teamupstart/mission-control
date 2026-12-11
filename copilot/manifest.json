@@ -3,31 +3,31 @@
     {
       "id": "rules",
       "title": "Copilot's rules",
-      "budgetTokens": 1200,
+      "budgetTokens": 1400,
       "source": { "doc": "copilot/rules.md" }
     },
     {
       "id": "concepts",
       "title": "Concepts and glossary",
-      "budgetTokens": 5000,
+      "budgetTokens": 5900,
       "source": { "doc": "docs/glossary.md", "anchors": ["glossary"] }
     },
     {
       "id": "overview",
       "title": "What Mission Control does",
-      "budgetTokens": 2700,
+      "budgetTokens": 3200,
       "source": { "doc": "docs/overview.md", "anchors": ["what-it-does"] }
     },
     {
       "id": "routes",
       "title": "Screens and their routes",
-      "budgetTokens": 1000,
+      "budgetTokens": 1200,
       "source": { "registry": "routes" }
     },
     {
       "id": "screens",
       "title": "The Line, the palette and tours",
-      "budgetTokens": 4600,
+      "budgetTokens": 5400,
       "source": {
         "doc": "docs/ui.md",
         "anchors": [
@@ -39,13 +39,13 @@
     {
       "id": "keyboard",
       "title": "Keyboard shortcuts",
-      "budgetTokens": 2800,
+      "budgetTokens": 3300,
       "source": { "registry": "keyboard" }
     },
     {
       "id": "voice",
       "title": "Voice commands",
-      "budgetTokens": 5200,
+      "budgetTokens": 6100,
       "source": {
         "doc": "docs/voice.md",
         "anchors": [
@@ -60,55 +60,52 @@
     {
       "id": "residents",
       "title": "Built-in residents",
-      "budgetTokens": 1000,
+      "budgetTokens": 1200,
       "source": { "registry": "residents" }
     },
     {
       "id": "residents-guide",
       "title": "Running residents",
-      "budgetTokens": 4400,
+      "budgetTokens": 5200,
       "source": {
         "doc": "docs/residents.md",
         "anchors": [
           { "anchor": "residents", "intro": true },
           { "anchor": "launching-a-resident", "intro": true },
           "lifecycle",
-          "on-call-residents",
-          "active-hours"
+          "on-call-residents"
         ]
       }
     },
     {
       "id": "tasks",
       "title": "Dispatch, the backlog and task kinds",
-      "budgetTokens": 5800,
+      "budgetTokens": 6800,
       "source": {
         "doc": "docs/dispatch-and-backlog.md",
         "anchors": [
           { "anchor": "dispatch-an-agent", "intro": true },
-          "task-kinds",
-          "hold-a-backlog-item-back"
+          "task-kinds"
         ]
       }
     },
     {
       "id": "workflows",
       "title": "Workflows, review and shipping",
-      "budgetTokens": 3400,
+      "budgetTokens": 4000,
       "source": {
         "doc": "docs/inspector-and-shipping.md",
         "anchors": [
           { "anchor": "github-inspector-automated-pr-review", "intro": true },
           { "anchor": "shipping-yolo-mode", "intro": true },
-          "it-needs-the-github-inspector-fully-on",
-          "why-it-did-not-merge"
+          "it-needs-the-github-inspector-fully-on"
         ]
       }
     },
     {
       "id": "workflow-library",
       "title": "Workflows and runs",
-      "budgetTokens": 2600,
+      "budgetTokens": 3100,
       "source": {
         "doc": "docs/workflows.md",
         "anchors": [
@@ -120,31 +117,31 @@
     {
       "id": "settings",
       "title": "Settings",
-      "budgetTokens": 2800,
+      "budgetTokens": 3300,
       "source": { "registry": "settings" }
     },
     {
       "id": "flags",
       "title": "Feature flags",
-      "budgetTokens": 4200,
+      "budgetTokens": 4900,
       "source": { "registry": "flags" }
     },
     {
       "id": "recipes",
       "title": "How do I: recipes",
-      "budgetTokens": 8000,
+      "budgetTokens": 9400,
       "source": { "recipes": "copilot/recipes" }
     },
     {
       "id": "troubleshooting",
       "title": "Troubleshooting: symptoms",
-      "budgetTokens": 700,
+      "budgetTokens": 1000,
       "source": { "doc": "docs/troubleshooting.md", "anchors": ["troubleshooting"], "outline": true }
     },
     {
       "id": "docs",
       "title": "The docs",
-      "budgetTokens": 1400,
+      "budgetTokens": 1700,
       "source": { "registry": "docs" }
     }
   ]

@@ -1849,6 +1849,49 @@ test("a same-version rebuild that repairs a load error is judged on the listing 
   }
 });
 
+test("a same-version rebuild that introduces a load error is caught by the listing taken after publishing", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    writeModBuild(r.source, "2.2.0", 'fetch("/api/health"); fetch("/dispatch/inbox"); /* broken */');
+    let lists = 0;
+    const exec = async (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number }) => {
+      const real = await realExec(file, args, options);
+      if (args[1] !== "list" || args[2] !== "--json") return real;
+      lists += 1;
+      // Healthy before the publish, a load error after it.
+      if (lists === 1) return real;
+      const rows = (JSON.parse(real.stdout) as Array<Record<string, unknown>>).map((row) => (row.id === MOD_ID ? { ...row, errors: ["hooks failed to load"] } : row));
+      return { ...real, stdout: JSON.stringify(rows) };
+    };
+    const result = await runModStep({ live: false, deps: { env: r.env, exec } });
+    assert.equal(result.status, "failed", result.message);
+    assert.match(result.message, /failed to load: hooks failed to load/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a post-publish listing that cannot be read is reported, not replaced by the stale one", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    writeModBuild(r.source, "2.2.0", 'fetch("/api/health"); fetch("/dispatch/inbox"); /* rebuilt */');
+    let lists = 0;
+    const exec = async (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number }) => {
+      const real = await realExec(file, args, options);
+      if (args[1] !== "list" || args[2] !== "--json") return real;
+      lists += 1;
+      return lists === 1 ? real : { code: 1, stdout: "", stderr: "list timed out" };
+    };
+    const result = await runModStep({ live: false, deps: { env: r.env, exec } });
+    assert.equal(result.status, "failed", result.message);
+    assert.match(result.message, /`claude plugin list` failed: list timed out/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
 test("a v1 uninstall that exits 0 but leaves v1 listed is a failure, never a reported success", async () => {
   const r = await rig();
   try {

@@ -148,14 +148,15 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
 
   if (deps.runCache && certified) deps.runCache.modCalls = certified;
   // v1 is detected from the listing taken before anything was published. v2's own load status is read
-  // again now: the swap can repair a same-version plugin that loads in place, so the earlier errors are stale.
-  // Only a listing that showed load errors can have gone stale; any other run needs no second look.
-  const fresh = published && (before.mod?.errors.length ?? 0) > 0 ? await readInstalledMod(claude, deps) : before;
-  const current: InstalledListing = "error" in fresh ? before : fresh;
-  const installed = current.mod;
+  // again now when v2 was already installed: the swap can repair or break a same-version plugin that
+  // loads in place, so the earlier errors are stale either way.
   const other = before.mods[RETIRED_MOD];
   // From here on, a failure leaves a user-scope v1 installed until its uninstall below succeeds.
   retiredLeft = other?.scope === "user";
+  const fresh = published && before.mod ? await readInstalledMod(claude, deps) : before;
+  if ("error" in fresh) return fail(fresh.error);
+  const current: InstalledListing = fresh;
+  const installed = current.mod;
   const replacing = installed?.scope === "user";
   if (marketplace.path === modDir && installed && installed.enabled && installed.scope === "user" && installed.version === staged) {
     // v2 is right as it is; only a v1 beside it needs to go, and v2 is never uninstalled for that. The

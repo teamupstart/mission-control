@@ -8099,12 +8099,102 @@ a.btn {
 .inbox-gate {
   border-left: 3px solid var(--border);
 }
+/* The head of every item in the inbox pane (`InboxHead`): the session name on its own line,
+   wrapped in full, with the item's actions at its right, and below it "call sign · time · kind".
+   The actions wrap under the name when the pane is too narrow for both, rather than squeezing it. */
 .inbox-head {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
   font-size: 13px;
+}
+.inbox-head-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.inbox-head-line > .agent-dot,
+.inbox-head-line > .inbox-glyph {
+  flex: none;
+  align-self: center;
+}
+.inbox-head-name {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+/* An untitled session with a call sign is named by the call sign alone, in the call sign's colour. */
+.inbox-head-callsign {
+  color: var(--voice-listening);
+}
+.inbox-head-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.inbox-head-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.inbox-head-facts > * + *::before {
+  content: "·" / "";
+  margin: 0 5px;
+  color: var(--dim);
+}
+/* The call sign as one fact in the head's second line: its colour and microphone, no pill. */
+.cs-mark.cs-inline {
+  line-height: inherit;
+}
+/* A list row's first line, and the report reader's byline: the call sign chip (or the kind's
+   glyph), then the session name, which is cut short before the chip ever is. */
+.inbox-subject {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Never cut the chip: `.cs-chip`'s 40% cap resolves against this shrink-to-fit span, and with no
+   name beside it (an untitled session) that cap collapses the call sign to its opening quote. */
+.inbox-subject .cs-mark {
+  flex: none;
+  max-width: none;
+}
+.inbox-subject-glyph {
+  flex: none;
+  color: var(--muted);
+}
+.inbox-subject-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.inbox-subject-name.is-untitled,
+.inbox-head-name.is-untitled {
+  font-style: italic;
+  font-weight: 500;
+  color: var(--muted);
+}
+.report-document-from {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: middle;
+  font-size: 12px;
 }
 .inbox-spacer {
   flex: 1 1 auto;
@@ -8446,7 +8536,8 @@ a.btn {
   outline: 2px solid var(--select);
   outline-offset: -2px;
 }
-.inbox-split-row-title {
+/* A list row's first line: who it is about (`InboxSubjectName`). */
+.inbox-split-row-subject {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -8455,44 +8546,58 @@ a.btn {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 /* Rows settled on another page read quieter, so the eye lands on what this pane can settle. */
-.inbox-split-row.is-quiet .inbox-split-row-title {
+.inbox-split-row.is-quiet .inbox-split-row-subject {
   font-weight: 450;
   color: var(--muted);
+}
+/* A row from the same session as the row above it says so quietly: its session name is muted. */
+.inbox-split-row.is-follow-on .inbox-subject-name {
+  font-weight: 450;
+  color: var(--dim);
+}
+.inbox-split-row.is-follow-on .inbox-subject .cs-mark {
+  opacity: 0.6;
 }
 .inbox-split-row-age {
   font-size: 11px;
   color: var(--dim);
 }
-.inbox-split-row-meta {
+/* A list row's second line: the item itself (the question, the report title), then its kind. */
+.inbox-split-row-title {
   grid-column: 1 / 3;
-  overflow: hidden;
-  font-size: 11.5px;
+  display: flex;
+  min-width: 0;
+  font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
-/* A row naming a call sign (`AgentNameWithCallSign`, compact): the title ellipsises and the
-   pill never does, as on the Console rail. The trailing facts keep their leading spaces. */
-.inbox-split-row-meta:has(> .cs-mark) {
-  display: flex;
-  align-items: center;
-}
-.inbox-split-row-meta:has(> .cs-mark) > * {
-  flex: none;
-  white-space: pre;
-}
-.inbox-split-row-meta:has(> .cs-mark) > strong {
-  flex: 0 1 auto;
+/* The item gives way with an ellipsis; its kind and position after it never do. Clipping the
+   whole line instead pushed them past the list's edge, out of sight and out of the panel. */
+.inbox-split-row-item {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.inbox-split-row-meta > .cs-mark {
-  margin-left: 6px;
+.inbox-split-row-kind {
+  flex: none;
+  white-space: pre;
+}
+.inbox-split-row.is-unread .inbox-split-row-title {
+  color: var(--fg);
+}
+/* The composer of a Reply or a Report (`InboxAnswer`), docked at the foot of the pane so it stays
+   in reach under a long body. */
+.inbox-split-pane .inbox-composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
 }
 .inbox-split-unread {
   flex: 0 0 auto;
@@ -39816,23 +39921,52 @@ body.foreman-sidecar-open .modal-backdrop {
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
-.intent-card-current {
-  max-height: 220px;
+/* The card's free text (`QuestionBody`): what caused it, the current intent, and the proposed
+   intent's preview. Each scrolls inside its own bounded box, so a long report never pushes the
+   box and the answers out of reach. Scoped to the card to outrank the plan reader's padding and
+   type, which `QuestionBody` brings with it, and to style an empty box the same way. */
+.intent-card .intent-card-text {
+  max-height: 240px;
   overflow-y: auto;
   padding: 8px 10px;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   background: var(--panel-2);
-  color: var(--muted);
+  color: var(--fg);
   font-size: 12.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.intent-card-current :first-child {
-  margin-top: 0;
+/* The intent as it stands reads quieter than the text that would change it. */
+.intent-card .intent-card-current {
+  max-height: 220px;
+  color: var(--muted);
 }
-.intent-card-current :last-child {
-  margin-bottom: 0;
+/* As tall as the box it stands in for, so switching between them does not move the answers. */
+.intent-card .intent-card-preview {
+  min-height: 140px;
+}
+/* The chip keeps the plan reader's `--bg-2`, which is also the card body's colour a gap sits on,
+   so it gains an edge to stay a chip on either ground. */
+.intent-card .intent-card-text :not(pre) > code,
+.intent-card .intent-card-gap :not(pre) > code {
+  box-shadow: inset 0 0 0 1px var(--border-soft);
+}
+/* A fence in a 12.5px box: the plan reader's 12px of padding would outweigh the text. The block
+   spacing above it stays the question body's. */
+.intent-card .intent-card-text pre {
+  padding: 8px 10px;
+}
+.intent-card-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+}
+.intent-card-mode {
+  padding: 2px 8px;
+  font-size: 11.5px;
 }
 .intent-card .intent-editor-text {
   min-height: 140px;
@@ -39854,6 +39988,13 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .intent-card-gaps li + li {
   margin-top: 4px;
+}
+/* A gap is Markdown inside its list item: the item supplies the type and the spacing. */
+.intent-card .intent-card-gap {
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
 }
 /* The checkbox leads the row here: it qualifies both answers, not only the last button. */
 .intent-card-actions .decisions-standing-approval {

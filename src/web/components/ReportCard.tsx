@@ -6,6 +6,8 @@ import { useContext, type ReactNode } from "react";
 import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import { useReportAuthorIdentity, type ReportPublishState } from "../lib/sessionReports.ts";
 import { relativeTime } from "../lib/format.ts";
+import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
+import { InboxHead } from "./InboxHead.tsx";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxAnswer } from "./InboxAnswer.tsx";
 import { PlanView } from "./PlanView.tsx";
@@ -111,16 +113,17 @@ export function ReportCard({
 }): React.JSX.Element {
   const author = useReportAuthorIdentity(report.author);
   const name = spokenNameLabel(author);
+  const subject = useAuthorSubject(report);
   const voice = !!useContext(VoiceAnswersContext);
   const speaker = useContext(VoiceRosterContext).find(r => r.key === report.author.key || r.taskId && r.taskId === report.taskId || r.sessionId === report.sessionId);
   const updated = reportUpdatedNote(report.version);
   const bodyId = `report-body-${report.id}`;
   // A report opened from its notification may already be read; there is nothing to mark.
-  const markRead = report.readAt === null ? (
+  const markRead = (drafting: boolean) => report.readAt === null ? (
     <InboxActionButton
       action="mark-read"
       name={author}
-      className="btn btn-primary"
+      className={drafting ? "btn" : "btn btn-primary"}
       tooltip="Mark this report read (Cmd+Enter). It leaves the inbox and the to read figure, the next report opens, and it stays in its session"
       cardOpen
       dialogDefault
@@ -159,16 +162,21 @@ export function ReportCard({
   // The card's one row of controls, drawn here once for every kind of answer: Mark read (the
   // dialog's default for Cmd+Enter) leads, then the answer's own button when it has one, and Mute
   // and Dismiss sit at the far edge. `InboxAnswer` hands over only its button.
-  const actionRow = (answer: ReactNode) => (
+  const actionRow = (answer: ReactNode, drafting: boolean) => (
     <div className="agent-report-actions">
-      {markRead}
+      {markRead(drafting)}
       {answer}
       <span className="inbox-spacer" />
       {noiseControls}
     </div>
   );
   return (
-    <article data-voice-kind={voice && open ? "report" : undefined} data-voice-id={report.id} data-voice-session={report.sessionId} data-voice-key={speaker?.key} className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${report.title}`}>
+    <article data-voice-kind={voice && open ? "report" : undefined} data-voice-id={report.id} data-voice-session={report.sessionId} data-voice-key={speaker?.key} className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${report.title}, from ${inboxSubjectText(subject)}`}>
+      <InboxHead
+        subject={subject}
+        lead={<span className="inbox-glyph" aria-hidden>✉</span>}
+        facts={[relativeTime(report.createdAt, now), "Report", updated]}
+      />
       <div className="agent-report-head">
         <InboxActionButton
           action="toggle"
@@ -180,11 +188,6 @@ export function ReportCard({
           ariaControls={open ? bodyId : undefined}
           onClick={onToggle}
         />
-        <span className="agent-report-meta">
-          <strong>{name}</strong>
-          <span className="dim"> · {relativeTime(report.createdAt, now)}</span>
-          {updated && <span className="dim"> · {updated}</span>}
-        </span>
       </div>
       {open && (
         <div className="agent-report-body" id={bodyId}>

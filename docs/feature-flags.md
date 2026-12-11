@@ -13,6 +13,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
 [Achievements](achievements.md) (`achievements`) and
+[Copilot](copilot.md) (`copilot`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
@@ -299,6 +300,7 @@ authority require an operator. Each new feature flag declares its session policy
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
 | `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
+| `copilot` | preview | The Copilot docs lookup routes (`POST /mcp/copilot/docs/search` and `POST /mcp/copilot/docs/read`, behind `copilot_search_docs` and `copilot_read_doc`). Off, both routes answer 404. Not gated: the generated knowledge digest and `dist/copilot/docs-index.json`, which every build carries. Copilot itself can never switch the flag off | [Copilot](copilot.md) |
 | `outcome-ledger` | preview | The outcome ledger's completion write (one `task_outcomes` row per task completion, from both writers of `done`), the durable `session_retro_corrections` signal and its 180-day startup prune, the retro report route (`POST /mcp/retros/outcome`, behind `report_retro_outcome`), and `GET /api/outcomes`, `GET /api/outcomes/:id` and `GET /api/lessons`. Off, nothing is written, the routes answer 404, and completion behaves as before. Not gated: the schema 121 and 122 migrations that create the empty tables, the `report_retro_outcome` tool and its launch grant, the retro skill's reporting step, and the review id on a waited `request_plan_decisions` result | [Outcome ledger](outcome-ledger.md) |
 | `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
 | `inbox-launch-failures` | preview | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start (preview)](attention-and-alerts.md#did-not-start-preview) |
@@ -349,10 +351,13 @@ an edit tagged **your click**, the session's **Intent notice**, a classifier ame
 **no click** and reverted, and no tab with the flag off.
 `e2e/specs/intent-proposal-card.spec.ts` checks a classifier `replace` in a Foreman-invited
 session filing one card with the tab's pip at 1, a refused workflow submission, and an edited
-Accept tagged **your click**. `e2e/specs/intent-stop-asking.spec.ts` checks the card's checkbox,
+Accept tagged **your click**. `e2e/specs/intent-proposal-card-markdown.spec.ts` checks that a
+subagent hand-back files no card, and that the card in the title-bar Inbox renders your message's
+Markdown with its raw HTML inert, scrolls a long message in its box, and previews and accepts an
+edited box. `e2e/specs/intent-stop-asking.spec.ts` checks the card's checkbox,
 the Intent tab's switch, and a later `replace` applied with no card and tagged **no click**.
 `e2e/specs/intent-foreman-mismatch.spec.ts` checks the real Foreman worker filing one mismatch
-card with its reason, gaps and draft, Keep sending the gaps with no second card for the episode,
+card with its reason, its gaps rendered as Markdown and its draft, Keep sending the gaps with no second card for the episode,
 and an edited Accept tagged **your click**.
 `e2e/specs/intent-carry-over.spec.ts`
 checks that a task's next conversation starts from the edited intent with a **Carried over**

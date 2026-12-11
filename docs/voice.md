@@ -954,7 +954,7 @@ over. That entry is then judged in this order, and the first rule that applies d
 | --- | --- | --- |
 | `resend-nothing` | Recently heard holds no message | “Nothing to resend. No unsent voice message since Mission Control started.” (or “since Voice was turned on”, “since Recently heard was cleared at 14:03”, or “in Recently heard” once its messages have aged out of the 50-entry list) |
 | `resend-stop` | It is an addressed stop | “Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna.” |
-| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
+| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits. A card counting down only to agents that cannot receive it (stopped, as delivery would find them now) is not in flight: its words are resent | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
 | `resend-duplicate` | It already has a resend choosing, counting down or delivered | “Already resent. That message was resent to Luna 20 seconds ago.” |
 | `resend-delivered` | Every part was sent | “Already delivered. Your last message went to Steve. Nothing was sent to Luna.” |
 | `resend-two-parts` | Two parts were not delivered | “Not resent. Your last message had two unsent parts. Say each again.” |
@@ -972,6 +972,7 @@ The words sent are the original message words with the spoken address removed:
 | Push-to-talk “Not sent” (no recipient running, or the cards full) | The whole utterance |
 | An open **Who is this for?** card | The message it holds. The card closes as cancelled, “Resent to Luna” |
 | Cancelled, failed, not running or unavailable | The card's message words |
+| A card still counting down to a stopped agent (“Nova, check the build” with Nova stopped) | The card's message words. That card ends at once as not running, “Nova isn't running. Nothing was sent.” |
 | A split with one part sent | The undelivered part's words |
 
 **The card.** A resend card reads “Resend to Luna”, the words, and one line on where they came
@@ -1837,8 +1838,9 @@ With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by d
 with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
 filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
 works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
-reply is in your inbox." and a row appears under **Replies** with Finch's name, the age and the
-written reply.
+reply is in your inbox." and a row appears under **Replies** naming Finch's session beside its
+call sign, with the age and the written reply. See
+[Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 **When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
 `covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
@@ -2253,7 +2255,9 @@ session's own title, and its Open button is named by that title (`voiceCardsShow
   still matches it, and voice still routes to it.
 
 The Console rail row has room for one compact pill after its title, which it draws for every
-style but Off. Each style reads "Call sign Juniper" to a screen reader. The choice is
+style but Off. The attention inbox draws the call sign its own way whatever the style: a chip
+before the session's name in each row, and first on the line under the name in an open item's
+header (see [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox)). Each style reads "Call sign Juniper" to a screen reader. The choice is
 `callSignCardStyle` in the UI config (`CALL_SIGN_CARD_STYLES` in `src/shared/protocol.ts`), stored
 and searchable like the other Display choices, and applies to both listening modes. The decision and its
 four variants were picked from mock-ups with the operator; the variants were kept as choices.

@@ -220,16 +220,19 @@ function snoozedRowHead(session: Session, residentRuns: { taskId: string; colorI
     createElement(ResidentNamesContext.Provider, { value: runs },
       createElement(SnoozedInboxRow, { review: snoozed("judgment"), session })),
   );
-  return /<div class="inbox-head">.*?(<strong[^>]*>[^<]*<\/strong>)/.exec(html)![1]!;
+  return /<header class="inbox-head">.*?(<strong[^>]*>[^<]*<\/strong>)/.exec(html)![1]!;
 }
 
 test("a snoozed row names its agent by the one rule, a resident in its board colour", () => {
   const named = mkSession({ id: "s1", name: "add-lint", task: mkTaskSummary({ id: "t1", title: "Add a linter" }) });
-  assert.equal(snoozedRowHead(named), "<strong>Add a linter</strong>");
+  assert.equal(snoozedRowHead(named), '<strong class="inbox-head-name">Add a linter</strong>');
   assert.equal(
     snoozedRowHead(named, [{ taskId: "t1", name: "Linter watcher", colorId: "teal" }]),
-    '<strong class="agent-name-resident" style="--resident:var(--resident-teal)">Linter watcher</strong>',
+    '<strong class="inbox-head-name agent-name-resident" style="--resident:var(--resident-teal)">Linter watcher</strong>',
   );
   // With nothing to name it, the rule's own fallback replaces the row's.
-  assert.equal(snoozedRowHead(mkSession({ id: "s2", name: "", task: null })), "<strong>a session</strong>");
+  assert.equal(
+    snoozedRowHead(mkSession({ id: "s2", name: "", task: null })),
+    '<strong class="inbox-head-name is-untitled">a session</strong>',
+  );
 });

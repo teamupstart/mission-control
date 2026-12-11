@@ -27,6 +27,8 @@ import { BlankableSpokenNameSchema } from "./voice-names.ts";
 import { SpeakerVoiceIdSchema } from "./voice-announcements.ts";
 import { THINKING_LEVELS } from "./types.ts";
 import type { AgentType } from "./types.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID } from "./feature-flag-registry.ts";
+import type { FeatureFlagId } from "./feature-flags.ts";
 
 export const RESIDENT_OPERATOR_PAUSE_REASON = "Paused by operator";
 /**
@@ -616,6 +618,15 @@ export interface ResidentProfile {
  */
 export const BUILTIN_RESIDENT_PROFILE_ID_PREFIX = "builtin:";
 export const BUG_FIX_INSPECTOR_PROFILE_ID = `${BUILTIN_RESIDENT_PROFILE_ID_PREFIX}bug-fix-inspector`;
+
+/**
+ * The preview flag a built-in resident profile follows, or null for one that is always offered.
+ * While the flag is off the profile is neither listed nor launched; its revisions stay for any
+ * run that pinned them.
+ */
+export function residentProfileFlag(id: string): FeatureFlagId | null {
+  return id === BUG_FIX_INSPECTOR_PROFILE_ID ? BUG_FIX_INSPECTOR_FLAG_ID : null;
+}
 
 export function isBuiltinResidentProfileId(id: string): boolean {
   return id.startsWith(BUILTIN_RESIDENT_PROFILE_ID_PREFIX);

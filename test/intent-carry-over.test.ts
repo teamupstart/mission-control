@@ -223,6 +223,28 @@ test("a clock that steps back neither carries a superseded text nor hides a carr
   assert.equal(registry.intentCarriedOver(second.id), true);
 });
 
+test("a subscriber that throws after the seed commits does not stop the intent notice", () => {
+  const registry = new Registry();
+  const { second } = secondConversation(registry, "carry-publish-throws");
+  const sent = outbox();
+  const stop = registry.subscribe((event) => {
+    if (event.type === "session_upsert") throw new Error("subscriber failed");
+  });
+  const quiet = console.error;
+  console.error = () => {};
+  let goal;
+  try {
+    goal = registry.captureAcceptedPrompt(second.id, PROMPT, noteKeyFor(second), 4_000);
+  } finally {
+    console.error = quiet;
+    stop();
+  }
+  assert.equal(goal?.objective, EDITED, "the carry-over committed");
+  assert.equal(history(second)[0]!.origin, "carry_over");
+  assert.equal(sent.length, 1, "the session is still told");
+  assert.equal(db.getSessionIntentChange(history(second)[0]!.id)?.notice, "sent");
+});
+
 test("a terminal launch's composed prompt is recognised by its launch marker as the dispatched prompt", () => {
   const registry = new Registry();
   const { second } = secondConversation(registry, "carry-launch-marker");

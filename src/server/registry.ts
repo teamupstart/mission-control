@@ -12100,7 +12100,13 @@ export class Registry extends EventEmitter {
     }, now);
     if (!prepared) return null;
     const change = prepared.persist();
-    prepared.publish();
+    // The seed has committed: a failing subscriber must not stop the session being told, since
+    // the next prompt sees the carried objective and never seeds (or notifies) again.
+    try {
+      prepared.publish();
+    } catch (error) {
+      console.error(`[intent] publishing the carry-over of ${s.id} failed:`, error instanceof Error ? error.message : String(error));
+    }
     // After the commit: the session is told the intent it now works to. Its first turn is in
     // progress, so the notice queues behind it (contract C4).
     sendIntentNotice(s.id, intentChangedNotice(prepared.goal.objectiveVersion, objective), change?.id);

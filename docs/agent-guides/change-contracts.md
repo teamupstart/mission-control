@@ -698,6 +698,41 @@ A workflow run copies the human's ask - raw goal, refined goal, and human decisi
 that run is reviewed against the copy. The session Goal remains live and remains the
 conversation's displayed objective; it is simply not what a review is judged by.
 
+The copy changes only when the operator approves a new intent (editable intent, behind the
+`editable-intent` preview). `workflow_runs.intent_json` and `run_criteria_json` stay write-once:
+they are the intent the run was created with. Each later intent the operator applied to the run
+is a row of the append-only `workflow_run_intent_adoptions`, keyed by `(run_id, sequence)`: the
+full snapshot, its criteria once compacted, the change-log row that caused it, the actor, the
+surface, the round it took effect after, and the time.
+
+- **The newest adoption is the run's intent.** `WorkflowStore` reads it beside every run row
+  (`withIntentAdoption`), and `parseWorkflowRunRow` hands `readRunIntent` the adoption's two
+  halves in place of the creation columns, so every consumer of `run.intent` and `run.criteria`,
+  `duplicatePublicationProof` included, reads the approved intent with no change of its own. A
+  run with no adoption parses exactly as it did before adoptions existed.
+- **A clicked change that alters the text writes an adoption for every live frozen run of the
+  conversation, inside its own transaction.** `Registry.prepareIntentChange` asks the one writer
+  the workflow manager registers (`setIntentAdoptionWriter`, contract C3) for prepared adoptions,
+  built before the transaction from the Goal about to be written, as run creation reads its
+  snapshot before inserting. Their `persist` runs inside the change's `persist`, after the log
+  row, so the Goal, the log row and the adoptions commit or roll back together. A run whose
+  conversation cannot be read, or whose snapshot could not be stored, gets no adoption and shows
+  as behind. With the preview off the writer prepares nothing.
+- **An unclicked change writes none, and a relayed amendment writes none.** The Intent tab and
+  the run's Intent pane show the run is behind (`runIntentCurrency`) and offer **Apply to this
+  run**: `POST /api/workflow-runs/:id/adopt-intent` for the operator and
+  `POST /dispatch/tasks/:taskId/adopt-intent` for `mctl`, each with the expected intent version.
+  A finished run, a run that never froze its intent, and a run already current are refused.
+- **Criteria are compacted once per adoption.** The claim key is the run and its adoption
+  sequence, and `freezeRunCriteria` writes the newest adoption's `criteria_json` under the same
+  compare-and-set. A capture whose basis moved while it ran (an adoption landed mid-capture)
+  neither stores criteria nor reads the new adoption's: it finishes on the basis it started with.
+- **No judge pass earned before an adoption is reused.** `priorPassedJudge` reuses only a pass
+  from a round after the newest adoption's `after_round`. Rounds start at 1, so a run with no
+  adoption is unaffected.
+- **An adoption starts no round.** A parked run whose checkout is unchanged is not withheld from
+  resuming only for that reason when an adoption is newer than its last judged round.
+
 The hazard this closes is not hypothetical and not a hook bug. `captureHookGoalPrompt` reports
 every prompt typed into the pane, and a workflow's own repair packets are typed into the pane, so
 the Goal is a channel Mission Control writes to itself. Reading it per submission let one run
@@ -750,8 +785,8 @@ than by the code under review.
   author claim ids onto the run's criteria, so they live on the submission's context snapshot and
   are reconciled on every capture, against the previous submission's claims and mappings so a
   rephrased claim for an unchanged criterion still matches.
-- **There is no fingerprint comparison on the run-level reuse path.** Frozen intent cannot move,
-  so a comparison could only ever be true - and where a seam or a legacy row made it false, being
+- **There is no fingerprint comparison on the run-level reuse path.** Frozen intent moves only
+  by an adoption, which carries its own criteria column, so a comparison could only ever be true - and where a seam or a legacy row made it false, being
   false would silently restore per-submission compaction, which is the drift this replaced. The
   fingerprint is recorded WITH the criteria as provenance instead, and stamped onto every
   submission from the frozen snapshot rather than re-derived from the captured context.

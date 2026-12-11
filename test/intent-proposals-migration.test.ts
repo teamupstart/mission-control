@@ -33,8 +33,8 @@ test("a schema 130 database gains the intent card tables and keeps its reviews",
   db.closeDb();
 
   const upgraded = db.openDb();
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 131);
-  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 131);
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
+  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 131);
   assert.ok(tables().includes("intent_proposals"));
   assert.ok(tables().includes("intent_standing_approvals"));
   assert.equal(db.loadOpenIntentProposal("agent:nobody"), null);
@@ -47,5 +47,5 @@ test("a schema 130 database gains the intent card tables and keeps its reviews",
   assert.equal(db.isStoredIntentCard(kept), false);
 
   db.closeDb();
-  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 131);
+  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
 });

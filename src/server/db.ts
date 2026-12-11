@@ -455,7 +455,9 @@ let db: DatabaseSync | undefined;
 //      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
 // 131: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
 //      new empty tables written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 131;
+// 132: run intent adoptions (`workflow_run_intent_adoptions`), a new empty append-only table
+//      written only while the `editable-intent` flag is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 132;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6572,6 +6574,7 @@ function migrate(d: DatabaseSync): void {
 
   migrateIntentChangeLog(d);
   migrateIntentProposals(d);
+  migrateRunIntentAdoptions(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -6908,6 +6911,35 @@ function migrateIntentProposals(d: DatabaseSync): void {
     } catch {}
     throw error;
   }
+}
+
+/**
+ * Run intent adoptions (schema 132, docs/plans/editable-intent phase 3). Append-only: one row per
+ * later intent the operator applied to a run in progress, numbered by `sequence` within the run.
+ * `workflow_runs.intent_json` stays the write-once intent the run was created with; a run reads its
+ * newest adoption instead when it has one (`WorkflowStore.getRun`). `intent_json` is the snapshot
+ * `freezeWorkflowRunIntent` minted, `criteria_json` is null until the first round after the
+ * adoption compacts it (compare-and-set, like `run_criteria_json`), `change_id` is the change-log row
+ * that caused it, and `after_round` is the run's newest round when it was written: no judge pass
+ * from that round or earlier is reused. Rows are never rewritten except for their criteria, and go
+ * with their run.
+ */
+function migrateRunIntentAdoptions(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS workflow_run_intent_adoptions (
+      run_id             TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      sequence           INTEGER NOT NULL,
+      intent_json        TEXT NOT NULL,
+      criteria_json      TEXT,
+      objective_version  INTEGER NOT NULL,
+      change_id          INTEGER,
+      actor              TEXT NOT NULL,
+      surface            TEXT,
+      after_round        INTEGER NOT NULL,
+      created_at         INTEGER NOT NULL,
+      PRIMARY KEY (run_id, sequence)
+    );
+  `);
 }
 
 /**

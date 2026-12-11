@@ -1,6 +1,14 @@
 import { hasOperatorHandoffHold } from "./goal.ts";
 import type { SessionGoal } from "./types.ts";
-import type { WorkflowSteeringNote } from "./workflow.ts";
+import {
+  workflowRunIsOpen,
+  type WorkflowHumanDecision,
+  type WorkflowRun,
+  type WorkflowRunIntentCurrency,
+  type WorkflowRunIntentState,
+  type WorkflowRunStatus,
+  type WorkflowSteeringNote,
+} from "./workflow.ts";
 
 // The editable intent's shared names (docs/plans/editable-intent, contract C1). The intent is a
 // Goal's `objective`; this module names who may change it, how each change is logged, and what the
@@ -84,7 +92,56 @@ export interface SessionIntentRead {
   proposal: SessionIntentProposalSummary | null;
   /** The task's stop-asking grant (phase 2). */
   stopAsking: IntentStopAsking;
+  /** Each live workflow run of the conversation and the intent version it reviews (phase 3). */
+  runs: SessionIntentRun[];
 }
+
+/** A live workflow run as the Intent tab shows it (contract C6, phase 3). */
+export interface SessionIntentRun extends WorkflowRunIntentCurrency {
+  runId: string;
+  workflowName: string;
+  status: WorkflowRunStatus;
+  /** The repository the run reviews, for a conversation with more than one. */
+  repoRoot: string | null;
+  /** False for a run created before intents were frozen: it reads the live intent and never adopts. */
+  frozen: boolean;
+  /**
+   * The run's intent state: `never_frozen` for a run created before intents were frozen, and
+   * `unreadable` for one whose frozen intent cannot be read, which reviews nothing and adopts nothing.
+   */
+  intentState: WorkflowRunIntentState;
+  /** How many later intents the operator applied to this run. */
+  adoptions: number;
+  /** The decisions on record in the run's intent snapshot, newest last, read-only. */
+  decisions: WorkflowHumanDecision[];
+}
+
+/**
+ * Whether a run reviews its conversation's current intent (phase 3). A run is behind when its
+ * conversation has an intent and the run reviews an older version, or one with no version. Apply is
+ * offered on a behind run that is live and froze its intent; the caller adds the preview flag.
+ */
+export function runIntentCurrency(
+  run: Pick<WorkflowRun, "status" | "intent" | "intentState">,
+  goal: Pick<SessionGoal, "objective" | "objectiveVersion"> | null,
+): WorkflowRunIntentCurrency {
+  const reviewingVersion = run.intent?.intentSource?.objectiveVersion ?? null;
+  const liveVersion = goal?.objective?.trim() ? goal.objectiveVersion : null;
+  const frozen = run.intentState === "frozen" && !!run.intent;
+  const behind = frozen && liveVersion !== null && (reviewingVersion === null || reviewingVersion < liveVersion);
+  return { reviewingVersion, liveVersion, behind, canApply: behind && workflowRunIsOpen(run.status) };
+}
+
+/** Why **Apply to this run** was refused (`POST /api/workflow-runs/:id/adopt-intent`). */
+export const INTENT_ADOPT_ERRORS = {
+  noRun: "no such workflow run",
+  finished: "This run has finished, so it cannot adopt a new intent.",
+  notFrozen: "This run was created before intents were frozen, so it reads the live intent and adopts nothing.",
+  unreadable: "This run's frozen intent cannot be read, so it cannot adopt a new intent. Start a new run.",
+  noConversation: "This run's conversation cannot be read right now, so its intent was not applied.",
+  stale: "The intent changed since you opened it. Review the current version and try again.",
+  current: "This run already reviews the current intent.",
+} as const;
 
 export function isIntentActor(value: unknown): value is IntentActor {
   return typeof value === "string" && (

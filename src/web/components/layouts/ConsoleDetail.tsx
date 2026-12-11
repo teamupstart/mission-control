@@ -1099,8 +1099,12 @@ export function ConsoleDetail({
               key={session.id}
               sessionId={session.id}
               // A card opening or closing rereads the tab too: its banner and switch come from the read.
-              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}`}
+              // So does a run starting, moving, finishing or adopting an intent (from any client): the
+              // run banners and their Behind state come from it as well.
+              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}:${
+                (workflowRuns ?? []).map((run) => `${run.id}=${run.status}@${run.round}#${run.intentAdoptionSequence ?? 0}`).join(",")}`}
               onOpenReview={(reviewId) => view.onOpenReviews(session.id, reviewId)}
+              onOpenRun={view.onOpenWorkflowRun ? (runId) => view.onOpenWorkflowRun?.(runId) : undefined}
             />
           </div>
         )}

@@ -8,6 +8,7 @@ import {
 } from "@shared/intent.ts";
 import { lineDiff } from "@shared/line-diff.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
+import type { SessionGoal } from "@shared/types.ts";
 
 import { api } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
@@ -34,7 +35,7 @@ export function IntentView({
   /** Open the review modal on an intent card (the banner's button). */
   onOpenReview?: (reviewId: string) => void;
 }): React.JSX.Element {
-  const { read, failed, reload } = useSessionIntent(sessionId, refreshStamp);
+  const { read, failed, reload, apply } = useSessionIntent(sessionId, refreshStamp);
 
   if (read === null) {
     if (failed === "unreachable") {
@@ -61,17 +62,9 @@ export function IntentView({
       </div>
     );
   }
-  return <IntentDocument sessionId={sessionId} read={read} reload={reload} onOpenReview={onOpenReview} />;
+  return <IntentDocument sessionId={sessionId} read={read} reload={reload} apply={apply} onOpenReview={onOpenReview} />;
 }
 
-/**
- * The tab's read. Like the drawer's `useIntent`, a read applies only while it is the newest,
- * so a GET that started before a save cannot land after it and put the old text back. A reread
- * that fails keeps the last good read on screen, so a passing network error neither claims the
- * session has no intent nor throws away an open draft. `failed` says why nothing has loaded:
- * `none` for a definite answer (the session has no Goal yet), `unreachable` for a failure worth
- * retrying, which must not be told to the operator as "no intent".
- */
 /** What an open Edit box was started from. */
 interface IntentEditBase {
   version: number;
@@ -82,10 +75,25 @@ interface IntentEditBase {
 /** Why the intent could not be read: no Goal yet, or a failure worth retrying. */
 type IntentReadFailure = "none" | "unreachable" | null;
 
+/**
+ * The tab's read. Like the drawer's `useIntent`, a read applies only while it is the newest,
+ * so a GET that started before a save cannot land after it and put the old text back. A reread
+ * that fails keeps the last good read on screen, so a passing network error neither claims the
+ * session has no intent nor throws away an open draft. `failed` says why nothing has loaded:
+ * `none` for a definite answer (the session has no Goal yet), `unreachable` for a failure worth
+ * retrying, which must not be told to the operator as "no intent". `apply` puts a saved change
+ * on screen at once, so a save whose reread fails still shows what was saved; it also retires any
+ * GET already in flight, which read the text from before the save.
+ */
 function useSessionIntent(
   sessionId: string,
   refreshStamp: string,
-): { read: SessionIntentRead | null; failed: IntentReadFailure; reload: () => void } {
+): {
+  read: SessionIntentRead | null;
+  failed: IntentReadFailure;
+  reload: () => void;
+  apply: (goal: SessionGoal, change: SessionIntentChange | null) => void;
+} {
   const [read, setRead] = useState<SessionIntentRead | null>(null);
   const [failed, setFailed] = useState<IntentReadFailure>(null);
   const [nonce, setNonce] = useState(0);
@@ -107,18 +115,34 @@ function useSessionIntent(
     };
   }, [sessionId, refreshStamp, nonce]);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { read, failed, reload };
+  const apply = useCallback((goal: SessionGoal, change: SessionIntentChange | null) => {
+    generation.current++;
+    setRead((current) =>
+      current && goal.objectiveVersion >= current.goal.objectiveVersion
+        ? {
+            ...current,
+            goal,
+            history: change && !current.history.some((row) => row.id === change.id)
+              ? [change, ...current.history]
+              : current.history,
+          }
+        : current,
+    );
+  }, []);
+  return { read, failed, reload, apply };
 }
 
 function IntentDocument({
   sessionId,
   read,
   reload,
+  apply,
   onOpenReview,
 }: {
   sessionId: string;
   read: SessionIntentRead;
   reload: () => void;
+  apply: (goal: SessionGoal, change: SessionIntentChange | null) => void;
   onOpenReview?: (reviewId: string) => void;
 }): React.JSX.Element {
   const { goal, history, opening, steering, proposal } = read;
@@ -163,6 +187,9 @@ function IntentDocument({
       ...(clicked ? { intentClick: requestId } : {}),
     });
     setBusy(false);
+    // The saved change goes on screen at once, so a reread that then fails cannot leave the
+    // closed editor showing the text from before the save.
+    if (res.ok) apply(res.goal, res.change);
     reload();
     if (res.ok) {
       if (res.notice === "skipped") setUnnotified(res.goal.objectiveVersion);
@@ -445,6 +472,9 @@ function IntentEditor({
         value={draft}
         maxLength={INTENT_MAX}
         rows={10}
+        // Read-only, not disabled, while a save is in flight: typing after Save would be lost when
+        // the box closes, and a disabled box would also drop the keyboard's focus.
+        readOnly={busy}
         onChange={(event) => setDraft(event.target.value)}
       />
       {moved && (

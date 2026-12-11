@@ -5,6 +5,7 @@ import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
 import { composerKey, inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
+import { readBoundChords } from "./shortcuts.ts";
 
 /**
  * The inbox pane's wiring: the engine's pane in, the controller and the drawing out. What to fetch
@@ -55,13 +56,10 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
   void refreshInboxChords($);
 }
 
-/**
- * Reads the person's keybindings again, so the keycaps and the sheet show the chords bound now. The
- * keyboard shortcuts land in a later change, which reads the keybindings file here; until then no
- * chord is bound, so no keycap is drawn and the sheet, which only a shortcut command opens, never shows.
- */
-export async function refreshInboxChords(_$: EngineInterface): Promise<void> {
-  controller?.setChords(new Map());
+/** Reads the person's keybindings again, so the keycaps and the sheet show the chords bound now. */
+export async function refreshInboxChords($: EngineInterface): Promise<void> {
+  const chords = await readBoundChords($);
+  controller?.setChords(chords);
 }
 
 export function stopInbox(): void {

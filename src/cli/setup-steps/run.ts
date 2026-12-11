@@ -1,6 +1,9 @@
 import { SETUP_STEPS } from "./index.ts";
 import type { DoctorCheck, SetupStep, SetupStepId, SetupStepOptions } from "./types.ts";
 
+/** The steps `--off` runs: the daemon check, the flags turned off, and the keyboard shortcuts unbound. */
+const OFF_STEPS: ReadonlySet<SetupStepId> = new Set(["daemon", "flag", "keys"]);
+
 /** What a step prints when its owning phase has not replaced the stub in this build. */
 export const STEP_UNAVAILABLE_TEXT = "step not available in this build";
 
@@ -30,7 +33,7 @@ export async function runSetupStepLine(step: SetupStep, options: SetupStepOption
 
 /**
  * The whole of `mctl setup`: every step in list order, a failed step not stopping the rest, and
- * `--off` running only the daemon and flag steps. `onLine` sees each line as it finishes so the
+ * `--off` running only the steps that undo something (`OFF_STEPS`). `onLine` sees each line as it finishes so the
  * command can print progressively. The mod step's retry-once-then-recovery-commands behavior lives
  * in the step itself, so every caller gets it.
  */
@@ -41,7 +44,7 @@ export async function runSetup(
 ): Promise<{ lines: SetupStepLine[]; failed: number }> {
   const lines: SetupStepLine[] = [];
   for (const step of steps) {
-    if (options.off && step.id !== "daemon" && step.id !== "flag") continue;
+    if (options.off && !OFF_STEPS.has(step.id)) continue;
     const line = await runSetupStepLine(step, options);
     lines.push(line);
     onLine?.(line);

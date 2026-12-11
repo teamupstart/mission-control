@@ -1,6 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
-import type { IntentNoticeStatus, IntentStopAsking, SessionIntentRead } from "@shared/intent.ts";
+import type { IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -299,10 +299,10 @@ export interface CompleteTaskResult extends ActionResult {
  */
 export type JsonRead<T> = { ok: true; value: T } | { ok: false; definite: boolean };
 
-/** GET a JSON endpoint, saying whether a failure is worth retrying. */
-async function readJson<T>(path: string): Promise<JsonRead<T>> {
+/** GET a JSON endpoint, saying whether a failure is worth retrying. A timeout is transient. */
+async function readJson<T>(path: string, init?: RequestInit): Promise<JsonRead<T>> {
   try {
-    const res = await actionFetch(path);
+    const res = await actionFetch(path, init);
     if (!res.ok) return { ok: false, definite: res.status >= 400 && res.status < 500 };
     return { ok: true, value: (await res.json()) as T };
   } catch {
@@ -1201,8 +1201,14 @@ async function acceptGoal(id: string): Promise<AcceptGoalResult> {
 
 /** What an intent edit or revert answered: the new Goal, or the refusal and the Goal it saw. */
 export type EditIntentResult =
-  | { ok: true; goal: SessionGoal; notice: IntentNoticeStatus }
+  | { ok: true; goal: SessionGoal; change: SessionIntentChange | null; notice: IntentNoticeStatus }
   | { ok: false; error: string; status?: number; goal?: SessionGoal };
+
+/**
+ * How long the Intent tab waits for the daemon before giving up on a read or a write, so an
+ * unanswered request ends in Retry or an error rather than a tab left loading or busy.
+ */
+const INTENT_REQUEST_TIMEOUT_MS = 15_000;
 
 /** PUT an intent edit or revert (`editable-intent`). Its own fetch for `acceptGoal`'s reason. */
 async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResult> {
@@ -1211,17 +1217,22 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
     });
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;
       goal?: SessionGoal;
+      change?: SessionIntentChange;
       notice?: IntentNoticeStatus;
     };
     if (!res.ok || !data.goal) {
       return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status, ...(data.goal ? { goal: data.goal } : {}) };
     }
-    return { ok: true, goal: data.goal, notice: data.notice ?? "skipped" };
+    return { ok: true, goal: data.goal, change: data.change ?? null, notice: data.notice ?? "skipped" };
   } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      return { ok: false, error: "the daemon did not answer in time; the tab rereads to show whether it was saved" };
+    }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -3031,7 +3042,9 @@ export const api = {
    */
   /** A definite (4xx) refusal means no intent; anything else is worth retrying. */
   intent: (id: string) =>
-    readJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`),
+    readJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`, {
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    }),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
   /**

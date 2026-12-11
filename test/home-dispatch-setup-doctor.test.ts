@@ -181,7 +181,7 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.match(result.out, /ok {4}mod: installed the mod 2\.2\.0 at user scope/);
     assert.match(result.out, /- agents: step not available in this build/);
     assert.match(result.out, /- codex: step not available in this build/);
-    assert.match(result.out, /ok {4}doctor: all 15 checks passed/);
+    assert.match(result.out, /ok {4}doctor: all 16 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
   } finally {
     await r.cleanup();
@@ -379,11 +379,11 @@ test("setup still turns the launcher on when headless-mode is already on", async
   try {
     const setup = await r.run("setup");
     assert.equal(setup.code, 0, setup.out + setup.err);
-    assert.deepEqual(writes(), ["modv2-launcher=true"], "only the launcher needed a write");
+    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"], "only the launcher and the shortcuts needed a write");
     assert.match(setup.out, /ok {4}flag: .*the Claude Code launcher is on/);
     // Now both match: nothing is written, and the message still names the launcher.
     const again = await r.run("setup");
-    assert.deepEqual(writes(), ["modv2-launcher=true"]);
+    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"]);
     assert.match(again.out, /ok {4}flag: .*the Claude Code launcher is on/);
   } finally { await r.cleanup(); }
 });
@@ -394,7 +394,7 @@ test("setup reports an unauthorized preview flag change", async () => {
     r.env.MISSION_API_TOKEN = "wrong-token";
     const result = await r.run("setup");
     assert.equal(result.code, 1);
-    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode and the launcher\): HTTP 401/);
+    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode, the launcher and the keyboard shortcuts\): HTTP 401/);
     assert.equal((await r.run("doctor")).code, 1);
   } finally { await r.cleanup(); }
 });
@@ -474,7 +474,7 @@ test("doctor fails the token check when the daemon refuses the token the mod wou
     const refused = await r.run("doctor");
     assert.equal(refused.code, 1);
     assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Unset MISSION_API_TOKEN, or set it to the token the running Mission Control uses/);
-    assert.match(refused.err, /1 of 15 checks failed/);
+    assert.match(refused.err, /1 of 16 checks failed/);
 
     // No token anywhere: named by the file the mod would read.
     delete r.env.MISSION_API_TOKEN;
@@ -1203,7 +1203,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const fresh = await r.run("doctor");
     assert.ok(lines(fresh.out).every(Boolean), fresh.out);
     assert.match(fresh.out, /FAIL {2}mod-current: cannot be checked: the mod is not installed/);
-    assert.match(fresh.err, /of 15 checks failed/);
+    assert.match(fresh.err, /of 16 checks failed/);
 
     // An unreadable listing.
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "boom", times: 5 } } });
@@ -1216,7 +1216,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const none = await r.run("doctor");
     assert.ok(lines(none.out).every(Boolean), none.out);
     assert.match(none.out, /FAIL {2}mod-current: cannot be checked without claude/);
-    assert.match(none.err, /of 15 checks failed/);
+    assert.match(none.err, /of 16 checks failed/);
   } finally {
     await r.cleanup();
   }
@@ -1246,7 +1246,7 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
     }
     assert.match(missing.out, /ok {4}mod-enabled: /);
     assert.match(missing.out, /FAIL {2}mod-current: no staged mod at /);
-    assert.match(missing.err, /2 of 15 checks failed/, "mod-current and mod-calls both fail");
+    assert.match(missing.err, /2 of 16 checks failed/, "mod-current and mod-calls both fail");
   } finally {
     await r.cleanup();
   }

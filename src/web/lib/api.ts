@@ -1,6 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
-import type { IntentNoticeStatus, IntentStopAsking, SessionIntentRead } from "@shared/intent.ts";
+import type { IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -8,6 +8,7 @@ import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flag
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
+import type { CallHoldList } from "@shared/voice-call-holds.ts";
 import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
@@ -298,10 +299,10 @@ export interface CompleteTaskResult extends ActionResult {
  */
 export type JsonRead<T> = { ok: true; value: T } | { ok: false; definite: boolean };
 
-/** GET a JSON endpoint, saying whether a failure is worth retrying. */
-async function readJson<T>(path: string): Promise<JsonRead<T>> {
+/** GET a JSON endpoint, saying whether a failure is worth retrying. A timeout is transient. */
+async function readJson<T>(path: string, init?: RequestInit): Promise<JsonRead<T>> {
   try {
-    const res = await actionFetch(path);
+    const res = await actionFetch(path, init);
     if (!res.ok) return { ok: false, definite: res.status >= 400 && res.status < 500 };
     return { ok: true, value: (await res.json()) as T };
   } catch {
@@ -583,6 +584,8 @@ export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-
 }
 export const fetchRecentlyHeard = (signal: AbortSignal) =>
   fetchJsonWithSignal<{ entries: HeardEntry[]; log?: HeardLogStatus }>("/api/voice/heard", signal);
+/** Spoken replies held during a call, oldest first. Null while the preview is off or on a failed read. */
+export const fetchHeldReplies = (signal: AbortSignal) => fetchJsonWithSignal<CallHoldList>("/api/voice/held", signal);
 /**
  * A page of the heard log, newest first: strictly below a `before`/`beforeId` cursor, heard at or
  * after `since`, the rows named in `ids`, or from the newest when `from` is null. Null on a failed read.
@@ -1198,8 +1201,14 @@ async function acceptGoal(id: string): Promise<AcceptGoalResult> {
 
 /** What an intent edit or revert answered: the new Goal, or the refusal and the Goal it saw. */
 export type EditIntentResult =
-  | { ok: true; goal: SessionGoal; notice: IntentNoticeStatus }
+  | { ok: true; goal: SessionGoal; change: SessionIntentChange | null; notice: IntentNoticeStatus }
   | { ok: false; error: string; status?: number; goal?: SessionGoal };
+
+/**
+ * How long the Intent tab waits for the daemon before giving up on a read or a write, so an
+ * unanswered request ends in Retry or an error rather than a tab left loading or busy.
+ */
+const INTENT_REQUEST_TIMEOUT_MS = 15_000;
 
 /** PUT an intent edit or revert (`editable-intent`). Its own fetch for `acceptGoal`'s reason. */
 async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResult> {
@@ -1208,17 +1217,22 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
     });
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;
       goal?: SessionGoal;
+      change?: SessionIntentChange;
       notice?: IntentNoticeStatus;
     };
     if (!res.ok || !data.goal) {
       return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status, ...(data.goal ? { goal: data.goal } : {}) };
     }
-    return { ok: true, goal: data.goal, notice: data.notice ?? "skipped" };
+    return { ok: true, goal: data.goal, change: data.change ?? null, notice: data.notice ?? "skipped" };
   } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      return { ok: false, error: "the daemon did not answer in time; the tab rereads to show whether it was saved" };
+    }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -2435,6 +2449,25 @@ export const api = {
   muteReports: (authorKey: string) => post("/api/reports/mutes", { authorKey }),
   /** Unmute an author: its reports still waiting to be read are listed again. */
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
+  /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
+  markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Speak a Reply's stored spoken version in its recorded voice. Never clears it. */
+  playVoiceReply: (id: string) => post<ActionResult & { id?: string; reason?: string }>(`/api/voice/replies/${encodeURIComponent(id)}/play`),
+  /** Why Play cannot speak this Reply now, or null when it can. */
+  voiceReplyPlayback: async (id: string): Promise<{ ok: true; unavailable: string | null } | { ok: false; error: string }> => {
+    try {
+      const response = await fetch(`/api/voice/replies/${encodeURIComponent(id)}/play`);
+      const body = await response.json().catch(() => null) as { unavailable?: unknown; error?: unknown } | null;
+      if (!response.ok) return { ok: false, error: typeof body?.error === "string" ? body.error : `HTTP ${response.status}` };
+      return { ok: true, unavailable: typeof body?.unavailable === "string" ? body.unavailable : null };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  /** Hide a speaker's Replies from the inbox without marking any read. */
+  muteVoiceReplies: (sourceKey: string) => post("/api/voice/replies/mutes", { sourceKey }),
+  /** Unmute a speaker: its Replies still waiting are listed again. */
+  unmuteVoiceReplies: (sourceKey: string) => del(`/api/voice/replies/mutes/${encodeURIComponent(sourceKey)}`),
   /**
    * Settings > Reports' guidance: the saved text, the text in force, the default and the limit.
    * An answer missing any of them is a failed read, never filled in.
@@ -2819,6 +2852,13 @@ export const api = {
     post<ActionResult & { reason?: string }>("/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   cancelVoiceSpeechDownload: () => request("DELETE", "/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   stopVoiceSpeech: (id: string) => post("/api/voice/speech/stop", { id }, voiceSpeechRequestOptions()),
+  /** Play the named held replies, or every unread one, oldest first. A refusal carries `reason`. */
+  playHeldReplies: (ids?: readonly string[]) =>
+    post<ActionResult & Partial<CallHoldList> & { reason?: string }>("/api/voice/held/play", ids ? { ids } : {}, voiceSpeechRequestOptions()),
+  stopHeldReplies: () => post<ActionResult & Partial<CallHoldList>>("/api/voice/held/stop", {}, voiceSpeechRequestOptions()),
+  markHeldRepliesRead: (ids?: readonly string[]) =>
+    post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
+  clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
   getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
     request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
@@ -3000,8 +3040,11 @@ export const api = {
    * first, the opening request and the steering notes. Null when the `editable-intent` flag
    * is off, the session has no Goal, or the read failed.
    */
+  /** A definite (4xx) refusal means no intent; anything else is worth retrying. */
   intent: (id: string) =>
-    fetchJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`),
+    readJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`, {
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    }),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
   /**

@@ -8,6 +8,7 @@ import {
 } from "@shared/intent.ts";
 import { lineDiff } from "@shared/line-diff.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
+import type { SessionGoal } from "@shared/types.ts";
 
 import { api } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
@@ -34,34 +35,67 @@ export function IntentView({
   /** Open the review modal on an intent card (the banner's button). */
   onOpenReview?: (reviewId: string) => void;
 }): React.JSX.Element {
-  const { read, failed, reload } = useSessionIntent(sessionId, refreshStamp);
+  const { read, failed, reload, apply } = useSessionIntent(sessionId, refreshStamp);
 
   if (read === null) {
+    if (failed === "unreachable") {
+      return (
+        <div className="intent-view">
+          <p className="detail-empty" role="alert">
+            Could not load the intent.{" "}
+            <Tooltip label="Ask for the intent again">
+              <button type="button" className="btn" onClick={reload}>
+                Retry
+              </button>
+            </Tooltip>
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="intent-view">
         <p className="detail-empty">
-          {failed
+          {failed === "none"
             ? "This session has no intent yet. Its first substantive instruction becomes the intent."
             : "Loading the intent…"}
         </p>
       </div>
     );
   }
-  return <IntentDocument sessionId={sessionId} read={read} reload={reload} onOpenReview={onOpenReview} />;
+  return <IntentDocument sessionId={sessionId} read={read} reload={reload} apply={apply} onOpenReview={onOpenReview} />;
 }
+
+/** What an open Edit box was started from. */
+interface IntentEditBase {
+  version: number;
+  changeId: number | null;
+  objective: string;
+}
+
+/** Why the intent could not be read: no Goal yet, or a failure worth retrying. */
+type IntentReadFailure = "none" | "unreachable" | null;
 
 /**
  * The tab's read. Like the drawer's `useIntent`, a read applies only while it is the newest,
  * so a GET that started before a save cannot land after it and put the old text back. A reread
  * that fails keeps the last good read on screen, so a passing network error neither claims the
- * session has no intent nor throws away an open draft; `failed` means nothing has loaded at all.
+ * session has no intent nor throws away an open draft. `failed` says why nothing has loaded:
+ * `none` for a definite answer (the session has no Goal yet), `unreachable` for a failure worth
+ * retrying, which must not be told to the operator as "no intent". `apply` puts a saved change
+ * on screen at once, so a save whose reread fails still shows what was saved; it also retires any
+ * GET already in flight, which read the text from before the save.
  */
 function useSessionIntent(
   sessionId: string,
   refreshStamp: string,
-): { read: SessionIntentRead | null; failed: boolean; reload: () => void } {
+): {
+  read: SessionIntentRead | null;
+  failed: IntentReadFailure;
+  reload: () => void;
+  apply: (goal: SessionGoal, change: SessionIntentChange | null) => void;
+} {
   const [read, setRead] = useState<SessionIntentRead | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<IntentReadFailure>(null);
   const [nonce, setNonce] = useState(0);
   const generation = useRef(0);
   useEffect(() => {
@@ -69,11 +103,11 @@ function useSessionIntent(
     let live = true;
     void api.intent(sessionId).then((next) => {
       if (!live || generation.current !== mine) return;
-      if (next) {
-        setRead(next);
-        setFailed(false);
+      if (next.ok) {
+        setRead(next.value);
+        setFailed(null);
       } else {
-        setFailed(true);
+        setFailed(next.definite ? "none" : "unreachable");
       }
     });
     return () => {
@@ -81,25 +115,43 @@ function useSessionIntent(
     };
   }, [sessionId, refreshStamp, nonce]);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { read, failed, reload };
+  const apply = useCallback((goal: SessionGoal, change: SessionIntentChange | null) => {
+    generation.current++;
+    setRead((current) =>
+      current && goal.objectiveVersion >= current.goal.objectiveVersion
+        ? {
+            ...current,
+            goal,
+            history: change && !current.history.some((row) => row.id === change.id)
+              ? [change, ...current.history]
+              : current.history,
+          }
+        : current,
+    );
+  }, []);
+  return { read, failed, reload, apply };
 }
 
 function IntentDocument({
   sessionId,
   read,
   reload,
+  apply,
   onOpenReview,
 }: {
   sessionId: string;
   read: SessionIntentRead;
   reload: () => void;
+  apply: (goal: SessionGoal, change: SessionIntentChange | null) => void;
   onOpenReview?: (reviewId: string) => void;
 }): React.JSX.Element {
   const { goal, history, opening, steering, proposal } = read;
   // The version and text the open Edit box was started from, or null while it is closed. An edit
   // is checked against this version, not the newest read, so a change that lands while the
-  // operator types is refused as stale instead of being silently overwritten.
-  const [editBase, setEditBase] = useState<{ version: number; objective: string } | null>(null);
+  // operator types is refused as stale instead of being silently overwritten. `changeId` is the
+  // newest logged change it was opened on: the conversation's first classification keeps version
+  // 1, so the version alone cannot tell that the text under the draft moved.
+  const [editBase, setEditBase] = useState<IntentEditBase | null>(null);
   const editing = editBase !== null;
   const [error, setError] = useState<string | null>(null);
   // The version a saved change could not tell the session about, so the operator knows the agent
@@ -107,6 +159,9 @@ function IntentDocument({
   const [unnotified, setUnnotified] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const latest = history[0] ?? null;
+  const latestChangeId = latest?.id ?? null;
+  const openEditor = (): void =>
+    setEditBase({ version: goal.objectiveVersion, changeId: latestChangeId, objective: goal.objective ?? "" });
   const newestUnclicked = revertableIntentChange(history);
   // Revert has no confirmation step, so it is not offered where it would lift the operator's hold
   // on automatic handoff; the server refuses it too. The Edit box, which warns first, still can.
@@ -117,7 +172,7 @@ function IntentDocument({
   /** Send one edit or revert, arming the desktop click inside this same click handler. */
   async function send(
     body: { objective: string } | { revertChangeId: number },
-    expectedObjectiveVersion: number,
+    base: { version: number; changeId: number | null },
   ): Promise<boolean> {
     if (!goal.objective) return false;
     const requestId = crypto.randomUUID();
@@ -127,10 +182,14 @@ function IntentDocument({
     setUnnotified(null);
     const res = await api.editIntent(sessionId, {
       ...body,
-      expectedObjectiveVersion,
+      expectedObjectiveVersion: base.version,
+      expectedChangeId: base.changeId,
       ...(clicked ? { intentClick: requestId } : {}),
     });
     setBusy(false);
+    // The saved change goes on screen at once, so a reread that then fails cannot leave the
+    // closed editor showing the text from before the save.
+    if (res.ok) apply(res.goal, res.change);
     reload();
     if (res.ok) {
       if (res.notice === "skipped") setUnnotified(res.goal.objectiveVersion);
@@ -204,7 +263,7 @@ function IntentDocument({
                 disabled={busy}
                 onClick={() => {
                   setError(null);
-                  setEditBase({ version: goal.objectiveVersion, objective: goal.objective ?? "" });
+                  openEditor();
                 }}
               >
                 Edit
@@ -214,18 +273,19 @@ function IntentDocument({
         </header>
         {editBase ? (
           <IntentEditor
-            key={editBase.version}
+            key={`${editBase.version}:${editBase.changeId ?? ""}`}
             base={editBase.objective}
             baseVersion={editBase.version}
             latestVersion={goal.objectiveVersion}
+            moved={goal.objectiveVersion !== editBase.version || latestChangeId !== editBase.changeId}
             busy={busy}
             onCancel={() => setEditBase(null)}
             onRestart={() => {
               setError(null);
-              setEditBase({ version: goal.objectiveVersion, objective: goal.objective ?? "" });
+              openEditor();
             }}
             onSave={async (objective) => {
-              if (await send({ objective }, editBase.version)) setEditBase(null);
+              if (await send({ objective }, editBase)) setEditBase(null);
             }}
           />
         ) : (
@@ -274,7 +334,9 @@ function IntentDocument({
         revertable={revertable}
         holdBlocksRevert={revertLiftsHold ? newestUnclicked : null}
         busy={busy}
-        onRevert={(change) => void send({ revertChangeId: change.id }, goal.objectiveVersion)}
+        onRevert={(change) =>
+          void send({ revertChangeId: change.id }, { version: goal.objectiveVersion, changeId: latestChangeId })
+        }
       />
 
       <section className="intent-section" aria-label="Opening request">
@@ -381,6 +443,7 @@ function IntentEditor({
   base,
   baseVersion,
   latestVersion,
+  moved,
   busy,
   onCancel,
   onRestart,
@@ -389,6 +452,8 @@ function IntentEditor({
   base: string;
   baseVersion: number;
   latestVersion: number;
+  /** The intent moved on since the box opened: a newer version, or a newer logged change. */
+  moved: boolean;
   busy: boolean;
   onCancel: () => void;
   onRestart: () => void;
@@ -398,7 +463,6 @@ function IntentEditor({
   const trimmed = draft.trim();
   const unchanged = trimmed === base.trim();
   const liftsHold = dropsOperatorHandoffHold(base, draft);
-  const moved = latestVersion !== baseVersion;
   return (
     <div className="intent-editor">
       <label className="intent-editor-label" htmlFor="intent-editor-text">
@@ -410,13 +474,18 @@ function IntentEditor({
         value={draft}
         maxLength={INTENT_MAX}
         rows={10}
+        // Read-only, not disabled, while a save is in flight: typing after Save would be lost when
+        // the box closes, and a disabled box would also drop the keyboard's focus.
+        readOnly={busy}
         onChange={(event) => setDraft(event.target.value)}
       />
       {moved && (
         <div className="intent-warning intent-moved" role="status">
           <span>
-            The intent changed to version {latestVersion} while you were editing version{" "}
-            {baseVersion}. Saving this draft will be refused; copy what you need and start again
+            {latestVersion !== baseVersion
+              ? `The intent changed to version ${latestVersion} while you were editing version ${baseVersion}.`
+              : `The intent was rewritten while you were editing it, still as version ${baseVersion}.`}{" "}
+            Saving this draft will be refused; copy what you need and start again
             from the new text.
           </span>
           <Tooltip label="Close this draft and edit the newest version instead">

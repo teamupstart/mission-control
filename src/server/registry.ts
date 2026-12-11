@@ -18,6 +18,7 @@ import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
+import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
@@ -1149,6 +1150,9 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "workflow_run_upsert":
     case "workflow_run_remove":
     case "report_upsert":
+    case "voice_reply_upsert":
+    case "voice_reply_remove":
+    case "reply_mutes":
     case "attention_dismissals_changed":
     case "settings_restored":
       return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
@@ -1211,6 +1215,13 @@ export class Registry extends EventEmitter {
   private reports = new Map<string, ReportItem>();
   /** Muted report authors: a cache and a notifier for `ReportManager`, which owns `report_mutes`. */
   private reportMutes: ReportMute[] = [];
+  /**
+   * Filed voice Replies not yet handled, by request id: a cache and a notifier for `ReplyManager`,
+   * which owns `voice_replies`. Bounded by the retention cap. Never touched by eviction.
+   */
+  private voiceReplies = new Map<string, VoiceReplyItem>();
+  /** Muted Reply speakers: a cache and a notifier for `ReplyManager`, which owns `reply_mutes`. */
+  private replyMutes: ReplyMute[] = [];
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1784,6 +1795,8 @@ export class Registry extends EventEmitter {
       pipelineRuns: this.listPipelineRuns(),
       pipelineCommissions: this.listPipelineCommissions(),
       reports: this.reportsToRead(),
+      voiceReplies: this.voiceRepliesNow(),
+      replyMutes: this.listReplyMutes(),
       ...(stalls ? { stalls } : {}),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
@@ -1871,6 +1884,8 @@ export class Registry extends EventEmitter {
     reviews: ReviewItem[];
     reports?: ReportItem[];
     reportMutes?: ReportMute[];
+    voiceReplies?: VoiceReplyItem[];
+    replyMutes?: ReplyMute[];
     tasks: Task[];
     personas: PersonaView[];
     sessionActions: SessionAction[];
@@ -1911,6 +1926,8 @@ export class Registry extends EventEmitter {
       reviews: this.reviewList(),
       reports: this.reportsToRead(),
       reportMutes: this.listReportMutes(),
+      voiceReplies: this.voiceRepliesNow(),
+      replyMutes: this.listReplyMutes(),
       tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
@@ -8771,6 +8788,41 @@ export class Registry extends EventEmitter {
   /** The muted report authors, as the snapshot carries them. */
   listReportMutes(): ReportMute[] {
     return [...this.reportMutes];
+  }
+
+  /** Adopt `ReplyManager`'s newly filed Reply and tell every window. Only that owner calls it. */
+  upsertVoiceReply(reply: VoiceReplyItem): void {
+    this.voiceReplies.set(reply.id, reply);
+    this.emitEvent({ type: "voice_reply_upsert", reply });
+  }
+
+  /** A Reply left the inbox (handled or expired): tell every window. Only `ReplyManager` calls it. */
+  removeVoiceReply(id: string): void {
+    this.voiceReplies.delete(id);
+    this.emitEvent({ type: "voice_reply_remove", id });
+  }
+
+  /** The feature turned off: every listed Reply leaves every window, and the mutes with them. */
+  clearVoiceReplies(): void {
+    // Deleting the entry being visited is safe while iterating a Map.
+    for (const id of this.voiceReplies.keys()) this.removeVoiceReply(id);
+    if (this.replyMutes.length) this.setReplyMutes([]);
+  }
+
+  /** Every filed Reply not yet handled, as the snapshot carries them. */
+  voiceRepliesNow(): VoiceReplyItem[] {
+    return [...this.voiceReplies.values()];
+  }
+
+  /** Replace the muted Reply speakers and tell every window. Only `ReplyManager` calls it. */
+  setReplyMutes(mutes: readonly ReplyMute[]): void {
+    this.replyMutes = [...mutes];
+    this.emitEvent({ type: "reply_mutes", mutes: [...mutes] });
+  }
+
+  /** The muted Reply speakers, as the snapshot carries them. */
+  listReplyMutes(): ReplyMute[] {
+    return [...this.replyMutes];
   }
 
   getReview(id: string): ReviewItem | undefined {

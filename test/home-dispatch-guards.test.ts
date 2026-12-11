@@ -161,12 +161,18 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
   // /api/tasks/:id/intent-stop-asking, which answer 404 with `editable-intent` off, and the session
   // tools' POST /mcp/intent/read and POST /mcp/intent/propose, which answer 401 without a token.
+  // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
+  // which answer 404 with Voice off.
+  // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
+  // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
+  // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
+  // GET /api/ui/config's default body adds the `replies` inbox category, on.
   // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
   // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 555);
+  assert.equal(others.length, 567);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "57dd5f68739921f7c65c016daf6bc8d9ae6e118188b5f45d0f23582eab25ea87");
+    "9263f048b03343bf92aafa615b3116720107fdbe0a039b4fe9fcf54a4fa9bac1");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -72,6 +72,26 @@ async function settled(daemon: DaemonHandle, sessionId: string): Promise<void> {
   }, { message: "the session should finish its turns" }).toBe(true);
 }
 
+/**
+ * Walk the Intent pane with the keyboard alone: from the pane body, Tab until `name` has focus,
+ * and return the names of the controls it passed on the way.
+ */
+async function tabTo(page: Page, name: string): Promise<string[]> {
+  await page.locator(".cdetail .detail-body").focus();
+  const passed: string[] = [];
+  for (let step = 0; step < 20; step++) {
+    await page.keyboard.press("Tab");
+    const focused = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      return el?.closest(".intent-view") ? (el.textContent ?? "").trim() : null;
+    });
+    if (focused === null) break;
+    passed.push(focused);
+    if (focused === name) return passed;
+  }
+  throw new Error(`Tab never reached ${name}; it passed ${JSON.stringify(passed)}`);
+}
+
 test("the Intent tab edits the intent, tags each change, notifies the session and reverts a change made with no click", async ({ dashboard, daemon }) => {
   await setFlag(dashboard, daemon, true);
   const sessionId = await dispatch(dashboard, daemon);
@@ -87,6 +107,8 @@ test("the Intent tab edits the intent, tags each change, notifies the session an
   const intent = detail.getByRole("region", { name: "Intent" });
   await expect(intent).toContainText(OBJECTIVE);
   await expect(intent).toContainText("v1");
+  // A keyboard reaches Edit from the pane body.
+  expect((await tabTo(dashboard, "Edit"))[0]).toBe("Edit");
   const history = detail.getByRole("region", { name: "History" });
   await expect(history.locator(".intent-change").first()).toContainText("Opening request");
   await expect(history.locator(".intent-change").first()).toContainText("no click");
@@ -144,7 +166,12 @@ test("the Intent tab edits the intent, tags each change, notifies the session an
     await detail.screenshot({ path: `${artifactsDir("intent-tab-edit")}unclicked.png` });
   }
 
-  await amended.getByRole("button", { name: "Revert" }).click();
+  // Edit, Diff and Revert are all on the keyboard's path through the pane; Enter reverts.
+  const path = await tabTo(dashboard, "Revert");
+  expect(path).toContain("Edit");
+  expect(path).toContain("Diff");
+  await expect(amended.getByRole("button", { name: "Revert" })).toBeFocused();
+  await dashboard.keyboard.press("Enter");
   await expect(intent.locator(".intent-version")).toHaveText("v4");
   await expect(intent.locator(".intent-doc-body")).not.toContainText("its changelog");
   await expect(intent.locator(".intent-doc-body")).toContainText(EDITED);
@@ -158,12 +185,21 @@ test("the Intent tab edits the intent, tags each change, notifies the session an
   expect(goal.objectiveVersion).toBe(4);
 });
 
-test("an edit opened on an older version is refused as stale, and a failed reread keeps the draft", async ({ dashboard, daemon }) => {
+test("a failed first read offers Retry, an edit opened on an older version is refused as stale, and a failed reread keeps the draft", async ({ dashboard, daemon }) => {
   await setFlag(dashboard, daemon, true);
   const sessionId = await dispatch(dashboard, daemon);
   await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   const detail = dashboard.locator(".console-detail");
+  const intentPath = `**/api/sessions/${encodeURIComponent(sessionId)}/intent`;
+
+  // A first read that fails is not "no intent yet": the tab says so and offers Retry.
+  const unreachable = (route: import("@playwright/test").Route) => route.abort();
+  await dashboard.route(intentPath, unreachable);
   await detail.getByRole("tablist", { name: "Session detail" }).getByRole("tab").nth(1).click();
+  await expect(detail.getByRole("alert")).toContainText("Could not load the intent.");
+  await expect(detail.getByText(/has no intent yet/)).toHaveCount(0);
+  await dashboard.unroute(intentPath, unreachable);
+  await detail.getByRole("button", { name: "Retry" }).click();
   const intent = detail.getByRole("region", { name: "Intent" });
   await expect(intent.locator(".intent-version")).toHaveText("v1");
 
@@ -187,12 +223,12 @@ test("an edit opened on an older version is refused as stale, and a failed rerea
     refused++;
     return route.abort();
   };
-  await dashboard.route(`**/api/sessions/${encodeURIComponent(sessionId)}/intent`, failReads);
+  await dashboard.route(intentPath, failReads);
   await elsewhere("Ship the intent tab, changed elsewhere", 1);
   await expect.poll(() => refused, { message: "the tab should try to reread" }).toBeGreaterThan(0);
   await expect(editor).toHaveValue(DRAFT);
   await expect(detail.getByText(/has no intent yet/)).toHaveCount(0);
-  await dashboard.unroute(`**/api/sessions/${encodeURIComponent(sessionId)}/intent`, failReads);
+  await dashboard.unroute(intentPath, failReads);
 
   // The next reread lands: the box says the intent moved on, and saving the older draft is refused.
   const LATEST = "Ship the intent tab, changed elsewhere again";
@@ -208,9 +244,19 @@ test("an edit opened on an older version is refused as stale, and a failed rerea
   await intent.getByRole("button", { name: "Start from version 3" }).click();
   await expect(editor).toHaveValue(LATEST);
   await editor.fill(`${LATEST} and reviewed`);
+  // A slow save keeps the box read-only, and a save whose reread fails still shows what was saved.
+  const slowSaveNoReads = async (route: import("@playwright/test").Route) => {
+    if (route.request().method() === "GET") return route.abort();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return route.continue();
+  };
+  await dashboard.route(intentPath, slowSaveNoReads);
   await intent.getByRole("button", { name: "Save intent" }).click();
+  await expect(editor).toHaveJSProperty("readOnly", true);
   await expect(intent.locator(".intent-version")).toHaveText("v4");
   await expect(intent.locator(".intent-doc-body")).toContainText(`${LATEST} and reviewed`);
+  await expect(detail.getByRole("region", { name: "History" }).locator(".intent-change").first()).toContainText("Your edit");
+  await dashboard.unroute(intentPath, slowSaveNoReads);
   const goal = await api<Goal>(daemon, `/api/sessions/${sessionId}/goal`);
   expect(goal.objective).toBe(`${LATEST} and reviewed`);
   expect(goal.objectiveVersion).toBe(4);

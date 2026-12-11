@@ -187,7 +187,12 @@ export interface NativeWorktreeSlotView {
    * files cannot be checked first.
    */
   orphaned: boolean;
-  actions: Array<"return" | "destroy" | "recover">;
+  actions: Array<"return" | "destroy" | "recover" | "rebuildLayer">;
+  /**
+   * The paths the slot keeps between leases, while Lease-owned slot state is on and a layer is
+   * recorded. Absent while the flag is off or the layer is unknown.
+   */
+  preparedLayer?: string[];
   /** Null when the pool has no dependency claim configured. */
   dependencies: WorktreeSlotDependenciesView | null;
 }
@@ -361,6 +366,8 @@ export function leftoverRootsComplete(leftovers: Pick<WorktreeLeftoversView, "ro
 export type WorktreeActionRequest =
   | { action: "recover"; slotId: string }
   | { action: "return"; slotId: string }
+  /** Remove an idle slot's prepared layer so its next lease reinstalls it (Lease-owned slot state). */
+  | { action: "rebuildLayer"; slotId: string }
   | { action: "prune"; poolId: string; mode: "safe" | "rightSize" }
   | { action: "reconcile"; poolId: string }
   | {

@@ -3705,7 +3705,9 @@ processed, the stage pauses for operator action even when its exhaustion policy 
 Submission capture records whether local review is enabled. When the preview, Inspector or
 local review is off, the stage skips with a note. An enabled stage blocks for operator action
 if the repository lacks Commands permission, the submitted worktree is unavailable, the
-provider fails, the diff is oversized, or findings cannot be retained.
+provider fails, the diff is oversized, or findings cannot be retained. When the provider refuses
+the login the review copied, the stage reads the login again and retries the review once before
+it asks you to sign in; see [provider sign-in](repository-review-workloads.md#provider-sign-in).
 
 ### Local review replaces the GitHub round
 

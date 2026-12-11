@@ -6,6 +6,7 @@ import { ReportsSettingsPanel } from "./ReportsSettingsPanel.tsx";
 import { InboxSettingsPanel } from "./InboxSettingsPanel.tsx";
 import { AchievementsSettingsPanel } from "./AchievementsSettingsPanel.tsx";
 import type { ReportMute } from "@shared/reports.ts";
+import type { ReplyMute } from "@shared/voice-replies.ts";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
@@ -243,6 +244,7 @@ export function SettingsPage({
   shapingSettings,
   shapingSignIns,
   reportMutes = [],
+  replyMutes,
   voice = null,
   voiceConfig,
   sessions = NO_SESSIONS,
@@ -251,6 +253,8 @@ export function SettingsPage({
 }: {
   /** Settings > Reports' muted agents, App's because the event stream holds them (`report_mutes`). */
   reportMutes?: readonly ReportMute[];
+  /** Speakers whose voice Replies are muted; absent while `voice-inbox-replies` is off. */
+  replyMutes?: readonly ReplyMute[];
   featureFlagsSettings?: FeatureFlagsSettings;
   /** Settings > Task shaping's state, App's because its confirmed config is the event stream's. */
   shapingSettings?: ShapingSettings;
@@ -697,6 +701,7 @@ export function SettingsPage({
           <VoiceSettingsPanel
             state={voiceConfig}
             voice={voice}
+            replyMutes={replyMutes}
             sessions={sessions}
             residentProfiles={residentProfiles}
             onNavigate={navigateWithAnchor}

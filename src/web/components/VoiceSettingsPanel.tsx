@@ -5,6 +5,7 @@ import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
 import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
+import { HeldReplies } from "./HeldReplies.tsx";
 import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
 import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
@@ -42,6 +43,7 @@ import {
 } from "@shared/voice-names.ts";
 import type { ResidentProfile } from "@shared/residents.ts";
 import type { Session } from "@shared/types.ts";
+import type { ReplyMute } from "@shared/voice-replies.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import {
   rosterAgentName,
@@ -551,6 +553,7 @@ function MuteHotkey({ state, voice }: { state: VoiceConfigState; voice: VoiceSta
 export function VoiceSettingsPanel({
   state,
   voice,
+  replyMutes,
   sessions = [],
   residentProfiles = [],
   onNavigate,
@@ -559,6 +562,8 @@ export function VoiceSettingsPanel({
 }: {
   state: VoiceConfigState;
   voice: VoiceState | null;
+  /** Speakers whose voice Replies are muted; absent while `voice-inbox-replies` is off. */
+  replyMutes?: readonly ReplyMute[];
   sessions?: readonly Session[];
   residentProfiles?: readonly ResidentProfile[];
   onNavigate: SettingsNavigate;
@@ -776,7 +781,7 @@ export function VoiceSettingsPanel({
   </>;
 
   const replies = <>
-    <SpokenReplies state={state} voice={voice} />
+    <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} />
     <div className="settings-group" role="group" aria-labelledby="voice-answering-heading">
       <p className="settings-group-label" id="voice-answering-heading">Answering by voice</p>
       <div className="kb-row" data-anchor="voice/plan-forms">
@@ -862,6 +867,7 @@ export function VoiceSettingsPanel({
     screen,
     heard: <>
       <HeardLogSetting state={state} />
+      <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
       <RecentlyHeard roster={voice?.roster ?? []} />
     </>,
   };

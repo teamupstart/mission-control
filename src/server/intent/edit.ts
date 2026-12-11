@@ -13,8 +13,8 @@ import {
 import { INTENT_MAX, type IntentEdit } from "@shared/protocol.ts";
 import type { SessionGoal } from "@shared/types.ts";
 import type { WorkflowSteeringNote } from "@shared/workflow.ts";
-import { inSessionGoalTransaction, loadOpenIntentProposal, loadSessionIntentChanges } from "../db.ts";
-import { waitingHandoffChange, waitingInstructions } from "../goal/waiting.ts";
+import { inSessionGoalTransaction, latestSessionIntentChangeId, loadOpenIntentProposal, loadSessionIntentChanges } from "../db.ts";
+import { editDropsWaitingRestriction, waitingHandoffChange, waitingInstructions } from "../goal/waiting.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
 import { sendIntentNotice } from "./notice.ts";
@@ -46,6 +46,8 @@ export const INTENT_EDIT_ERRORS = {
   noObjective: "This session has no intent to edit yet.",
   stale: "The intent changed since you opened it. Review the current version and try again.",
   handoffPending: "The operator's handoff instruction is still being reconciled.",
+  dropsWaitingRestriction:
+    "This text drops a handoff restriction that is still being reconciled. Keep it in the intent, or wait until it is reconciled.",
   empty: "The intent cannot be empty.",
   unchanged: "The intent is unchanged.",
   tooLong: `The intent can be at most ${INTENT_MAX} characters.`,
@@ -66,6 +68,13 @@ export function editIntent(
   const goal = registry.getGoal(sessionId);
   if (!goal?.objective?.trim()) return { ok: false, status: 409, error: INTENT_EDIT_ERRORS.noObjective };
   if (input.expectedObjectiveVersion !== goal.objectiveVersion) {
+    return { ok: false, status: 409, error: INTENT_EDIT_ERRORS.stale, goal };
+  }
+  // The version alone can match after the text moved: the classifier's first verdict rewrites the
+  // provisional objective and keeps version 1, and a rebound conversation starts again at 1. The
+  // newest change-log row is unique to this conversation and to every text change, so a draft that
+  // names it is checked against the exact text it was opened on.
+  if (input.expectedChangeId !== undefined && input.expectedChangeId !== latestSessionIntentChangeId(noteKeyFor(session))) {
     return { ok: false, status: 409, error: INTENT_EDIT_ERRORS.stale, goal };
   }
   const waiting = waitingInstructions(goal);
@@ -90,6 +99,9 @@ export function editIntent(
     if (objective.length > INTENT_MAX) return { ok: false, status: 400, error: INTENT_EDIT_ERRORS.tooLong };
   }
   if (objective === goal.objective) return { ok: false, status: 400, error: INTENT_EDIT_ERRORS.unchanged };
+  if (editDropsWaitingRestriction(waiting, objective)) {
+    return { ok: false, status: 409, error: INTENT_EDIT_ERRORS.dropsWaitingRestriction, goal };
+  }
 
   const version = goal.objectiveVersion + 1;
   const rationale = reverted
@@ -136,8 +148,14 @@ export function editIntent(
     closing?.persist();
   });
   const { change } = written;
-  prepared.publish();
-  closing?.publish();
+  // The edit has committed: a failing subscriber must not turn it into an error the operator
+  // retries against a version that no longer exists, nor stop the session being told.
+  try {
+    prepared.publish();
+    closing?.publish();
+  } catch (error) {
+    console.error(`[intent] publishing the edit of ${sessionId} failed:`, error instanceof Error ? error.message : String(error));
+  }
   // After the commit, like every daemon turn: the notice reports a change that already happened.
   // The caller gets the outcome too, so the operator learns when the session was not told.
   const notice = sendIntentNotice(sessionId, intentChangedNotice(version, objective), change?.id);

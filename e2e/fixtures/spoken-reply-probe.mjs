@@ -50,7 +50,10 @@ export async function probeFinal(prompt, connect, waitForInput) {
   assert.ok(id, "runtime received a marked operator prompt");
   const kind = prompt.includes("Did the probe pass?") ? "information" : "work";
   const writtenAnswer = waitForInput ? "The probe passed on the current build." : "The probe passed.";
-  const args = { requestId: id, kind, final: true, writtenAnswer, takeaway: "The probe passed." };
+  // While Replies are filed in the inbox the request line asks whether the takeaway carries the
+  // whole reply. The probe's written answer is its takeaway, so it attests that it does.
+  const covers = prompt.includes("Set covers to true only if your spoken version carries the whole reply.");
+  const args = { requestId: id, kind, final: true, writtenAnswer, takeaway: "The probe passed.", ...(covers && { covers }) };
   const receiptLine = result => result.match(/\[mission-control:final receipt=[0-9a-f-]+\]$/u)?.[0];
   const writtenFinal = marker => marker ? writtenAnswer + "\n\n" + marker : writtenAnswer;
   if (waitForInput) {

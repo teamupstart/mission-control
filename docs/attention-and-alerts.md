@@ -271,6 +271,20 @@ section and the **to read** figure as they were. A mute stops only later notific
 **Mute** has the spoken form "Steve, mute reports". **Mark all read** names no agent, so it is
 click-only.
 
+### Replies (preview)
+
+With the **Voice replies in the inbox** preview (`voice-inbox-replies`) on, the written reply to a
+voice request that was not fully spoken is filed under **Replies**, directly before **Reports**.
+Like reports, Replies are something to read: one row per agent, agents in the order of their
+oldest Reply, each counted in the neutral **to read** figure and never in **need you**. In the
+split inbox each Reply is its own entry under the **To read** tab. Opening one shows the written
+reply with **Mark read**, **Play** and **Mute <name>'s replies**. Mark read is how a Reply leaves;
+it has no Dismiss. A Replies mute hides that agent's Replies without marking them read, and a
+report mute never hides a Reply. Under the inbox categories preview they are their own
+**Replies** category. Replies raise no notification. See
+[Replies in the inbox](voice.md#replies-in-the-inbox-preview) for when a reply files, Play, and
+how long its text is kept.
+
 ### Stuck rows
 
 Every session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in the

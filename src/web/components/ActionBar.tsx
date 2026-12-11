@@ -659,7 +659,9 @@ export function ActionBar({
           }}
         >
           <span>{flash.text}</span>
-          <button type="button" className="btn btn-ghost" onClick={() => setFlash(null)}>Dismiss</button>
+          <Tooltip label="Dismiss this action feedback">
+            <button type="button" className="btn btn-ghost" onClick={() => setFlash(null)}>Dismiss</button>
+          </Tooltip>
         </div>,
         feedbackTarget.current,
       )}

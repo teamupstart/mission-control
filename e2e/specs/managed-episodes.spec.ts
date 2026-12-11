@@ -50,7 +50,9 @@ test("checkout admission keeps the action row clear and preserves dirty work aft
       path: join(artifactsDir("managed-episodes"), "action-feedback.png"),
     });
   }
-  await notice.getByRole("button", { name: "Dismiss" }).click();
+  const dismiss = notice.getByRole("button", { name: "Dismiss" });
+  await expect(dismiss).toHaveAccessibleDescription("Dismiss this action feedback");
+  await dismiss.click();
   await expect(notice).toHaveCount(0);
   await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/kill`, {});
   await expect.poll(async () => (await sessions()).some(s => s.id === session.id)).toBe(false);

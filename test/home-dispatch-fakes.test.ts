@@ -116,18 +116,18 @@ test("fake claude: marketplace add, install, list, uninstall and a settable inst
   assert.equal(claudeAt(fake, "plugin", "list").stdout, "");
   assert.equal(claudeAt(fake, "plugin", "marketplace", "add", "/state/mod").status, 0);
   assert.deepEqual(fake.state().marketplaces, ["/state/mod"]);
-  assert.equal(claudeAt(fake, "plugin", "install", "mission-control@mission-control", "--scope", "user").status, 0);
-  assert.equal(claudeAt(fake, "plugin", "list").stdout, "mission-control@mission-control (2.3.0, user, enabled)\n");
+  assert.equal(claudeAt(fake, "plugin", "install", "mission-controller@mission-control", "--scope", "user").status, 0);
+  assert.equal(claudeAt(fake, "plugin", "list").stdout, "mission-controller@mission-control (2.3.0, user, enabled)\n");
   const listed = JSON.parse(claudeAt(fake, "plugin", "list", "--json").stdout) as Array<{ installPath: string }>;
   // The fake lists a healthy install by default: a hooks.json naming a module that exists.
   assert.deepEqual(listed, [
-    { id: "mission-control@mission-control", version: "2.3.0", scope: "user", enabled: true, installPath: listed[0]!.installPath },
+    { id: "mission-controller@mission-control", version: "2.3.0", scope: "user", enabled: true, installPath: listed[0]!.installPath },
   ]);
   assert.deepEqual(JSON.parse(readFileSync(join(listed[0]!.installPath, "hooks", "hooks.json"), "utf8")), { modules: ["./register.js"] });
   assert.ok(existsSync(join(listed[0]!.installPath, "hooks", "register.js")));
   fake.setInstalledVersion("2.2.0");
   assert.match(claudeAt(fake, "plugin", "list").stdout, /\(2\.2\.0, user, enabled\)/);
-  assert.equal(claudeAt(fake, "plugin", "uninstall", "mission-control@mission-control").status, 0);
+  assert.equal(claudeAt(fake, "plugin", "uninstall", "mission-controller@mission-control").status, 0);
   assert.equal(claudeAt(fake, "plugin", "list").stdout, "");
   assert.equal(claudeAt(fake, "plugin", "validate", "/x").status, 0);
   assert.equal(claudeAt(fake, "plugin", "test", "/x").status, 0);

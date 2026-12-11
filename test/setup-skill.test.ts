@@ -8,6 +8,8 @@ import { parse as parseYaml } from "yaml";
 import { frontmatterBlock, parseFrontmatter, readCatalog } from "../src/server/skills/catalog.ts";
 import { MEMORY_INDEX_PATH, MEMORY_REFERENCE_MARKER } from "../src/shared/memory.ts";
 import { SHAPING_LIFECYCLE_POINTS } from "../src/shared/shaping-registry.ts";
+import { SHAPING_LIMITS, ShapingFactsSchema } from "../src/shared/shaping.ts";
+import { REPOSITORY_FACTS_MAX_BYTES } from "../src/server/shaping/builtin/repository-files.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Instruction-contract guards for the shipped setup skill (FR-03 phase 1). They pin what the
@@ -40,6 +42,20 @@ test("setup is in the shipped catalog as a triggered skill named by its catalog 
   }
   // `setup` is a generic word, so the trigger says what it is not for.
   assert.match(skill.description, /Not for installing dependencies or configuring a development environment\./);
+});
+
+test("the skill applies only to a setup request, never because files are missing", () => {
+  const description = readCatalog().skills.find((s) => s.id === "setup")!.description;
+  assert.match(description, /Use only when the user asks to set up, initialize, onboard or refine a repository for agents, or to write or update its AGENTS\.md or repo facts file\./);
+  assert.match(description, /Not for an unrelated task in a repository that lacks these files\./);
+  // A sentence that says when to use the skill never names a missing file as the reason.
+  const missing = /\b(?:has no|have no|is missing|are missing|lacks|without)\b|\bno (?:AGENTS\.md|\.agents)/i;
+  for (const sentence of description.split(/(?<=\.)\s+/).filter((s) => !s.startsWith("Not for"))) {
+    assert.doesNotMatch(sentence, missing, `"${sentence}" applies the skill because files are missing`);
+  }
+  // The body's first step says the same.
+  const step0 = skillText.slice(skillText.indexOf("## 0. Start clean"), skillText.indexOf("## 1. "));
+  assert.match(step0, /^1\. Check the request\. If the user did not ask to set up, initialize, onboard or refine the\n {3}repository for agents, or to write or update its `AGENTS\.md` or repo facts file, stop\n {3}and do nothing\./m);
 });
 
 test("the frontmatter reads the same through a real YAML parser and through the catalog reader", () => {
@@ -76,8 +92,10 @@ test("the routing metadata states FR-03 section 6 and is never routed for the cu
   // recorded and not used, so shaping never announces setup inside someone else's task.
   assert.equal(routing.get("lifecycle_point"), "on-request");
   assert.ok(!(SHAPING_LIFECYCLE_POINTS as readonly string[]).includes(routing.get("lifecycle_point") ?? ""));
-  // The body says the same, so a reader without the frontmatter sees when it applies.
+  // The body names the same signals, so a reader without the frontmatter sees them, as reasons
+  // to offer setup rather than to run it inside another task.
   const when = skillText.slice(skillText.indexOf("## When this applies"), skillText.indexOf("## What you produce"));
+  assert.match(when, /These are reasons to\noffer setup to the user, not to run it inside another task:/);
   assert.match(when, /no `AGENTS\.md`, no `\.agents\/repo-facts\.json`, or no `\.agents\/memory\/`/);
   assert.match(when, /older than the standards version/);
   assert.match(when, /Inputs: the repository path/);
@@ -134,6 +152,48 @@ test("the facts example is the flat shape the repository-files gatherer reads", 
   const table = skillText.slice(skillText.indexOf("| Key |"), skillText.indexOf("Values are the folder names"));
   assert.deepEqual([...table.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]), FACT_KEYS);
   assert.match(skillText, /Never write `""`, `null`,\n  `\[\]` or `"unknown"`\./);
+});
+
+test("step 6 checks the whole facts file against the limits the repository-files gatherer enforces", () => {
+  // The numbers come from the gatherer and the facts schema, so a change there fails here.
+  const keyChars = 128;
+  assert.ok(ShapingFactsSchema.safeParse({ ["k".repeat(keyChars)]: "v" }).success);
+  assert.ok(!ShapingFactsSchema.safeParse({ ["k".repeat(keyChars + 1)]: "v" }).success);
+  assert.ok(!ShapingFactsSchema.safeParse({ "": "v" }).success);
+  const kib = REPOSITORY_FACTS_MAX_BYTES / 1024;
+  const step6 = skillText.slice(skillText.indexOf("## 6. Write the facts file"), skillText.indexOf("## 7. ")).replace(/\s+/g, " ");
+  for (const limit of [
+    `one JSON object of at most ${kib} KiB`,
+    `at most ${SHAPING_LIMITS.facts} keys, each 1 to ${keyChars} characters`,
+    `each value a string or a list of at most ${SHAPING_LIMITS.facts} strings`,
+    `every string, in a list or not, at most ${SHAPING_LIMITS.factValueChars} characters`,
+  ]) assert.ok(step6.includes(limit), `step 6 states "${limit}"`);
+  // Kept custom keys count, and a file that already breaks a limit goes to the user.
+  assert.ok(step6.includes("The whole file, kept keys that are not in the table included, must meet the limits"));
+  assert.ok(step6.includes("If it already breaks one, report it and ask the user what to do. Do not trim or drop anything on your own."));
+  // The guide that states the gatherer's contract gives the same numbers.
+  const doc = readFileSync(join(root, "docs/task-shaping.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(doc.includes(`at most ${kib} KiB in all`));
+  assert.ok(doc.includes(`at most ${SHAPING_LIMITS.facts} names of 1 to ${keyChars} characters each`));
+  assert.ok(doc.includes(`list of at most ${SHAPING_LIMITS.facts} strings, and every string, in a list or not, is at most ${SHAPING_LIMITS.factValueChars} characters`));
+});
+
+test("every write step defers to one write boundary for symbolic links that leave the repository", () => {
+  const rule = skillText.slice(skillText.indexOf("### Write boundary"), skillText.indexOf("## 0. Start clean")).replace(/\s+/g, " ");
+  assert.ok(rule.includes("Before writing or editing a destination, resolve it and each of its parent directories, and check that none is a symbolic link leading outside the repository."));
+  assert.ok(rule.includes("If one does, do not write through it: report it in the summary and carry on with the other files."));
+  // Stated once and referred to, not copied into each step.
+  assert.equal(skillText.match(/symbolic link leading outside the repository/g)?.length, 1);
+  assert.doesNotMatch(skillText, /symbolic link that leaves the repository/);
+  for (const [from, to] of [["## 5. ", "## 6. "], ["## 6. ", "## 7. "], ["## 7. ", "## 8. "]] as const) {
+    const step = skillText.slice(skillText.indexOf(from), skillText.indexOf(to));
+    assert.ok(step.includes("[write boundary](#write-boundary)"), `${from.trim()} refers to the write boundary`);
+  }
+  // The memory index and the CLAUDE.md pointer, which may be a link, fall under it.
+  const step7 = skillText.slice(skillText.indexOf("## 7. "), skillText.indexOf("## 8. ")).replace(/\s+/g, " ");
+  assert.ok(step7.includes("The write boundary covers `.agents/`, `.agents/memory/` and `MEMORY.md` itself."));
+  assert.ok(step7.includes("A `CLAUDE.md` that resolves outside the repository is not written, under the write boundary."));
+  assert.match(skillText, /- each destination you did not write because of the write boundary;/);
 });
 
 test("the skill leaves its changes in the working tree and covers one package at most", () => {

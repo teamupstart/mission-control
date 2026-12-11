@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up or refine a repository for coding agents. Reads the repository, asks the user only what the files cannot answer, creates or refines AGENTS.md at the root and for one chosen package, writes .agents/repo-facts.json once the user confirms the facts, and initializes the .agents/memory index. Use when asked to set up, initialize, onboard or refine a repository for agents, to write or update its AGENTS.md or repo facts file, or when a repository has no AGENTS.md, no .agents/repo-facts.json or no .agents/memory layout. Not for installing dependencies or configuring a development environment.
+description: Set up or refine a repository for coding agents. Reads the repository, asks the user only what the files cannot answer, creates or refines AGENTS.md at the root and for one chosen package, writes .agents/repo-facts.json once the user confirms the facts, and initializes the .agents/memory index. Use only when the user asks to set up, initialize, onboard or refine a repository for agents, or to write or update its AGENTS.md or repo facts file. Not for an unrelated task in a repository that lacks these files. Not for installing dependencies or configuring a development environment.
 metadata:
   mission:
     category: repository
@@ -30,10 +30,13 @@ Three rules shape every step:
 
 ## When this applies
 
+Only when the user asks to set up, initialize, onboard or refine the repository for agents,
+or to write or update its `AGENTS.md` or repo facts file (step 0). These are reasons to
+offer setup to the user, not to run it inside another task:
+
 - The repository has no `AGENTS.md`, no `.agents/repo-facts.json`, or no `.agents/memory/`
   layout.
 - The facts are older than the standards version (step 2 says how to tell).
-- The user asks to set up, initialize or refine the repository for agents.
 
 Inputs: the repository path (the current working directory unless the user names another
 one) and any existing `AGENTS.md` files.
@@ -54,11 +57,21 @@ one) and any existing `AGENTS.md` files.
 Nothing else changes. In particular, never edit `CODEOWNERS`, CI configuration, other
 agents' rule files, or source code.
 
+### Write boundary
+
+Every step that writes a file in the tree above follows this rule. Before writing or
+editing a destination, resolve it and each of its parent directories, and check that none
+is a symbolic link leading outside the repository. If one does, do not write through it:
+report it in the summary and carry on with the other files.
+
 ## 0. Start clean
 
-1. Find the repository root (`git rev-parse --show-toplevel`). If the directory is not a git
+1. Check the request. If the user did not ask to set up, initialize, onboard or refine the
+   repository for agents, or to write or update its `AGENTS.md` or repo facts file, stop
+   and do nothing. A missing file is not a request.
+2. Find the repository root (`git rev-parse --show-toplevel`). If the directory is not a git
    checkout, stop and tell the user: setup writes files that are meant to be committed.
-2. Run `git status --porcelain` and note what is already changed. Those changes are not
+3. Run `git status --porcelain` and note what is already changed. Those changes are not
    yours: do not edit, stage or revert them. If `AGENTS.md`, `CLAUDE.md` or `.agents/`
    already has uncommitted changes, an earlier setup may be half done. Show the user and ask
    whether to continue from those changes or to leave them alone.
@@ -185,7 +198,8 @@ one, and so is a list of conflicts with your recommended answer for each.
 commands, its constraints, and links. Link to guidance instead of copying it: point at the
 README, CONTRIBUTING and docs that already explain something, and never paste shared
 standards in, because they reach agents through the facts. The templates and the refine
-rules are in [references/agents-md.md](references/agents-md.md).
+rules are in [references/agents-md.md](references/agents-md.md). Every file written here
+follows the [write boundary](#write-boundary).
 
 - **No `AGENTS.md` and no `CLAUDE.md`:** create `AGENTS.md` from the template, filled with
   what you read and what the user confirmed. Leave a section out rather than writing a
@@ -224,7 +238,7 @@ one, leave it as it is and point it out in the summary, for the maintainers to r
 ## 6. Write the facts file
 
 Only after the user confirmed the values in round 1. Write `.agents/repo-facts.json` at the
-repository root:
+repository root, within the [write boundary](#write-boundary):
 
 ```json
 {
@@ -244,22 +258,28 @@ repository root:
 - An existing file: change only the values the user confirmed differently, and keep keys
   that are not in the table unless the user asks you to remove them. Readers ignore keys
   they do not know.
-- Read the file back and check that it is valid JSON of that shape. Keep it small: at most
-  64 keys, and no string over 1024 characters.
+- The whole file, kept keys that are not in the table included, must meet the limits the
+  repository-files gatherer enforces, or the gatherer skips it and reads no facts: one JSON
+  object of at most 64 KiB; at most 64 keys, each 1 to 128 characters; each value a string
+  or a list of at most 64 strings; and every string, in a list or not, at most 1024
+  characters.
+- Check an existing file against those limits before you change it. If it already breaks
+  one, report it and ask the user what to do. Do not trim or drop anything on your own.
+- Read the file back and check that it is valid JSON of that shape, within those limits.
 
 ## 7. Initialize the memory layout
 
 The memory layout is where the retro skill keeps reviewed lessons about this repository.
-Setup creates it empty, and never writes a lesson.
+Setup creates it empty, and never writes a lesson. Every file written here follows the
+[write boundary](#write-boundary).
 
 1. **Index.** If `.agents/memory/MEMORY.md` does not exist, create it holding exactly one
    line, `# Memory index`, and a final newline. Nothing else: no example entries.
    If it exists, check it and leave it alone. Its first line is `# Memory index`; each entry
    is `- [<slug>](<slug>.md) - <when it is relevant>`, and may wrap onto indented lines;
    every entry's file exists beside it; and every other `.md` file there has exactly one
-   entry. Report what does not match in the summary, and do not fix it. If `.agents/memory`
-   or `MEMORY.md` is a symbolic link that leaves the repository, do not write through it:
-   report it.
+   entry. Report what does not match in the summary, and do not fix it. The write boundary
+   covers `.agents/`, `.agents/memory/` and `MEMORY.md` itself.
 2. **Pointer line.** The root `AGENTS.md` carries this line, word for word:
 
    ```markdown
@@ -272,8 +292,9 @@ Setup creates it empty, and never writes a lesson.
 3. **`CLAUDE.md`.** Resolve symbolic links first. If `CLAUDE.md` is the same file as
    `AGENTS.md`, or imports it with a line `@AGENTS.md`, the pointer already reaches it. If it
    is a separate file with its own content, apply the same rule to it: add the line only if
-   the text `.agents/memory/MEMORY.md` is absent. A package `AGENTS.md` does not get the
-   line, because the root one covers the repository.
+   the text `.agents/memory/MEMORY.md` is absent. A `CLAUDE.md` that resolves outside the
+   repository is not written, under the write boundary. A package `AGENTS.md` does not get
+   the line, because the root one covers the repository.
 4. **`CODEOWNERS`.** Never edit it. If the repository has a `CODEOWNERS` file, suggest in the
    summary a line that gives `/.agents/memory/` to the repository's default owners, so that
    they review every change to a lesson.
@@ -293,6 +314,7 @@ Once the index and the pointers exist, running setup again changes nothing in th
    - the facts as written, the keys you left out and why, and the standards release you
      checked them against, or that you could not check them;
    - the memory layout: created, already valid, or the problems you found;
+   - each destination you did not write because of the write boundary;
    - other agents' rule files you left in place, and where they overlap or disagree;
    - the commands you wrote that came from documents rather than CI, which nobody ran;
    - a formatter the repository runs on Markdown or JSON (a Prettier or markdownlint

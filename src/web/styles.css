@@ -39816,23 +39816,52 @@ body.foreman-sidecar-open .modal-backdrop {
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
-.intent-card-current {
-  max-height: 220px;
+/* The card's free text (`QuestionBody`): what caused it, the current intent, and the proposed
+   intent's preview. Each scrolls inside its own bounded box, so a long report never pushes the
+   box and the answers out of reach. Scoped to the card to outrank the plan reader's padding and
+   type, which `QuestionBody` brings with it, and to style an empty box the same way. */
+.intent-card .intent-card-text {
+  max-height: 240px;
   overflow-y: auto;
   padding: 8px 10px;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   background: var(--panel-2);
-  color: var(--muted);
+  color: var(--fg);
   font-size: 12.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.intent-card-current :first-child {
-  margin-top: 0;
+/* The intent as it stands reads quieter than the text that would change it. */
+.intent-card .intent-card-current {
+  max-height: 220px;
+  color: var(--muted);
 }
-.intent-card-current :last-child {
-  margin-bottom: 0;
+/* As tall as the box it stands in for, so switching between them does not move the answers. */
+.intent-card .intent-card-preview {
+  min-height: 140px;
+}
+/* The chip keeps the plan reader's `--bg-2`, which is also the card body's colour a gap sits on,
+   so it gains an edge to stay a chip on either ground. */
+.intent-card .intent-card-text :not(pre) > code,
+.intent-card .intent-card-gap :not(pre) > code {
+  box-shadow: inset 0 0 0 1px var(--border-soft);
+}
+/* A fence in a 12.5px box: the plan reader's 12px of padding would outweigh the text. The block
+   spacing above it stays the question body's. */
+.intent-card .intent-card-text pre {
+  padding: 8px 10px;
+}
+.intent-card-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+}
+.intent-card-mode {
+  padding: 2px 8px;
+  font-size: 11.5px;
 }
 .intent-card .intent-editor-text {
   min-height: 140px;
@@ -39854,6 +39883,13 @@ body.foreman-sidecar-open .modal-backdrop {
 }
 .intent-card-gaps li + li {
   margin-top: 4px;
+}
+/* A gap is Markdown inside its list item: the item supplies the type and the spacing. */
+.intent-card .intent-card-gap {
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
 }
 /* The checkbox leads the row here: it qualifies both answers, not only the last button. */
 .intent-card-actions .decisions-standing-approval {

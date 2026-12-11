@@ -14,6 +14,7 @@ import type { SessionActionAdoptedPullRequest } from "../../src/server/workflows
 import { mkMuxHandle } from "./session-fixture.ts";
 import { settleRepositoryArtifacts } from "./repository-artifacts.ts";
 import { tempDir } from "../temp-root.mjs";
+import { seedGoal } from "./goal-seed.ts";
 
 export const home = tempDir("session-action-runtime-");
 process.env.MISSION_HOME = home;
@@ -744,7 +745,7 @@ export async function runToAction(h: Harness, prompted = false, evidenceEpisode:
   let runId: string;
   if (prompted) {
     const objective = "Publish the reviewed plan";
-    h.registry.upsertGoal(h.sessionId, {
+    seedGoal(h.registry, h.sessionId, {
       prompt: objective, text: objective, objective, focus: objective,
       relationship: "initial", rationale: "Plan completion", objectiveVersion: 1,
       promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "heuristic",

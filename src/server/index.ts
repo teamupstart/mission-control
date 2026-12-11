@@ -89,6 +89,7 @@ import { createDaemonRetentionObserver, subscribeNativeLeaseReturns } from "./ta
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
+import { bindIntentNoticeOutbox } from "./intent/notice.ts";
 import { AfterWorkSkills, wireAfterWorkSkills } from "./shaping/after-work.ts";
 import { runtimePromptInjector } from "./sdk/deliver.ts";
 import { startAgentsShadow } from "./discovery/agents-shadow.ts";
@@ -467,6 +468,8 @@ const sdkSessions: SdkSupervisor = new SdkSupervisor(registry, { pause: pauses }
 const pendingTurns = new PendingTurnManager(registry, sdkSessions, {
   unseenReports: session => unseenReportsNote(reports.openReportsBy(reports.authorFor(session).key)),
 });
+// Intent notices queue through this outbox, behind a busy session's current turn.
+bindIntentNoticeOutbox(pendingTurns);
 // The portable archive library and its disposable index. CONSTRUCTED here, above `TaskManager`,
 // and that ordering is load-bearing rather than tidy: the TaskManager constructor's startup
 // reconciliation reclaims the worktree of every task whose agent did not survive the restart,

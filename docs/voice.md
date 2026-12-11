@@ -1929,7 +1929,7 @@ addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken re
 
 The control is disabled, and says so, while **Direct answers** is off. The length is chosen for
 a message when it is queued, from the setting then, and recorded with its delivery
-(`operator_request_deliveries.answer_level`, schema 127). Changing the setting applies to later messages.
+(`operator_request_deliveries.answer_level`, schema 128). Changing the setting applies to later messages.
 
 **"In detail" for one message.** Say or type "in detail" as the opening or closing instruction:
 "Finch, in detail: what did you change?", "In detail what failed?", "What failed? In detail." That message gets the

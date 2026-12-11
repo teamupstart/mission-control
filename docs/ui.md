@@ -1596,7 +1596,9 @@ checkout are accepted, including optional line and column suffixes. External lin
 their normal browser behavior, and resolved paths outside the checkout never open. HTML,
 Markdown, and browser image formats (APNG, AVIF, BMP, GIF, ICO, JPEG, PNG, SVG, and WebP) open
 in Preview by default, while other file types open in the editor - so a generated page or image
-a session links to is read as its rendered output, and source is read as source. Raster images are
+a session links to is read as its rendered output, and source is read as source. Inside a
+previewed HTML page, a link relative to the page opens that checkout file, and so does a
+`#checkout:<path>` fragment, the form a managed plan's HTML uses for checkout files. Raster images are
 read only; SVG keeps its source Editor alongside Preview. The
 Preview and Editor buttons publish which of the two is showing as their pressed state, so the
 view a file landed in is legible to a screen reader and not only to the eye. While the integrated
@@ -1625,8 +1627,12 @@ while you watch is linked and previewed in the turn that names it. A turn that i
 reads it once more when one of its recent messages names an HTML page or image the listing does
 not hold yet. That covers an agent that presents mock-ups and then waits on a `request_input`
 question about them: the previews appear while the question is open, not after it is answered.
-The same listing links checkout paths named in a `request_input` question's text, so the review
-card opens each option in Files and leaves the question pending. The listing holds the
+The same listing links checkout paths named in a `request_input` question's text, and in the plan
+body of a `request_plan_decisions` or plan review, so the review card opens each option or mock-up
+in Files and leaves the question pending. A link is claimed only when its whole href names a
+listed file. `docs/mockups/x.html`, `./docs/mockups/x.html`, `docs/mockups/x.html#section` and
+`docs/plan.md:12` (which also opens at line 12) all name the same kind of file. A web link still opens in a new tab, an
+`#anchor` stays an anchor, and a path the listing does not hold stays plain text. The listing holds the
 checkout's tracked and untracked files, leaving out what git ignores, with one exception. HTML
 pages and browser images that git ignores under `docs/mockups/` are listed anyway, because that
 is where the [Mockups skill](skills-and-settings.md#skills-every-session-mixed-reload-behavior)

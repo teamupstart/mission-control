@@ -19,6 +19,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/v1/metrics", "Existing agent cost receiver; Phase 3 owns deduplicated usage."],
   ["POST", "/api/attention/snoozes", "Preview-only (inbox-title-bar) Stuck row Remind me later; sets a row aside and resolves nothing. Excluded from action counts while it is a preview."],
   ["DELETE", "/api/attention/snoozes/:itemId", "Preview-only (inbox-title-bar) Show now; clears a Stuck snooze through the sweep's path and resolves nothing. Excluded from action counts while it is a preview."],
+  ["PUT", "/api/sessions/:id/intent", "Preview-only (editable-intent) operator edit or revert of a session's intent; the intent change log records who made it. Excluded from action counts while it is a preview."],
   ["POST", "/mcp/status", "Presence/status refresh, not intentional feature use."],
   ["POST", "/mcp/spoken-reply", "Stages a responder's proposed answer for an existing operator request. Only a verified final can reach playback."],
   ["POST", "/api/residents/mcp/redeem", "A resident MCP launcher redeeming its single-use ticket at process start; the launch that issued it is the action, and the answer carries secrets that must not reach any record."],

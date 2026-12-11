@@ -30,7 +30,8 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  assert.equal(dispatch.length, 15);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent.
+  assert.equal(dispatch.length, 17);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -156,6 +157,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
+  // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
+  // `editable-intent` off.
   // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
   // which answer 404 with Voice off.
   // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
@@ -163,9 +166,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
   // GET /api/ui/config's default body adds the `replies` inbox category, on.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 560);
+  assert.equal(others.length, 562);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "bcd661f53afa77692d5e76001f6425d509103ab5fb9eff8635ddf6e635e6ee5b");
+    "f52d0c72a63ff29d1ed0768d9234a588d090fb7e263a3a8a1667d0e0da2aeec5");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -43,6 +43,12 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
+/**
+ * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
+ * routes, `mctl`'s intent door and the intent notice. The change log records either way. See
+ * `docs/sessions.md#the-intent-tab-preview`.
+ */
+export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
@@ -99,10 +105,10 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 
 /**
- * The one owner of the Session-scoped skills preview's id. While it is on, a Claude session
- * Mission Control launches or resumes receives the enabled skills from its own private folder
- * (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links, which stay as
- * they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ * The one owner of the Session-scoped skills preview's id. While it is on, a Claude, Pi or
+ * Gemini CLI session Mission Control launches or resumes receives the enabled skills from its own
+ * private folder (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links,
+ * which stay as they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
  */
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 
@@ -110,10 +116,10 @@ export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
-    description: "Give each Claude session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
+    description: "Give each Claude, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
     stage: "preview",
     sessionSetting: "Only the operator can change how skills reach sessions.",
-    keywords: ["skills", "session", "claude", "add-dir", "global", "private folder"],
+    keywords: ["skills", "session", "claude", "pi", "gemini", "add-dir", "global", "private folder"],
   },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
@@ -154,6 +160,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can authorize a change to the human Goal.",
     keywords: ["goal", "relay", "amendment", "session control"],
+  },
+  {
+    id: EDITABLE_INTENT_FLAG_ID,
+    label: "Editable intent",
+    description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on editing the intent sessions are judged against.",
+    keywords: ["intent", "goal", "objective", "history", "foreman"],
   },
   {
     id: ENTERPRISE_PACKAGES_FLAG,

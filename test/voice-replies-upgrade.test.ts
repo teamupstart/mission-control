@@ -34,7 +34,7 @@ test("a schema 125 database gains the Replies tables and reports.request_id, kee
     assert.ok(!exists(d, "voice_replies") && !columns(d, "reports").includes("request_id"));
     upgradeDatabaseToCurrentSchema(d);
     assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
-    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 127);
+    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 128);
     assert.ok(exists(d, "voice_replies") && exists(d, "reply_mutes") && exists(d, "idx_reports_request"));
     assert.equal((d.prepare("SELECT COUNT(*) AS n FROM voice_replies").get() as { n: number }).n, 0, "nothing filed retroactively");
     const report = d.prepare("SELECT title, request_id FROM reports WHERE id = 'r-1'").get() as { title: string; request_id: string | null };
@@ -60,22 +60,22 @@ test("a database already at 126 reopens with its Replies and their times unchang
   } finally { d.close(); }
 });
 
-// Schema 127 (`voice-answer-length`): a database written at 126 gains the nullable answer level on
+// Schema 128 (`voice-answer-length`): a database written at 127 gains the nullable answer level on
 // queued messages and deliveries. Existing rows keep every field and read as Brief (null).
-test("a schema 126 database gains the answer level columns, and its deliveries read as Brief", () => {
+test("a schema 127 database gains the answer level columns, and its deliveries read as Brief", () => {
   const d = new DatabaseSync(join(home, "answer-level.db"));
   try {
     upgradeDatabaseToCurrentSchema(d);
     d.exec(`ALTER TABLE operator_request_deliveries DROP COLUMN answer_level;
             ALTER TABLE pending_turns DROP COLUMN answer_level;
             INSERT INTO operator_request_deliveries (request_id, session_id, channel, delivered_at, caller_identity, answer_policy)
-              VALUES ('req-126', 's-1', 'voice', 1, 'id-1', 'questions');
-            PRAGMA user_version = 126`);
+              VALUES ('req-127', 's-1', 'voice', 1, 'id-1', 'questions');
+            PRAGMA user_version = 127`);
     assert.ok(!columns(d, "operator_request_deliveries").includes("answer_level"));
     upgradeDatabaseToCurrentSchema(d);
-    assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 127);
+    assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 128);
     assert.ok(columns(d, "operator_request_deliveries").includes("answer_level") && columns(d, "pending_turns").includes("answer_level"));
-    assert.deepEqual({ ...d.prepare("SELECT answer_policy, answer_level FROM operator_request_deliveries WHERE request_id = 'req-126'").get() as object },
+    assert.deepEqual({ ...d.prepare("SELECT answer_policy, answer_level FROM operator_request_deliveries WHERE request_id = 'req-127'").get() as object },
       { answer_policy: "questions", answer_level: null });
   } finally { d.close(); }
 });

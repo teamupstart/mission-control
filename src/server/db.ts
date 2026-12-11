@@ -1470,6 +1470,10 @@ function createSchemaObjects(d: DatabaseSync): void {
       setup_history_known    INTEGER NOT NULL DEFAULT 0,
       last_reconciled_at     INTEGER,
       reconciliation_error  TEXT,
+      -- Lease-owned slot state: the pool's automatic rebuilds of the last day, and the warm
+      -- replacements they still owe. Also added by \`migrate\` for an existing database.
+      recent_rebuilds        TEXT,
+      replacements_owed      INTEGER NOT NULL DEFAULT 0,
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
@@ -1521,6 +1525,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       returned_install_proof    TEXT,
       deps_claimed_at           INTEGER,
       deps_last_error           TEXT,
+      -- Lease-owned slot state's one hold: why a quarantined task slot waits for its task's
+      -- archive. Also added by \`migrate\` for an existing database.
+      held_reason               TEXT,
       created_at                INTEGER NOT NULL,
       updated_at                INTEGER NOT NULL
     );

@@ -1051,23 +1051,28 @@ napi_value ReadBoundedRemovalFiles(napi_env env, napi_callback_info info) {
   return QueueDirectoryListing(env, parent, limit, 60000, true);
 }
 
-// Prevent pathname traversal of the final removal slot while its descriptor
-// is in use. A lock on the enclosing directory also covers its permission
-// changes across daemon restarts and is released when the caller closes it.
-napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value arg, result;
-  int32_t guard;
-  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
-      napi_get_value_int32(env, arg, &guard) != napi_ok || guard < 0)
-    return ThrowTypeError(env, "openRemovalSlots requires a private directory descriptor");
+// A child spawned while this process held the lock can keep its inherited copy for a few ms after
+// spawn returns, so wait that out. Threadpool work only: the wait blocks the calling thread.
+int LockExclusiveOrFail(int fd) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  for (;;) {
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return 0;
+    if ((errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) || std::chrono::steady_clock::now() >= deadline) return -1;
+    const struct timespec pause = {0, 1000000};
+    nanosleep(&pause, nullptr);
+  }
+}
+
+bool IsPrivateRemovalGuard(const struct stat& st) {
+  return S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
+      ((st.st_mode & 07777) == 0700 || (st.st_mode & 07777) == 0600);
+}
+
+// Lock a private guard and open its entries directory. Returns 0 with *entries set, or an errno.
+int LockRemovalSlots(int guard, bool wait, int* entries_out) {
+  if ((wait ? LockExclusiveOrFail(guard) : flock(guard, LOCK_EX | LOCK_NB)) < 0) return errno;
+  if (fchmod(guard, 0700) < 0) return errno;
   struct stat st;
-  if (fstat(guard, &st) < 0) return PlanIoError(env);
-  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
-      ((st.st_mode & 07777) != 0700 && (st.st_mode & 07777) != 0600))
-    return ThrowSystemError(env, "EPERM", "expected a private removal directory");
-  if (flock(guard, LOCK_EX | LOCK_NB) < 0) return PlanIoError(env);
-  if (fchmod(guard, 0700) < 0) return PlanIoError(env);
   int entries = -1;
   int failure = 0;
   if (mkdirat(guard, "entries", 0700) < 0 && errno != EEXIST) {
@@ -1080,11 +1085,67 @@ napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
   if (fchmod(guard, 0600) < 0) failure = errno;
   if (failure) {
     if (entries >= 0) close(entries);
-    errno = failure;
+    return failure;
+  }
+  *entries_out = entries;
+  return 0;
+}
+
+// Prevent pathname traversal of the final removal slot while its descriptor
+// is in use. A lock on the enclosing directory also covers its permission
+// changes across daemon restarts and is released when the caller closes it.
+napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t guard;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &guard) != napi_ok || guard < 0)
+    return ThrowTypeError(env, "openRemovalSlots requires a private directory descriptor");
+  struct stat st;
+  if (fstat(guard, &st) < 0) return PlanIoError(env);
+  if (!IsPrivateRemovalGuard(st)) return ThrowSystemError(env, "EPERM", "expected a private removal directory");
+  int entries;
+  if (int error = LockRemovalSlots(guard, false, &entries)) {
+    errno = error;
     return PlanIoError(env);
   }
   if (napi_create_int32(env, entries, &result) != napi_ok) { close(entries); return nullptr; }
   return result;
+}
+
+struct RemovalSlotsWork : FilesystemWork {
+  int guard = -1;
+  int entries = -1;
+  ~RemovalSlotsWork() override { if (entries >= 0) close(entries); }
+  void resolve(napi_env env) override {
+    napi_value value;
+    if (napi_create_int32(env, entries, &value) != napi_ok) value = Undefined(env);
+    else entries = -1;
+    napi_resolve_deferred(env, deferred, value);
+  }
+};
+
+void OpenRemovalSlotsExecute(napi_env, void* data) {
+  auto* job = static_cast<RemovalSlotsWork*>(data);
+  struct stat st;
+  if (fstat(job->guard, &st) < 0) job->error = errno;
+  else if (!IsPrivateRemovalGuard(st)) job->error = EPERM;
+  else job->error = LockRemovalSlots(job->guard, true, &job->entries);
+}
+
+// The same lock for a caller that holds it across awaits, where a spawn can inherit it.
+// Taken on the threadpool, so waiting out a briefly inherited copy never stalls the event loop.
+napi_value OpenRemovalSlotsAsync(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg;
+  int32_t guard;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &guard) != napi_ok || guard < 0)
+    return ThrowTypeError(env, "openRemovalSlotsAsync requires a private directory descriptor");
+  auto* job = new (std::nothrow) RemovalSlotsWork{};
+  if (!job) return ThrowSystemError(env, "ENOMEM", "could not allocate removal slot work");
+  job->guard = guard;
+  return ScheduleFilesystemWork(env, "open removal slots", job, OpenRemovalSlotsExecute);
 }
 
 struct RemoveDirectoryWork {
@@ -1443,6 +1504,7 @@ NAPI_MODULE_INIT() {
       {"linkMissingEntry", nullptr, LinkMissingEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stageRemovalFile", nullptr, StageRemovalFile, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openRemovalSlots", nullptr, OpenRemovalSlots, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"openRemovalSlotsAsync", nullptr, OpenRemovalSlotsAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"unlinkEntryAt", nullptr, UnlinkEntryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"replaceEmptyDirectoryAt", nullptr, ReplaceEmptyDirectoryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"removePlanDirectory", nullptr, RemovePlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},

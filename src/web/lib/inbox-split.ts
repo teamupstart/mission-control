@@ -1,5 +1,6 @@
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import type { ReportItem } from "@shared/reports.ts";
+import { replyTitle } from "@shared/voice-replies.ts";
 import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
@@ -53,6 +54,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalization",
   launch_failure: "Did not start",
+  voice_replies: "Reply",
   agent_reports: "Report",
   snoozed: "Snoozed",
   snoozedStuck: "Snoozed",
@@ -111,6 +113,8 @@ function itemTitle(item: AttentionItem): string {
       return item.error;
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
+    case "voice_replies":
+      return item.replies[0] ? replyTitle(item.replies[0].text) : "Reply";
     case "agent_reports":
       return item.reports[0]?.title ?? "Report";
   }
@@ -151,6 +155,23 @@ export function inboxSplitEntries(
           aliases: [],
         });
       });
+      continue;
+    }
+    if (item.kind === "voice_replies") {
+      // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
+      for (const reply of item.replies) {
+        read.push({
+          type: "item",
+          key: "voice-reply:" + reply.id,
+          group: "read",
+          item: { ...item, replies: [reply] },
+          title: replyTitle(reply.text),
+          at: reply.filedAt,
+          position: null,
+          unread: true,
+          aliases: [],
+        });
+      }
       continue;
     }
     if (item.kind === "agent_reports") {

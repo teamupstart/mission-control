@@ -7,6 +7,7 @@ import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flag
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
+import type { CallHoldList } from "@shared/voice-call-holds.ts";
 import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
@@ -581,6 +582,8 @@ export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-
 }
 export const fetchRecentlyHeard = (signal: AbortSignal) =>
   fetchJsonWithSignal<{ entries: HeardEntry[]; log?: HeardLogStatus }>("/api/voice/heard", signal);
+/** Spoken replies held during a call, oldest first. Null while the preview is off or on a failed read. */
+export const fetchHeldReplies = (signal: AbortSignal) => fetchJsonWithSignal<CallHoldList>("/api/voice/held", signal);
 /**
  * A page of the heard log, newest first: strictly below a `before`/`beforeId` cursor, heard at or
  * after `since`, the rows named in `ids`, or from the newest when `from` is null. Null on a failed read.
@@ -2383,6 +2386,25 @@ export const api = {
   muteReports: (authorKey: string) => post("/api/reports/mutes", { authorKey }),
   /** Unmute an author: its reports still waiting to be read are listed again. */
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
+  /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
+  markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Speak a Reply's stored spoken version in its recorded voice. Never clears it. */
+  playVoiceReply: (id: string) => post<ActionResult & { id?: string; reason?: string }>(`/api/voice/replies/${encodeURIComponent(id)}/play`),
+  /** Why Play cannot speak this Reply now, or null when it can. */
+  voiceReplyPlayback: async (id: string): Promise<{ ok: true; unavailable: string | null } | { ok: false; error: string }> => {
+    try {
+      const response = await fetch(`/api/voice/replies/${encodeURIComponent(id)}/play`);
+      const body = await response.json().catch(() => null) as { unavailable?: unknown; error?: unknown } | null;
+      if (!response.ok) return { ok: false, error: typeof body?.error === "string" ? body.error : `HTTP ${response.status}` };
+      return { ok: true, unavailable: typeof body?.unavailable === "string" ? body.unavailable : null };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  /** Hide a speaker's Replies from the inbox without marking any read. */
+  muteVoiceReplies: (sourceKey: string) => post("/api/voice/replies/mutes", { sourceKey }),
+  /** Unmute a speaker: its Replies still waiting are listed again. */
+  unmuteVoiceReplies: (sourceKey: string) => del(`/api/voice/replies/mutes/${encodeURIComponent(sourceKey)}`),
   /**
    * Settings > Reports' guidance: the saved text, the text in force, the default and the limit.
    * An answer missing any of them is a failed read, never filled in.
@@ -2765,6 +2787,13 @@ export const api = {
     post<ActionResult & { reason?: string }>("/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   cancelVoiceSpeechDownload: () => request("DELETE", "/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   stopVoiceSpeech: (id: string) => post("/api/voice/speech/stop", { id }, voiceSpeechRequestOptions()),
+  /** Play the named held replies, or every unread one, oldest first. A refusal carries `reason`. */
+  playHeldReplies: (ids?: readonly string[]) =>
+    post<ActionResult & Partial<CallHoldList> & { reason?: string }>("/api/voice/held/play", ids ? { ids } : {}, voiceSpeechRequestOptions()),
+  stopHeldReplies: () => post<ActionResult & Partial<CallHoldList>>("/api/voice/held/stop", {}, voiceSpeechRequestOptions()),
+  markHeldRepliesRead: (ids?: readonly string[]) =>
+    post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
+  clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
   getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
     request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of

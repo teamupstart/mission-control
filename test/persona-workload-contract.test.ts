@@ -221,7 +221,7 @@ test("both resolved providers get one isolated launch, safe audit replay and one
         }),
       );
       return { verdict: pass, usage: { input_tokens: 1, output_tokens: 1 } };
-    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, undefined, {
       env: {}, readClaudeLogin: async () => '{"claudeAiOauth":{"accessToken":"access"}}',
       readCodexLogin: async () => '{"tokens":{"access_token":"access","id_token":"id","account_id":"account","refresh_token":"private"}}',
     }) });
@@ -834,7 +834,7 @@ for (const provider of ["claude", "codex"] as const) {
   test(`an absent ${provider} login blocks credential preflight before repository materialization`, async () => {
     const lookups: string[] = [];
     const f = executor(async () => assert.fail("provider launched"), {
-      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, undefined, {
         env: {},
         readClaudeLogin: async () => { lookups.push("claude"); return null; },
         readCodexLogin: async () => { lookups.push("codex"); throw new Error("No login file"); },

@@ -4200,6 +4200,17 @@ body {
    assumption every entry above was added after breaking. It holds View on your track and its
    dismiss button. */
 .is-desktop .unlock-ribbon,
+/* The Copilot console and its pieces. Docked at the bottom or left it never reaches the bar,
+   the assumption every entry above was added after breaking: Tall is 85% of the window, the
+   left dock runs from the top, and the menu and the pointing card float wherever they are
+   needed. Raised above the console, the voice transcript floats over the bar too. */
+.is-desktop .copilot-console,
+.is-desktop .copilot-dock-bottom,
+.is-desktop .copilot-dock-left,
+.is-desktop .copilot-menu,
+.is-desktop .copilot-tab,
+.is-desktop .copilot-highlight,
+.is-desktop .voice-transcript,
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
 }
@@ -46508,3 +46519,343 @@ button.vi { cursor: pointer; }
   color: var(--hibernated);
   border-color: color-mix(in srgb, var(--hibernated) 45%, transparent);
 }
+
+/* ============================================================================
+   COPILOT CONSOLE (docs/copilot.md#the-console)
+   ----------------------------------------------------------------------------
+   Mounted once as a direct child of `.app`, so every rule that makes room for it is a
+   sibling rule on the shell. z 35: above the page, below popovers (40), toasts (45), modals
+   (50) and voice cards (70). The bottom dock's lowest edge is the top of the voice status
+   line. The console publishes its footprint on the shell as `--copilot-left-width` and
+   `--copilot-console-height`.
+   ============================================================================ */
+.copilot-console {
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 0;
+  background: var(--panel);
+  color: var(--fg);
+  border: 0 solid var(--border);
+  box-shadow: var(--shadow);
+  font: 13px/1.45 var(--sans);
+}
+.copilot-console:focus { outline: none; }
+.copilot-console:focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
+
+/* Half and Tall rise over the page from the bottom edge, above the voice status line. */
+.app > .copilot-dock-bottom {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: calc(100dvh - 8px);
+  border-top-width: 1px;
+  animation: copilot-rise 160ms ease-out;
+}
+.app:has(> .vi-status-line) > .copilot-dock-bottom { bottom: 26px; max-height: calc(100dvh - 34px); }
+
+/* Peek is a 44px bar in the shell's flow, so the page gives it the room and nothing is covered. */
+.app > .copilot-dock-bottom.copilot-size-peek {
+  position: relative;
+  bottom: auto;
+  flex: none;
+  height: 44px;
+  margin-top: auto;
+  box-shadow: none;
+  animation: none;
+}
+.app > .copilot-size-peek ~ .vi-status-line { margin-top: 0; }
+
+/* The left dock runs full height beside the page, which moves over to make room. */
+.app > .copilot-dock-left {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  border-right-width: 1px;
+}
+.app:has(> .vi-status-line) > .copilot-dock-left { bottom: 26px; }
+/* The floating voice button stays put; the left dock ends 12px above it. */
+.app:has(> .vi-floating) > .copilot-dock-left { bottom: 60px; }
+.app:has(> .vi-status-line):has(> .vi-floating) > .copilot-dock-left { bottom: 86px; }
+.app:has(> .copilot-dock-left) { padding-left: var(--copilot-left-width, 380px); }
+
+/* Docked at the bottom, the floating voice button moves onto the console header's left edge. */
+.app:has(> .copilot-dock-bottom) > .vi-floating {
+  bottom: calc(var(--copilot-console-height, 44px) - 40px);
+  left: 8px;
+  z-index: 36;
+}
+.app:has(> .vi-status-line):has(> .copilot-dock-bottom) > .vi-floating {
+  bottom: calc(26px + var(--copilot-console-height, 44px) - 40px);
+}
+.app:has(> .vi-floating) > .copilot-dock-bottom > .copilot-head { padding-left: 52px; }
+
+@keyframes copilot-rise {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app > .copilot-dock-bottom { animation: none; }
+}
+
+.copilot-grab {
+  position: absolute;
+  z-index: 1;
+  touch-action: none;
+}
+.copilot-dock-bottom > .copilot-grab {
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: ns-resize;
+}
+.copilot-dock-left > .copilot-grab {
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+.copilot-grab::after {
+  content: "";
+  position: absolute;
+  inset: 3px calc(50% - 18px);
+  border-radius: 2px;
+  background: var(--border);
+}
+.copilot-dock-left > .copilot-grab::after { inset: calc(50% - 18px) 3px; }
+.copilot-grab:is(:hover, :focus-visible)::after { background: var(--select); }
+.copilot-grab:focus-visible { outline: none; }
+
+.copilot-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.copilot-size-peek > .copilot-head { border-bottom: 0; }
+/* The left dock's narrow header wraps its chips under the title rather than overflowing. */
+.copilot-dock-left > .copilot-head { flex-wrap: wrap; height: auto; min-height: 44px; padding-block: 8px; row-gap: 6px; }
+.copilot-title { margin: 0; font: 600 13px var(--sans); flex: none; }
+.copilot-chip {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font: 11.5px var(--sans);
+  white-space: nowrap;
+}
+.copilot-head-spacer { flex: 1 1 0; min-width: 0; }
+.copilot-peek-line {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.copilot-size-peek .copilot-head-spacer { display: none; }
+.copilot-peek-composer { flex: 1 1 0; min-width: 120px; max-width: 420px; }
+.copilot-peek-composer input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+.copilot-sizes { display: inline-flex; flex: none; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.copilot-size-btn {
+  padding: 3px 9px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 12px var(--sans);
+  cursor: pointer;
+}
+.copilot-size-btn + .copilot-size-btn { border-left: 1px solid var(--border); }
+.copilot-size-btn[aria-pressed="true"] { background: color-mix(in oklab, var(--select) 18%, transparent); color: var(--fg); }
+.copilot-icon-btn {
+  flex: none;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: 12px var(--sans);
+  cursor: pointer;
+}
+.copilot-icon-btn:hover { border-color: var(--border); color: var(--fg); }
+.copilot-close { font-size: 16px; }
+.copilot-menu-wrap { position: relative; flex: none; }
+.copilot-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+/* Peek's bar sits on the bottom edge, so its menu opens upward. */
+.copilot-size-peek .copilot-menu { top: auto; bottom: calc(100% + 4px); }
+.copilot-menu > button {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--fg);
+  font: 13px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.copilot-menu > button:is(:hover, :focus-visible) { background: color-mix(in oklab, var(--select) 16%, transparent); }
+.copilot-menu-note { padding: 6px 10px; color: var(--muted); font: 12px var(--sans); }
+.copilot-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  margin: 0;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--attention);
+  font: 12.5px var(--sans);
+}
+.copilot-notice-dismiss { margin-left: auto; border: 0; background: none; color: var(--muted); font: 12px var(--sans); cursor: pointer; }
+.copilot-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.copilot-body > * { flex: 1 1 auto; min-height: 0; }
+/* The embedded conversation: the console's own inset, and no terminal prompt beside its box. */
+.copilot-body > .transcript { margin-top: 0; border-top: 0; padding: 8px 14px 10px; }
+.copilot-body .pty-prompt { display: none; }
+.copilot-state, .copilot-greeting {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 18px 14px;
+  overflow: auto;
+}
+.copilot-state { align-items: flex-start; }
+.copilot-state p, .copilot-greeting p { margin: 0; }
+.copilot-state-title { font: 600 14px var(--sans); }
+.copilot-state-detail, .copilot-privacy { color: var(--muted); font-size: 12.5px; }
+.copilot-greeting-text { font-size: 14px; max-width: 60ch; }
+.copilot-starters { display: flex; flex-wrap: wrap; gap: 8px; }
+.copilot-starter {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 12.5px var(--sans);
+  cursor: pointer;
+}
+.copilot-starter:hover:not(:disabled) { border-color: var(--select); }
+.copilot-first-composer { display: flex; gap: 8px; align-items: flex-end; margin-top: auto; }
+.copilot-first-composer textarea {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  resize: none;
+}
+
+/* The closed console's tab, on the bottom edge 16px from the left, above the status line. */
+.app > .copilot-tab {
+  position: fixed;
+  left: 16px;
+  bottom: 0;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  font: 600 12px var(--sans);
+  cursor: pointer;
+}
+.app:has(> .vi-status-line) > .copilot-tab { bottom: 26px; }
+.app:has(> .vi-floating) > .copilot-tab { left: 60px; }
+.copilot-tab-badge {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--attention);
+  color: var(--bg);
+  font: 600 10.5px var(--sans);
+}
+
+/* The narrow sheet: full width, Peek and Tall only, chips in the menu. */
+.copilot-sheet > .copilot-head { gap: 6px; padding-right: 6px; }
+
+/* Copilot pointing at something: a ring on the element and a card beside it. */
+.copilot-highlight-target {
+  outline: 2px solid var(--attention) !important;
+  outline-offset: 3px;
+  border-radius: 4px;
+  animation: copilot-point 1.2s ease 2;
+}
+@keyframes copilot-point {
+  50% { outline-offset: 7px; }
+}
+.copilot-highlight {
+  position: fixed;
+  z-index: 41;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 292px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--attention) 32%, var(--border));
+  border-radius: var(--radius);
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--attention) 7%, transparent), transparent 42%),
+    var(--panel);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  font: 12.5px/1.4 var(--sans);
+  cursor: default;
+}
+.copilot-highlight-kicker { color: var(--attention); font-weight: 600; }
+.copilot-highlight-label { flex: 1 1 auto; }
+.copilot-highlight-dismiss { flex: none; border: 0; background: none; color: var(--muted); font: 12px var(--sans); cursor: pointer; }
+@media (prefers-reduced-motion: reduce) {
+  .copilot-highlight-target { animation: none; }
+}
+/* The live voice transcript stays above the console, as the voice cards and status line do. */
+body:has(.copilot-console) .voice-transcript { z-index: 36; }

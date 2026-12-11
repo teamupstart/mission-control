@@ -4,7 +4,7 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
@@ -2189,6 +2189,11 @@ export class Registry extends EventEmitter {
 
   emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_confirm_focus" | "voice_card_remove" }>): void {
     if (featureEnabled(VOICE_FLAG)) this.emitEvent(event);
+  }
+
+  /** Copilot's `copilot_show` (C9), only while its flag is on. Never replayed: a reconnect carries none. */
+  emitCopilotShow(event: Extract<ServerEvent, { type: "copilot_show" }>): void {
+    if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent(event);
   }
 
   emitVoiceCard(card: VoiceCard): void {

@@ -60,6 +60,7 @@ import type { StallKind } from "./stall.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
+import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
 import { REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
 import {
@@ -4976,6 +4977,11 @@ export const UI_CONFIG_DEFAULTS = {
    * status line as the one in-window indicator. Read only while the `voice` flag is on.
    */
   voice: VOICE_UI_DEFAULTS,
+  /**
+   * The Copilot console (`src/shared/copilot-console.ts`): docked at the bottom, at half height,
+   * closed, and 380px wide when docked left. Read only while the `copilot` flag is on.
+   */
+  copilot: COPILOT_CONSOLE_DEFAULTS,
 } as const;
 
 /**
@@ -5285,6 +5291,11 @@ export const UiConfigSchema = z.object({
    * by Settings > Voice. See `src/shared/voice.ts`.
    */
   voice: VoiceUiConfigSchema,
+  /**
+   * The Copilot console's dock side, size, open state and left-dock width, per machine. Owned
+   * whole by the console. Every field reads leniently (`CopilotConsoleConfigSchema`).
+   */
+  copilot: CopilotConsoleConfigSchema,
 });
 export type UiConfig = z.infer<typeof UiConfigSchema>;
 
@@ -5340,6 +5351,8 @@ export const UiConfigPatchSchema = z.preprocess(
       .optional(),
     // Strict for the same reason: an unknown confirmation placement is a 400.
     voice: VoiceUiConfigPatchSchema.optional(),
+    // Strict for the same reason: an unknown size or side is a 400, never a stored default.
+    copilot: CopilotConsoleConfigPatchSchema.optional(),
   }).refine(
     (o) => Object.keys(o).length > 0,
     { message: "empty config update" },

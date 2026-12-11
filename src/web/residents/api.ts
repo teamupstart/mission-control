@@ -142,3 +142,7 @@ export function resetResidentOverrides(
 export function fetchCopilotStatus(): Promise<CopilotStatus> {
   return residentRequest("/api/copilot/status", { method: "GET" });
 }
+/** The console's Try again: start Copilot afresh after its supervisor stopped relaunching. */
+export function restartCopilot(): Promise<CopilotStatus> {
+  return residentRequest("/api/copilot/restart", { method: "POST", body: "{}" });
+}

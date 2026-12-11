@@ -1789,7 +1789,10 @@ the sweep enforces.
   unmerged and unverifiable files are discarded without observing the remote, as a return would
   discard them. Removing a slot crosses mount points, so a slot with another volume mounted at
   or below its path is never rebuilt, and neither is any slot while the mount table cannot be
-  read; such a slot stays quarantined for an operator's **Destroy**.
+  read; such a slot stays quarantined for an operator's **Destroy**. The mount table is read
+  under the slot lock, after the removal's Git checks and just before it commits to removing the
+  slot, so a volume mounted while the rebuild waited still refuses it. A task's slot rebuilt
+  after its archive is captured follows the same rule.
 - **Replacement.** A `warm` lease on a new slot, with the pool's setup and dependency claim,
   returned straight away through the ordinary return, so the pool regains a warm, available slot.
   Ordinals are never reused, so the replacement takes the next ordinal. Replacements are made one
@@ -1814,7 +1817,7 @@ the sweep enforces.
   captured, the slot is **held**: its card says why, it uses no capacity, and the cleanup retries
   on the retention cadence. This is the only hold, and it protects work not saved anywhere else.
   A slot whose task was deleted has no archive left to capture, so the same cleanup rebuilds it
-  like any lease-free slot.
+  like any lease-free slot, and its card no longer shows the hold.
 - **A check hand-back that quarantines.** When returning a check's slot quarantines it, the check
   lets its lease go and the slot is rebuilt like any other. The run is never held for it. A
   proved run keeps its verdict, and its row carries the background-cleanup note described under

@@ -2157,4 +2157,29 @@ test("lease-owned slot state: the inventory promises a rebuild only to a slot th
   mounts.unreadable = false;
   assert.equal(await outlook(), "rebuild");
   assert.deepEqual(await manager.rebuildsBlockedByMounts([]), new Set(), "no slot to ask about reads no table");
+
+  // A task's slot waits for its task, unless the task is gone: then it is rebuilt, never held.
+  db.prepare(`UPDATE worktree_slots SET last_released_owner_kind = 'task', last_released_owner_key = 'deleted-task:0',
+    held_reason = 'the archive store is offline' WHERE id = ?`).run(slot.id);
+  const view = async () => (await recoveryOperations(manager).inventory()).repositories
+    .flatMap((pool) => pool.slots).find((entry) => entry.id === slot.id);
+  assert.equal((await view())?.rebuildOutlook, "rebuild", "a deleted task has no archive to wait for");
+  assert.equal((await view())?.heldReason, undefined, "so no hold is shown for it");
+});
+
+test("lease-owned slot state: a terminal task's slot is not rebuilt while a volume is mounted inside it", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const mounts = { value: ["/"] };
+  const f = await quarantinedTaskLease("archive-mounted", "done", Date.now(), { mountPoints: async () => mounts.value }, 2, {
+    ensureReady: async () => ({ ok: true }),
+    settleBeforeCleanup: async () => ({ ok: true }),
+  });
+  mounts.value = ["/", join(f.lease.path, "cache")];
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId)?.state, "quarantined", "the mount refuses the unattended rebuild");
+  assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
+  mounts.value = ["/"];
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId), null, "rebuilt once the volume is gone");
+  await f.manager.settleReplacements();
 });

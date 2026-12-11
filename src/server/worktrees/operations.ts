@@ -236,6 +236,20 @@ function taskIdentity(key: string): { id: string; position: number } | null {
   return { id: key.slice(0, split), position };
 }
 
+/**
+ * Whether a slot's task, the owner of its active lease or else its last one, no longer exists.
+ * The same durable lookup `TaskManager` makes before it rebuilds a deleted task's slot, so the
+ * card never says a slot waits for an archive nobody will capture.
+ */
+function taskOwnerGone(slot: WorktreeSlotRow): boolean {
+  const active = slot.activeLeaseId !== null;
+  const kind = active ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
+  const key = active ? slot.activeOwnerKey : slot.lastReleasedOwnerKey;
+  if (kind !== "task" || !key) return false;
+  const parsed = taskIdentity(key);
+  return parsed !== null && !getTask(parsed.id);
+}
+
 /** Only the pool's own proven path can be orphaned: anything else stays exactly as blocked. */
 function provenOrphan(pool: NativePoolStatus, slot: NativeSlotStatus): boolean {
   return pool.identityValid && pool.markerValid && slot.nativePath && slot.orphaned !== null;
@@ -521,7 +535,7 @@ export class WorktreeOperationsService {
     const mountBlocked = leaseOwned
       ? await this.manager.rebuildsBlockedByMounts(shown
         .flatMap((pool) => pool.slots.slice(0, WORKTREE_INVENTORY_LIMITS.slotsPerRepository))
-        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot) === "rebuild")
+        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)) === "rebuild")
         .map((entry) => entry.slot.path))
       : new Set<string>();
     const repositories: WorktreeRepositoryView[] = [];
@@ -588,10 +602,11 @@ export class WorktreeOperationsService {
             orphaned,
             actions,
             ...(preparedLayer && { preparedLayer }),
-            ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null &&
+            // A deleted task has no archive left to wait for: its slot is rebuilt, never held.
+            ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null && !taskOwnerGone(entry.slot) &&
               { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
             ...(leaseOwned && entry.slot.state === "quarantined" && {
-              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot),
+              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)),
             }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),

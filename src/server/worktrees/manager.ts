@@ -221,6 +221,12 @@ interface RemoveSlotOptions {
    * it discards whatever the slot's HEAD holds, so an unreachable remote must not keep it.
    */
   skipMergeProof?: boolean;
+  /**
+   * Refuse while a volume is mounted at or below the slot, or the mount table cannot be read:
+   * removal crosses mount points. Unattended removals ask (a rebuild, and a task slot's under
+   * Lease-owned slot state); an operator's Destroy, chosen from its preview, does not.
+   */
+  refuseMounts?: boolean;
 }
 
 export type WorktreeRemoveResult =
@@ -2670,6 +2676,7 @@ export class WorktreeManager {
     allowUnverifiable: boolean,
     [active, prior]: [WorktreeOwnerReference | null, WorktreeOwnerReference | null],
     ownershipBlocker: () => Promise<WorktreeRemoveResult | null>,
+    refuseMounts = false,
   ): Promise<WorktreeRemoveResult> {
     const orphaned = await observeSlotOrphan(slot.path);
     if (!orphaned) return { outcome: "refused", reason: "slot has no safe Git worktree registration" };
@@ -2681,8 +2688,10 @@ export class WorktreeManager {
         return { outcome: "refused", reason: ORPHAN_NOT_PHYSICAL };
       }
     }
-    // Same order as a registered removal: ownership, then occupancy as the last awaited check,
-    // then the store re-proves ownership atomically with the prune intent.
+    // Same order as a registered removal: mounts, ownership, then occupancy as the last awaited
+    // check, then the store re-proves ownership atomically with the prune intent.
+    const mounted = refuseMounts ? await this.mountBlocker(slot.path) : null;
+    if (mounted) return { outcome: "refused", reason: mounted };
     const finalOwnershipBlocker = await ownershipBlocker();
     if (finalOwnershipBlocker) return finalOwnershipBlocker;
     if (orphaned === "unregistered") {
@@ -3341,9 +3350,10 @@ export class WorktreeManager {
 
   async removeTerminalTaskSlot(input: TerminalTaskRemoval): Promise<WorktreeRemoveResult> {
     const before = this.store.slot(input.slotId);
+    // Under Lease-owned slot state this is an unattended rebuild, so it refuses a mounted volume.
     const remove = () => this.removeSlotWithPolicy({
       slotId: input.slotId, expectedVersion: input.expectedVersion,
-      allowStaleLease: true, allowDirty: true, allowUnmerged: true,
+      allowStaleLease: true, allowDirty: true, allowUnmerged: true, refuseMounts: leaseOwnedSlotState(),
     }, input);
     const removed = before && leaseOwnedSlotState() ? await this.owingReplacement(before.poolId, remove) : await remove();
     // Under Lease-owned slot state this is the rebuild of a task's slot, once its archive is
@@ -3362,7 +3372,7 @@ export class WorktreeManager {
     // `occupancyBlocker`). The Git removal itself is not under it: a slow `git worktree
     // remove` must never make an unrelated preview wait. Lock order is slot, then
     // observation; nothing holding the observation lock takes a slot lock.
-    return this.withSlot(input.slotId, async () => {
+    const result = await this.withSlot(input.slotId, async (): Promise<WorktreeRemoveResult> => {
       const slot = this.store.slot(input.slotId);
       if (!slot) return { outcome: "alreadyRemoved" };
       if (input.expectedVersion !== undefined && slot.version !== input.expectedVersion) {
@@ -3422,7 +3432,8 @@ export class WorktreeManager {
       const registration = registrationFor(listed.value, slot.path);
       if (!registration) {
         if (authority) return { outcome: "refused", reason: "terminal cleanup requires a registered checkout" };
-        return this.removeOrphanLocked(slot, input.allowUnverifiable === true, [active, prior], ownershipBlocker);
+        return this.removeOrphanLocked(slot, input.allowUnverifiable === true, [active, prior], ownershipBlocker,
+          input.refuseMounts === true);
       }
       let registrationCurrent: (() => boolean) | undefined;
       if (authority) {
@@ -3473,6 +3484,10 @@ export class WorktreeManager {
           return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
         }
       }
+      // Under the slot lock and after every Git read, so a mount made while the removal waited
+      // for them still refuses it.
+      const mounted = input.refuseMounts ? await this.mountBlocker(slot.path) : null;
+      if (mounted) return { outcome: "refused", reason: mounted };
       const finalOwnershipBlocker = await ownershipBlocker();
       if (finalOwnershipBlocker) return finalOwnershipBlocker;
       // A process can enter while the domain lookup awaits its answer. Occupancy must be
@@ -3537,6 +3552,9 @@ export class WorktreeManager {
       this.publish();
       return { outcome: "removed" };
     });
+    // A removed slot's env copies are nobody's to clear at a return any more.
+    if (result.outcome === "removed" || result.outcome === "alreadyRemoved") this.leaseEnvCopies.delete(input.slotId);
+    return result;
   }
 
   /** Preview-only safe prune and right-size candidates. No filesystem mutation occurs. */
@@ -3648,19 +3666,11 @@ export class WorktreeManager {
       return { outcome: "refused", reason: "slot is not one maintenance rebuilds" };
     }
     // Removing a slot crosses mount points, and no operator is there to see what a volume
-    // mounted inside it would lose. A slot that holds one waits for an operator's Destroy.
-    let mounted: string | null;
-    try {
-      mounted = await mountWithin(slot.path, this.deps.mountPoints);
-    } catch (error) {
-      return { outcome: "refused", reason: bounded(`the mount table could not be read, so nothing was removed: ${error instanceof Error ? error.message : String(error)}`) };
-    }
-    if (mounted !== null) {
-      return { outcome: "refused", reason: bounded(`another volume is mounted at ${mounted} in the slot, so nothing was removed`) };
-    }
+    // mounted inside it would lose. A slot that holds one waits for an operator's Destroy: the
+    // removal refuses it under the slot lock, at its last check before the prune intent.
     const remove = () => this.removeSlotWithPolicy({
       slotId, expectedVersion: slot.version, allowDirty: true, allowUnmerged: true,
-      allowUnverifiable: true, allowStaleLease: true, skipMergeProof: true,
+      allowUnverifiable: true, allowStaleLease: true, skipMergeProof: true, refuseMounts: true,
     });
     if (neverProvisioned(slot)) {
       // It never served the pool, so the pool is owed nothing for it, and its removal is no
@@ -3683,6 +3693,16 @@ export class WorktreeManager {
    * them, or for a mount table it cannot read. The table is read once for all of them. The
    * inventory asks, so such a slot's card asks for an operator instead of promising a rebuild.
    */
+  /** Why an unattended removal must not run at `path` now, or null: see `refuseMounts`. */
+  private async mountBlocker(path: string): Promise<string | null> {
+    try {
+      const mounted = await mountWithin(path, this.deps.mountPoints);
+      return mounted === null ? null : bounded(`another volume is mounted at ${mounted} in the slot, so nothing was removed`);
+    } catch (error) {
+      return bounded(`the mount table could not be read, so nothing was removed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   async rebuildsBlockedByMounts(paths: readonly string[]): Promise<Set<string>> {
     const blocked = new Set<string>();
     if (!paths.length) return blocked;

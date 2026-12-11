@@ -191,8 +191,30 @@ test("a slot with another volume mounted in it is never rebuilt, nor any slot wh
 
   mounts.unreadable = false;
   mounts.value = ["/", `${slot.path}-sibling`];
+  // A removed slot takes its env-copy record with it, whether or not a return ever ran.
+  manager["leaseEnvCopies"].set(slot.id, [".env.local"]);
   assert.equal((await manager.rebuildSlot(slot.id, "fixture")).outcome, "removed", "a sibling path is not inside the slot");
+  assert.equal(manager["leaseEnvCopies"].has(slot.id), false);
   await manager.settleReplacements();
+});
+
+test("a mount made while a rebuild waits for its slot lock still refuses the removal", async (t) => {
+  on(t);
+  const repo = repository("self-heal-mounted-late-");
+  const mounts = { value: ["/"], appearAt: null as string | null };
+  // The mount appears during the removal's Git preflight, after the rebuild was chosen.
+  const git = new NativeWorktreeGit(async (bin, args, options) => {
+    if (mounts.appearAt && args.includes("worktree") && args.includes("list")) mounts.value = ["/", mounts.appearAt];
+    return runCommand(bin, args, options);
+  });
+  const { manager, clock } = harness(1, { git, mountPoints: async () => mounts.value });
+  const lateSlot = await quarantinedSlot(manager, repo, "state", clock.now);
+  mounts.appearAt = join(lateSlot.path, "volume");
+  const refused = await manager.rebuildSlot(lateSlot.id, "fixture");
+  assert.equal(refused.outcome, "refused", JSON.stringify(refused));
+  assert.match(refused.outcome === "refused" ? refused.reason : "", /mounted at volume in the slot/);
+  assert.ok(existsSync(lateSlot.path));
+  assert.equal(manager.store.pool(lateSlot.poolId)?.replacementsOwed, 0);
 });
 
 for (const category of ["state", "transition", null] as const) {

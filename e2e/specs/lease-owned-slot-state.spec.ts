@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -127,7 +128,7 @@ test.describe("self-healing slots", () => {
   test.use({ daemonEnv: { MISSION_WORKTREE_SWEEP_MS: "30000" } });
 
   test("a lease-free slot that fails its proof is rebuilt in the background and the pool says so", async ({ dashboard, daemon }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(240_000);
     await setFlag(dashboard, daemon.baseURL, true);
     await configureSetup(dashboard, daemon.baseURL, daemon.repo);
     const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
@@ -137,17 +138,26 @@ test.describe("self-healing slots", () => {
       const history = [1, 2].map((n) => ({ at: earlier + n, ordinal: 90 + n, finding: "a state quarantine: seeded" }));
       db.prepare("UPDATE worktree_pools SET recent_rebuilds = ?").run(JSON.stringify(history));
     });
-    quarantineSlot(daemon, 1, { category: "state", reason: "its HEAD could not be proved" });
+    // A process in the slot holds the rebuild off (a rebuild never runs beside one), so the
+    // sweep cannot take slot 1 before the card is read, whenever the sweep happens to run.
+    const occupant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: path, stdio: "ignore" });
+    let pool: Awaited<ReturnType<typeof openPool>>;
+    try {
+      quarantineSlot(daemon, 1, { category: "state", reason: "its HEAD could not be proved" });
+      pool = await openPool(dashboard, daemon.baseURL);
+      const quarantined = pool.getByRole("article", { name: "Slot 1" });
+      await expect(quarantined).toContainText("Rebuilt automatically in the background");
+      await expect(quarantined).not.toContainText("Needs operator action");
+      await quarantined.scrollIntoViewIfNeeded();
+      await shoot(dashboard, "slot-rebuilding");
+    } finally {
+      occupant.kill("SIGKILL");
+    }
 
-    const pool = await openPool(dashboard, daemon.baseURL);
-    const quarantined = pool.getByRole("article", { name: "Slot 1" });
-    await expect(quarantined).toContainText("Rebuilt automatically in the background");
-    await expect(quarantined).not.toContainText("Needs operator action");
-    await quarantined.scrollIntoViewIfNeeded();
-    await shoot(dashboard, "slot-rebuilding");
-
-    // No click: the sweep removes slot 1 and provisions slot 2 in its place.
-    await expect(pool.getByRole("article", { name: "Slot 2" })).toBeVisible({ timeout: 120_000 });
+    // No click: once the process leaves, the sweep removes slot 1 and provisions slot 2 in its
+    // place, and slot 2 ends warm and available, not provisioning or quarantined.
+    const replacement = pool.getByRole("article", { name: "Slot 2" });
+    await expect(replacement.getByText("available", { exact: true })).toBeVisible({ timeout: 150_000 });
     await expect(pool.getByRole("article", { name: "Slot 1" })).toHaveCount(0);
     expect(existsSync(path)).toBe(false);
     const notice = pool.locator(".wt-rebuild-notice");
@@ -162,11 +172,17 @@ test.describe("self-healing slots", () => {
     await setFlag(dashboard, daemon.baseURL, true);
     await configureSetup(dashboard, daemon.baseURL, daemon.repo);
     await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
+    // A real task that is never dispatched: a slot whose task no longer exists is rebuilt, not held.
+    const created = await dashboard.request.post(`${daemon.baseURL}/api/tasks`, {
+      data: { repoRoot: daemon.repo, title: "Held slot owner", intent: "Held slot owner", backlog: true, workflowId: null, enabled: false },
+    });
+    expect(created.ok()).toBe(true);
+    const task = await created.json() as { id: string };
     quarantineSlot(daemon, 1, {
       category: "state",
       reason: "its task exited with work on it",
       ownerKind: "task",
-      ownerKey: "task-e2e:0",
+      ownerKey: `${task.id}:0`,
       heldReason: "the archive volume is not mounted",
     });
 
@@ -178,6 +194,30 @@ test.describe("self-healing slots", () => {
     );
     await card.scrollIntoViewIfNeeded();
     await shoot(dashboard, "slot-archive-held");
+  });
+
+  test("a slot whose task was deleted shows no archive hold and is rebuilt", async ({ dashboard, daemon }) => {
+    await setFlag(dashboard, daemon.baseURL, true);
+    await configureSetup(dashboard, daemon.baseURL, daemon.repo);
+    const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
+    // A process in the slot holds the rebuild off, so the card is read before the slot goes.
+    const occupant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: path, stdio: "ignore" });
+    try {
+      quarantineSlot(daemon, 1, {
+        category: "state",
+        reason: "its task exited with work on it",
+        ownerKind: "task",
+        ownerKey: "deleted-task-e2e:0",
+        heldReason: "the archive volume is not mounted",
+      });
+      const pool = await openPool(dashboard, daemon.baseURL);
+      const card = pool.getByRole("article", { name: "Slot 1" });
+      await expect(card).toContainText("Rebuilt automatically in the background");
+      await expect(card).not.toContainText("Held until");
+      await expect(card).not.toContainText("the archive volume is not mounted");
+    } finally {
+      occupant.kill("SIGKILL");
+    }
   });
 
   test("a quarantined slot a manual lease still holds asks for its operator, not a rebuild", async ({ dashboard, daemon }) => {

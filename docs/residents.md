@@ -568,6 +568,37 @@ proposed instruction changes. A
 failed launch, or one interrupted by a daemon restart before its session started, is recorded
 with its reason and is never relaunched; launch the profile again.
 
+### After an unexpected exit
+
+With the **Managed session completion** preview on, an unexpected exit would normally leave a
+session in **Session history** for you to resume or complete. Unexpected exits include a Mission
+Control crash, a reboot, or macOS ending the resident's agent process while Mission Control keeps
+running. A resident ships nothing, so Mission Control handles its exit itself:
+
+1. **It reopens in place.** Once Mission Control has verified that the old agent process is gone,
+   it reopens the same session and conversation. The resident carries on as it does after a clean
+   restart. If the old process cannot be verified gone, Mission Control keeps checking for one
+   minute from the first check, however many other sessions come and go meanwhile.
+2. **Otherwise it relaunches.** If the conversation cannot be reopened, or the old process is
+   still unverified, Mission Control launches the profile again. The new run uses the profile's
+   current revision with the same repositories and run instructions, as
+   [Restart on new profile](#the-persistent-loop) does. The old session is completed as
+   **Ended without shipping**. A relaunch happens at most once per run. If the new launch fails,
+   for example because an MCP server needs you to sign in again, it shows a launch failure with
+   **Launch again**.
+
+Mission Control remembers an unexpected end across restarts, so a resident it could not recover
+before quitting is recovered at the next start. Residents that an earlier version left in Session
+history as **Unexpected exit**, with their task still running, are recovered the same way the
+first time this version starts.
+
+Only an end nobody asked for is recovered. **Kill**, **Complete & close**, hibernating, a terminal
+handoff, **Restart on new profile** and a clean quit are never undone. A relaunched run starts
+without the desktop session-control grant, because only your Launch click can give one. A
+reopened run keeps the grant it had. If the profile was archived, or a launch is refused before
+it starts, the session stays in Session history. So does a resident that has been reopened three
+times in ten minutes and goes away again: a fourth reopen or a relaunch would only repeat it.
+
 A run without a repository has no Git worktree, diff, pull request, repository reset or repository group.
 The Files panel browses its working directory directly, without Git or managed repository plans.
 Listing is capped at 10,000 files and refuses trees exceeding 10,000 directories or 64 nested
@@ -621,7 +652,8 @@ An on-call resident:
   the next turn tries again. After a compaction, the standing task is restated ahead of your next
   message, under **Your standing task, restated after compaction**, followed by your own words.
   Only your words are recorded as yours.
-- **Comes back standing by after a restart.** Its session is restored as any resident's is, and
+- **Comes back standing by after a restart.** Its session is restored as any resident's is,
+  including [after an unexpected exit](#after-an-unexpected-exit), and
   nothing is sent, a compaction included, even when its context is above the threshold. A
   compaction a restart interrupted is not repeated and does not pause it. The next turn you start
   may compact as usual.

@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeProjectDir } from "../harness/claude/project-dir.ts";
 import {
-  answeredReply, asksForQuestion, greeting, practiceIdentity, PRACTICE_QUESTION, readPracticeTurn, receiptLine, replyTo,
+  answeredReply, asksForQuestion, greeting, practiceIdentity, PRACTICE_QUESTION, PRACTICE_QUESTION_FILED, readPracticeTurn, receiptLine, replyTo,
 } from "./agent-script.ts";
 
 type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown };
@@ -190,7 +190,7 @@ async function ask(): Promise<void> {
   }
   append("user", [{ type: "tool_result", tool_use_id: toolId, content: result }]);
   // A receipt means the answer arrives later as a message; anything else carries it now.
-  say(/\bnot answered\b/iu.test(result) ? "I asked you a question. Answer it by voice when you're ready." : answeredReply(result));
+  say(/\bnot answered\b/iu.test(result) ? PRACTICE_QUESTION_FILED : answeredReply(result));
 }
 
 async function play(prompt: string): Promise<void> {

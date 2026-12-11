@@ -3,8 +3,8 @@ import { rmSync } from "node:fs";
 import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
-// Schema 133: a system resident's overrides, its supervision row and the single-live-run slot, on
-// a database schema 132 wrote. The tables arrive empty, an existing run keeps no slot (no existing
+// Schema 134: a system resident's overrides, its supervision row and the single-live-run slot, on
+// a database schema 133 wrote. The tables arrive empty, an existing run keeps no slot (no existing
 // row is a system resident's), and reopening is idempotent.
 
 const home = tempDir("mission-copilot-system-resident-migration-");
@@ -23,7 +23,7 @@ const columns = (table: string): string[] =>
 const indexes = (): string[] =>
   (db.openDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((i) => i.name);
 
-test("a schema 132 database gains the empty override and supervision tables and the live-run slot", () => {
+test("a schema 133 database gains the empty override and supervision tables and the live-run slot", () => {
   const d = db.openDb();
   // An existing run, written before the slot existed.
   assert.deepEqual(store.reserveResidentRun({
@@ -35,14 +35,14 @@ test("a schema 132 database gains the empty override and supervision tables and 
     ALTER TABLE resident_runs DROP COLUMN system_live_slot;
     DROP TABLE resident_profile_overrides;
     DROP TABLE system_resident_supervision;
-    PRAGMA user_version = 132;
+    PRAGMA user_version = 133;
   `);
   assert.equal(columns("resident_runs").includes("system_live_slot"), false);
   db.closeDb();
 
   const upgraded = db.openDb();
-  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 133);
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 133);
+  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 134);
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 134);
   assert.ok(tables().includes("resident_profile_overrides"));
   assert.ok(tables().includes("system_resident_supervision"));
   assert.ok(columns("resident_runs").includes("system_live_slot"));
@@ -67,6 +67,6 @@ test("a schema 132 database gains the empty override and supervision tables and 
 
   db.closeDb();
   const reopened = db.openDb();
-  assert.equal((reopened.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 133);
+  assert.equal((reopened.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 134);
   assert.ok(columns("resident_runs").includes("system_live_slot"));
 });

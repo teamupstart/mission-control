@@ -69,6 +69,15 @@ function CandidateList({ label, children }: { label: string; children: ReactNode
 const DETAIL_REASONS: readonly string[] = ["capture-limit", "question-notice", "form-not-open", "form-incomplete", "inbox-action", "voice-answer",
   "focus-notice", ...VOICE_RESEND_RULES];
 
+/** The detail of a not-running part whose session is gone: no relaunch or follow-up to offer. */
+const UNAVAILABLE = "The selected session is unavailable.";
+
+/** What became of a recipient that took nothing: "is unavailable", "isn't running" or "has finished". */
+function stoppedPhrase(part: VoiceCard["parts"][number]) {
+  if (!part.target || part.detail === UNAVAILABLE) return "is unavailable";
+  return part.target.kind === "resident" ? "isn't running" : "has finished";
+}
+
 /** The "Who is this for?" cards a pick or a resend settles. */
 const RECIPIENT_REASONS: readonly string[] = ["suggested-prefix", "ambiguous-name", "resend-recipient"];
 
@@ -120,7 +129,15 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
   const [focused, setFocused] = useState(false);
   const deadline = voiceCardDeadline(card);
   const settled = voiceCardCanExpire(card);
-  const { setVoiceCardRetention } = actions;
+  const { setVoiceCardRetention, dismiss: dismissCard } = actions;
+  // The stopped residents this card offers to relaunch: a "<name> isn't running" outcome or focus notice.
+  const stopped = card.parts.flatMap(part => part.target?.kind === "resident" && part.detail !== UNAVAILABLE
+    && ((part.outcome ?? card.state) === "not-running" || (card.reason === "focus-notice" && part.target.state === "not-running")) ? [part.target] : []);
+  // Once every one of them runs again, however it was started, the card has nothing left to say.
+  const relaunched = settled && stopped.length > 0 && stopped.every(target => actions.roster.find(row => row.key === target.key)?.state === "running");
+  useEffect(() => {
+    if (relaunched) dismissCard?.(card.id);
+  }, [relaunched, dismissCard, card.id]);
   useLayoutEffect(() => {
     // Replacing or disabling a focused button can remove it without a blur event.
     if (focused && (hidden || !article.current?.contains(article.current.ownerDocument.activeElement))) setFocused(false);
@@ -144,12 +161,27 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
   }, [deadline, hidden]);
   // A hidden card keeps its operation and retry ID mounted until its surface shows it again.
   if (hidden) return null;
-  // Every action a card offers is drawn here, so a settled card that drew none is a status notice.
+  const draw = (label: string, hint: string, click: () => void, style = "", disabled = false, describedBy?: string) =>
+    <Tooltip label={hint}><button type="button" className={`btn ${style}`} disabled={busy || disabled} onClick={click} aria-describedby={describedBy}>{label}</button></Tooltip>;
+  // Every action a card needs taken is drawn here, so a settled card that drew none is a status notice.
   let offersAction = false;
-  const button = (label: string, hint: string, click: () => void, style = "", disabled = false, describedBy?: string) => {
+  const button: typeof draw = (...args) => {
     offersAction = true;
-    return <Tooltip label={hint}><button type="button" className={`btn ${style}`} disabled={busy || disabled} onClick={click} aria-describedby={describedBy}>{label}</button></Tooltip>;
+    return draw(...args);
   };
+  // An offer to start something new after nothing was sent (Relaunch, Start a follow-up task) leaves
+  // the card a status notice. Taking it closes the card once the action is accepted; a refusal stays with its reason.
+  const offer = (label: string, hint: string, perform: () => Promise<ActionResult> | ActionResult, success = "", disabled = false) =>
+    draw(label, hint, () => void run(async () => {
+      const result = await perform();
+      if (result.ok) dismissCard?.(card.id);
+      return result;
+    }, success), "", disabled);
+  const relaunch = (target: SpokenName) => offer("Relaunch " + spokenNameLabel(target), "Start a new run for this resident", () => {
+    const id = launchIds.current.get(target.key) ?? newRequestId();
+    launchIds.current.set(target.key, id);
+    return actions.relaunch(target, id);
+  }, "Relaunch requested.");
   // A way to the words in Recently heard, not an action on the message: a notice that has it still dismisses.
   const historyLink = actions.openRecentlyHeard && <Tooltip label="Open recently heard utterances">
     <button type="button" className="btn vc-history-link" disabled={busy} onClick={actions.openRecentlyHeard}>Recently heard</button></Tooltip>;
@@ -205,19 +237,15 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
           <div className="vc-right">{button("Open question", "Open the question holding this message", () => question && actions.openQuestion(question.sessionId, question.id), "", !question)}</div></>;
       }
       case "not-running": {
-        if (!target || part.detail === "The selected session is unavailable.") {
-          return <><b>{named(target)} is unavailable</b><span className="vc-meta">Nothing was sent</span></>;
+        if (!target || part.detail === UNAVAILABLE) {
+          return <><b>{named(target)} {stoppedPhrase(part)}</b><span className="vc-meta">Nothing was sent</span></>;
         }
         const resident = target.kind === "resident";
-        return <><div className="vc-row"><b className="vc-grow">{named(target)} {resident ? "isn't running" : "has finished"}</b><span className="vc-meta">Nothing was sent</span></div>
+        return <><div className="vc-row"><b className="vc-grow">{named(target)} {stoppedPhrase(part)}</b><span className="vc-meta">Nothing was sent</span></div>
           <RosterRow target={target} title={name} detail={target?.role} state={resident ? "stopped" : "completed"} />
           <div className="vc-row"><span className="vc-hint vc-grow">{resident ? "Relaunch, then say it again." : "Completed sessions are not resumed."}</span>
-          {resident ? button("Relaunch " + name, "Start a new run for this resident", () => void run(() => {
-            const id = launchIds.current.get(target.key) ?? newRequestId();
-            launchIds.current.set(target.key, id);
-            return actions.relaunch(target, id);
-          }, "Relaunch requested."))
-            : button("Start a follow-up task", "Open a new task on the same repository", () => void run(async () => actions.followUp(target.taskId!)), "", !target?.taskId)}</div></>;
+          {resident ? relaunch(target)
+            : offer("Start a follow-up task", "Open a new task on the same repository", () => actions.followUp(target.taskId!), "", !target?.taskId)}</div></>;
       }
       // A "Who is this for?" card a resend closed says where its words went: "Resent to Luna".
       case "cancelled": return <><b>{split ? <>{named(target)} · </> : null}Cancelled</b>
@@ -321,20 +349,15 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
         // A voice focus that could not focus says why. A stopped resident can be relaunched from here.
         // Its words stay on the card, so a phrase that could not be typed back is still there to copy.
         : card.reason === "focus-notice" && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} />
-          {first?.target?.kind === "resident" && first.target.state === "not-running" && <div className="vc-right">
-            {button("Relaunch " + spokenNameLabel(first.target), "Start a new run for this resident", () => void run(() => {
-              const target = first.target!;
-              const id = launchIds.current.get(target.key) ?? newRequestId();
-              launchIds.current.set(target.key, id);
-              return actions.relaunch(target, id);
-            }, "Relaunch requested."))}</div>}</>
+          {first?.target?.kind === "resident" && first.target.state === "not-running" && <div className="vc-right">{relaunch(first.target)}</div>}</>
         : detailOnly ? <b>{card.detail}</b> : <>{card.parts.map((part, index) => <div className="vc-outcome" key={index}>{outcome(part)}</div>)}
         {(card.state === "sent" || card.state === "queued") && card.openQuestions > 0 && <>
           <div className="vc-meta">{card.openQuestions} open question{card.openQuestions === 1 ? "" : "s"}.</div>
           <SpokenHint action="answer" name={first?.target ?? ""} command="{name}, answer" instruction="to reply to one." /></>}</>;
   }
-  // A settled card that offers no action is a status notice: Sent to, Queued, Cancelled, Not sent, Failed and the rest.
-  const dismiss = settled && !offersAction && actions.dismiss;
+  // A settled card that needs no action is a status notice: Sent to, Queued, Cancelled, Not sent, Failed,
+  // and a stopped recipient's card whose Relaunch or Start a follow-up task is only an offer.
+  const dismiss = settled && !offersAction && dismissCard;
   // The Dismiss button's name reads the card as it draws it: its sentence, or each recipient's outcome.
   const notice = sentence || card.parts.map(part => {
     const name = part.target ? spokenNameLabel(part.target) : part.restoredSession?.name ?? "agent";
@@ -343,7 +366,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
       case "queued": return (session => session?.state === "working" && !session.pause
         ? "Queued behind " + name + "’s current turn" : "Queued for " + name)(sessionOf(part.target));
       case "failed": return "Failed to send to " + name;
-      case "not-running": return name + " is unavailable";
+      case "not-running": return name + " " + stoppedPhrase(part);
       default: return (part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to ") + name;
     }
   }).join(", ") + (card.state === "cancelled" && recipientDetail ? " · " + recipientDetail : "");

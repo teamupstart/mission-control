@@ -69,14 +69,18 @@ That is every settled card with no action of its own: **Sent to**, **Queued**, *
 where a resend took its words, “Resent to Luna”), **Failed to send**, an unavailable recipient, a submitted voice answer
 or inbox action, and every notice that leads with a sentence, such as “Not sent. No recipients are running.”, the other
 push-to-talk **Not sent** notices, the resend, plan-form and focus notices and a capture that ran too long.
+A card for a recipient that took nothing (“Nova has finished”, “Sidekick isn't running”) also dismisses on a click.
+Its **Relaunch** or **Start a follow-up task** button is only an offer: pressing it runs that action without
+dismissing the card first. The card closes as soon as the relaunch is accepted or the follow-up draft opens. A relaunch
+that is refused keeps the card with its reason, so you can retry. A card for a stopped resident also clears itself
+once that resident is running again, however it was started.
 A notice that shows a hold's words keeps them selectable: drag across them to copy, and the drag does not dismiss the card.
 The words also stay in Recently heard after the card closes. A **Recently heard** link on a notice opens it, not the dismissal.
 Each of these cards is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
 Only that card closes: the cards around it close the gap and keep their own countdowns and
 reading intervals. Cards that still need you do not dismiss on click: those counting down or sending, working out
-or choosing a recipient (**Who is this for?**), held (**Open question**, **Cancel message**), stopping, or offering a
-recovery action such as **Relaunch** or **Start a follow-up task**. Every settled card also leaves on its own after its reading interval.
+or choosing a recipient (**Who is this for?**), held (**Open question**, **Cancel message**) or stopping. Every settled card also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -1034,10 +1038,13 @@ Voice practice is a hands-on tour of everything voice does with an agent, on a p
 `#/voice/practice`. Start it from **Explore Mission Control**, from Settings > Help & tours, or
 with **Start Practice voice** in the palette. The page asks for one thing at a time:
 
-1. **Say the name first.** "Echo, hello".
-2. **Cancel before it sends.** "Echo, test", then "cancel" while its card counts down.
+1. **Say the name first.** "Echo, hello". The step first shows how voice listens, Always-on or
+   Push-to-talk, with Settings > Voice's own Listening mode control and, in Push-to-talk, its
+   hotkey row, so the key can be bound before practising.
+2. **Cancel before it sends.** "Echo, test", then "cancel" while its card counts down. In
+   Push-to-talk the step says these are two separate inputs, one press of the key for each.
 3. **Focus, then dictate.** "focus Echo" puts the caret in the page's message box, then a short
-   spoken draft is typed there and Return sends it.
+   spoken draft is typed there and Enter or the box's **Send** button sends it.
 4. **Hear the answer.** "Echo, what time is it on the moon? Answer aloud." Echo's written answer
    appears on the page. With [Direct spoken answers](#direct-spoken-answers-preview) and Speak
    replies aloud on, you also hear it.
@@ -1045,9 +1052,13 @@ with **Start Practice voice** in the palette. The page asks for one thing at a t
    [resends it](#resending-a-lost-message).
 6. **See what voice heard.** Recently heard is shown on the page. **I found it** goes on.
 7. **Two messages in one breath.** "Echo, one, bagel, Echo, two", with the
-   separator word from Settings > Voice. In Push-to-talk the page says to skip this step.
-8. **Answer a question.** "Echo, ask me a question" files a real question card, and
-   "Echo, option B" [answers it](#answer-a-question-by-voice).
+   separator word from Settings > Voice. In Push-to-talk a bold note says the separator is an
+   ordinary word there, and to skip this step.
+8. **Answer a question.** "Echo, ask me a question" files a real question. The inbox opens with it
+   selected, and "option B" [answers it](#answer-a-question-by-voice), or choosing Blue and
+   submitting does. A practice agent's question takes the option alone even with
+   [card fill](#card-fill-without-a-name-preview) off. Once Echo has the answer, the inbox closes
+   and the page goes on to the last step.
 9. **Make it yours.** A pointer to Settings > Voice and to call signs. **Finish** closes the
    practice agents.
 
@@ -1118,10 +1129,13 @@ after the day a stopped agent's name is normally kept.
 
 A step passes on what the router itself recorded in Recently heard: a delivered message to Echo,
 a cancelled one beside a spoken cancel, a resend of the message Nova missed, two delivered parts
-of one capture, a delivered voice answer. Focus passes when the page's box takes the caret and a
-draft is sent from it, and the reply step also waits for Echo's answer in its transcript. See what
-voice heard and Make it yours are confirmed with a button. After three misses on a step, or while
-voice cannot hear (off, not listening or muted), **Skip** appears. Progress is kept in this
+of one capture. Focus passes when the page's box takes the caret and a draft is sent from it, the
+reply step also waits for Echo's answer in its transcript, and the question step passes when Echo
+thanks you for the answer, however it was given (`isPracticeAnsweredText`). See what voice heard
+and Make it yours are confirmed with a button. **Next** and **Back** are on every step but the
+last and the first: Next leaves a step that has not passed as skipped, and Back changes no
+progress. After three misses on a step, or while voice cannot hear (off, not listening or muted),
+Next is the primary button. Progress is kept in this
 browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
 clears it. Coming back to the page launches the agents again and resumes at the first step neither
 passed nor skipped.
@@ -2862,7 +2876,9 @@ It checks the reported messages after a released hold, the **Who is this for?** 
 are ignored.
 [`e2e/specs/voice-notice-dismiss.spec.ts`](../e2e/specs/voice-notice-dismiss.spec.ts) covers dismissing those
 notices on a click, on the dashboard, the pill and the tray popover, while a drag selects their words and a countdown
-or **Who is this for?** card beside them ignores a click. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
+or **Who is this for?** card beside them ignores a click. It also covers a finished session's card and a stopped
+resident's card: each hides on a click, a follow-up or accepted relaunch closes it, a refused relaunch keeps it with its
+reason, and the resident's card clears once the resident runs again. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
 until it is said with commas (“Uh, Stevie, check the build.”).
 [`e2e/specs/voice-hold-without-capture.spec.ts`](../e2e/specs/voice-hold-without-capture.spec.ts) covers a dedicated hold during
 a call and a hold whose grant is revoked while the key is down.
@@ -3458,7 +3474,9 @@ A window that cannot confirm its state during a companion submit must answer a f
 ### Card fill without a name (preview)
 
 Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
-default) to answer the focused card without a call sign. With a question or plan card focused in
+default) to answer the focused card without a call sign. A [voice practice](#voice-practice)
+agent's question takes an answer without a name with the preview off as well, and its card's hint
+says so: the practice teaches “option B” as the answer to its own question. With a question or plan card focused in
 the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
 “first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
 answers “Postgres”. On a plan card a plain “submit” sends the plan instead of filling it; an explicit answer never submits, so “my answer is submit” only fills. A choice phrase

@@ -90,6 +90,13 @@ After the work pull request merges, a separate linked task gets fresh branches a
 own pull request for approved changes. The first retro in a repository also creates
 `.agents/memory/` and adds the reference line to the root doc, once and idempotently.
 
+The [**setup** skill](skills-and-settings.md#skills-every-session-mixed-reload-behavior)
+(`skills/setup/SKILL.md`) can create the same layout earlier, empty: a `MEMORY.md` holding
+only `# Memory index`, and the reference line in `AGENTS.md`, and in `CLAUDE.md` where that
+is a separate file. It looks for the same marker, `.agents/memory/MEMORY.md`, so a later
+retro finds the line and leaves it alone. Setup never writes a memory, and an index that
+already exists is checked and left as it is.
+
 A session working on some unrelated feature never touches any of this: the reference line
 would be an unrelated edit in its diff, and a repo without the line is not broken, it is a
 repo with no memories yet.

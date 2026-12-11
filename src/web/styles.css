@@ -45624,7 +45624,7 @@ button.vi { cursor: pointer; }
 .vi-sample .vi-status-line { width: 100%; }
 .vi-sample:has(.vi-edge) { display: block; height: 34px; background: var(--bg); border: 1px solid var(--border-soft); border-radius: 0 0 8px 8px; overflow: hidden; }
 .rh-scroll { overflow-x: auto; }
-.rh-out { font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 6px; white-space: nowrap; flex: none; }
+.rh-out { display: inline-block; max-width: 100%; font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 6px; overflow-wrap: anywhere; flex: none; }
 .rh-out.is-routed { color: var(--idle); background: color-mix(in oklab, var(--idle) 14%, transparent); }
 .rh-out.is-not { color: var(--muted); background: color-mix(in oklab, var(--neutral) 16%, transparent); }
 .rh-out.is-cancel { color: var(--attention); background: color-mix(in oklab, var(--attention) 14%, transparent); }
@@ -45638,11 +45638,18 @@ button.vi { cursor: pointer; }
 .rh-dialog-head strong { font-size: 14px; }
 .rh-dialog-head .dim { font-size: 12px; }
 .rh-dialog-head .btn { margin-left: auto; }
-.rh-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rh-table { width: 100%; min-width: 560px; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+/* The words heard get the widest column; the rest wrap inside theirs rather than squeezing it. */
+.rh-col-ago { width: 3.6rem; }
+.rh-col-heard { width: 40%; }
+.rh-col-matched { width: 18%; }
+.rh-col-rule { width: 16%; }
 .rh-table th { text-align: left; font: 600 10px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); padding: 7px 10px; border-bottom: 1px solid var(--border-soft); white-space: nowrap; }
 .rh-table td { padding: 7px 10px; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.4; }
 .rh-table tr:last-child td { border-bottom: none; }
 .rh-table td.rh-mono { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
+/* Decided by wraps inside its fixed column: "push-to-talk without a clear recipient · operator selection" never runs into Outcome. */
+.rh-table td.rh-mono.rh-rule { white-space: normal; overflow-wrap: anywhere; }
 .rh-table mark { background: color-mix(in oklab, var(--working) 20%, transparent); color: var(--fg); border-radius: 3px; padding: 0 3px; }
 .rh-table mark.is-miss { background: color-mix(in oklab, var(--attention) 20%, transparent); }
 .rh-table .rh-dropped { color: var(--muted); font: 11px var(--mono); margin-top: 2px; }
@@ -45694,6 +45701,25 @@ button.vi { cursor: pointer; }
 .vp-heard .rh-dialog { margin-top: 0; }
 .vp-heard .rh-scroll { max-height: 260px; overflow: auto; }
 .vp-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
+/* Recently heard needs the room: its words-heard column must not be squeezed. */
+.vp-stage.is-heard-step { width: min(940px, 100%); }
+/* A note the operator must not miss: bold, in the skin's attention colour (each skin tunes it for text contrast). */
+.vp-loud { margin: 0; padding: 10px 14px; border-radius: 10px; border: 2px solid var(--attention); background: color-mix(in oklab, var(--attention) 8%, var(--panel)); color: var(--fg); font-size: 14px; line-height: 1.45; }
+.vp-loud strong { color: var(--attention); font-weight: 800; }
+.vp-say.is-sequence { counter-reset: vp-seq; align-items: stretch; width: fit-content; margin-inline: auto; }
+.vp-say.is-sequence li { counter-increment: vp-seq; }
+.vp-say.is-sequence li > span { font-family: inherit; font-size: 13.5px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--fg); }
+.vp-say.is-sequence li::before { content: counter(vp-seq) "."; color: var(--muted); font: 600 13px var(--mono); min-width: 1.4em; }
+.vp-say li > b { color: var(--fg); font-weight: 600; font-size: 16px; }
+/* In a Push-to-talk sequence an action reads as one phrase with its label: "Release ⌘^⌥V". */
+.vp-say.is-sequence li > b { font-size: 13.5px; }
+.vp-listen { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-2); }
+.vp-listen-title { margin: 0; font: 600 10.5px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.vp-listen-now { margin: 0; line-height: 1.5; }
+.vp-listen-rows .kb-row { padding-inline: 0; }
+.vp-box-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vp-box-hint { color: var(--muted); font-size: 12px; }
+.vp-page kbd { font: 600 11.5px var(--mono); padding: 1px 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--panel); color: var(--fg); }
 
 /* Spend the gaps between controls once the five-segment readout has shed its labels. */
 .topbar[data-rung~="5"]:has(.vi-topbar) { column-gap: 4px; padding-right: 8px; }

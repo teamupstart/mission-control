@@ -49,6 +49,12 @@ const outcomes: Record<HeardEntry["outcome"], string> = {
   queued: "Queued", held: "Held", "not-running": "Not running", failed: "Failed", control: "Control", ignored: "Not routed",
 };
 
+/** The table's columns, in order; each `col` is sized by its `rh-col-` class. */
+const HEARD_COLUMNS = ["ago", "heard", "matched", "rule", "outcome"] as const;
+const HEARD_COLUMN_TITLES: Record<(typeof HEARD_COLUMNS)[number], string> = {
+  ago: "Ago", heard: "Heard", matched: "Matched", rule: "Decided by", outcome: "Outcome",
+};
+
 export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; roster: readonly SpokenName[]; now: number; compact?: boolean }) {
   const { text, matchedName, outcome, rule, detail, suggested } = entry;
   const miss = rule === "near-miss";
@@ -90,7 +96,7 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
       {entry.resendOf && <div className="rh-resend">{resend}</div>}</td>
     <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : rule === "focus" && voiceFocusedBySound(detail) ? ", by sound" : ""}</>
       : suggested?.length ? <>Asked: {suggested.join(" or ")}</> : "None"}</td>
-    <td className="rh-mono">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>
+    <td className="rh-mono rh-rule">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>
     <td><span className={`rh-out is-${tone}`}>{outcomes[outcome]}{outcome === "sent" && matchedName && <> to {name}</>}</span>
       {detail && outcome !== "control" && detail !== "picked" && <div>{detail}</div>}
       {entry.resentBy && <div className="rh-resend">{resend}</div>}
@@ -204,12 +210,14 @@ export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[];
     {readError && <p role="alert" className="settings-error">{readError}</p>}
     {olderError && <p role="alert" className="settings-error">{olderError}</p>}
     <div className="rh-scroll"><table className="rh-table" aria-label="Recently heard utterances">
-      <thead><tr>{["Ago", "Heard", "Matched", "Decided by", "Outcome"].map(title => <th scope="col" key={title}>{title}</th>)}</tr></thead>
+      {/* Fixed widths, so every header sits over its cells and the words heard get the most room. */}
+      <colgroup>{HEARD_COLUMNS.map(column => <col key={column} className={`rh-col-${column}`} />)}</colgroup>
+      <thead><tr>{HEARD_COLUMNS.map(column => <th scope="col" key={column}>{HEARD_COLUMN_TITLES[column]}</th>)}</tr></thead>
       <tbody>{entries?.length ? entries.map(entry => <HeardRow key={entry.id} entry={entry} now={now} roster={roster} />) :
-        olderRows.length ? null : <tr><td colSpan={5} className="rh-empty-cell">{!knownEmpty ? readStatus : offerOlder
+        olderRows.length ? null : <tr><td colSpan={HEARD_COLUMNS.length} className="rh-empty-cell">{!knownEmpty ? readStatus : offerOlder
           ? <p className="rh-empty"><b>Nothing heard since Mission Control started.</b>Show older reads earlier speech from the heard log.</p> : nothingYet}</td></tr>}</tbody>
       {olderRows.length > 0 && <tbody aria-label="Older, from the heard log">
-        <tr className="rh-older-head"><th scope="rowgroup" colSpan={5}>Older, from the heard log</th></tr>
+        <tr className="rh-older-head"><th scope="rowgroup" colSpan={HEARD_COLUMNS.length}>Older, from the heard log</th></tr>
         {olderRows.map(entry => <HeardRow key={entry.id} entry={entry} now={now} roster={roster} />)}
       </tbody>}
     </table></div>

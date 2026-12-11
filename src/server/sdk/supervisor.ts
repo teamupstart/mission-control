@@ -87,6 +87,9 @@ import {
   setSdkSessionModel,
   setSdkSessionPermissionMode,
   setSdkSessionStatus,
+  markSdkSessionEndedUnexpectedly,
+  clearSdkSessionUnexpectedEnd,
+  sdkSessionEndedUnexpectedly,
   noteSdkSessionResumeDeferred,
   clearSdkSessionResumeDeferrals,
   setSdkSessionTurnInProgress,
@@ -297,6 +300,8 @@ export class SdkSupervisor {
   private hibernating = new Set<string>();
   /** Hibernated sessions a `wake` is relaunching, so a second Resume cannot launch it twice. */
   private waking = new Set<string>();
+  /** Exited sessions `reopenAfterExit` is relaunching, so a second attempt cannot launch it twice. */
+  private reopeningExited = new Set<string>();
   /**
    * Woken drivers whose task has not been bound back to them yet. One that ends in that window,
    * stopped by a Resume that refused it or exiting on its own, leaves its row `hibernated` as it
@@ -383,6 +388,9 @@ export class SdkSupervisor {
       }
       const episodeState = managedRestoreState(row.id);
       if (episodeState && (episodeState !== "live" || row.status !== "suspended")) {
+        // Still marked live: the previous daemon died without suspending it, so its end was
+        // unexpected rather than one anybody asked for.
+        if (episodeState === "live" || episodeState === "recoverable") markSdkSessionEndedUnexpectedly(row.id);
         managedDeparture(row.id);
         setSdkSessionStatus(row.id, "exited");
         continue;
@@ -1431,6 +1439,86 @@ export class SdkSupervisor {
   }
 
   /**
+   * Whether this session's runtime went away without anybody asking: a driver that ended on its
+   * own, or a live row a dead daemon left behind. Durable across restarts
+   * (`sdk_sessions.ended_unexpectedly_at`). An operator's Kill, a hibernation, a handoff and a
+   * clean shutdown never set it, so automatic recovery acting only on these never undoes a
+   * deliberate end.
+   */
+  endedUnexpectedly(id: string): boolean {
+    return sdkSessionEndedUnexpectedly(id);
+  }
+
+  /** The unexpected end has been dealt with: reopened, replaced or left to the operator. */
+  settleUnexpectedEnd(id: string): void {
+    clearSdkSessionUnexpectedEnd(id);
+  }
+
+  /** Whether a `wake` or `reopenAfterExit` is relaunching this session right now. */
+  reopening(id: string): boolean {
+    return this.waking.has(id) || this.reopeningExited.has(id);
+  }
+
+  /**
+   * Relaunch a session whose driver ended unexpectedly under the SAME id and conversation,
+   * exactly as a daemon restart does (`resume`). The row is `exited` or `failed`: a previous
+   * daemon died without suspending it, or its runtime went away while this daemon ran.
+   *
+   * The caller owns the proof that the old runtime is gone and the claim on the session's work
+   * episode; this owns only the relaunch. A relaunch that does not adopt leaves the row as it
+   * found it and throws with the reason. On success the session is registered and its task,
+   * which an unexpected exit leaves bound to it, carries on with it.
+   */
+  async reopenAfterExit(id: string): Promise<Session> {
+    if (this.shuttingDown) throw new Error("Mission Control is shutting down");
+    if (this.handles.has(id)) throw new Error("its agent is already running");
+    if (this.reopening(id)) throw new Error("it is already resuming");
+    if (this.registry.getSession(id)) throw new Error("it is still shutting down. Try again in a few seconds");
+    const row = getSdkSession(id);
+    if (!row) throw new Error("its embedded session record is gone");
+    if (row.status !== "exited" && row.status !== "failed") {
+      throw new Error(`its embedded session is ${row.status ?? row.statusRaw}, not exited`);
+    }
+    const endedAs = row.status;
+    if (!existsSync(row.cwd)) throw new Error(`its working directory ${row.cwd} no longer exists`);
+    this.reopeningExited.add(id);
+    // A continuation, not a new session, to every count and card that tells the two apart.
+    noteSessionRestoring(row.id, row.taskId);
+    try {
+      await this.resume(row);
+    } catch (error) {
+      if (this.handles.has(id)) {
+        // Adopted, then a later step threw: the conversation is open again and its pump owns it.
+        console.error(`[sdk] ${id} reopened, but a step after adoption failed:`, error);
+      } else {
+        setSdkSessionStatus(id, endedAs);
+        throw error;
+      }
+    } finally {
+      this.reopeningExited.delete(id);
+    }
+    const session = this.registry.getSession(id);
+    if (session) {
+      // Reopened: adoption cleared the mark, and an end from here on is decided afresh by the new
+      // driver's pump.
+      return session;
+    }
+    // A driver no card holds must not keep the conversation open with nothing to show or end it.
+    let stopFailure: string | null = null;
+    if (this.handles.has(id)) {
+      try {
+        await this.stop(id);
+      } catch (error) {
+        stopFailure = error instanceof Error ? error.message : String(error);
+      }
+    }
+    setSdkSessionStatus(id, endedAs);
+    throw new Error(stopFailure === null
+      ? "its agent started but did not register"
+      : `its agent started but did not register, and could not be stopped (${stopFailure})`);
+  }
+
+  /**
    * The stop itself, without lifting the session's pause. Shutdown's path (`stopAll`): the
    * daemon is going down, not the session, and `PauseManager.stop()` has already continued the
    * driver's processes so it can drain while keeping the pause record, which the next daemon
@@ -2244,10 +2332,15 @@ export class SdkSupervisor {
       this.acceptingTurns.delete(id);
       this.pendingLaunchGoalPrompts.delete(id);
       this.launchGoalNoteKeys.delete(id);
+      // Decided before `stopping` is forgotten: nobody asked this driver to end. Not a stop, a
+      // hibernation, a handoff or the daemon going down, so its runtime went away by itself.
+      const unexpected = !this.shuttingDown && !this.stopping.has(id) && !this.endsHibernated(id) && !this.handingOff.has(id);
       this.stopping.delete(id);
       cleanupDisposableAgentStateHome(this.stateHomes.get(id));
       this.stateHomes.delete(id);
       try {
+        if (unexpected) markSdkSessionEndedUnexpectedly(id);
+        else clearSdkSessionUnexpectedEnd(id);
         // A hibernating driver's conversation is on disk whatever its stream did on the way out.
         setSdkSessionStatus(id, outcome === "failed" && !this.endsHibernated(id) ? "failed" : this.endStatus(id));
       } catch (err) {

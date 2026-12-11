@@ -28,6 +28,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { MISSION_MCP_CALLER_HEADER, MISSION_MCP_TOOL_HEADER, missionMcpCallTag } from "@shared/mission-mcp-calls.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ReviewWaitResponse } from "@shared/async-input.ts";
@@ -99,6 +101,13 @@ const PRODUCT_ISSUE_CLIENT = productIssueClientFromEnvironment(
   process.env[PRODUCT_ISSUE_CLIENT_ENV],
 );
 
+/**
+ * The tool call in progress, as `missionMcpCallTag` spells it. Set around every tool handler by
+ * the `registerTool` wrapper below, so `http` can name the tool on every request it makes for it
+ * without any handler passing it along.
+ */
+const currentToolCall = new AsyncLocalStorage<string>();
+
 async function http(
   path: string,
   method: string,
@@ -117,10 +126,15 @@ async function http(
     "content-type": "application/json",
     "x-harness-token": readClientToken(),
   };
-  if (scoutCredential) {
-    const credential = readSessionScoutSubmissionCredential(process.cwd());
-    if (credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
+  const tool = currentToolCall.getStore();
+  // Every request made for a tool names the tool and the calling session, so the daemon's gates
+  // (`src/server/copilot/tool-gate.ts`) can decide by tool and caller whatever route it reaches.
+  const credential = tool || scoutCredential ? readSessionScoutSubmissionCredential(process.cwd()) : "";
+  if (tool) {
+    headers[MISSION_MCP_TOOL_HEADER] = tool;
+    if (credential) headers[MISSION_MCP_CALLER_HEADER] = credential;
   }
+  if (scoutCredential && credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
   return fetch(BASE_URL + path, {
     method,
     headers,
@@ -348,6 +362,16 @@ const server = new McpServer(
   { name: "mission-control", version: "0.1.0" },
   { instructions: TASK_REFERENCE_RULE },
 );
+
+// Run every tool handler inside its call's tag, so `http` names the tool on each request it makes.
+// Wrapped once here, before any tool is registered, rather than at each registration: a tool
+// added later is tagged without remembering to. The tag reads the call's own input, so a
+// per-action tool (`mission_settings`) is tagged with the action it asks for.
+{
+  const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...args: unknown[]) => unknown) => unknown;
+  (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
+    register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)));
+}
 
 server.registerTool("list_workflow_runs", {
   description: "List your own Mission Control workflow runs, with optional status, workflowId and session filters. Reading other sessions' runs requires a read-only inspection or session-control grant. Follow nextCursor for more results. Use get_workflow_run before changing a run.",

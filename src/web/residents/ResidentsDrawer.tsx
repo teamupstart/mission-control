@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, type CSSProperties } from "react";
-import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
+import { withoutSystemResidents, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import { activePaneDialog } from "@shared/session.ts";
 import { openQuestionCount } from "@shared/async-input.ts";
 import { questionAgentStatus } from "../lib/async-questions.ts";
@@ -52,7 +52,7 @@ export function residentDrawerEntries(
   const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
   const sessionByTask = new Map<string, Session>();
   for (const session of sessions) if (session.task) sessionByTask.set(session.task.id, session);
-  return runs.map((run, index) => {
+  return withoutSystemResidents(runs).map((run, index) => {
     const session = sessionByTask.get(run.taskId) ?? null;
     const mark = session && marksBySession.get(session.id);
     return {

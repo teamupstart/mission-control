@@ -15,7 +15,8 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { CopilotSupervisor } from "./copilot/supervisor.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -296,6 +297,7 @@ if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) {
 const stopLessonPublication = startLessonPublication();
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
+let copilotAvailable = featureEnabled(COPILOT_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
 // `inbox-title-bar` preview is on, here or on the change below, so every window reads one answer.
@@ -309,9 +311,12 @@ const seedInbox = () => {
 const stopFeatureFlags = onFeatureFlagsChanged((config) => {
   registry.emitFeatureFlags(config);
   seedInbox();
+  // A flag that gates a built-in resident profile adds or removes it from the catalog.
   const available = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
-  if (available !== inspectorAvailable) {
+  const copilot = featureEnabled(COPILOT_FLAG_ID);
+  if (available !== inspectorAvailable || copilot !== copilotAvailable) {
     inspectorAvailable = available;
+    copilotAvailable = copilot;
     registry.replaceResidentProfiles(listLiveResidentProfiles());
   }
   // A preview harness's skills directory joins the reconcile when its flag turns on and
@@ -721,6 +726,16 @@ const residents = new ResidentManager({
   mcpCatalog: new ResidentMcpCatalogCache(readGlobalMcp),
 });
 const residentLoop = new ResidentLoop({ registry, sdk: sdkSessions, refreshSession: (session) => refreshRuntimeMeta(registry, session) });
+// Keeps Copilot, the one system resident, running while its preview flag is on. It writes rows,
+// so it starts after the port is won and the resident loop has started, below.
+const copilot = new CopilotSupervisor({
+  registry,
+  residents,
+  loop: residentLoop,
+  completeTask: (taskId, outcome) => tasks.complete(taskId, outcome),
+  enabled: () => featureEnabled(COPILOT_FLAG_ID),
+  onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
+});
 tasks.registerResidentLaunch(
   (task, repository, runtime) => residents.composeLaunch(task, repository, runtime),
   (task) => residents.mcpLaunchForTask(task),
@@ -1096,6 +1111,7 @@ const app = buildApp({
   schedules,
   residents,
   residentLoop,
+  copilot,
   ensembles,
   sdkSessions,
   sessionActions,
@@ -1213,6 +1229,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     () => {
       // Every native session must be restored before claim reconciliation reads its transcript.
       residentLoop.start();
+      if (!shutdownStarted) copilot.start();
       return startPoller(registry);
     },
     () => shutdownStarted,
@@ -1463,6 +1480,7 @@ async function shutdown(): Promise<void> {
   // Ask every embedded session's driver to close before we go. An SDK subprocess is OUR
   // child, unlike an agent in a tmux pane that outlives us, so this is the difference
   // between a harness closing its session file cleanly and it being killed mid-turn.
+  const stoppingCopilot = copilot.stop();
   const stoppingResidentLoop = residentLoop.stop();
   await sessionTransfers.stop();
   afterWorkSkills.stop();
@@ -1502,6 +1520,7 @@ async function shutdown(): Promise<void> {
   stopSchedules();
   stopSnoozeClock();
   await stoppingResidentLoop;
+  await stoppingCopilot;
   await residents.stop();
   // Closes the library watcher and cancels the cadence. A pass already in flight is left to
   // finish or be abandoned with the process: every write it makes is an idempotent replace of

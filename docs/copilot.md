@@ -4,8 +4,9 @@ Copilot is Mission Control's built-in guide: an agent that answers "how do I" qu
 Mission Control and cites the docs it answers from. It is being built in phases behind the
 `copilot` preview flag; the plan is in [`docs/plans/copilot/`](plans/copilot/plan.md).
 
-This release ships the first phase: the knowledge Copilot will read, and the two tools it looks
-things up with. Nothing in the dashboard changes yet, and no session is given the tools.
+The first phase shipped the knowledge Copilot reads and the two tools it looks things up with. The
+second runs Copilot as an always-on resident that Mission Control starts and keeps running: see
+[Lifecycle and cost](#lifecycle-and-cost). It has no conversation surface of its own yet.
 
 ## Knowledge pack
 
@@ -105,4 +106,44 @@ anchor of its key; anything that is not a key in the index, a `../` path include
 
 Both routes answer 404 while the `copilot` flag is off, and 403 unless the caller is a live session
 Mission Control registered, identified by its signed credential. While the index file is missing
-they answer 503. No task kind is given these tools yet; the Copilot resident will be the first.
+they answer 503. Only Copilot's own live session may call them: any other caller is refused with
+403.
+
+## Lifecycle and cost
+
+With the `copilot` flag on, the daemon starts Copilot when it starts. Copilot is a **system
+resident**: a built-in resident profile, `builtin:copilot`, that Mission Control runs for you. It
+runs Claude Code with Sonnet 5.5 at medium effort, with no repository, and stays out of the
+Residents drawer, the dock, Dispatch and the Board. It appears in its own **Copilot** section at
+the top of the Residents page. See [Copilot, the system resident](residents.md#copilot-the-system-resident).
+
+- **One run at a time.** The database holds at most one live Copilot run, whichever path tries to
+  start a second.
+- **Relaunch.** When its run ends, Mission Control launches it again a minute later. A launch that
+  fails, or a run that ends within five minutes of starting, counts as a failure. The next attempt
+  waits five minutes after the first failure and fifteen after the second. After the third failure
+  in a row it stops and records why, which the Copilot section shows. Saving a change on that
+  page, or restarting Mission Control, starts it again.
+- **Restart on change.** Saving a customization, or **Reset to defaults**, writes a new revision.
+  Copilot restarts on it when it is next idle. So does an upgrade that changes its settings, its
+  knowledge digest, its Persona or the Mission Control version: the daemon notes a hash of the
+  digest, version and Persona each run launched with.
+- **Flag off.** Turning `copilot` off stops relaunching and ends the live run when it is next idle.
+  Nothing is shown while it is off.
+
+**Tools.** Copilot's Mission MCP tools are a fixed read-only list: the two lookup tools above,
+task, schedule, workflow and plan reads, `mission_settings` find and get, and
+`schedule_next_iteration`. The daemon refuses any other Mission MCP call from Copilot's session
+with `copilot_tool_not_allowed`, so it cannot change your settings, start work or message other
+sessions. It has no connectors or other MCP servers.
+
+It also has none of its harness's built-in tools: no shell, no file reads or edits, no web fetches,
+no subagents and no skills. Its Agent SDK launch, and every resume of it, removes them from the
+model rather than denying them when called. Only a harness that can withhold them runs Copilot, so
+its harness picker offers Claude Code alone and the daemon refuses an override naming another. Its
+conversation never continues in a terminal, where those tools would come back.
+
+**Cost.** Each launch runs one opening turn with the knowledge digest in its standing
+instructions, which is most of the tokens a launch spends. Copilot then wakes once a day for a
+check-in that is told to answer in one line without calling a tool. Its spend cap is **$10 per
+rolling 24 hours**; at the cap it pauses until spend leaves the window.

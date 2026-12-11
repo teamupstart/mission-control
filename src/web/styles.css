@@ -19161,6 +19161,28 @@ select.ensemble-judge-persona {
   border: 1px solid var(--border-soft);
   border-radius: 8px;
 }
+/* Copilot's section: what Mission Control is doing with it, and each customized field. */
+.resident-system-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.resident-override-markers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.resident-override-marker {
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--purple);
+  border: 1px solid color-mix(in oklab, var(--purple) 40%, var(--border));
+  border-radius: 4px;
+}
 /* A revision saved elsewhere over unsaved edits: said, with the choice beside it. */
 .resident-conflict {
   display: flex;

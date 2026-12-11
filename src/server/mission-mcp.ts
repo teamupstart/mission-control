@@ -173,6 +173,66 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
 };
 
 /**
+ * Copilot's Mission MCP tool list (C2 in `docs/plans/copilot/phased-plan.md`): the ONE statement
+ * of what a system resident may call. Entries are tool names, except a per-action tool
+ * (`MISSION_MCP_PER_ACTION_TOOLS`), which is listed once per allowed action as `<tool>:<action>`.
+ *
+ * Two things read it. The launch gives a system resident these tool names as its requirement,
+ * which only pre-approves them on the argv. And because the bundled server registers every tool
+ * for every session, the Copilot tool gate (`src/server/copilot/tool-gate.ts`) refuses any call
+ * from Copilot's session whose tag is not here: "not in the list" means refused, not absent.
+ *
+ * Append only. Phase 2 lists the Copilot-only lookups, the Read group (`mission_settings` find and
+ * get only) and the Loop group's `schedule_next_iteration`. Later phases append the tools they
+ * implement. The Never list in the source plan's section 5 is never added.
+ */
+export const COPILOT_MISSION_MCP_TOOLS = [
+  // Copilot-only lookups.
+  "copilot_search_docs",
+  "copilot_read_doc",
+  // Read.
+  "list_tasks",
+  "get_task",
+  "list_schedules",
+  "preview_schedule",
+  "list_open_questions",
+  "list_workflow_runs",
+  "get_workflow_run",
+  "read_workflow_command_output",
+  PLAN_CONTEXT_TOOL,
+  PLAN_READ_TOOL,
+  "get_pull_request_policy",
+  "get_resident_instructions",
+  "mission_settings:find",
+  "mission_settings:get",
+  // Loop.
+  "schedule_next_iteration",
+] as const satisfies readonly (MissionMcpTool | `${MissionMcpTool}:${string}`)[];
+
+/** Whether Copilot may make a call made under `tag` (`missionMcpCallTag`). */
+export function copilotToolAllowed(tag: string | undefined | null): boolean {
+  return !!tag && (COPILOT_MISSION_MCP_TOOLS as readonly string[]).includes(tag);
+}
+
+/** The tool names in `COPILOT_MISSION_MCP_TOOLS`, for a launch requirement: actions are the gate's. */
+export function copilotRequirementTools(): readonly MissionMcpTool[] {
+  return [...new Set(COPILOT_MISSION_MCP_TOOLS.map((entry) => entry.split(":")[0] as MissionMcpTool))];
+}
+
+/**
+ * The requirement a resident task launches with: a system resident's is its own list alone, in
+ * place of the resident kind's, so nothing outside it is pre-approved. `systemResident` is whether
+ * the task's resident run belongs to a system resident; the caller reads that from the run, at
+ * launch and at every resume, so both agree.
+ */
+export function withSystemResidentTools(
+  requirement: MissionMcpRequirement | null,
+  systemResident: boolean,
+): MissionMcpRequirement | null {
+  return systemResident ? { tools: [...copilotRequirementTools()] } : requirement;
+}
+
+/**
  * Which kinds something can judge (Foreman invited, or a workflow bound), and so which may be asked
  * to propose an intent change (docs/plans/editable-intent, plan section 4b). A resident has no
  * completion to judge. A `Record` so a new kind says which it is.

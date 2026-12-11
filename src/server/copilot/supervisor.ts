@@ -1,0 +1,413 @@
+import { createHash, randomUUID } from "node:crypto";
+import { RESIDENT_RESTART_PAUSE_REASON } from "@shared/residents.ts";
+import type { ServerEvent, Session } from "@shared/types.ts";
+import type { CopilotStatus } from "@shared/copilot.ts";
+import type { Registry } from "../registry.ts";
+import type { ResidentLoop } from "../residents/loop.ts";
+import type { ResidentManager } from "../residents/manager.ts";
+import { builtinResidentProfileId } from "../residents/builtin-residents.ts";
+import {
+  getAvailableResidentProfile,
+  getResidentRun,
+  liveSystemResidentRunId,
+  residentRunIdentityByRequest,
+} from "../residents/store.ts";
+import { COPILOT_DIGEST_HASH } from "./knowledge.generated.ts";
+import { SERVICE_VERSION } from "../version.ts";
+import { BUILTIN_PERSONAS, builtinPersonaId } from "../workflows/builtin-personas.ts";
+import { readSystemResidentSupervision, writeSystemResidentSupervision } from "./supervision-store.ts";
+
+/** Copilot's durable profile id (C1). Append-only, like every built-in id. */
+export const COPILOT_PROFILE_ID = builtinResidentProfileId("copilot");
+
+/** How long after a run ends Copilot is launched again. */
+export const COPILOT_RELAUNCH_DELAY_MS = 60_000;
+/** The waits before the second and third attempts after consecutive failures. */
+export const COPILOT_RETRY_DELAYS_MS = [5 * 60_000, 15 * 60_000] as const;
+/** Consecutive failures after which relaunching stops until the next restart or daemon start. */
+export const COPILOT_MAX_FAILURES = 3;
+/**
+ * A run that ends sooner than this after it was created counts as a failure, not an ordinary
+ * end, so a resident that dies right after starting backs off instead of relaunching each minute.
+ */
+export const COPILOT_SHORT_RUN_MS = 5 * 60_000;
+
+/** Why a launch is attempted; the middle part of its request id. */
+export type CopilotLaunchReason = "start" | "relaunch" | "restart" | "reset";
+
+/** What the supervisor will do once the live run's session is idle. */
+type IdleAction = "complete" | "restart";
+
+export interface CopilotSupervisorDeps {
+  registry: Pick<Registry, "subscribe" | "getTask" | "getSession">;
+  residents: Pick<ResidentManager, "launch" | "endRun" | "resetState">;
+  loop: Pick<ResidentLoop, "pause">;
+  /** Complete a task through the ordinary task-complete path. */
+  completeTask(taskId: string, outcome: string): Promise<unknown>;
+  /** Whether the `copilot` preview flag is on right now. */
+  enabled(): boolean;
+  onFlagsChanged(listener: () => void): () => void;
+  /**
+   * The launch inputs this build composes Copilot from (`copilotLaunchInputsHash`); a live run
+   * launched with other ones is restarted.
+   */
+  digestHash?: string;
+  profileId?: string;
+  now?: () => number;
+  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
+  /** How long a state reset waits for the ended run's runtime to stop. */
+  resetWait?: { attempts: number; intervalMs: number };
+}
+
+/**
+ * The hash of everything Copilot's standing instructions are composed from that its profile
+ * revision does not record: the knowledge digest, the Mission Control version the digest names,
+ * and the guidance of its built-in Persona. An upgrade that changes any of them restarts a live
+ * run when it is next idle, as a new revision does. Stored per run as `run_digest_hash`.
+ */
+export function copilotLaunchInputsHash(
+  inputs: { digestHash: string; version: string; personaGuidance: string } = {
+    digestHash: COPILOT_DIGEST_HASH,
+    version: SERVICE_VERSION,
+    personaGuidance: BUILTIN_PERSONAS.find((persona) => persona.id === builtinPersonaId("copilot"))?.guidanceMarkdown ?? "",
+  },
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([inputs.digestHash, inputs.version, inputs.personaGuidance]))
+    .digest("hex");
+}
+
+function sessionIdle(session: Session | undefined): boolean {
+  // No session yet means nothing is mid-turn that an end could interrupt.
+  if (!session) return true;
+  return session.state === "idle" && !session.workCycle?.active && session.pendingTurns.length === 0 && !session.pause;
+}
+
+/**
+ * Keeps the one system resident running (contract C6). The daemon starts it after the resident
+ * loop, launches Copilot at once, relaunches it a minute after its run ends, backs off at five
+ * and fifteen minutes after consecutive failures and stops after the third, recording why. A
+ * restart ends the live run, completes its task through the ordinary complete path and launches
+ * at once. With the flag off it stops relaunching and completes the live run when it is next
+ * idle; a run on an older revision, or launched with another digest, version or Persona, is restarted
+ * when it is next idle.
+ *
+ * Every attempt runs one at a time, and SQLite holds one live run per system resident, so a
+ * restart racing the relaunch timer still leaves one run.
+ */
+export class CopilotSupervisor {
+  private readonly profileId: string;
+  private readonly digestHash: string;
+  private readonly now: () => number;
+  private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  private readonly clearTimer: (timer: ReturnType<typeof setTimeout>) => void;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private nextAttemptAt: number | null = null;
+  private queue: Promise<void> = Promise.resolve();
+  private waitingForIdle: IdleAction | null = null;
+  private acting = false;
+  /** Set while the supervisor itself ends a run, so that end does not schedule a relaunch. */
+  private endingOwnRun = false;
+  private stopped = true;
+  private readonly unsubscribes: (() => void)[] = [];
+
+  constructor(private readonly deps: CopilotSupervisorDeps) {
+    this.profileId = deps.profileId ?? COPILOT_PROFILE_ID;
+    this.digestHash = deps.digestHash ?? copilotLaunchInputsHash();
+    this.now = deps.now ?? Date.now;
+    this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = deps.clearTimer ?? ((timer) => clearTimeout(timer));
+  }
+
+  /** Start supervising. A daemon start is a fresh start: earlier failures are forgotten. */
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
+    this.unsubscribes.push(this.deps.registry.subscribe((event) => this.observe(event)));
+    this.unsubscribes.push(this.deps.onFlagsChanged(() => { void this.reconcile("start"); }));
+    void this.reconcile("start");
+  }
+
+  /** Stop supervising. The live run is left alone: the next daemon adopts it. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.cancelTimer();
+    for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe();
+    await this.queue.catch(() => {});
+  }
+
+  /**
+   * The profile gained a revision (an override saved or reset). A live run on the older one is
+   * restarted when it is next idle; with none live, an attempt that had stopped starts again.
+   */
+  profileChanged(): void {
+    if (this.stopped) return;
+    writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
+    void this.reconcile("restart");
+  }
+
+  status(): CopilotStatus {
+    const stored = readSystemResidentSupervision(this.profileId);
+    return {
+      profileId: this.profileId,
+      enabled: this.deps.enabled(),
+      runId: liveSystemResidentRunId(this.profileId),
+      failures: stored?.failures ?? 0,
+      stoppedReason: stored?.stoppedReason ?? null,
+      stoppedAt: stored?.stoppedAt ?? null,
+      nextAttemptAt: this.nextAttemptAt,
+      waitingForIdle: this.waitingForIdle,
+    };
+  }
+
+  /**
+   * End the live run, complete its task, optionally reset the resident's state, and launch at
+   * once (C6). Clears a stop after three failures: an operator's restart is a fresh start.
+   */
+  restartSystemResident(
+    profileId: string,
+    reason: "restart" | "reset",
+    options: { resetState?: boolean } = {},
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (profileId !== this.profileId) return Promise.resolve({ ok: false, error: "not a supervised system resident" });
+    if (!this.deps.enabled()) return Promise.resolve({ ok: false, error: "Copilot is turned off" });
+    return this.serial(async () => {
+      this.cancelTimer();
+      this.waitingForIdle = null;
+      writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
+      await this.endLiveRun(reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.");
+      let resetError: string | null = null;
+      if (options.resetState) resetError = await this.resetState();
+      await this.launchNow(reason);
+      return resetError ? { ok: false as const, error: resetError } : { ok: true as const };
+    });
+  }
+
+  // ---- events ----
+
+  private observe(event: ServerEvent): void {
+    if (this.stopped) return;
+    switch (event.type) {
+      case "resident_run_remove":
+        this.onRunRemoved(event.id);
+        return;
+      case "session_upsert":
+      case "task_upsert":
+        if (this.waitingForIdle) this.tryIdleAction();
+        return;
+      default:
+        return;
+    }
+  }
+
+  private onRunRemoved(runId: string): void {
+    const run = getResidentRun(runId)?.run;
+    if (!run || run.profileId !== this.profileId || this.endingOwnRun) return;
+    this.waitingForIdle = null;
+    if (!this.deps.enabled()) return;
+    if (run.launchState === "failed") {
+      this.recordFailure(run.launchError ?? "the launch failed", run.id);
+      return;
+    }
+    const lasted = (run.endedAt ?? this.now()) - run.createdAt;
+    if (lasted < COPILOT_SHORT_RUN_MS) {
+      this.recordFailure(`its run ended ${Math.round(lasted / 1000)} seconds after it started`, run.id);
+      return;
+    }
+    writeSystemResidentSupervision(this.profileId, { failures: 0 }, this.now());
+    this.schedule(COPILOT_RELAUNCH_DELAY_MS);
+  }
+
+  // ---- decisions ----
+
+  /** Bring the world in line with the flag, the profile and the live run. */
+  private reconcile(reason: CopilotLaunchReason): Promise<void> {
+    return this.serial(async () => {
+      if (this.stopped) return;
+      const live = liveSystemResidentRunId(this.profileId);
+      if (!this.deps.enabled()) {
+        this.cancelTimer();
+        this.waitingForIdle = live ? "complete" : null;
+        if (live) this.tryIdleAction();
+        return;
+      }
+      if (this.waitingForIdle === "complete") this.waitingForIdle = null;
+      if (live) {
+        if (this.stale(live)) {
+          this.waitingForIdle = "restart";
+          this.tryIdleAction();
+        }
+        return;
+      }
+      if (!getAvailableResidentProfile(this.profileId)) return;
+      const stored = readSystemResidentSupervision(this.profileId);
+      if (stored?.stoppedReason) return;
+      if (this.timer) return; // A relaunch or retry is already due.
+      await this.launchNow(reason);
+    });
+  }
+
+  /** A live run on a revision behind the profile's, or launched with other inputs (digest, version, Persona). */
+  private stale(runId: string): boolean {
+    const run = getResidentRun(runId)?.run;
+    const profile = getAvailableResidentProfile(this.profileId);
+    if (!run || !profile) return false;
+    if (run.profileRevision < profile.revision) return true;
+    const stored = readSystemResidentSupervision(this.profileId);
+    // A run this supervisor did not record launching has an unknown digest: treat it as stale.
+    return stored?.runId !== runId || stored.runDigestHash !== this.digestHash;
+  }
+
+  private tryIdleAction(): void {
+    const action = this.waitingForIdle;
+    if (!action || this.acting) return;
+    const live = liveSystemResidentRunId(this.profileId);
+    if (!live) { this.waitingForIdle = null; return; }
+    const run = getResidentRun(live)?.run;
+    const task = run && this.deps.registry.getTask(run.taskId);
+    const session = task?.sessionId ? this.deps.registry.getSession(task.sessionId) : undefined;
+    if (!sessionIdle(session)) return;
+    this.acting = true;
+    this.waitingForIdle = null;
+    const work = action === "complete"
+      ? this.serial(() => this.endLiveRun("Copilot was turned off."))
+      : this.serial(async () => {
+        if (!this.deps.enabled()) return;
+        await this.endLiveRun("Restarted on Copilot's new settings or knowledge.");
+        await this.launchNow("restart");
+      });
+    void work.finally(() => { this.acting = false; });
+  }
+
+  // ---- actions ----
+
+  private async endLiveRun(outcome: string): Promise<void> {
+    const live = liveSystemResidentRunId(this.profileId);
+    const run = live ? getResidentRun(live)?.run : undefined;
+    if (!run) return;
+    this.endingOwnRun = true;
+    try {
+      this.deps.loop.pause(run.id, RESIDENT_RESTART_PAUSE_REASON);
+      this.deps.residents.endRun(run.id);
+    } catch (error) {
+      console.error("[copilot] could not end the live run:", error);
+    } finally {
+      this.endingOwnRun = false;
+    }
+    try {
+      await this.deps.completeTask(run.taskId, outcome);
+    } catch (error) {
+      console.error("[copilot] could not complete the ended run's task:", error);
+    }
+  }
+
+  /** Reset the resident's state once the ended run's runtime has stopped; the refusal, or null. */
+  private async resetState(): Promise<string | null> {
+    const { attempts, intervalMs } = this.deps.resetWait ?? { attempts: 20, intervalMs: 500 };
+    let last = "";
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        await this.deps.residents.resetState(this.profileId);
+        return null;
+      } catch (error) {
+        last = error instanceof Error ? error.message : String(error);
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      }
+    }
+    return last || "the state could not be reset";
+  }
+
+  /**
+   * One launch attempt. Its request id is stored before the launch, so a daemon that dies
+   * mid-launch replays the same id and finds the run it already reserved.
+   */
+  private async launchNow(reason: CopilotLaunchReason): Promise<void> {
+    if (this.stopped || !this.deps.enabled()) return;
+    this.cancelTimer();
+    const stored = readSystemResidentSupervision(this.profileId);
+    let requestId = stored?.requestId ?? null;
+    if (requestId) {
+      // A stored id whose run already ended or failed is spent: a replay would name that run.
+      const known = residentRunIdentityByRequest(requestId);
+      const run = known ? getResidentRun(known.id)?.run : undefined;
+      if (known && (!run || run.endedAt !== null || run.launchState === "failed")) requestId = null;
+    }
+    requestId ??= `copilot:${reason}:${randomUUID()}`;
+    writeSystemResidentSupervision(this.profileId, { requestId, requestReason: reason }, this.now());
+    let outcome: Awaited<ReturnType<ResidentManager["launch"]>>;
+    try {
+      outcome = await this.deps.residents.launch(
+        this.profileId,
+        { repoRoot: null, requestId, answerWhen: "accepted" },
+        { systemLaunch: true },
+      );
+    } catch (error) {
+      writeSystemResidentSupervision(this.profileId, { requestId: null, requestReason: null }, this.now());
+      this.recordFailure(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (outcome.ok) {
+      writeSystemResidentSupervision(this.profileId, {
+        requestId: null,
+        requestReason: null,
+        runId: outcome.result.run.id,
+        runDigestHash: this.digestHash,
+      }, this.now());
+      return;
+    }
+    if ("code" in outcome && outcome.code === "system_resident_live") {
+      writeSystemResidentSupervision(this.profileId, { requestId: null, requestReason: null }, this.now());
+      return;
+    }
+    writeSystemResidentSupervision(this.profileId, { requestId: null, requestReason: null }, this.now());
+    if ("code" in outcome && outcome.code === "not_found") return; // Turned off or unavailable.
+    if ("result" in outcome) this.recordFailure(outcome.result.error, outcome.result.run.id);
+    else this.recordFailure(outcome.error);
+  }
+
+  /** Runs whose failure is already counted: a failed launch is reported by its outcome and its run event. */
+  private readonly countedFailures = new Set<string>();
+
+  private recordFailure(why: string, runId?: string): void {
+    if (runId !== undefined) {
+      if (this.countedFailures.has(runId)) return;
+      this.countedFailures.add(runId);
+    }
+    const failures = (readSystemResidentSupervision(this.profileId)?.failures ?? 0) + 1;
+    if (failures >= COPILOT_MAX_FAILURES) {
+      const stoppedReason = `Copilot stopped relaunching after ${failures} failed attempts in a row. The last: ${why}`;
+      console.error(`[copilot] ${stoppedReason}`);
+      writeSystemResidentSupervision(this.profileId, { failures, stoppedReason, stoppedAt: this.now() }, this.now());
+      this.cancelTimer();
+      return;
+    }
+    console.warn(`[copilot] launch attempt ${failures} failed: ${why}`);
+    writeSystemResidentSupervision(this.profileId, { failures }, this.now());
+    this.schedule(COPILOT_RETRY_DELAYS_MS[failures - 1] ?? COPILOT_RETRY_DELAYS_MS.at(-1)!);
+  }
+
+  private schedule(ms: number): void {
+    if (this.stopped) return;
+    this.cancelTimer();
+    this.nextAttemptAt = this.now() + ms;
+    this.timer = this.setTimer(() => {
+      this.timer = null;
+      this.nextAttemptAt = null;
+      void this.reconcile("relaunch");
+    }, ms);
+  }
+
+  private cancelTimer(): void {
+    if (this.timer) this.clearTimer(this.timer);
+    this.timer = null;
+    this.nextAttemptAt = null;
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(fn, fn);
+    this.queue = next.then(() => {}, (error: unknown) => { console.error("[copilot] supervisor step failed:", error); });
+    return next;
+  }
+}

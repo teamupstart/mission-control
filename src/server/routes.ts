@@ -30,6 +30,7 @@ import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerCopilotDocsRoutes } from "./copilot/routes.ts";
+import { copilotToolGate } from "./copilot/tool-gate.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -60,6 +61,8 @@ import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from ".
 import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
+import type { CopilotSupervisor } from "./copilot/supervisor.ts";
+import type { ResidentProfileOverrides } from "@shared/resident-overrides.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
@@ -267,6 +270,8 @@ import {
   UpdateResidentProfileSchema,
   ArchiveResidentProfileSchema,
   ResetResidentStateSchema,
+  PutResidentProfileOverridesSchema,
+  ResetResidentProfileOverridesSchema,
   LaunchResidentRequestSchema,
   RunScheduleNowSchema,
   ScheduleHistoryQuerySchema,
@@ -1460,6 +1465,8 @@ export interface RouteDeps {
    */
   residents?: ResidentManager;
   residentLoop?: ResidentLoop;
+  /** Keeps the system resident (Copilot) running; absent in builds and tests without one. */
+  copilot?: CopilotSupervisor;
   ensembles?: EnsembleManager;
   /**
    * The owner of embedded (SDK-runtime) sessions.
@@ -1609,6 +1616,7 @@ export const ROUTE_DEP_NAMES = [
   "schedules",
   "residents",
   "residentLoop",
+  "copilot",
   "ensembles",
   "sdkSessions",
   "recovery",
@@ -2058,6 +2066,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   };
   app.use("/api/*", requireLoopback);
   app.use("/events", requireLoopback);
+  // Copilot may call only its own Mission MCP tools (C2), whatever route a tool reaches. Before
+  // every route, so no handler runs for a refused call.
+  app.use("*", copilotToolGate(registry));
 
   // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
   registerHomeDispatchRoutes(app, deps, requireLoopback);
@@ -10871,7 +10882,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, task: filed });
   }
 
-  if (residents && residentLoop) registerResidentLoopRoutes(app, { registry, loop: residentLoop, residents });
+  if (residents && residentLoop) registerResidentLoopRoutes(app, { registry, loop: residentLoop, residents, copilot: deps.copilot });
   if (residentInstructions) registerResidentInstructionRoutes(app, { registry, changes: residentInstructions });
   app.get("/api/residents/skills", (c) => c.json(residentSkillIndex()));
   app.put("/api/residents/skill-sources", async (c) => {
@@ -10988,8 +10999,43 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, ResetResidentStateSchema);
     if (!parsed.ok) return parsed.res;
+    // A system resident's reset is refused while its run is live, like any resident's, until
+    // Phase 4 routes it through `restartSystemResident(id, "reset", { resetState: true })`.
     try { await residents.resetState(c.req.param("id")); return c.json({ ok: true }); }
     catch (error) { return c.json({ error: error instanceof Error ? error.message : "State reset failed" }, 409); }
+  });
+
+  // A system resident's overrides on its shipped defaults (C5). Operator only: an agent, a tool
+  // or a foreign origin never customizes Copilot. A change restarts Copilot when it is next idle.
+  app.get("/api/residents/profiles/:id/overrides", (c) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    const view = residents.profileOverrides(c.req.param("id"));
+    return view ? c.json(view) : c.json({ error: "No system resident has this id" }, 404);
+  });
+  const overridesWrite = (c: Context, expectedRevision: number, overrides: ResidentProfileOverrides | null) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can customize this resident." }, 403);
+    const id = c.req.param("id")!;
+    const result = residents.writeProfileOverrides(id, expectedRevision, overrides);
+    if (!result.ok) return c.json({ error: result.error, ...(result.profile ? { profile: result.profile } : {}) }, result.status);
+    if (result.changed) deps.copilot?.profileChanged();
+    return c.json(residents.profileOverrides(id));
+  };
+  app.put("/api/residents/profiles/:id/overrides", async (c) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    const parsed = await parseBody(c, PutResidentProfileOverridesSchema);
+    if (!parsed.ok) return parsed.res;
+    return overridesWrite(c, parsed.data.expectedRevision, parsed.data.overrides);
+  });
+  app.delete("/api/residents/profiles/:id/overrides", async (c) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    const parsed = await parseBody(c, ResetResidentProfileOverridesSchema);
+    if (!parsed.ok) return parsed.res;
+    return overridesWrite(c, parsed.data.expectedRevision, null);
+  });
+  app.get("/api/copilot/status", (c) => {
+    if (!deps.copilot) return c.json({ error: "Copilot supervision is unavailable" }, 503);
+    return c.json(deps.copilot.status());
   });
 
   app.post("/api/residents/profiles", async (c) => {

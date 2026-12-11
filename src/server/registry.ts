@@ -310,6 +310,8 @@ import {
   taskWorkEpisodeForTask,
   taskAutomaticCleanupSummaries,
   taskResidentRestartSummaries,
+  systemResidentTaskIds,
+  withSystemResidentMark,
   taskSessionClosureForSession,
   getTaskSessionClosure,
   listTaskSessionClosures,
@@ -8217,10 +8219,13 @@ export class Registry extends EventEmitter {
   lineSummaryNow(now = Date.now(), fleetCost = this.fleetCostNow(now)): LineSummary {
     const sources = getTaskSourcesConfig().sources;
     const status = new Map(taskSourceStatuses(sources).map((s) => [s.sourceId, s]));
+    // Copilot, the system resident, runs out of sight, so the strip leaves its sessions and tasks
+    // out, live or ended, just as the dashboard's fleet surfaces do (`Task.systemResident`).
+    const hidden = new Set([...this.tasks.values()].filter((task) => task.systemResident).map((task) => task.id));
     return foldLineSummary({
       now,
-      sessions: [...this.sessions.values()],
-      tasks: [...this.tasks.values()],
+      sessions: [...this.sessions.values()].filter((session) => !(session.task && hidden.has(session.task.id))),
+      tasks: [...this.tasks.values()].filter((task) => !hidden.has(task.id)),
       backlogPlan: getBacklogPlan(),
       schedules: [...this.schedules.values()],
       taskSources: sources.map((source) => ({ source, status: status.get(source.id) })),
@@ -9376,8 +9381,12 @@ export class Registry extends EventEmitter {
     // Re-derived on every resident write rather than trusted from the caller. A writer that
     // built its row from a copy taken before Restart ended the run would otherwise broadcast it
     // without the record, and the replaced session would silently lose its Complete offer.
+    // The system mark likewise: from the task's durable run, so it holds after the run ends.
     const published: Task = written.kind === "resident"
-      ? { ...written, residentRestart: taskResidentRestartSummaries([written.id]).get(written.id) ?? null }
+      ? withSystemResidentMark(
+        { ...written, residentRestart: taskResidentRestartSummaries([written.id]).get(written.id) ?? null },
+        systemResidentTaskIds(),
+      )
       : written;
     const previous = this.tasks.get(published.id);
     const workUnitId = this.publishedWorkUnitId(published, previous);

@@ -937,6 +937,13 @@ export interface SdkLaunchOptions {
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
   residentStateDir?: string;
+  /**
+   * The only built-in tools this launch keeps; absent keeps the harness's own set. A system
+   * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today), on launch and on
+   * every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
+   * refuses the launch on any other (`residentBuiltinToolsForTask`).
+   */
+  builtinTools?: readonly string[];
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
   cwd: string;
   /** Disposable Mission Control state home shared by this session's agent and MCP children. */

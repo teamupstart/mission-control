@@ -415,14 +415,14 @@ export function App(): React.JSX.Element {
   // leisure; this is the shell asking one it is waiting on an answer to.
   const updateDialog = useUpdateDialog();
   const {
-    sessions,
+    sessions: streamSessions,
     restoringSessions,
     reviews,
     reports,
     reportMutes,
     voiceReplies,
     replyMutes,
-    tasks,
+    tasks: streamTasks,
     personas,
     sessionActions,
     workflowCommands,
@@ -468,6 +468,24 @@ export function App(): React.JSX.Element {
     sessionTransfers,
     latestSessionTransfer,
   } = useEventStream();
+  // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
+  // left out of every fleet surface - the Board, the counts, the inbox and its Did not start rows,
+  // the palette - and only the Residents page, which is handed `streamSessions`, draws its run.
+  // The mark is the task's own (`Task.systemResident`), so it outlives the run.
+  const systemResidentTaskIds = useMemo(
+    () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
+    [streamTasks],
+  );
+  const sessions = useMemo(
+    () => systemResidentTaskIds.size === 0
+      ? streamSessions
+      : streamSessions.filter((session) => !(session.task && systemResidentTaskIds.has(session.task.id))),
+    [streamSessions, systemResidentTaskIds],
+  );
+  const tasks = useMemo(
+    () => systemResidentTaskIds.size === 0 ? streamTasks : streamTasks.filter((task) => !systemResidentTaskIds.has(task.id)),
+    [streamTasks, systemResidentTaskIds],
+  );
   const [workflowDirty, setWorkflowDirty] = useState(false);
   const { route: requestedRoute, navigate, replace, pendingRoute, confirmPending, cancelPending } =
     useWorkflowRoute(workflowDirty);
@@ -5816,7 +5834,7 @@ export function App(): React.JSX.Element {
           )}
           residents={route.page === "residents" ? (
             <ResidentsPage
-              sessions={sessions}
+              sessions={streamSessions}
               runs={residentRuns}
               profiles={residentProfiles}
               personas={personas}

@@ -27,7 +27,7 @@ import { BlankableSpokenNameSchema } from "./voice-names.ts";
 import { SpeakerVoiceIdSchema } from "./voice-announcements.ts";
 import { THINKING_LEVELS } from "./types.ts";
 import type { AgentType } from "./types.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID } from "./feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID } from "./feature-flag-registry.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 
 export const RESIDENT_OPERATOR_PAUSE_REASON = "Paused by operator";
@@ -104,7 +104,16 @@ export const ResidentIdentitySectionSchema = z.object({
   description: z.string().max(RESIDENT_LIMITS.descriptionLength).default(""),
   referenceName: BlankableSpokenNameSchema.optional(),
   voice: SpeakerVoiceIdSchema.optional(),
+  /**
+   * A system resident (C1 in `docs/plans/copilot/phased-plan.md`): one the daemon launches and
+   * relaunches by itself, customized through overrides rather than edits, and kept off the
+   * drawer, the dock and the Board. Only a shipped built-in states it; every request schema
+   * strips it, so no operator profile can claim it. Read through `isSystemResident`.
+   */
+  system: z.boolean().optional(),
 });
+/** Identity as a request may carry it: `system` is the shipped built-ins' alone. */
+const ResidentIdentityRequestSchema = ResidentIdentitySectionSchema.omit({ system: true });
 
 /**
  * The Library Persona whose guidance becomes the resident's standing role, or `""` for none: a
@@ -583,7 +592,11 @@ function validateResidentRole(settings: Pick<ResidentProfileRevision, "persona" 
 
 /** Requests refuse unknown top-level sections. Only creation supplies a harness-specific MCP default. */
 export const ResidentProfileRevisionRequestSchema = ResidentProfileRevisionSchema.strict()
-  .extend({ mcp: ResidentMcpInputSchema.prefault({}), loop: ResidentLoopRequestSectionSchema.prefault({}) })
+  .extend({
+    identity: ResidentIdentityRequestSchema,
+    mcp: ResidentMcpInputSchema.prefault({}),
+    loop: ResidentLoopRequestSectionSchema.prefault({}),
+  })
   .superRefine(validateResidentRole);
 export type ResidentProfileRevisionRequest = z.infer<typeof ResidentProfileRevisionRequestSchema>;
 /** A new profile: the harness's MCP default, and the loop off unless the request turns it on. */
@@ -630,6 +643,42 @@ export function residentProfileFlag(id: string): FeatureFlagId | null {
 
 export function isBuiltinResidentProfileId(id: string): boolean {
   return id.startsWith(BUILTIN_RESIDENT_PROFILE_ID_PREFIX);
+}
+
+/**
+ * Anything that names a resident profile and carries its identity: a profile, a run or a run
+ * summary. A run reads the revision it pinned, which for a system resident always says so.
+ */
+export type ResidentSystemSubject =
+  | { id: string; profileId?: undefined; settings: { identity: { system?: boolean } } }
+  | { profileId: string; settings: { identity: { system?: boolean } } };
+
+/**
+ * Whether this is a system resident (C1): a shipped built-in whose identity says `system`. The
+ * one test for it; code never compares the Copilot profile id. Both halves are required, so an
+ * operator profile restored from a crafted snapshot can never become one.
+ */
+export function isSystemResident(subject: ResidentSystemSubject): boolean {
+  const id = subject.profileId ?? (subject as { id: string }).id;
+  return isBuiltinResidentProfileId(id) && subject.settings.identity.system === true;
+}
+
+/**
+ * The profiles or runs a board surface lists: every one but a system resident's. The drawer, the
+ * dock, the launch lists, the markers and the palette build their lists through this, so Copilot
+ * appears only in its own section of the Residents page.
+ */
+export function withoutSystemResidents<T extends ResidentSystemSubject>(items: readonly T[]): T[] {
+  return items.filter((item) => !isSystemResident(item));
+}
+
+/**
+ * The preview flag a profile follows: a system resident follows `copilot`, the one system
+ * resident's flag, and every other profile `residentProfileFlag`. While it is off the profile is
+ * neither listed nor launched.
+ */
+export function residentProfileFlagFor(profile: { id: string; settings: { identity: { system?: boolean } } }): FeatureFlagId | null {
+  return isSystemResident(profile) ? COPILOT_FLAG_ID : residentProfileFlag(profile.id);
 }
 
 /**

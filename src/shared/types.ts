@@ -2955,6 +2955,13 @@ export interface Task {
    */
   residentRestart?: TaskResidentRestart | null;
   /**
+   * True on a system resident's (Copilot's) task, live or ended, and absent on every other task.
+   * Derived from the task's durable resident run every time the task is loaded or published, so
+   * it outlives the run. The dashboard's fleet surfaces and the line summary leave such a task,
+   * and the session it ran, out: Copilot is drawn only in its section of the Residents page.
+   */
+  systemResident?: boolean;
+  /**
    * What this task's dispatch is waiting on while it provisions, or null when it waits on
    * nothing worth naming. Present only while a pool's dependency claim runs a step in one of
    * its worktrees.

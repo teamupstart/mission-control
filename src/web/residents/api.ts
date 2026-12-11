@@ -7,6 +7,8 @@ import type {
 import type { ResidentSkillIndex, ResidentSkillSources } from "@shared/resident-skills.ts";
 import { actionFetch } from "../lib/experience.ts";
 import type { ResidentProfile, ResidentProfileRevision } from "@shared/residents.ts";
+import type { ResidentProfileOverrides, ResidentProfileOverridesView } from "@shared/resident-overrides.ts";
+import type { CopilotStatus } from "@shared/copilot.ts";
 
 /** A refused profile write, carrying the current profile when the daemon sent one. */
 export class ResidentRequestError extends Error {
@@ -109,4 +111,29 @@ export function fetchResidentStateFile(id: string, path: string): Promise<{ text
 }
 export function resetResidentState(id: string): Promise<{ ok: true }> {
   return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/state/reset`, { method: "POST", body: JSON.stringify({ confirm: true }) });
+}
+
+/** A system resident's shipped defaults and the operator's overrides on them (C5). */
+export function fetchResidentOverrides(id: string): Promise<ResidentProfileOverridesView> {
+  return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, { method: "GET" });
+}
+export function saveResidentOverrides(
+  id: string,
+  expectedRevision: number,
+  overrides: ResidentProfileOverrides,
+): Promise<ResidentProfileOverridesView> {
+  return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, {
+    method: "PUT",
+    body: JSON.stringify({ expectedRevision, overrides }),
+  });
+}
+/** Reset to defaults: remove every override. */
+export function resetResidentOverrides(id: string, expectedRevision: number): Promise<ResidentProfileOverridesView> {
+  return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, {
+    method: "DELETE",
+    body: JSON.stringify({ expectedRevision }),
+  });
+}
+export function fetchCopilotStatus(): Promise<CopilotStatus> {
+  return residentRequest("/api/copilot/status", { method: "GET" });
 }

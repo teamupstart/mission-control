@@ -35,6 +35,7 @@ import {
   taskKindPersonaRefusal,
 } from "./task.ts";
 import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { GrillFirstTaskKind, HarnessLaunchedTaskKind } from "./task.ts";
 import {
   PipelineActionRequestSchema,
@@ -10526,6 +10527,24 @@ export const UpdateResidentProfileSchema = z
   .strict();
 export type UpdateResidentProfile = z.infer<typeof UpdateResidentProfileSchema>;
 
+/**
+ * `PUT /api/residents/profiles/:id/overrides`: replace a system resident's overrides on its
+ * shipped defaults (C5), compare-and-set on the profile revision the editor read.
+ */
+export const PutResidentProfileOverridesSchema = z
+  .object({
+    expectedRevision: z.number().int().positive(),
+    overrides: ResidentProfileOverridesSchema,
+  })
+  .strict();
+export type PutResidentProfileOverrides = z.infer<typeof PutResidentProfileOverridesSchema>;
+
+/** `DELETE /api/residents/profiles/:id/overrides`: Reset to defaults. */
+export const ResetResidentProfileOverridesSchema = z
+  .object({ expectedRevision: z.number().int().positive() })
+  .strict();
+export type ResetResidentProfileOverrides = z.infer<typeof ResetResidentProfileOverridesSchema>;
+
 /** `DELETE /api/residents/profiles/:id`: archive, compare-and-set on the revision the editor read. */
 export const ResetResidentStateSchema = z.object({ confirm: z.literal(true) }).strict();
 
@@ -10538,6 +10557,9 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
   (input) => !input.requestId.startsWith("resident-restart:"),
   { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+).refine(
+  (input) => !input.requestId.startsWith("copilot:"),
+  { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },
 );
 
 export { ScheduleNextIterationSchema as ScheduleNextIterationRequestSchema } from "./residents.ts";

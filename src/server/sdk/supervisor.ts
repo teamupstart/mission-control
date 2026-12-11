@@ -6,7 +6,7 @@ import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
-import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { residentBuiltinToolsForTask, residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -608,6 +608,7 @@ export class SdkSupervisor {
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
+      const builtinTools = await residentBuiltinToolsForTask(input.agent, input.taskId);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
       const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
       // Keyed by this session's id, minted above before the driver exists.
@@ -621,6 +622,7 @@ export class SdkSupervisor {
         stateHome,
         prompt: input.prompt,
         residentStateDir,
+        ...(builtinTools ? { builtinTools } : {}),
         namedEnvironment,
         residentCompaction: await residentNativeCompactionForTask(input.taskId),
         model: input.model,
@@ -1833,6 +1835,7 @@ export class SdkSupervisor {
     let launched: SdkSessionHandle | null = null;
     try {
       const residentStateDir = await residentStateForTask(row.taskId);
+      const builtinTools = await residentBuiltinToolsForTask(row.agent, row.taskId);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
       const scriptedAgent = voicePracticeLaunch(task);
@@ -1846,6 +1849,7 @@ export class SdkSupervisor {
         // agent start the task over on top of whatever it had already done.
         prompt: "",
         residentStateDir,
+        ...(builtinTools ? { builtinTools } : {}),
         residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
         model: row.model,
         effort: row.effort,

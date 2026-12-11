@@ -156,6 +156,34 @@ The **Meet your residents** guided tour walks this page on Agent Shepherd, inclu
 tours** or the palette; the startup tour picker announces it once to profiles that predate it.
 See [guided tours](ui.md#meet-your-residents).
 
+### Copilot, the system resident
+
+Copilot, Mission Control's built-in guide, is the one **system resident**. With **Settings →
+Feature flags → Copilot** on, Mission Control starts it, relaunches it when its run ends and
+restarts it on new settings. You never launch it: it is not in the Residents drawer, the dock,
+Dispatch, the palette or the Board. Its lifecycle and cost are in
+[Copilot](copilot.md#lifecycle-and-cost).
+
+It has a section of its own, **Copilot**, at the top of the Residents rail. Opening it shows its
+settings with a line saying what Mission Control is doing with it, such as running, restarting
+when idle, or stopped after three failed launches and why. Unlike the other built-ins you can
+change some of its settings:
+
+- **Customizable:** its name, reference name and voice, its instructions, its harness (one that
+  can withhold its built-in tools, Claude Code today), model and effort, its mode, cadence, iterations, spend cap and compaction, its active hours, and its MCP
+  servers.
+- **Fixed:** its Persona and knowledge, its workspace, board presence and authority. Their cards
+  are shown read-only.
+
+**Save** stores only the fields you changed, as overrides on the settings it ships with, and each
+changed field is marked **Overridden** on its card. An upgrade updates every field you have not
+changed, so a new default model reaches it unless you chose one. Setting a field back to its
+shipped value removes that override. **Reset to defaults** removes them all. Each save restarts
+Copilot when it is next idle.
+
+**View state** reads its durable notes like any resident's. **Reset state** is refused while its
+run is live, which is always while the flag is on.
+
 ## Launching a resident
 
 **Dispatch > Resident** shows a card per live profile, the repository (pre-filled from the

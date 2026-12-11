@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { transcriptTail, VOICE_FOCUS_UNCONFIRMED_HEADER, VOICE_HELLO_INTERVAL_MS } from "../shared/voice.ts";
 import { ListenerClient, type CaptureBounds } from "./client.ts";
 import { tokenWords, type Recognition } from "./words.ts";
+import type { VoiceListenerVocabulary } from "../shared/voice-custom-words.ts";
 
 type Segment = { samples: Float32Array; capture?: CaptureBounds; onset?: number };
 type Preview = { preview: "ready" } | { preview: "audio"; onset: number; samples?: Float32Array };
@@ -22,12 +23,12 @@ export interface RecordingSegments {
 /** File playback is a finite listener session. A changed directive invalidates only the segment decoded under it. */
 export async function playRecording(client: ListenerClient,
   open: (signal: AbortSignal) => RecordingSegments,
-  decode: (samples: Float32Array, roster: string[]) => Promise<Recognition>,
-  decodePreview?: (samples: Float32Array) => Promise<Recognition>): Promise<void> {
+  decode: (samples: Float32Array, roster: string[], vocabulary?: VoiceListenerVocabulary) => Promise<Recognition>,
+  decodePreview?: (samples: Float32Array, vocabulary?: VoiceListenerVocabulary) => Promise<Recognition>): Promise<void> {
   const lifetime = new AbortController();
   const segments = open(lifetime.signal);
   async function hello() {
-    const response = await client.hello({ reportsSpeechOnset: true }, lifetime.signal);
+    const response = await client.hello({ reportsSpeechOnset: true, boostsVocabulary: true }, lifetime.signal);
     await response.body?.cancel();
     if (!response.ok) throw new Error("Listener hello refused: " + response.status);
   }
@@ -47,7 +48,7 @@ export async function playRecording(client: ListenerClient,
 
   // A detector batch may offer many growing prefixes. Keep only the newest waiting
   // prefix and at most one active decode, even across a final or a capture change.
-  let pending: { sample: Preview; revision: string; signal: AbortSignal } | undefined;
+  let pending: { sample: Preview; revision: string; signal: AbortSignal; vocabulary?: VoiceListenerVocabulary } | undefined;
   let previewRunning = false;
   let previewCapture: AbortController | undefined;
   let previewRevision: string | undefined;
@@ -61,14 +62,14 @@ export async function playRecording(client: ListenerClient,
     previewRunning = true;
     try {
       while (pending) {
-        const { sample, revision, signal } = pending;
+        const { sample, revision, signal, vocabulary } = pending;
         pending = undefined;
         try {
           if (sample.preview === "ready") {
             await client.transcript({ phase: "ready" }, revision, signal);
           } else if (await client.transcript({ phase: "audio", onset: sample.onset }, revision, signal)
               && sample.samples && !signal.aborted) {
-            const words = await decodePreview(sample.samples);
+            const words = await decodePreview(sample.samples, vocabulary);
             if (words.text.trim() && !signal.aborted) {
               await client.transcript({ phase: "words", onset: sample.onset, text: transcriptTail(words.text) }, revision, signal);
             }
@@ -104,7 +105,8 @@ export async function playRecording(client: ListenerClient,
           if (speech.dictating) {
             let result: Recognition;
             try {
-              result = await decode(samples, []);
+              // A focused field takes no roster names, but the custom words still apply there.
+              result = await decode(samples, [], directive.vocabulary);
             } catch {
               lifetime.signal.throwIfAborted();
               // A partial prefix can be undecodable even when the full utterance is valid.
@@ -126,7 +128,7 @@ export async function playRecording(client: ListenerClient,
       previewRevision = captureRevision;
       const observe: ObserveRecording | undefined = decodePreview && (sample => {
         previewCapture ??= new AbortController();
-        pending = { sample, revision: captureRevision, signal: previewCapture.signal };
+        pending = { sample, revision: captureRevision, signal: previewCapture.signal, vocabulary: directive.vocabulary };
         void drainPreviews();
       });
       const segment = await segments.next({ ...directive, preview, observe });
@@ -136,7 +138,7 @@ export async function playRecording(client: ListenerClient,
       // The final starts immediately. A short recording can still have its first
       // audio report in flight, so let that preview publish until the final supersedes it.
       const capturedAt = Date.now();
-      const result = await decode(segment.value.samples, speech?.dictating ? [] : directive.roster);
+      const result = await decode(segment.value.samples, speech?.dictating ? [] : directive.roster, directive.vocabulary);
       lifetime.signal.throwIfAborted();
       if (!result.text.trim()) {
         await finishSpeech();

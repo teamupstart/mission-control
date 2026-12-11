@@ -14,6 +14,7 @@ import type { HeardCaptureMode } from "./voice-heard-log.ts";
 import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
+import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
 
 /** The preview flag for voice addressing. */
 export const VOICE_FLAG = "voice" as const;
@@ -238,6 +239,11 @@ export const VoiceConfigSchema = z.object({
   /** Null means automatic: the first key present, in the order contract E fixes. */
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable().default(null),
   backend: z.enum(VOICE_BACKEND_CHOICES).default("auto"),
+  /**
+   * Custom words (`voice-custom-words` preview): words voice writes correctly, each with the forms
+   * speech-to-text writes it as. Stays on this machine; see `src/shared/voice-custom-words.ts`.
+   */
+  customWords: StoredVoiceCustomWordsSchema,
 });
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
@@ -273,6 +279,8 @@ export const VoiceConfigPatchSchema = z.object({
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable(),
   backend: z.enum(VOICE_BACKEND_CHOICES),
+  /** The whole list: a write replaces it. */
+  customWords: VoiceCustomWordListSchema,
 }).partial().strict().refine((patch) => Object.keys(patch).length > 0, { message: "empty voice config update" });
 export type VoiceConfigPatch = z.infer<typeof VoiceConfigPatchSchema>;
 
@@ -471,6 +479,12 @@ export const VoiceListenerDirectiveSchema = z.object({
    * while `VOICE_FIRST_PREVIEW_HOLD_FLAG` is on. A listener that ignores it previews as before.
    */
   firstPreviewVoicedMs: z.number().int().positive().optional(),
+  /**
+   * The operator's custom words, present only while `VOICE_CUSTOM_WORDS_FLAG` is on, the list is
+   * not empty and the listener's hello sets `boostsVocabulary`. A listener that ignores it decodes
+   * as before; the daemon's exact replacements apply either way.
+   */
+  vocabulary: VoiceListenerVocabularySchema.optional(),
   pauseMs: z.number().nullable().optional(),
   captureRevision: z.string().min(1).optional(),
   revision: z.string().min(1),
@@ -787,8 +801,11 @@ export function voiceStateOff(): VoiceState {
 
 /** The listener protocol this daemon speaks. A hello naming another major version is refused. */
 export const VOICE_LISTENER_PROTOCOL_MAJOR = 4;
-// 4.1 adds in-place timing edits. At 4.2 both peers support long FluidAudio captures.
-export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.2`;
+// 4.1 adds in-place timing edits. At 4.2 both peers support long FluidAudio captures. A
+// FluidAudio listener reports 4.3 when it has the local hold pipe, so that minor stays its own.
+// 4.4 adds the directive's custom `vocabulary`, sent only to a hello that sets `boostsVocabulary`
+// because the FluidAudio listener's minor already names its hold pipe.
+export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.4`;
 export const VOICE_RECORDING_ID_HEADER = "x-voice-recording-id";
 export const VOICE_LISTENER_ID_HEADER = "x-voice-listener-id";
 /** A capture-only listener's process and the byte it must lock before opening the microphone. */
@@ -840,6 +857,8 @@ export const VoiceListenerHelloSchema = z.object({
   configurableCapture: z.literal(true).optional(),
   reportsSpeechOnset: z.literal(true).optional(),
   reconcilesDirectOnsets: z.literal(true).optional(),
+  /** The listener favors the directive's custom `vocabulary` while it decodes (protocol 4.4). */
+  boostsVocabulary: z.literal(true).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),
 });
 export type VoiceListenerHello = z.infer<typeof VoiceListenerHelloSchema>;

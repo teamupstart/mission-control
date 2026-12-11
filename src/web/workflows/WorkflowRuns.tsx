@@ -88,6 +88,7 @@ import {
   cancelGateHint,
   cancelGateSentence,
   cancelReleasesGate,
+  checkHandBackNote,
   checkOutcomeOf,
   checkStatus,
   checkStatusView,
@@ -524,6 +525,12 @@ function CheckCard({
       </header>
       <p className="wf-run-summary" role={outcome.warning ? "status" : undefined}>{outcome.note}</p>
       {outcome.diagnosticError && <p role="alert" className="wf-error">Error: {outcome.diagnosticError}</p>}
+      {outcome.handBack && (
+        <p className="wf-run-meta" role="status">
+          {checkHandBackNote(outcome.status)} Its worktree could not be handed back and is being cleaned up in the
+          background. Nothing needs doing.
+        </p>
+      )}
       {outcome.review && <CodeRabbitReview summary={outcome.review} />}
       {outcome.localInspector && <LocalInspectorReviewDetails value={outcome.localInspector} />}
 

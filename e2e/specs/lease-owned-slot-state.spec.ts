@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 
@@ -99,4 +100,96 @@ test("with the flag off, a slot shows no layer and no Rebuild layer button", asy
   await expect(card).toBeVisible();
   await expect(card.getByLabel("Prepared layer of slot 1")).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Rebuild layer" })).toHaveCount(0);
+});
+
+/** Quarantine slot `ordinal` the way a failed proof leaves it, behind the daemon's back. */
+function quarantineSlot(
+  daemon: Parameters<typeof withDaemonDb>[0],
+  ordinal: number,
+  fields: { category: string; reason: string; ownerKind?: string; ownerKey?: string; heldReason?: string },
+): void {
+  withDaemonDb(daemon, (db) => {
+    const now = Date.now();
+    const changed = db.prepare(
+      `UPDATE worktree_slots SET state = 'quarantined', quarantine_category = ?, quarantine_reason = ?,
+         quarantined_at = ?, last_released_owner_kind = COALESCE(?, last_released_owner_kind),
+         last_released_owner_key = COALESCE(?, last_released_owner_key), held_reason = ?,
+         version = version + 1, updated_at = ?
+       WHERE ordinal = ?`,
+    ).run(fields.category, fields.reason, now, fields.ownerKind ?? null, fields.ownerKey ?? null,
+      fields.heldReason ?? null, now, ordinal);
+    expect(changed.changes).toBe(1);
+  });
+}
+
+test.describe("self-healing slots", () => {
+  // The rebuild runs in the background maintenance sweep; 30 s is the shortest cadence it takes.
+  test.use({ daemonEnv: { MISSION_WORKTREE_SWEEP_MS: "30000" } });
+
+  test("a lease-free slot that fails its proof is rebuilt in the background and the pool says so", async ({ dashboard, daemon }) => {
+    test.setTimeout(180_000);
+    await setFlag(dashboard, daemon.baseURL, true);
+    await configureSetup(dashboard, daemon.baseURL, daemon.repo);
+    const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
+    // Two rebuilds earlier today, so this one is the third and the pool notice appears.
+    withDaemonDb(daemon, (db) => {
+      const earlier = Date.now() - 3_600_000;
+      const history = [1, 2].map((n) => ({ at: earlier + n, ordinal: 90 + n, finding: "a state quarantine: seeded" }));
+      db.prepare("UPDATE worktree_pools SET recent_rebuilds = ?").run(JSON.stringify(history));
+    });
+    quarantineSlot(daemon, 1, { category: "state", reason: "its HEAD could not be proved" });
+
+    const pool = await openPool(dashboard, daemon.baseURL);
+    const quarantined = pool.getByRole("article", { name: "Slot 1" });
+    await expect(quarantined).toContainText("Rebuilt automatically in the background");
+    await expect(quarantined).not.toContainText("Needs operator action");
+    await quarantined.scrollIntoViewIfNeeded();
+    await shoot(dashboard, "slot-rebuilding");
+
+    // No click: the sweep removes slot 1 and provisions slot 2 in its place.
+    await expect(pool.getByRole("article", { name: "Slot 2" })).toBeVisible({ timeout: 120_000 });
+    await expect(pool.getByRole("article", { name: "Slot 1" })).toHaveCount(0);
+    expect(existsSync(path)).toBe(false);
+    const notice = pool.locator(".wt-rebuild-notice");
+    await expect(notice).toHaveText(
+      "3 slots rebuilt automatically in the last day. Nothing needs doing. The daemon log records the finding behind each rebuild.",
+    );
+    await notice.scrollIntoViewIfNeeded();
+    await shoot(dashboard, "slot-rebuilt-notice");
+  });
+
+  test("a task slot whose archive is not saved yet is held, and says it uses no capacity", async ({ dashboard, daemon }) => {
+    await setFlag(dashboard, daemon.baseURL, true);
+    await configureSetup(dashboard, daemon.baseURL, daemon.repo);
+    await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
+    quarantineSlot(daemon, 1, {
+      category: "state",
+      reason: "its task exited with work on it",
+      ownerKind: "task",
+      ownerKey: "task-e2e:0",
+      heldReason: "the archive volume is not mounted",
+    });
+
+    const pool = await openPool(dashboard, daemon.baseURL);
+    const card = pool.getByRole("article", { name: "Slot 1" });
+    const held = card.getByRole("status").filter({ hasText: "Held until" });
+    await expect(held).toHaveText(
+      "Held until its task\u2019s archive is saved, and retried automatically. It uses none of the pool\u2019s capacity. the archive volume is not mounted",
+    );
+    await card.scrollIntoViewIfNeeded();
+    await shoot(dashboard, "slot-archive-held");
+  });
+
+  test("with the flag off, a quarantined slot still needs operator action and stays", async ({ dashboard, daemon }) => {
+    await setFlag(dashboard, daemon.baseURL, false);
+    await configureSetup(dashboard, daemon.baseURL, daemon.repo);
+    await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
+    quarantineSlot(daemon, 1, { category: "state", reason: "its HEAD could not be proved" });
+
+    const pool = await openPool(dashboard, daemon.baseURL);
+    const card = pool.getByRole("article", { name: "Slot 1" });
+    await expect(card).toContainText("Needs operator action");
+    await expect(card).not.toContainText("Rebuilt automatically");
+    await expect(pool.locator(".wt-rebuild-notice")).toHaveCount(0);
+  });
 });

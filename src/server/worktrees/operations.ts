@@ -56,7 +56,15 @@ import {
   type NativeSlotStatus,
 } from "./manager.ts";
 import { ignoredSweepMode, leaseOwnedSlotState } from "./native-lease-return.ts";
-import { depsCutOff, quarantineAutoRecoverable, type WorktreeSlotRow } from "./store.ts";
+import {
+  countsTowardCapacity,
+  depsCutOff,
+  quarantineAutoRecoverable,
+  REBUILD_HISTORY_MS,
+  REBUILD_NOTICE_THRESHOLD,
+  type WorktreePoolRow,
+  type WorktreeSlotRow,
+} from "./store.ts";
 import {
   isLeftoverRequest,
   LeftoverRefusal,
@@ -191,6 +199,16 @@ function compact(value: string | null, max = WORKTREE_INVENTORY_LIMITS.textBytes
   if (value === null) return null;
   const normalized = value.trim().replace(/\s+/g, " ");
   return normalized.length <= max ? normalized : `${normalized.slice(0, max - 1)}…`;
+}
+
+/**
+ * The pool rebuild notice: three or more automatic rebuilds in the last day, counted from the
+ * pool's own record of them because the rebuilt slots' rows are gone. Null below the threshold.
+ */
+export function poolRebuildNotice(pool: Pick<WorktreePoolRow, "recentRebuilds">, now: number): { count: number; since: number } | null {
+  const recent = pool.recentRebuilds.filter((rebuild) => rebuild.at > now - REBUILD_HISTORY_MS);
+  if (recent.length < REBUILD_NOTICE_THRESHOLD) return null;
+  return { count: recent.length, since: Math.min(...recent.map((rebuild) => rebuild.at)) };
 }
 
 function digest(value: unknown): string {
@@ -562,6 +580,8 @@ export class WorktreeOperationsService {
             orphaned,
             actions,
             ...(preparedLayer && { preparedLayer }),
+            ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null &&
+              { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),
               slot: entry.slot,
@@ -576,8 +596,10 @@ export class WorktreeOperationsService {
         leased: pool.slots.filter((entry) => entry.slot.state === "leased").length,
         available: pool.slots.filter((entry) => entry.slot.state === "available").length,
         quarantined: pool.slots.filter((entry) => entry.slot.state === "quarantined").length,
-        overCapacity: Math.max(0, pool.slots.length - pool.policy.maxSlots),
+        overCapacity: Math.max(0,
+          pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwned)).length - pool.policy.maxSlots),
       };
+      const rebuildNotice = leaseOwned ? poolRebuildNotice(pool.pool, this.deps.now()) : null;
       repositories.push({
         id: pool.pool.id,
         name: basename(pool.pool.mainCheckoutRoot),
@@ -597,6 +619,7 @@ export class WorktreeOperationsService {
         diskBytes: null,
         lastReconciledAt: pool.pool.lastReconciledAt,
         reconciliationError: compact(pool.pool.reconciliationError),
+        ...(rebuildNotice && { rebuildNotice }),
         status: !pool.identityValid || !pool.markerValid
           ? "unavailable"
           : counts.quarantined > 0 || counts.overCapacity > 0
@@ -1226,7 +1249,7 @@ export class WorktreeOperationsService {
         });
       }
       if (candidates.length === 0) blockers.push("No clean, merged, process-free, unreferenced slots are safe to prune.");
-      if (pool.slots.length > pool.policy.maxSlots) {
+      if (pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwnedSlotState())).length > pool.policy.maxSlots) {
         risks.push(risk("over-capacity", "Pool is above its configured capacity", false));
       }
       consequences.push("Removes only the fixed safe candidate set shown here; leased or uncertain slots are preserved.");

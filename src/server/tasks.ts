@@ -144,6 +144,7 @@ import {
 import type { CheckoutPreservation } from "./archives/manager.ts";
 import { exactTaskSlots, killedTaskAttempt, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
+import type { WorktreeSlotRow } from "./worktrees/store.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 import {
   branchReleasedByReset,
@@ -204,7 +205,7 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, ignoredSweepMode, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, ignoredSweepMode, leaseOwnedSlotState, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
 import { preserveDisposableIgnored } from "./worktrees/ignored-sweep.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
@@ -7434,9 +7435,38 @@ export class TaskManager {
 
   readonly taskKills = new TaskKillReceipts(() => this.registry.emitWorktreesChanged());
 
-  /** Scan slot history too: a released task can already have left the board. */
+  /**
+   * A quarantined slot whose task was deleted has no archive left to capture and no task that
+   * will ever settle, so under Lease-owned slot state it is rebuilt like any lease-free slot.
+   * The rebuild's own checks still refuse while a process occupies it or a row references it.
+   */
+  private async rebuildDeletedTaskSlot(slot: WorktreeSlotRow, taskId: string): Promise<void> {
+    await this.withCleanupReservation(taskId, undefined, async () => {
+      using reservation = reserveWorktreeCleanup([slot.path]);
+      if (!reservation || getDurableTask(taskId)) return;
+      const result = await this.worktrees.rebuildSlot(
+        slot.id,
+        `a task slot quarantine, after its task was deleted: ${slot.quarantineReason ?? "no reason was recorded"}`,
+        slot.version,
+        { taskOwnerGone: true },
+      );
+      if (result.outcome !== "removed" && result.outcome !== "alreadyRemoved") {
+        console.info(`[worktrees] ${JSON.stringify({ event: "rebuild_deferred", slotId: slot.id, reason: result.reason })}`);
+      }
+    });
+  }
+
+  /**
+   * Scan slot history too: a released task can already have left the board.
+   *
+   * Under Lease-owned slot state this is how a task's quarantined slot is rebuilt, whatever
+   * ended the task: its completion archive is captured first, and a slot whose archive cannot
+   * be captured is held, with `held_reason` saying why, and tried again on the next pass. That
+   * is the pool's only hold, and a held slot uses none of the pool's capacity.
+   */
   async destroyTerminalQuarantines(): Promise<void> {
     if (worktreeCleanupReportOnly()) return;
+    const leaseOwned = leaseOwnedSlotState();
     for (const slot of this.worktrees.store.slots()) {
       if (slot.state !== "quarantined") continue;
       const active = slot.activeLeaseId !== null;
@@ -7446,11 +7476,14 @@ export class TaskManager {
       const owner = key && taskOwner(key);
       if (kind !== "task" || !leaseId || !key || !owner || key !== taskOwnerKey(owner.taskId, owner.position)) continue;
       const original = getDurableTask(owner.taskId);
-      if (!original) continue;
+      if (!original) {
+        if (leaseOwned) await this.rebuildDeletedTaskSlot(slot, owner.taskId);
+        continue;
+      }
       const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
         ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null &&
-          this.worktrees.store.slot(slot.id)?.killedTaskAttempt ===
-          killedTaskAttempt(task.id, task.dispatchedAt, leaseId));
+          (leaseOwned || this.worktrees.store.slot(slot.id)?.killedTaskAttempt ===
+          killedTaskAttempt(task.id, task.dispatchedAt, leaseId)));
       if (!settled(original)) continue;
       const generation = taskResourceGeneration(original);
       const current = () => {
@@ -7473,7 +7506,13 @@ export class TaskManager {
       await this.withCleanupReservation(owner.taskId, undefined, async () => {
         using reservation = reserveWorktreeCleanup([slot.path]);
         if (!reservation || !current() || await this.backgroundWorktreeOccupancyBlocker(original, slot.path)) return;
-        if (!(await this.settleArchivesBeforeTeardown(owner.taskId)).ok || !current()) return;
+        const archived = await this.settleArchivesBeforeTeardown(owner.taskId);
+        if (!archived.ok) {
+          if (leaseOwned) this.worktrees.store.markArchiveHeld(slot.id, slot.version, archived.error ?? "the task's archive could not be captured");
+          return;
+        }
+        if (slot.heldReason !== null) this.worktrees.store.clearArchiveHeld(slot.id);
+        if (!current()) return;
         const remainingRefs = taskRepoRefs(original).filter(ref => ref.worktreePath && ref.worktreePath !== slot.path);
         const partial = remainingRefs.length > 0 && taskRepoRefs(original).some(ref => ref.worktreePath === slot.path);
         let projection: { before: string; after: string } | undefined;

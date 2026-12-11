@@ -193,6 +193,11 @@ export interface NativeWorktreeSlotView {
    * recorded. Absent while the flag is off or the layer is unknown.
    */
   preparedLayer?: string[];
+  /**
+   * Lease-owned slot state's one hold: why this quarantined slot waits for its task's completion
+   * archive before it is rebuilt. Absent whenever the slot is not held or the flag is off.
+   */
+  heldReason?: string;
   /** Null when the pool has no dependency claim configured. */
   dependencies: WorktreeSlotDependenciesView | null;
 }
@@ -225,6 +230,11 @@ export interface WorktreeRepositoryView {
   diskBytes: number | null;
   lastReconciledAt: number | null;
   reconciliationError: string | null;
+  /**
+   * Lease-owned slot state: the pool rebuilt at least three slots automatically in the last day.
+   * `since` is the earliest of them. A notice to read, never an action to take. Absent otherwise.
+   */
+  rebuildNotice?: { count: number; since: number };
   status: "ready" | "attention" | "unavailable";
   slots: NativeWorktreeSlotView[];
 }

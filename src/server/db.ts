@@ -425,7 +425,11 @@ let db: DatabaseSync | undefined;
 //      stamps, and the lesson rows recorded before approval keys marked as such.
 // 124: `worktree_slots.prepared_layer`, the paths a slot keeps between leases while the
 //      `lease-owned-slot-state` flag is on. Null, "unknown", on every existing slot.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 124;
+// 125: `worktree_slots.held_reason`, why a quarantined task slot waits for its task's archive,
+//      `worktree_pools.recent_rebuilds`, the pool's automatic rebuilds of the last day, and
+//      `worktree_pools.replacements_owed`, the warm replacements those rebuilds still owe. Null
+//      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 125;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4674,6 +4678,15 @@ function migrate(d: DatabaseSync): void {
   // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
   // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
   addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
+  // Lease-owned slot state's one hold: why a quarantined slot whose last lease was a task waits
+  // for that task's completion archive. Null whenever the slot is not held.
+  addColumn(d, "worktree_slots", "held_reason", "TEXT");
+  // Lease-owned slot state's automatic rebuilds of this pool's slots in the last day, a JSON
+  // array of `{ at, ordinal, finding }`. The rows they describe are gone, so the pool keeps it.
+  addColumn(d, "worktree_pools", "recent_rebuilds", "TEXT");
+  // How many warm replacements those rebuilds still owe the pool. Durable, so a replacement that
+  // failed, or was interrupted by a restart, is made by a later maintenance pass.
+  addColumn(d, "worktree_pools", "replacements_owed", "INTEGER NOT NULL DEFAULT 0");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline

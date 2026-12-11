@@ -217,9 +217,21 @@ function CapacityLegend({ geometry }: { geometry: CapacityGeometry }): React.JSX
  * Why a slot is quarantined, when it entered, and whether Reconcile can bring it back. The time
  * is the moment of the transition, never of a later observation, so an operator can tell a
  * quarantine from this morning's process-listing outage apart from one that is days old.
+ *
+ * Under Lease-owned slot state no quarantine waits for a person: the slot is rebuilt in the
+ * background, or, when its task's archive could not be captured, held with the reason why.
  */
-function QuarantineDetail({ slot, reason }: { slot: NativeWorktreeSlotView; reason: string }): React.JSX.Element {
+function QuarantineDetail({ slot, reason, leaseOwned }: {
+  slot: NativeWorktreeSlotView;
+  reason: string;
+  leaseOwned: boolean;
+}): React.JSX.Element {
   const at = slot.quarantinedAt;
+  const outlook = slot.quarantineRecoverable === null
+    ? null
+    : slot.quarantineRecoverable
+      ? "Reconcile returns it once re-proven"
+      : leaseOwned ? "Rebuilt automatically in the background" : "Needs operator action";
   return (
     <div className="wt-quarantine">
       <p className="wt-diagnostic">{reason}</p>
@@ -234,10 +246,14 @@ function QuarantineDetail({ slot, reason }: { slot: NativeWorktreeSlotView; reas
             </span>
           )
           : <span>Quarantine time not recorded</span>}
-        {slot.quarantineRecoverable !== null && (
-          <span>{slot.quarantineRecoverable ? "Reconcile returns it once re-proven" : "Needs operator action"}</span>
-        )}
+        {outlook && !slot.heldReason && <span>{outlook}</span>}
       </p>
+      {slot.heldReason && (
+        <p className="wt-quarantine-meta" role="status">
+          Held until its task&rsquo;s archive is saved, and retried automatically. It uses none of the
+          pool&rsquo;s capacity. {slot.heldReason}
+        </p>
+      )}
     </div>
   );
 }
@@ -350,7 +366,7 @@ function SlotCard({
       {slot.owner?.cleanupDueAt != null && <p className="wt-diagnostic">Automatic cleanup due: <time dateTime={new Date(slot.owner.cleanupDueAt).toISOString()}>{new Date(slot.owner.cleanupDueAt).toLocaleString()}</time></p>}
       {slot.processes.reason && <p className="wt-diagnostic">{slot.processes.reason}</p>}
       {slot.quarantineReason
-        ? <QuarantineDetail slot={slot} reason={slot.quarantineReason} />
+        ? <QuarantineDetail slot={slot} reason={slot.quarantineReason} leaseOwned={leaseOwned} />
         : slot.diagnostic && <p className="wt-diagnostic">{slot.diagnostic}</p>}
       {slot.orphaned && (
         <p className="wt-diagnostic">
@@ -490,6 +506,12 @@ function PoolRow({
         </div>
       )}
       {repo.reconciliationError && <p className="wt-diagnostic">{repo.reconciliationError}</p>}
+      {repo.rebuildNotice && (
+        <p className="wt-rebuild-notice" role="status">
+          {repo.rebuildNotice.count} slots rebuilt automatically in the last day. Nothing needs doing.
+          The daemon log records the finding behind each rebuild.
+        </p>
+      )}
       {open && (
         <div className="wt-pool-detail">
           <div className="wt-policy-grid">

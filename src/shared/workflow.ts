@@ -3916,8 +3916,20 @@ export const WORKFLOW_CHECK_STATUSES = [
 ] as const;
 export type WorkflowCheckStatus = (typeof WORKFLOW_CHECK_STATUSES)[number];
 
+/**
+ * A proved check run whose pooled worktree could not be handed back (Lease-owned slot state).
+ * The run's result stands; the worktree is cleaned up in the background and nothing waits on
+ * it. `reason` is the hand-back failure, for the record.
+ */
+export interface WorkflowCheckHandBack {
+  ok: false;
+  reason: string;
+}
+
 export interface WorkflowCheckOutcome {
   localInspector?: LocalInspectorReview;
+  /** See `WorkflowCheckHandBack`. Absent whenever the worktree was handed back. */
+  handBack?: WorkflowCheckHandBack;
   status: WorkflowCheckStatus;
   review?: CodeRabbitReviewSummary;
   warning?: string;

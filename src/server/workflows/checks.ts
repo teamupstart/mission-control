@@ -13,6 +13,7 @@ import {
   effectiveWorkflowCommandTimeoutMs,
   formatCheckCommand,
   resolveWorkflowCommand,
+  type WorkflowCheckHandBack,
   type WorkflowCheckOutcome,
   type WorkflowCheckSlot,
   type WorkflowCommandView,
@@ -121,7 +122,13 @@ export interface CheckExecutionRequest {
 export type CheckExecutionResult =
   /** The command ran to completion and reported this. */
   | { kind: "exited"; exitCode: number; output: string; truncatedBytes: number;
-      artifacts?: WorkflowCommandArtifactDescriptor[]; review?: CodeRabbitReviewSummary }
+      artifacts?: WorkflowCommandArtifactDescriptor[]; review?: CodeRabbitReviewSummary;
+      /**
+       * Present when the run was proved but its pooled worktree could not be handed back
+       * (Lease-owned slot state). The result stands; the worktree is cleaned up in the
+       * background, and nothing waits on it.
+       */
+      handBack?: WorkflowCheckHandBack }
   /**
    * The executor decided the status without running the Command: a dependency claim failed,
    * and this change modified the claim's inputs, so the failure is the change's. `exitCode` is
@@ -542,6 +549,7 @@ export async function runCheck(
   // clip dropped on top. Summing rather than overwriting is what keeps the figure exact
   // instead of reporting the last truncation as if it were the only one.
   const truncatedBytes = result.truncatedBytes + bounded.droppedBytes;
+  const handBack = result.handBack ? { handBack: result.handBack } : {};
   return result.exitCode === 0
     ? outcome(slot, "passed", checkOutcomeNote(command, " passed."), {
         command,
@@ -551,6 +559,7 @@ export async function runCheck(
         truncatedBytes,
         artifacts: result.artifacts ?? [],
         timeoutMs: effectiveWorkflowCommandTimeoutMs(input.command!),
+        ...handBack,
       })
     : outcome(slot, "failed", checkOutcomeNote(command, ` exited ${result.exitCode}.`), {
         command,
@@ -562,5 +571,6 @@ export async function runCheck(
         truncatedBytes,
         artifacts: result.artifacts ?? [],
         timeoutMs: effectiveWorkflowCommandTimeoutMs(input.command!),
+        ...handBack,
       });
 }

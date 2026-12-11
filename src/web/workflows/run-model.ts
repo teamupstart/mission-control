@@ -2441,6 +2441,14 @@ export function checkStatusView(status: WorkflowCheckStatus): { label: string; s
   return CHECK_STATUS_SENTENCES[status];
 }
 
+/**
+ * The first words of the note on a proved check run whose worktree could not be handed back:
+ * the result it stands on. Only a Command that exited carries `handBack`, so it passed or failed.
+ */
+export function checkHandBackNote(status: WorkflowCheckStatus): string {
+  return status === "passed" ? "Passed." : status === "failed" ? "Failed." : `${checkStatusView(status).label}.`;
+}
+
 export interface ErrorView {
   sentence: string;
   /** The durable machine string, when the sentence is not simply it. Demoted, never dropped. */

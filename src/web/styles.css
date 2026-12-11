@@ -1172,7 +1172,8 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 }
 
 .wt-owner,
-.wt-diagnostic {
+.wt-diagnostic,
+.wt-rebuild-notice {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.45;
@@ -1187,6 +1188,8 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 }
 
 .wt-diagnostic { color: var(--wt-attention); }
+
+.wt-rebuild-notice { color: var(--dim); }
 
 .wt-layer ul {
   display: inline-flex;

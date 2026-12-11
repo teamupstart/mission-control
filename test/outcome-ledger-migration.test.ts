@@ -28,9 +28,8 @@ function columns(table: string): string[] {
 
 test("an upgraded database gains the four empty ledger tables at the current schema", () => {
   const d = openDb();
-  // 124 added the intent change log; the ledger tables still arrive on the way there.
-  assert.equal(CURRENT_DATABASE_SCHEMA_VERSION, 124);
-  assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 124);
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 123);
+  assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
   for (const table of LEDGER_TABLES) {
     const row = d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
     assert.ok(row, table);
@@ -147,5 +146,5 @@ test("a fresh database creates the same tables and indexes", () => {
   closeDb();
   for (const suffix of ["", "-wal", "-shm"]) rmSync(join(home, `harness.db${suffix}`), { force: true });
   assert.deepEqual(ledgerSchema(), upgraded);
-  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 124);
+  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
 });

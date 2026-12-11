@@ -1,7 +1,7 @@
 import type { Route } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { captureCard, postCachePlan, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
-import { say } from "../fixtures/voice.ts";
+import { say, voiceToken } from "../fixtures/voice.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER } from "../../src/shared/voice-answers.ts";
 
@@ -151,4 +151,37 @@ test("ordinal badges mirror fills into the editable draft and only a complete, o
   await open(second);
   await expect(card.getByRole("radio", { checked: true })).toHaveCount(3);
   await expect(card.getByRole("radio", { name: /Postgres/ })).toBeChecked();
+});
+
+test("a repeated call sign ticks several checkboxes, a bare ordinal fills a radio, and submit sends both", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const posted = await fetch(daemon.baseURL + "/mcp/reviews", { method: "POST",
+    headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon) },
+    body: JSON.stringify({ kind: "plan-decisions", env: {}, cwd: steve.cwd, title: "Spoken verbs plan", body: "Choose the verbs.",
+      decisions: [
+        { id: "verbs", question: "Which verbs choose an option?", multiSelect: true,
+          options: ["pick", "choose", "select"].map(label => ({ id: label, label })) },
+        { id: "fallback", question: "With no open question?", options: [{ id: "a", label: "Send as a message" }, { id: "b", label: "Show a notice" }] },
+      ] }),
+  });
+  expect(posted.ok, await posted.clone().text()).toBe(true);
+  const plan = (await posted.json()).id;
+  const reported = page.waitForResponse(r => r.url().endsWith("/api/voice/open-cards") && r.ok() &&
+    r.request().postDataJSON().cards.some((c: { id: string }) => c.id === plan));
+  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  await reported;
+  const card = page.getByRole("dialog", { name: "Attention inbox" }).locator(".review-plan-decisions");
+  await say(daemon, "Steve Steve first one A C second A");
+  await expect(card.getByRole("checkbox", { name: /pick/ })).toBeChecked();
+  await expect(card.getByRole("checkbox", { name: /choose/ })).not.toBeChecked();
+  await expect(card.getByRole("checkbox", { name: /select/ })).toBeChecked();
+  await expect(card.getByRole("radio", { name: /Send as a message/ })).toBeChecked();
+  await expect(card.locator(".pd-ord.is-voice")).toHaveCount(2);
+  const saved = page.waitForResponse(r => r.url().endsWith(`/api/reviews/${plan}/resolve`));
+  await say(daemon, "Steve, submit");
+  expect((await saved).ok()).toBe(true);
+  const review = await (await page.request.get(daemon.baseURL + "/api/reviews/" + plan)).json();
+  expect(review.status).toBe("answered");
+  expect(review.selections.map((s: { selected: string[] }) => s.selected)).toEqual([["pick", "select"], ["a"]]);
 });

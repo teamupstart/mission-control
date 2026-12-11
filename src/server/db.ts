@@ -18,6 +18,7 @@ import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } fro
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
+import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
@@ -429,11 +430,15 @@ let db: DatabaseSync | undefined;
 //      written only while the `outcome-ledger` flag is on.
 // 123: a nullable `merge_commit_sha` beside `merged_at` in every table `markWorkEpisodeMerged`
 //      stamps, and the lesson rows recorded before approval keys marked as such.
-// 124: the intent change log (`session_intent_changes`), a new empty table written for every
+// 124: `worktree_slots.prepared_layer`, the paths a slot keeps between leases while the
+//      `lease-owned-slot-state` flag is on. Null, "unknown", on every existing slot.
+// 125: spoken replies held during a call (`voice_call_holds`, `voice_call_hold_state`), two new
+//      empty tables: the words of a line kept to play after the call, until cleared.
+// 126: the intent change log (`session_intent_changes`), a new empty table written for every
 //      objective change whatever the `editable-intent` flag says, `session_goals`'
 //      `operator_confirmed_at` and `operator_confirmed_version`, and `tasks.intent_edited_at`.
 //      All nullable, with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 124;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 126;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4678,6 +4683,10 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
   // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
   addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
+  // The prepared layer: a sorted JSON array of repository-relative paths the slot keeps between
+  // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
+  // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
+  addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline
@@ -6483,6 +6492,41 @@ function migrate(d: DatabaseSync): void {
 
   migrateIntentChangeLog(d);
 
+  // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
+  // writer). One row per line a session or resident would have spoken while a call was detected,
+  // kept until the operator clears it, until it is dropped past the newest 50, until the next
+  // call starts once it was played or marked read, or until Voice or its preview is off. Unlike every other spoken line, the words are
+  // stored, so the list survives a restart; `kind` spellings are append-only (`HELD_LINE_KINDS`).
+  // `voice_call_hold_state` holds one row: how many unread lines the bound dropped since the list
+  // was last emptied. New tables, created here beside their upgrade path; an upgraded database
+  // opens with nothing held. One transaction, so the step is one commit (one WAL sync) rather
+  // than one per statement on every fresh database, and never leaves half of it behind.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+    CREATE TABLE IF NOT EXISTS voice_call_holds (
+      id            TEXT PRIMARY KEY,
+      held_at       INTEGER NOT NULL,
+      speaker       TEXT NOT NULL,
+      name          TEXT NOT NULL,
+      voice_id      TEXT NOT NULL,
+      kind          TEXT NOT NULL CHECK (kind IN (${sqlIn(HELD_LINE_KINDS)})),
+      text          TEXT NOT NULL,
+      estimated_ms  INTEGER NOT NULL,
+      read_at       INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_voice_call_holds_held ON voice_call_holds(held_at, id);
+    CREATE TABLE IF NOT EXISTS voice_call_hold_state (
+      id       INTEGER PRIMARY KEY CHECK (id = 1),
+      dropped  INTEGER NOT NULL
+    );
+  `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }
+    throw error;
+  }
+
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:
   // a report outlives the session that posted it, so nothing here is keyed to a live session and
   // nothing prunes on eviction. `seq` is the number in the public id `r-<seq>`; AUTOINCREMENT so a
@@ -6705,13 +6749,13 @@ function rebuildDerivedPartialIndexIfStale(
 }
 
 /**
- * The intent change log and its columns (schema 124), in one transaction: outside one, each of
+ * The intent change log and its columns (schema 126), in one transaction: outside one, each of
  * its seven statements is its own commit and WAL sync on every fresh state home.
  */
 function migrateIntentChangeLog(d: DatabaseSync): void {
   d.exec("BEGIN IMMEDIATE;");
   try {
-    // The intent change log (schema 124, `Registry.prepareIntentChange` writes it through
+    // The intent change log (schema 126, `Registry.prepareIntentChange` writes it through
     // `insertSessionIntentChange`, the one INSERT). One row per change to a Goal's objective, by
     // any path, written in the transaction that writes the Goal row, whether the `editable-intent`
     // flag is on or off. `origin` holds `INTENT_CHANGE_ORIGINS` ids, append-only. A row with a
@@ -6743,11 +6787,11 @@ function migrateIntentChangeLog(d: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_session_intent_changes_task ON session_intent_changes(task_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_session_intent_changes_clicked ON session_intent_changes(clicked, created_at);
     `);
-    // When the operator last confirmed the intent, and at which objective version (schema 124).
+    // When the operator last confirmed the intent, and at which objective version (schema 126).
     // Set by a clicked intent change and, with the flag on, by an operator's accept.
     addColumn(d, "session_goals", "operator_confirmed_at", "INTEGER");
     addColumn(d, "session_goals", "operator_confirmed_version", "INTEGER");
-    // When the task's saved prompt last changed through an edit (schema 124). NULL for a task never
+    // When the task's saved prompt last changed through an edit (schema 126). NULL for a task never
     // edited, which reads as its creation time.
     addColumn(d, "tasks", "intent_edited_at", "INTEGER");
     d.exec("COMMIT;");
@@ -8505,7 +8549,7 @@ export function sessionsBoundToAgents(agentSessionIds: Iterable<string>): Set<st
 // ---- tasks ----
 
 interface TaskRow {
-  /** Optional: a row read before schema 124 has none. */
+  /** Optional: a row read before schema 126 has none. */
   intent_edited_at?: number | null;
   workspace_kind: string | null;
   id: string;
@@ -11264,7 +11308,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_source_sync WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_shaping_text WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
-    // A task's intent history lives exactly as long as the task (schema 124).
+    // A task's intent history lives exactly as long as the task (schema 126).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
@@ -15464,7 +15508,7 @@ export function getSessionGoal(noteKey: string): SessionGoal | undefined {
   return r ? rowToGoal(r) : undefined;
 }
 
-// ---- intent change log (schema 124) ----
+// ---- intent change log (schema 126) ----
 
 interface SessionIntentChangeRow {
   id: number;

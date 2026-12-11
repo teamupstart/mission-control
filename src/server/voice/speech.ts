@@ -8,6 +8,7 @@ import { verifySupervisorReport, type SupervisorReportState } from "./supervisor
 import { announcementName, SpeechHolds, SUPERVISOR_DIRECTORY, type Hold } from "./speech-holds.ts";
 import type { AnnouncementClaims } from "./announcement-claims.ts";
 import { boundedSpokenLine, withCallSign } from "@shared/voice-announcements.ts";
+import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 
 export interface VoiceSynthesizer {
   synthesize(text: string, voice: VoiceSpeechVoice, signal?: AbortSignal): Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
@@ -48,6 +49,12 @@ interface SpeechDeps {
    * turned on "Always say the agent's call sign" and the speaker has a name on the roster.
    */
   callSign?(speaker: string): string | null;
+  /**
+   * A detected call holds every spoken line: take this newly claimed announcement into the held
+   * list instead of admitting it. True when it was taken; `open` then returns null and the line is
+   * never heard from this queue. See `holdAnnouncementsForCall` for lines already admitted.
+   */
+  divert?(announcement: AnnouncementJob): boolean;
 }
 
 /**
@@ -72,6 +79,15 @@ export interface AnnouncementJob {
    * reads the speaker's call sign from it, so no producer adds or forgets the name itself.
    */
   speaker: string;
+  /** The speaker's display name, for the held list when the roster knows no call sign for it. */
+  speakerName?: string;
+  /**
+   * What the line is, as the held list's chip shows it when a call holds it. Required: every line
+   * can be held, and a question waiting on the operator must not read as a plain reply.
+   */
+  kind: HeldLineKind;
+  /** This job plays a line the held list keeps. A call that starts retires it unread, never holds it again. */
+  heldLineId?: string;
   /** Apply live opt-outs to the producer's queued decision before evaluating it. */
   refreshPolicy?(): void;
   /** Whether it may still be heard. A superseded start may finish once its audio reached the listener. */
@@ -154,6 +170,8 @@ interface Playback {
   callSign?: string | null;
   /** When this line first waited for open dictation, for the handoff log line. */
   dictationWaitFrom?: number;
+  /** A call already offered this announcement to the held list (`holdAnnouncementsForCall`). */
+  callHeld?: boolean;
 }
 
 const MAX_PENDING_JOBS = 2;
@@ -395,6 +413,8 @@ export class VoiceSpeechManager {
     // The one logical claim, before anything is evicted for it: an event already claimed is never
     // heard again, and a refused repeat must not cost a valid waiting notice its place.
     if (announcement && !this.deps.claims?.admit(announcement.eventKey)) return null;
+    // A call holds it: the held list owns the claimed line from here, and nothing plays it now.
+    if (announcement && this.deps.divert?.(announcement)) return null;
     if (announcement?.priority === "background") {
       const queued = waiting.filter(background);
       // Under pressure the oldest pending notice is the stalest: drop it, never the active line.
@@ -441,6 +461,24 @@ export class VoiceSpeechManager {
         if (!item.hold) item.dropped = true;
         this.stop(item.job.id);
       }
+    }
+  }
+
+  /**
+   * A call began: no session or resident may speak. Each announcement waiting, preparing or playing
+   * is offered to `hold` once (a replay of a held line is not: its line stays held, unread), with
+   * whether a listener may already have it, then retired: dropped when no listener had it, stopped
+   * through the listener's stop handshake when one did. A line cut off mid-word is held whole.
+   */
+  holdAnnouncementsForCall(hold: (announcement: AnnouncementJob, alreadyDelivered: boolean) => void) {
+    for (const item of this.items()) {
+      const announcement = item.announcement;
+      // A stop below can publish, and that publication holds lines too: each is offered once.
+      if (!announcement || item.callHeld || !this.jobs.has(item.job.id) || item.job.state === "stopping") continue;
+      item.callHeld = true;
+      if (!announcement.heldLineId) hold(announcement, !!item.delivered);
+      if (!item.hold) item.dropped = true;
+      this.stop(item.job.id);
     }
   }
 

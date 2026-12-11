@@ -43,7 +43,7 @@ test("Resume restarts a Codex resident whose newest token_count is outside the r
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Codex context" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
     execution: { agent: "codex", model: "gpt-6.1-sol" },
-    loop: { delaySeconds: 1, minDelaySeconds: 1, iterationCap: 2, spendCapUsd: null },
+    loop: { enabled: true, delaySeconds: 1, minDelaySeconds: 1, iterationCap: 2, spendCapUsd: null },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "codex-context" });
   // Iteration 1 wrote no reading at all, so the next wake pauses for real.

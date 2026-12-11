@@ -18863,6 +18863,7 @@ select.ensemble-judge-persona {
     grid-template-areas:
       "identity board"
       "persona board"
+      "mode mode"
       "instructions execution"
       "instructions workspace"
       "loop loop"
@@ -18876,6 +18877,7 @@ select.ensemble-judge-persona {
   .resident-cards > .resident-editor-card-execution { grid-area: execution; }
   .resident-cards > .resident-editor-card-workspace { grid-area: workspace; }
   .resident-cards > .resident-editor-card-loop { grid-area: loop; }
+  .resident-cards > .resident-editor-card-mode { grid-area: mode; }
   .resident-cards > .resident-editor-card-mcp { grid-area: mcp; }
   .resident-cards > .resident-editor-card-authority { grid-area: authority; }
   .resident-cards > .resident-editor-card-state { grid-area: state; }
@@ -18900,6 +18902,7 @@ select.ensemble-judge-persona {
     grid-template-areas:
       "identity board"
       "persona board"
+      "mode mode"
       "instructions execution"
       "instructions workspace"
       "loop loop"
@@ -45971,3 +45974,54 @@ button.vi { cursor: pointer; }
 }
 
 .wt-empty-ordinals { margin-top: 6px; }
+
+/* A resident's mode: on a loop, or on call (`ResidentModeChip`, the editor's Mode card). */
+.resident-mode-chip {
+  display: inline-block;
+  flex: none;
+  padding: 0 6px;
+  border-radius: 10px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.resident-mode-chip.is-loop {
+  color: var(--idle);
+  background: color-mix(in srgb, var(--idle) 14%, transparent);
+}
+.resident-mode-chip.is-on-call {
+  color: var(--hibernated);
+  background: color-mix(in srgb, var(--hibernated) 12%, transparent);
+  border-color: color-mix(in srgb, var(--hibernated) 40%, transparent);
+}
+.resident-mode-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.resident-mode-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: start;
+  font-weight: 600;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+  cursor: pointer;
+}
+.resident-mode-option.is-selected {
+  border-color: var(--working);
+  background: color-mix(in srgb, var(--working) 10%, var(--bg-2));
+}
+.resident-mode-option input { margin-top: 3px; grid-row: 1 / span 2; }
+.resident-mode-detail { grid-column: 2; font-weight: 400; }
+.resident-mode-note { margin-top: 8px; }
+.resident-loop-tag.is-standing-by {
+  color: var(--hibernated);
+  border-color: color-mix(in srgb, var(--hibernated) 45%, transparent);
+}

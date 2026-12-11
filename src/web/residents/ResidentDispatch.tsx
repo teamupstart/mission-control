@@ -1,3 +1,4 @@
+import { ResidentModeChip } from "./ResidentModeChip.tsx";
 import { useEffect, useRef, useState } from "react";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
@@ -232,6 +233,7 @@ export function ResidentDispatch({
                       <span className="resident-profile-card-name">
                         {candidate.name}
                         {candidate.builtin && <em className="resident-builtin-tag">built-in</em>}
+                        <ResidentModeChip loop={candidate.settings.loop} />
                       </span>
                       <span className="resident-profile-card-fact">{residentProfileFact(candidate, personas)}</span>
                     </button>

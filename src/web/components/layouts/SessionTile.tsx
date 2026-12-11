@@ -531,7 +531,7 @@ export function SessionTile({
         <ResidentLoopStatusLine loop={resident.loop} session={session} />
         <span className="resident-card-loop-menu" role="presentation" onClick={(event) => event.stopPropagation()}>
           <SessionToolbarMenu label={RESIDENT_LOOP_CONTROLS_LABEL} title={RESIDENT_LOOP_CONTROLS_LABEL} icon={<span aria-hidden>⋯</span>}>
-            {() => <ResidentLoopControls mark={resident} menu feedback={residentLoopFeedback} />}
+            {() => <ResidentLoopControls mark={resident} menu feedback={residentLoopFeedback} sessionId={session.id} onTalk={onOpen} />}
           </SessionToolbarMenu>
         </span>
       </span>}

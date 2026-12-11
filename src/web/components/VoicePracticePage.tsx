@@ -12,8 +12,8 @@ import { api, fetchRecentlyHeard, fetchReposAnswer, fetchTranscriptTail, VOICE_P
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import {
-  checkPracticeStep, CONFIRMED_PRACTICE_STEPS, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, practiceReplies,
-  PRACTICE_MISSES_BEFORE_HELP, practiceStepBack, practiceStepForward, readPracticeProgress, settlePracticeStep, writePracticeProgress,
+  checkPracticeStep, CONFIRMED_PRACTICE_STEPS, currentPracticeStep, FRESH_PRACTICE_PROGRESS, isPushToTalkSequence, practiceCopy, practiceLines, practiceReplies,
+  PRACTICE_MISSES_BEFORE_HELP, PRACTICE_NO_HOTKEY, practiceStepBack, practiceStepForward, readPracticeProgress, settlePracticeStep, writePracticeProgress,
   type PracticeNames, type VoicePracticeProgress,
 } from "../lib/voice-practice.ts";
 import { tourStageContent } from "../tour/content.ts";
@@ -462,10 +462,12 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
   }
 
   const description = content ? practiceCopy(content.description, names) : "";
-  const say = content?.details ?? [];
+  const say = practiceLines(content?.details, pushToTalk ? "push-to-talk" : "always-on");
+  const sequence = isPushToTalkSequence(say);
+  const spoken = say.filter((line) => line.kind === "speech");
   return (
     <main className="workflow-page vp-page" aria-labelledby="vp-title">
-      <section className={shown === "heard" ? "vp-stage is-wide" : "vp-stage"}>
+      <section className={shown === "heard" ? "vp-stage is-heard-step" : "vp-stage"}>
         {bars}
         <p className="vp-kicker">Practice voice · step {index + 1} of {VOICE_PRACTICE_STEPS.length}</p>
         <h1 id="vp-title" className="vp-title">{content?.title}</h1>
@@ -506,29 +508,23 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
         {shown === "separator" && separator === null && (
           <p className="vp-status" role="status">Reading your separator word from Settings &gt; Voice…</p>
         )}
-        {shown === "cancel" && pushToTalk && say.length >= 2 ? (
-          <>
-            <p className="vp-loud" role="note">
-              <strong>In Push-to-talk these are two separate inputs: one press of {hotkey ?? "your push-to-talk key"} for each.</strong>
-            </p>
-            <ol className="vp-say is-sequence" aria-label="What to say">
-              <li><span>Hold {hotkey ?? "the key"} and say</span><q>{practiceCopy(say[0]!.description, names)}</q></li>
-              <li><span>Release {hotkey ?? "the key"}</span></li>
-              <li><span>Press {hotkey ?? "the key"} again and say</span><q>{practiceCopy(say[1]!.description, names)}</q></li>
-              <li><span>Release it before the card sends</span></li>
-            </ol>
-          </>
-        ) : say.length > 0 && !(shown === "separator" && separator === null) && (
-          <ul className="vp-say" aria-label="What to say">
-            {say.map((line) => (
-              <li key={line.label}>
-                <span>{line.label}</span>
-                {/* "Say" lines are the words to speak; any other line is an action, such as sending. */}
-                {/\bsay\b/iu.test(line.label) ? <q>{practiceCopy(line.description, names)}</q> : <b>{practiceCopy(line.description, names)}</b>}
-              </li>
-            ))}
-          </ul>
+        {sequence && (
+          <p className="vp-loud" role="note">
+            <strong>In Push-to-talk these are separate inputs: one press of {hotkey ?? PRACTICE_NO_HOTKEY} for each.</strong>
+          </p>
         )}
+        {say.length > 0 && !(shown === "separator" && separator === null) && (() => {
+          // The copy says what each line is (`kind`); the page never guesses it from the wording.
+          const items = say.map((line) => (
+            <li key={line.label}>
+              <span>{practiceCopy(line.label, names, hotkey)}</span>
+              {line.kind === "speech" ? <q>{practiceCopy(line.description, names, hotkey)}</q> : <b>{practiceCopy(line.description, names, hotkey)}</b>}
+            </li>
+          ));
+          return sequence
+            ? <ol className="vp-say is-sequence" aria-label="What to say">{items}</ol>
+            : <ul className="vp-say" aria-label="What to say">{items}</ul>;
+        })()}
         {cannotHear && (
           <p className="vp-note" role="status">
             Voice is {VOICE_MODE_LABEL[mode].toLowerCase()}, so it cannot hear you right now. Type each line instead: it is routed the same way.
@@ -585,7 +581,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
               value={typed}
               maxLength={500}
               autoComplete="off"
-              placeholder={say[0] ? `Type: ${practiceCopy(say[0].description, names)}` : "Type what you would say"}
+              placeholder={spoken[0] ? `Type: ${practiceCopy(spoken[0].description, names, hotkey)}` : "Type what you would say"}
               onChange={(event) => setTyped(event.target.value)}
             />
             <Tooltip label="Route this line as if you had said it, among the practice agents only">

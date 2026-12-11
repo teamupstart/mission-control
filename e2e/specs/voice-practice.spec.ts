@@ -93,8 +93,9 @@ test("every step passes by voice through the real router, and Practise again sta
 
     await test.step("cancel during the countdown", async () => {
       // Always-on: one breath, no push-to-talk sequence.
-      await expect(page.getByText(/two separate inputs/)).toHaveCount(0);
-      await expect(page.getByRole("list", { name: "What to say" })).toContainText("Echo, test");
+      await expect(page.getByText(/separate inputs/)).toHaveCount(0);
+      const lines = page.getByRole("list", { name: "What to say" }).getByRole("listitem");
+      await expect(lines).toHaveText([/^Say\s*Echo, test$/, /^Then say\s*cancel$/]);
       await evidence(page, "step-2-cancel-always-on");
       await sayAccepted(daemon, "Echo, test");
       await sayAccepted(daemon, "cancel");
@@ -514,9 +515,13 @@ test("Push-to-talk shows its mode and key first, splits cancel into two presses,
     await test.step("the cancel step makes the two phrases two separate presses", async () => {
       await page.getByRole("button", { name: "Next", exact: true }).click();
       await expect(heading(page, "Cancel before it sends")).toBeVisible();
-      await expect(page.getByRole("note")).toContainText("In Push-to-talk these are two separate inputs");
+      await expect(page.getByRole("note")).toContainText("In Push-to-talk these are separate inputs");
       const steps = page.getByRole("list", { name: "What to say" }).getByRole("listitem");
-      await expect(steps).toHaveText([/^Hold .+ and say\s*Echo, test$/, /^Release /, /^Press .+ again and say\s*cancel$/, /^Release it before the card sends$/]);
+      await expect(steps).toHaveText([/^Hold .+ and say\s*Echo, test$/, /^Release(?! it)\s*\S+$/, /^Press .+ again and say\s*cancel$/, /^Release it\s*before the card sends$/]);
+      // The words to say are quoted and the actions are not: the copy marks each line's kind.
+      await expect(steps.locator("q")).toHaveText(["Echo, test", "cancel"]);
+      // The Always-on lines for this step are not shown in Push-to-talk.
+      await expect(steps).toHaveCount(4);
       await evidence(page, "step-2-cancel-push-to-talk");
     });
 

@@ -1,5 +1,6 @@
 import { taskSpokenNameKey } from "@shared/voice-names.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
+import type { TourStopDetail } from "../tour/contracts.ts";
 import { VOICE_PRACTICE_STEPS, type VoicePracticeStepId } from "../tour/tours/voice-practice.ts";
 
 /**
@@ -94,9 +95,33 @@ export interface PracticeNames {
   separator: string;
 }
 
-/** Authored copy with `{agent}`, `{absent}` and `{separator}` filled in. */
-export function practiceCopy(text: string, names: PracticeNames): string {
-  return text.replace(/\{(agent|absent|separator)\}/gu, (_, key: keyof PracticeNames) => names[key]);
+/** What `{hotkey}` reads while no push-to-talk key is bound. */
+export const PRACTICE_NO_HOTKEY = "your push-to-talk key";
+
+/**
+ * Authored copy with `{agent}`, `{absent}` and `{separator}` filled in, and `{hotkey}` with the
+ * push-to-talk key (or `PRACTICE_NO_HOTKEY` while none is bound).
+ */
+export function practiceCopy(text: string, names: PracticeNames, hotkey: string | null = null): string {
+  return text.replace(/\{(agent|absent|separator|hotkey)\}/gu, (_, key: keyof PracticeNames | "hotkey") =>
+    key === "hotkey" ? hotkey ?? PRACTICE_NO_HOTKEY : names[key]);
+}
+
+/** The listening modes a step's list may be written for (`<!-- mode: … -->` in the tour copy). */
+export type PracticeListeningMode = "always-on" | "push-to-talk";
+export const PRACTICE_LISTENING_MODES: readonly PracticeListeningMode[] = ["always-on", "push-to-talk"];
+
+/** A step's list as the page shows it in `mode`: entries written for the other mode are left out. */
+export function practiceLines(details: readonly TourStopDetail[] | undefined, mode: PracticeListeningMode): readonly TourStopDetail[] {
+  return (details ?? []).filter((line) => line.mode === undefined || line.mode === mode);
+}
+
+/**
+ * Whether the list is a Push-to-talk sequence: lines written for Push-to-talk alone, where each
+ * spoken line is its own press of the key. The page numbers it and heads it with that rule.
+ */
+export function isPushToTalkSequence(lines: readonly TourStopDetail[]): boolean {
+  return lines.some((line) => line.mode === "push-to-talk");
 }
 
 /** Heard outcomes that mean the words reached the agent, or are waiting in its outbox for it. */

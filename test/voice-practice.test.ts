@@ -15,7 +15,8 @@ import {
 } from "../src/server/voice-practice/agent-script.ts";
 import { tourRecipeFor, SERVER_TOURS, VOICE_PRACTICE_RECIPES } from "../src/server/tours.ts";
 import {
-  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, practiceReplies, practiceStepBack, practiceStepForward,
+  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, isPushToTalkSequence, practiceCopy, practiceLines, practiceReplies,
+  practiceStepBack, practiceStepForward, PRACTICE_LISTENING_MODES, PRACTICE_NO_HOTKEY,
   readPracticeProgress, settlePracticeStep,
   VOICE_PRACTICE_PROGRESS_KEY, writePracticeProgress, type PracticeObservation,
 } from "../src/web/lib/voice-practice.ts";
@@ -339,6 +340,8 @@ test("every practice step has authored copy, and placeholders fill in with this 
   const separator = tourStageContent("voice-practice", "separator").details![0]!.description;
   assert.equal(practiceCopy(separator, names), "Pixel, one, pineapple, Pixel, two");
   assert.equal(practiceCopy("{agent} and {absent} and {unknown}", names), "Pixel and Vega and {unknown}");
+  assert.equal(practiceCopy("Hold {hotkey} and say", names, "⌘^⌥V"), "Hold ⌘^⌥V and say");
+  assert.equal(practiceCopy("Release {hotkey}", names), `Release ${PRACTICE_NO_HOTKEY}`, "no key bound yet");
 });
 
 test("voice practice is a page tour, listed only while voice is on", () => {
@@ -379,4 +382,34 @@ test("the startup picker waits for the flags only when the one tour owed needs a
   assert.equal(announcementAwaitsFlags(["residents"], [...offered, "voice-practice"], PREVIEW_TOURS), false);
   // A fresh profile owes nothing, so nothing waits.
   assert.equal(announcementAwaitsFlags([...ANNOUNCED_TOURS], offered, PREVIEW_TOURS), false);
+});
+
+test("every practice line says what it is, and a mode names a listening mode, so the page never reads the wording", () => {
+  for (const step of VOICE_PRACTICE_STEPS) {
+    for (const line of tourStageContent("voice-practice", step).details ?? []) {
+      assert.ok(line.kind === "speech" || line.kind === "action", `${step}: "${line.label}" needs a kind`);
+      if (line.mode !== undefined) {
+        assert.ok((PRACTICE_LISTENING_MODES as readonly string[]).includes(line.mode), `${step}: unknown mode ${line.mode}`);
+      }
+    }
+  }
+});
+
+test("the cancel step's list follows the listening mode: one breath in Always-on, one press per phrase in Push-to-talk", () => {
+  const { details } = tourStageContent("voice-practice", "cancel");
+  const alwaysOn = practiceLines(details, "always-on");
+  assert.deepEqual(alwaysOn.map((line) => [line.label, line.kind]), [["Say", "speech"], ["Then say", "speech"]]);
+  assert.equal(isPushToTalkSequence(alwaysOn), false);
+  const pushToTalk = practiceLines(details, "push-to-talk");
+  assert.deepEqual(pushToTalk.map((line) => [line.label, line.description, line.kind]), [
+    ["Hold {hotkey} and say", "{agent}, test", "speech"],
+    ["Release", "{hotkey}", "action"],
+    ["Press {hotkey} again and say", "cancel", "speech"],
+    ["Release it", "before the card sends", "action"],
+  ]);
+  assert.equal(isPushToTalkSequence(pushToTalk), true);
+  // A step written for both modes shows the same lines in each.
+  const focus = tourStageContent("voice-practice", "focus").details;
+  assert.deepEqual(practiceLines(focus, "push-to-talk"), practiceLines(focus, "always-on"));
+  assert.equal(practiceLines(focus, "always-on").at(-1)!.kind, "action", "sending is something to do, not to say");
 });

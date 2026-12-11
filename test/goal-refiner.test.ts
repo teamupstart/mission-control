@@ -8,6 +8,7 @@ import type { WorkflowBinding } from "../src/shared/workflow.ts";
 import { isHandoffReleaseOnlyGoal, resolvedSessionIntent } from "../src/shared/goal.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // Drives the REAL refiner loop against a fake `claude` binary: a real spawn, a real envelope,
 // the real parse ladder, the real registry write. Everything is pinned before importing the
@@ -236,7 +237,7 @@ function withSession(id: string, pane: string, agent: "claude" | "codex" = "clau
 test("a standalone release clears a restriction-only Goal without adopting the model deliverable", async () => {
   const { r, s, env } = withSession("restriction-only-release", "%31");
   r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "Do not open a PR." }));
-  r.upsertGoal(s.id, {
+  seedGoal(r, s.id, {
     objective: "Do not open a PR.",
     relationship: "initial",
     resolvedPromptRevision: 1,
@@ -733,7 +734,7 @@ test("a Codex session goal is refined through the configured background provider
   // Goal refinement is provider-independent: once the Codex hook/transcript path supplies
   // a Tier 1 goal, the configured background provider should refine it like any other session.
   const { r, s } = withSession("r5", "%35", "codex");
-  r.upsertGoal(s.id, {
+  seedGoal(r, s.id, {
     prompt: "somehow",
     text: "somehow",
     source: "heuristic",

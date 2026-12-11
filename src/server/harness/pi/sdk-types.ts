@@ -176,6 +176,12 @@ export interface PiRuntimeOptions {
    */
   appendSystemPrompt: readonly string[];
   /**
+   * Skill folders Pi's resource loader reads beside its own (`additionalSkillPaths`): this
+   * session's skill folder (`SdkLaunchOptions.sessionSkillsDir`), or none. A clear re-enters the
+   * runtime factory, which passes them again.
+   */
+  additionalSkillPaths?: readonly string[];
+  /**
    * The environment Pi's shell tools run under, replacing the daemon's own.
    *
    * A managed Pi session runs IN THIS PROCESS, so unlike Claude and Codex there is no

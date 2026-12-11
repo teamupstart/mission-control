@@ -5191,6 +5191,9 @@ export class TaskManager {
       workflowId,
       updatedAt: Date.now(),
     };
+    // When the saved prompt's text changed, and only then: the editable intent's carry-over
+    // (phase 5) weighs this against the newest intent change from an earlier conversation.
+    if (intent !== t.intent) next.intentEditedAt = next.updatedAt;
     return { ok: true, task: next, base: t };
   }
 

@@ -63,7 +63,7 @@ test("the Workflows pane names its empty state", () => {
 });
 
 test("Scouts sits between Workflows and Diff", () => {
-  const tabs = detailTabs({ queueCount: 0, fileReplyCount: 0 });
+  const tabs = detailTabs({ queueCount: 0, fileReplyCount: 0, editableIntent: false });
   assert.deepEqual(
     tabs.map((tab) => tab.id),
     ["conversation", "queue", "workflows", "scouts", "diff", "files"],
@@ -72,19 +72,31 @@ test("Scouts sits between Workflows and Diff", () => {
     tabs.map((tab) => tab.label),
     ["Conversation", "Work queue", "Workflows", "Scouts", "Diff", "Files"],
   );
-  assert.equal(detailTabs({ queueCount: 4, fileReplyCount: 0 })[1]?.pip, 4);
+  assert.equal(detailTabs({ queueCount: 4, fileReplyCount: 0, editableIntent: false })[1]?.pip, 4);
   // Files takes the AGENT-REPLY count, not the review's queue depth: comments still waiting
   // to go out are the human's own work, and a pip counting those would light up as they typed
   // them. The two counts are independent, which is what this pins.
-  const both = detailTabs({ queueCount: 4, fileReplyCount: 2 });
+  const both = detailTabs({ queueCount: 4, fileReplyCount: 2, editableIntent: false });
   assert.equal(both.find((tab) => tab.id === "files")?.pip, 2);
   assert.equal(both.find((tab) => tab.id === "queue")?.pip, 4);
-  assert.equal(detailTabs({ queueCount: 9, fileReplyCount: 0 }).find((t) => t.id === "files")?.pip, 0);
+  assert.equal(detailTabs({ queueCount: 9, fileReplyCount: 0, editableIntent: false }).find((t) => t.id === "files")?.pip, 0);
+});
+
+test("Intent sits second, after Conversation, only while editable intent is on", () => {
+  const on = detailTabs({ queueCount: 0, fileReplyCount: 0, editableIntent: true });
+  assert.deepEqual(
+    on.map((tab) => tab.id),
+    ["conversation", "intent", "queue", "workflows", "scouts", "diff", "files"],
+  );
+  assert.equal(on[1]?.label, "Intent");
+  assert.equal(on[1]?.action, "sessionIntent");
+  // Off, the tab is gone from the one table the strip, the stepper and the keycaps all read.
+  assert.ok(!detailTabs({ queueCount: 0, fileReplyCount: 0, editableIntent: false }).some((tab) => tab.id === "intent"));
 });
 
 test("every detail tab has a registered keybinding action", () => {
   const ids = new Set(ACTIONS.map((action) => action.id));
-  for (const tab of detailTabs({ queueCount: 0, fileReplyCount: 0 })) {
+  for (const tab of detailTabs({ queueCount: 0, fileReplyCount: 0, editableIntent: true })) {
     assert.ok(ids.has(tab.action), tab.id);
   }
 });

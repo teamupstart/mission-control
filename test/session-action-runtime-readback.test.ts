@@ -18,6 +18,7 @@ import {
   reachCleanInspectorOnlyRepair,
   configurePublicationForeman,
 } from "./helpers/session-action-harness.ts";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // ---- a completed publication whose Pull Request action kept a readback gap ---------------------
 //
@@ -194,7 +195,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       await h.restartDaemon();
       const objective = "Publish the reviewed plan";
       if (scenario === "human instruction") {
-        h.registry.upsertGoal(h.sessionId, {
+        seedGoal(h.registry, h.sessionId, {
           prompt: "Also show the alias", text: objective, objective, focus: "Also show the alias",
           relationship: "amend", rationale: "Follow-up", objectiveVersion: 1,
           promptRevision: 2, resolvedPromptRevision: 2, pendingPrompts: [], source: "heuristic",
@@ -588,7 +589,7 @@ for (const [index, next] of (["unchanged", "edited after repair", "human instruc
       assert.equal(h.registry.getSession(h.sessionId)!.workCycle?.generation, before.generation,
         "the restarted daemon recovered the durable work cycle");
       if (next === "human instruction") {
-        h.registry.upsertGoal(h.sessionId, {
+        seedGoal(h.registry, h.sessionId, {
           prompt: "Also show the alias", text: objective, objective, focus: "Also show the alias",
           relationship: "amend", rationale: "Follow-up", objectiveVersion: 1,
           promptRevision: 2, resolvedPromptRevision: 2, pendingPrompts: [], source: "heuristic",

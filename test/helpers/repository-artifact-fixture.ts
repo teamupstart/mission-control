@@ -28,7 +28,7 @@ import { ensureNativeStateLockAddon } from "./native-state-lock.ts";
 import { tempDir } from "../temp-root.mjs";
 
 export const nativeAddon = ensureNativeStateLockAddon();
-export function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readBoundedRemovalFiles" | "stageRemovalFile" | "linkMissingEntry" | "removePlanDirectory">>) {
+export function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readBoundedRemovalFiles" | "stageRemovalFile" | "linkMissingEntry" | "removePlanDirectory" | "openRemovalSlots" | "openRemovalSlotsAsync">>) {
   const addon = createRequire(import.meta.url).cache[nativeAddon]!;
   const original = addon.exports;
   const replacement = Object.create(original, Object.getOwnPropertyDescriptors(overrides));
@@ -45,7 +45,8 @@ export const signal = new AbortController().signal;
  * `t.waitFor`'s default one-second budget is, and with the full suite's test files running
  * concurrently that pass can take longer than a second to finish. The assertion is "this
  * eventually settles", not "this settles within a second", so the budget is a ceiling well
- * inside each test's own timeout.
+ * inside each test's own timeout. A final charged total needs no budget: read it with
+ * `f.settledBytes()`, which waits for the service's own background work to finish.
  */
 export const SETTLED = { timeout: 10_000 } as const;
 
@@ -128,6 +129,11 @@ export function fixture(t: TestContext, format = "sha1", storage?: RepositoryArt
       } }),
     request,
     prepare: (sourceBase: string | null = null) => service.prepare({ checkout, sourceBase }, signal),
+    /** The charged total once every background cleanup this service started has finished. */
+    async settledBytes() {
+      await service.settled();
+      return service.status().bytes;
+    },
     async discardAndWait(candidate: Awaited<ReturnType<typeof service.prepare>>) {
       await service.discard(candidate);
       await service["removals"].get(candidate.id);

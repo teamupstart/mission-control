@@ -12,7 +12,14 @@
 
 import type { ActionId } from "./keybindings.ts";
 
-export type DetailTabId = "conversation" | "queue" | "workflows" | "diff" | "files" | "scouts";
+export type DetailTabId =
+  | "conversation"
+  | "intent"
+  | "queue"
+  | "workflows"
+  | "diff"
+  | "files"
+  | "scouts";
 
 export interface DetailTab {
   id: DetailTabId;
@@ -39,16 +46,25 @@ export interface DetailTabInputs {
    * what arrived while they were on another tab, and expanding the thread clears it.
    */
   fileReplyCount: number;
+  /**
+   * Whether the `editable-intent` preview flag is on. Off, the Intent tab is not in the
+   * list at all, so the strip, the stepper and the keycaps all leave it out together.
+   */
+  editableIntent: boolean;
 }
 
 /**
  * The tabs, in the order the strip draws them and the keyboard walks them.
  *
- * Workflows and Scouts follow Work queue, before the checkout's Diff and Files.
+ * Intent sits second, right after Conversation: it is what the session is judged against,
+ * so it is the next thing to read. It is behind the `editable-intent` preview flag and absent
+ * while the flag is off. Workflows and Scouts follow Work queue, before the checkout's Diff
+ * and Files.
  */
-export function detailTabs({ queueCount, fileReplyCount }: DetailTabInputs): DetailTab[] {
+export function detailTabs({ queueCount, fileReplyCount, editableIntent }: DetailTabInputs): DetailTab[] {
   return [
     { id: "conversation", label: "Conversation", pip: 0, action: "conversation" },
+    ...(editableIntent ? [{ id: "intent", label: "Intent", pip: 0, action: "sessionIntent" } as const] : []),
     { id: "queue", label: "Work queue", pip: queueCount, action: "queue" },
     { id: "workflows", label: "Workflows", pip: 0, action: "sessionWorkflows" },
     { id: "scouts", label: "Scouts", pip: 0, action: "sessionScouts" },

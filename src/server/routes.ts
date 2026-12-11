@@ -17,6 +17,9 @@ import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
+import { editIntent } from "./intent/edit.ts";
+import { readSessionIntent } from "./intent/read.ts";
+import { isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -124,7 +127,7 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -242,6 +245,7 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
+  IntentEditSchema,
   SnoozeReviewSchema,
   ArchiveScheduleSchema,
   DeleteScheduleSchema,
@@ -6658,13 +6662,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
-  // Who is asking to snooze or wake a question: the operator, a session acting through session
-  // control, or null for a caller that is neither. "Human" is never the default. It is granted
-  // only when the request carries none of the marks of an agent - the machine token, a signed
-  // agent credential, an agent-labelled operation, a page from another origin - which is the
-  // same test that guards the operator's session-control grant (`sessionControlCallerRefusal`).
-  const reviewOperatorActor = (c: Context): ReviewActor | null =>
-    sessionControlActor(c.req.raw) ?? (sessionControlCallerRefusal(c) === null ? "human" : null);
+  // Who is asking to snooze or wake a question: `reviewOperatorActor` (`operator-caller.ts`).
   const ONLY_THE_OPERATOR = "Only the operator can choose Remind me later";
 
   // "Remind me later" on a request_input question. The operator's alone: a session driving
@@ -8292,7 +8290,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // version. Foreman judges completion on its next tick. No body; idempotent on a goal that
   // is already resolved. The answer is the full record, so the drawer can render it at once.
   app.post("/api/sessions/:id/goal/accept", (c) => {
-    const result = registry.acceptGoalObjective(c.req.param("id"));
+    // With the editable intent on, an operator's accept also records that the operator confirmed
+    // this version of the intent (`SessionGoal.operatorConfirmedAt`).
+    const confirmed = featureEnabled(EDITABLE_INTENT_FLAG_ID) && isIntentOperator(c);
+    const result = registry.acceptGoalObjective(c.req.param("id"), Date.now(), confirmed);
     if (!result) return c.json({ error: "no goal for this session" }, 404);
     if (!result.accepted) {
       if (result.reason === "handoff_pending") {
@@ -8301,6 +8302,36 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "this session has no objective to accept yet" }, 409);
     }
     return c.json(result.goal);
+  });
+
+  // The intent a session is judged against, as a document (docs/plans/editable-intent, contract
+  // C6): the Goal, its History, the opening request and the steering notes. A dashboard read,
+  // behind the `editable-intent` preview like every intent route.
+  app.get("/api/sessions/:id/intent", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
+    const id = c.req.param("id");
+    if (!registry.getSession(id)) return c.json({ error: "no such session" }, 404);
+    const read = readSessionIntent(registry, id);
+    return read ? c.json(read) : c.json({ error: "no goal for this session" }, 404);
+  });
+
+  // The operator's edit or revert of a session's intent (plan section 2). The operator's alone
+  // (contract C9): an agent, a session acting through session control and Foreman are refused,
+  // and `mctl` has its own door under `/dispatch`. A desktop click armed for this session labels
+  // the change `desktop`; without one it is logged as `browser` (contract C7).
+  app.put("/api/sessions/:id/intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can edit a session's intent." }, 403);
+    const parsed = await parseBody(c, IntentEditSchema);
+    if (!parsed.ok) return parsed.res;
+    const id = c.req.param("id");
+    if (!registry.getSession(id)) return c.json({ error: "no such session" }, 404);
+    const click = parsed.data.intentClick;
+    const desktop = !!click && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: click, enabled: true, sessionId: id, intentClick: true,
+    });
+    const result = editIntent(registry, id, parsed.data, { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
+      : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
   });
 
   // Re-attach an orphaned queue onto this live session. Always an explicit click:

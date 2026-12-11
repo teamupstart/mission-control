@@ -61,7 +61,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -611,6 +611,7 @@ export function App(): React.JSX.Element {
   // opening Inbox on their item instead of the review modal. This is the one switch the modal's
   // retirement removes.
   const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
+  const editableIntent = resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, featureFlags);
   /** Open Inbox on one session's item: a session-targeted open (`initialSplitKey`). */
   const openInboxOn = useCallback((sessionId: string, reviewId?: string) => {
     setInbox({ focusSessionId: sessionId, sessionTargeted: true, ...(reviewId ? { focusItemId: reviewId } : {}) });
@@ -1092,6 +1093,7 @@ export function App(): React.JSX.Element {
     [openSettingsAnchor, refreshSetup],
   );
   const [scoutsTabRequest, setScoutsTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
+  const [intentTabRequest, setIntentTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [workflowsTabRequest, setWorkflowsTabRequest] = useState<{
     sessionId: string;
     nonce: number;
@@ -3867,6 +3869,13 @@ export function App(): React.JSX.Element {
       request && request.sessionId !== detailId ? null : request,
     );
   }, [detailId]);
+  // The Intent tab's request is consumed the same way, and also when its preview turns off, so
+  // turning it back on does not replay a request made before.
+  useEffect(() => {
+    setIntentTabRequest((request) =>
+      request && (!editableIntent || request.sessionId !== detailId) ? null : request,
+    );
+  }, [detailId, editableIntent]);
 
   const modalSession = reviewSessionId ? sessions.find((s) => s.id === reviewSessionId) : null;
   const modalReviews = modalSession
@@ -4266,6 +4275,7 @@ export function App(): React.JSX.Element {
     conversationTabRequest,
     workflowsTabRequest,
     scoutsTabRequest,
+    intentTabRequest,
     archivesRevision,
     onOpenScout: (archiveKey, sessionId, producerId) => { navigate({ page: "scouts", archiveKey, filters: { session: sessionId, producer: producerId, kind: "scout" } }); },
     files,
@@ -4789,15 +4799,17 @@ export function App(): React.JSX.Element {
         // this a hold could only be ended with a pointer. Tab order inside the reader is
         // therefore body, then the band's controls, then the tab strip; Shift+Tab walks back to
         // the body. Only while a band is drawn, so every other reader tabs exactly as before.
+        // The Intent tab's controls (Edit, Accept intent as is, Diff, Revert) are walked the same
+        // way, so a keyboard reaches them before the strip moves on to the next tab.
         if ((chord === "Tab" || chord === "shift+Tab") && inReader) {
-          const band = target?.closest(".awaiting-band") ?? null;
+          const band = target?.closest(".awaiting-band, .intent-view") ?? null;
           const onBody = Boolean(target?.matches(".detail-body"));
-          const scope = band ?? (onBody && chord === "Tab" ? target?.closest(".cdetail")?.querySelector(".awaiting-band") : null);
+          const scope = band ?? (onBody && chord === "Tab" ? target?.closest(".cdetail")?.querySelector(".awaiting-band, .intent-view") : null);
           // A collapsed Details keeps its Markdown in the DOM, hidden: a link or button in it cannot
           // take focus, and stepping onto one would leave the keyboard stuck on the summary. Only
           // controls a person can see are on the path, so a closed Details offers its summary alone.
           const controls = scope
-            ? [...scope.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), summary")].filter((el) => {
+            ? [...scope.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), summary, textarea:not([disabled])")].filter((el) => {
                 const closed = el.closest("details:not([open])");
                 return !closed || (el.tagName === "SUMMARY" && el.parentElement === closed);
               })
@@ -5076,6 +5088,16 @@ export function App(): React.JSX.Element {
         setScoutsTabRequest((request) => ({ sessionId: sel.id, nonce: (request?.nonce ?? 0) + 1 }));
         return;
       }
+      // The Intent tab (`editable-intent` preview). Off, the key does nothing, as the
+      // keyboard registry's `featureFlag` promises.
+      if (chord === bindings.sessionIntent && editableIntent) {
+        const sel = selected;
+        if (!sel) return;
+        e.preventDefault();
+        if (layout === "board") setBoardOpen(true);
+        setIntentTabRequest((request) => ({ sessionId: sel.id, nonce: (request?.nonce ?? 0) + 1 }));
+        return;
+      }
       if (chord === bindings.sessionWorkflows) {
         const sel = selected;
         if (!sel) return;
@@ -5231,7 +5253,7 @@ export function App(): React.JSX.Element {
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, openInboxOn]);
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openInboxOn]);
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this

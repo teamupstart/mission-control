@@ -7,6 +7,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { GOAL_MAX_CHARS } from "../src/shared/goal.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // Isolate the db in a throwaway home before config.ts resolves the state dir.
 const home = tempDir("mission-goals-");
@@ -126,7 +127,7 @@ test("a reconciled deliverable uses its accepted instruction time after restart"
   const { r, s } = withSession("delayed-deliverable", "%12");
   const now = Date.now();
   r.captureAcceptedPrompt(s.id, "Consider mockups.", s.id, now);
-  r.upsertGoal(s.id, { objective: "Output: mockups", resolvedPromptRevision: 1, pendingPrompts: [] }, now + 1);
+  seedGoal(r, s.id, { objective: "Output: mockups", resolvedPromptRevision: 1, pendingPrompts: [] }, now + 1);
   r.captureAcceptedPrompt(s.id, "Implement heading counts.", s.id, now + 10);
 
   const reopened = new Registry();
@@ -245,7 +246,7 @@ test("every rapid pending instruction survives a restart in capture order", () =
       prompt: "ship durable goal reconciliation",
     }),
   );
-  r.upsertGoal(s.id, {
+  seedGoal(r, s.id, {
     objective: "Ship durable goal reconciliation",
     text: "Ship durable goal reconciliation",
     source: "model",
@@ -317,7 +318,7 @@ test("a prompt puts a goal on the card immediately, with no model involved", () 
 test("a later instruction becomes focus without replacing the durable objective", () => {
   const { r, s, env } = withSession("g14", "%24");
   r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "build objective-aware Foreman completion" }));
-  r.upsertGoal(s.id, {
+  seedGoal(r, s.id, {
     text: "Build objective-aware Foreman completion",
     objective: "Build objective-aware Foreman completion",
     focus: "Build objective-aware Foreman completion",
@@ -520,7 +521,7 @@ test("the first accepted opening prompt survives steering, amendments, replaceme
   assert.equal(r.getGoal(s.id)?.openingPrompt, opening);
   for (const relationship of ["steer", "amend", "replace"] as const) {
     r.captureAcceptedPrompt(s.id, `${relationship} instruction`, key);
-    r.upsertGoal(s.id, { objective: `${relationship} objective`, relationship });
+    seedGoal(r, s.id, { objective: `${relationship} objective`, relationship });
     assert.equal(r.getGoal(s.id)?.openingPrompt, opening);
     assert.equal(getSessionGoal(key)?.openingPrompt, opening);
   }

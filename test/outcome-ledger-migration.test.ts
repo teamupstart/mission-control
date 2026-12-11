@@ -26,7 +26,7 @@ function columns(table: string): string[] {
   return (openDb().prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
 }
 
-test("an upgraded database gains the four empty ledger tables and the current schema", () => {
+test("an upgraded database gains the four empty ledger tables at the current schema", () => {
   const d = openDb();
   assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 123);
   assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);

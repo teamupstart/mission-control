@@ -576,7 +576,10 @@ message immediately, during a hold or not.
 
 “Will, grab the door” and “Will you grab the door” both address Will. Voice compares the whole
 first word after normalizing case and boundary punctuation. The exact first word takes priority
-over a longer call sign. A later mention alone (“Please ask Will”) is ignored. With
+over a longer call sign. A later mention alone (“Please ask Will”) is ignored.
+A call sign heard twice in a row stays in the message, so “Deploy, deploy to staging” reaches
+Deploy as “deploy to staging”. Only a card command after the repeat drops it: “Saffron Saffron,
+first one A” fills the plan form and “Saffron Saffron, submit” submits it. With
 [prefix recovery](#prefix-recovery-preview) on, a call sign within the first five words also
 addresses, unless a relay word such as “ask” comes before it. Timing is
 descriptive only. Recently heard measures from the last address word to the first message word,
@@ -1391,6 +1394,7 @@ the utterance and the word is ordinary speech.
 | Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
 | Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
 | Always say the agent's call sign (preview) | Spoken replies | `spokenReplies.sayCallSign` | off |
+| Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
 
@@ -1639,7 +1643,8 @@ An eligible answer plays at most once. It uses the responder's takeaway of up to
 two sentences and 25 words, or “My reply is ready.” if the takeaway is missing,
 unsafe, or over budget. With [**Always say the agent's call sign**](#saying-the-call-sign-preview)
 on, the speaker's call sign comes first. The source mute, Voice mute, call detection, **Speak replies
-aloud**, and availability of that speaker's downloaded voice all apply at handoff.
+aloud**, and availability of that speaker's downloaded voice all apply at handoff. An answer that a
+detected call silences is [held for after the call](#holding-spoken-replies-during-a-call-preview).
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
 
@@ -1732,7 +1737,9 @@ question topic or report title is said only when it is short plain text; one wit
 "token", a sensitive identifier label such as "SSN", "account number" or "date of birth", or a run
 of six or more digits uses generic words instead ("I published a report in your inbox."). **Private inbox announcements** (off at first) always uses the generic words,
 since titles and topics can otherwise be heard by people nearby. Form choices, answers, report
-bodies and attachments are never read. Spoken words stay out of storage and logs. The daemon's
+bodies and attachments are never read. Spoken words stay out of storage and logs, except a line
+[held during a call](#holding-spoken-replies-during-a-call-preview), which is stored until it is
+cleared so it can be read and played after the call. The daemon's
 `voice_announcements` table stores claimed logical keys, claim timestamps and, for audio handed
 to a listener, handoff timestamps.
 
@@ -1752,7 +1759,8 @@ samples.
 session; a resident's session shows and mutes its resident, which the resident editor also
 offers. A mute applies at once to lines waiting and playing, and lasts across launches. Manual
 mute, a detected call (even with call auto-mute off), turning Speak replies aloud or the preview
-off, or turning a switch off stops a line that is playing and drops what waits. While the
+off, or turning a switch off stops a line that is playing and drops what waits. A detected call
+keeps those lines instead while [**Hold spoken replies during calls**](#holding-spoken-replies-during-a-call-preview) is on. While the
 push-to-talk key is held a new line waits instead of starting, including one whose audio was
 being prepared when the key went down, and plays when the key is released if it is still fresh
 and eligible; releasing the key never stops a line. **Stop
@@ -1801,6 +1809,106 @@ spoken-line budget to every producer's rendered line before synthesis and again 
 dropping a line over it rather than cropping it. The review and report owners are each handed
 their announcer when they are constructed.
 
+### Replies in the inbox (preview)
+
+With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by default) on, along
+with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
+filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
+works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
+reply is in your inbox." and a row appears under **Replies** with Finch's name, the age and the
+written reply.
+
+**When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
+`covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
+only while this preview is on. The daemon then vetoes that attestation when the written final holds
+a link (with or without a scheme), a path, inline code, a fenced block, a Markdown table or an
+image. A reply is fully spoken only when `covers` was attested, the line that played was that
+takeaway rather than the generic cue, nothing was vetoed, and the line played to its end. One
+function decides this from the written text alone (`replyComplete` in
+`src/shared/voice-replies.ts`), so a restarted daemon decides the same way.
+
+| Request outcome (in scope) | Filed? |
+| --- | --- |
+| Takeaway played to the end, fully spoken | No with **Only when not fully spoken**; yes with **Every reply** |
+| Takeaway played to the end, not fully spoken | Yes |
+| Generic cue, or a filtered, expired or over-budget takeaway | Yes |
+| Stop, a talk-key press, mute, a call, a source mute or a setting change mid-line | Yes |
+| Playback off, Voice muted, a missing voice, no listener, a stale line, a refused admission | Yes |
+| Daemon restart while the line's outcome was pending | Yes, at startup |
+| The agent posted a report bound to this request | No; the report stands in |
+| Request cancelled or never confirmed | No |
+
+An unstaged agent (one that never called `spoken_reply`) files its final only when its native turn
+held just this request; that Reply has no spoken version.
+
+**What the line says.** With the preview on, the generic cue says where the reply is: "My reply
+is in your inbox." when it will file and the agent's Replies are not muted, otherwise "My reply is
+in the conversation." A takeaway that is not fully spoken keeps its words, and the speech manager
+adds "More is in your inbox." after the budget check, the way it adds the call sign before the
+line. With the preview off every line is unchanged.
+
+**Settings.** **Settings > Voice > Spoken replies > Replies in the inbox** holds three settings.
+`mission_settings` can find and read them, and only the dashboard changes them, because they
+decide what operator reply text is stored and for how long.
+
+| Setting | Key | Values | Default |
+| --- | --- | --- | --- |
+| When to file | `voice.spokenReplies.replyFiling` | **Only when not fully spoken** (`unspoken`), **Every reply** (`always`) | `unspoken` |
+| Which requests | `voice.spokenReplies.replyScope` | **Spoken requests** (`voice`), **Spoken requests and typed ones that got a spoken cue** (`voice-and-cued`), **All operator requests** (`all`) | `voice-and-cued` |
+| Keep replies for (days) | `voice.spokenReplies.replyRetentionDays` | whole days, 1 to 30 | 7 |
+
+A typed request is cued when its start or final line was handed to a listener. **All operator
+requests** includes a dispatch's first prompt. The group also lists **Muted replies** with
+**Unmute** for each agent.
+
+**On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
+through the speech manager's `reply` purpose: interactive, repeatable, and with no announcement
+claim, so it never stops a later Play. **Speak replies aloud**, Voice mute, a call, the speaker's
+mute and the voice's availability apply, and a disabled Play says why ("No spoken version was
+written." when there is none). Press it again to stop. Play never marks a Reply read. **Mark read**
+(Cmd+Enter) removes it. "Finch, mark read" works the way it does for reports: the open card first,
+else that agent's only unread report or Reply, else "Open the report first." or "Open the reply
+first.". **Mute Finch's replies** hides that agent's Replies from the section and the **to read**
+figure without marking them read; filing continues. Report mutes never hide Replies. A Reply opens
+and plays after its session exits. Replies raise no notification: the spoken line already named
+the inbox.
+
+**Report replacement.** When a session posts a report while it has exactly one open operator
+request from the last day, the report is bound to that request. A bound request files no Reply,
+and a Reply already filed for it leaves the inbox. With two or more open requests nothing binds and
+both stand.
+
+**Changes while a line waits.** Where the final line points is read when it speaks. If **Which
+requests** narrows to spoken requests while a typed request's line waits, that request files nothing
+and its line says the reply is in the conversation. `covers` counts only for the takeaway the line
+speaks: if the agent's first staging call came while the preview was off and a retry attested a
+different takeaway, the one spoken is treated as not complete, so its Reply files.
+
+**Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
+one keeps its start and says the rest is in the conversation) and the agent's takeaway in
+`voice_replies`, owned by `src/server/voice-replies.ts`. Every row is hard-deleted once its filing
+time, or its staging time for a row never filed, is older than **Keep replies for**, read or not.
+The sweep runs when the daemon starts, every hour and right after the retention changes, with the
+preview on or off, so turning it off never stretches retention. Lowering the setting deletes at
+once; raising it extends only the rows still present. Deletes use SQLite secure delete, and about
+a second later the write-ahead log is checkpointed and truncated, so the deleted text leaves the live
+database files too. Another connection's read blocks that checkpoint; it is tried again every 30
+seconds until it succeeds, and the daemon schedules one at every start, so a checkpoint the
+previous daemon could not finish is not lost. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
+
+| Content | Stored | Passes through | Never reaches |
+| --- | --- | --- | --- |
+| Written reply | `voice_replies`, until the cap | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
+| Spoken version | `voice_replies`, until the cap | synthesis on a final line or Play | the dashboard, logs, telemetry, `voice_announcements` |
+| Audio | nowhere | the listener | disk, logs |
+
+With the preview off nothing is staged or filed, the section is hidden, and the routes under
+`/api/voice/replies` answer 404. Filed Replies stay hidden and are deleted at their cap. A reply
+not yet filed, staged or waiting for its line's outcome, is deleted when the preview turns off, so
+it never files, even if the preview is on again before its line ends; that line keeps the legacy
+words. Turning it on again lists the unexpired Replies and files nothing retroactively. After a restart,
+every reply still waiting for its line's outcome files before the inbox is served.
+
 ### Saying the call sign (preview)
 
 **Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits above
@@ -1835,10 +1943,86 @@ as a whole word in any case, is not prefixed again. The name is spoken in the sp
 voice, as part of the same line. Only the audio and the spoken line the speech manager prepares
 change: the written final answer, its receipt and digest verification, and the dashboard's copy
 of the reply stay exactly as the agent wrote them. Like the rest of the line, the spoken words
-are never stored or logged.
+are never logged. They are stored only while [Replies in the inbox](#replies-in-the-inbox-preview)
+is on, and only the takeaway, in `voice_replies` until its retention cap.
 
 The choice is made when a line's audio is prepared. Turning the switch on or off applies from the
 next line and never stops a line that is already prepared or playing.
+
+### Holding spoken replies during a call (preview)
+
+**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits under
+**During a call** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+preview is on. With it on, nothing speaks while a call is detected: no session, resident or
+Mission Control voice. Every line a session or resident would have said is kept in a list to play
+after the call. With it off, a call behaves as it did before the list existed: session and
+resident lines and focus confirmations are dropped, a routing question stays silent only while
+**Auto-mute on calls** is on, and **Play sample** still plays.
+
+The call is the one the desktop shell already detects for **Auto-mute on calls**: another app
+holding the microphone. Mission Control does not tell one calling app from another, so the panel
+says "Call detected". The hold follows the detection whatever **Auto-mute on calls** says; that
+switch decides only whether listening turns off too.
+
+**What is held.** Every producer's line: direct answers and their fallback, Work started,
+Completion acknowledgment, inbox question and decision form announcements, and report
+announcements. A line already playing when the call starts stops through the listener's stop
+handshake and is held whole; lines waiting behind it are held too. A line its producer would no
+longer speak (stale, muted, switched off, over the spoken-line budget) is not held, and nothing is
+held while you have muted Voice, since mute drops every line. Each line
+keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
+length:
+
+| Kind | Held for |
+| --- | --- |
+| Done | The final reply to a task |
+| Update | Work started, or a new report in the inbox |
+| Reply | The final reply to a question or anything else |
+| Needs you | A question or decision form waiting in the inbox, shown with a red chip |
+
+Routing questions and focus confirmations are not held: the routing question stays on its card,
+and **Play sample** answers "A call is in progress. Play a sample after it ends."
+
+**The tray and the panel.** While the call holds lines the menu bar title reads "4 held", and
+after the call "4 to play". The tray menu adds **Held Replies: 4 held** (or **to play**), which
+opens the tray popover with the held list above Recently heard. The same list shows at the top
+of **Settings > Voice > Recently heard**. During the call the panel says **Voice playback held**,
+"Held since 12:41 - 4 replies, about 0:28 to play", and "Auto-listening is also off" when listening
+is auto-muted; the play buttons are disabled. A call with nothing held shows the banner during the
+call and nothing after it.
+
+**After the call nothing plays on its own.** The panel says **Call ended** and offers:
+
+- **Play** on a line: plays it in its speaker's voice, with the call sign first when **Always say
+  the agent's call sign** is on.
+- **Play all**: plays every unread line oldest first, one after another. **Stop** ends it.
+- **Mark read**: takes every line out of the count without playing it.
+- **Clear all**: empties the list.
+
+A line played to the end leaves the count and stays listed as read; a line stopped or cut off
+stays unread. Played and read lines are removed when the next call starts. Playing is refused
+during a call, while Voice is muted, while Speak replies aloud is off, or while the speaker's voice
+is not ready, and the panel says why.
+
+**Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
+read is removed first, then the oldest unread line, and the panel says how many were dropped. The
+list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
+`voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
+words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
+starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
+since no panel or route can then show or clear it; so does a daemon that starts with either off. A
+session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+because it is what stores the words.
+
+`GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`
+takes `{ ids? }` (all unread lines when absent) and answers 409 with a `reason` when it cannot
+play. `POST /api/voice/held/stop`, `POST /api/voice/held/read` (`{ ids? }`) and
+`DELETE /api/voice/held` each answer with the list. All of them answer 404 while the preview is
+off. The voice state carries `callHold`: `active`, `since`, `unread`, `total`, `dropped`,
+`playing`, `playError` and a `revision` that advances on every change, so a panel reads the list
+again only when it changed. `src/server/voice/call-holds.ts` owns the list, and the voice state
+(`src/server/voice/state.ts`) decides when a line is held and plays it back through the speech
+manager.
 
 ### Signed Mac playback checklist
 
@@ -3083,7 +3267,10 @@ With a question card open in the focused dashboard, say “Steve, option B” or
 “Reply, neither yet” fills the text field of the focused question, including a question from an
 agent without a spoken name. If several cards from one agent are open, focus the one you mean.
 Choice-only cards show an option example in the footer. Cards that accept text also show how to dictate it.
-A bare answer matches a unique option label first. “Option two” always selects the second option. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
+A bare answer matches a unique option label first. “Option two” always selects the second option.
+“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. They count
+only before a letter, number or ordinal, so “Steve, pick a name for the branch” stays a message. With no
+open question, “Steve, pick B” goes to Steve as a message instead of showing a notice. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
 Other wording uses the option matcher. If the lookup fails, the card asks you to try again and the question stays pending.
 Asking for an unavailable option or a recommendation without a single recommended choice
 shows “No matching option.” The Other field stays as you left it and no countdown starts.
@@ -3149,10 +3336,47 @@ question. Turning voice back on refreshes the report, even when the dashboard sh
 A disconnected stream's report expires after ten seconds.
 A window that cannot confirm its state during a companion submit must answer a fresh focus request before it can take over the footer. A dashboard already showing that footer keeps it. Restarting voice preserves the clock calibration for dashboards that stay connected.
 
+### Card fill without a name (preview)
+
+Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
+default) to answer the focused card without a call sign. With a question or plan card focused in
+the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
+“first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
+answers “Postgres”. On a plan card a plain “submit” sends the plan instead of filling it; an explicit answer never submits, so “my answer is submit” only fills. A choice phrase
+without a position (“option two”, “pick B”) fills a plan only when it has one decision; with
+several, the card says “No matching decision” and asks for the position. Fillers such as “Yeah.” go first. Before a choice phrase, up to two single-letter sounds
+are skipped as well, so “S option A” selects A. Other leading words are never skipped, so “I will
+submit” is not “submit”. A negated card command (“don't submit yet”, with a straight or curly
+apostrophe, “not option B”, “do not pick B”, “never first one A”) does nothing to the card. While a
+spoken answer is still pending, “no, option B” is the [correction](#answer-a-question-by-voice) that
+switches it, not a negation. Other speech that opens with a negation is an
+ordinary answer: “No.” or “No, keep SQLite” goes to the option matcher, and “Not yet” becomes the
+written reply where the card accepts one. An option badge is one letter or two capitals, so “first
+one an” matches an option labelled “An” rather than a badge.
+
+Filling is hybrid. A fixed phrase fills the card at once, with no model. Any other speech goes to
+the [decision model](#the-model-step) with the whole card: each radio decision is one question, and
+each option of a checkbox decision is asked whether the speaker chose it, so “pick and select but
+not choose” ticks two boxes. A decision the speech does not settle keeps its draft, and in a
+checkbox decision an option the speech leaves unsure keeps the choice an earlier voice fill gave it:
+only an option the speech rules out is removed. If the model
+settles nothing, the card shows “No matching decision” and the draft stays. The model only fills:
+a plan still sends only on a plain “submit” or a click.
+
+With the preview on, a call sign always starts a message: “Steve, option B”, “Steve, first one A”
+and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name and
+say so. `cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
+`src/server/voice/plan-forms.ts` strips the leading words, and `modelCardFill` in
+`src/server/voice/card-fill.ts` asks the model.
+
 ### Fill a plan form by voice
 
 Open the plan form in the foreground dashboard. Say “Steve, first one B, second one A”.
 The badges count decisions in display order, including a final approval question when present.
+On a checkbox decision, say several letters to tick them together: “Steve, first one A C” or
+“first one A, B and D” replaces that decision's choices. A radio decision refuses several letters
+and keeps its draft. Before option letters the word “one” is optional, so “second A, third B”
+works too. A position followed by other words still needs “one”, as in “first one the second option”.
 A blue microphone badge marks a voice selection. Say the position again to change it, or
 edit the same draft by hand. If you change a decision while a spoken choice is being matched,
 your newer choice wins. Other decisions from the same utterance can still be filled.

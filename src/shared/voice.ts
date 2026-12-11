@@ -11,6 +11,7 @@ import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceS
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
 import type { HeardCaptureMode } from "./voice-heard-log.ts";
+import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 
@@ -33,6 +34,13 @@ export const VOICE_FIRST_PREVIEW_HOLD_FLAG = "voice-first-preview-hold" as const
  * plausible, and leaves everything else dropped. Routes that work with it off never change.
  */
 export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
+
+/**
+ * The preview flag for filling the focused card without a call sign. With a question or plan
+ * card focused in the dashboard, unnamed speech that no agent's name claims answers that card,
+ * as "reply, ..." does. Speech that starts with a call sign is unchanged.
+ */
+export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
 
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
@@ -95,6 +103,23 @@ export type DirectAnswerScope = (typeof DIRECT_ANSWER_SCOPES)[number];
 export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
 export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
 
+/**
+ * When a reply to a voice request is filed in the inbox's Replies section
+ * (`voice-inbox-replies`): only when it was not fully spoken, or every time.
+ */
+export const REPLY_FILING_MODES = ["unspoken", "always"] as const;
+export type ReplyFilingMode = (typeof REPLY_FILING_MODES)[number];
+
+/**
+ * Which requests can file a Reply: those delivered by voice; those plus typed requests whose start
+ * or final line was spoken; or every delivered operator request with a confirmed final.
+ */
+export const REPLY_SCOPES = ["voice", "voice-and-cued", "all"] as const;
+export type ReplyScope = (typeof REPLY_SCOPES)[number];
+
+/** How many whole days a Reply's stored text is kept, counted from filing, handled or not. */
+export const REPLY_RETENTION_DAYS = { min: 1, max: 30, default: 7 } as const;
+
 const spokenReplyFields = {
   workStarted: z.boolean(),
   completionAcknowledgment: z.boolean(),
@@ -106,6 +131,15 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
   /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
   sayCallSign: z.boolean(),
+  /**
+   * While a call is detected, keep every line a session or resident would speak in the held list
+   * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
+   * spoken during a call either way.
+   */
+  holdDuringCalls: z.boolean(),
+  replyFiling: z.enum(REPLY_FILING_MODES),
+  replyScope: z.enum(REPLY_SCOPES),
+  replyRetentionDays: z.int().min(REPLY_RETENTION_DAYS.min).max(REPLY_RETENTION_DAYS.max),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
@@ -117,6 +151,10 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
+  holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
+  replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
+  replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
+  replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
@@ -544,6 +582,11 @@ export interface VoiceState {
   muted?: boolean;
   planFormsByVoice?: boolean;
   speech: VoiceSpeechState;
+  /**
+   * Spoken replies held during a call: present while the Spoken inbox announcements preview is
+   * on. The list itself is read from `GET /api/voice/held` whenever `revision` changes.
+   */
+  callHold?: CallHoldSummary;
   mode: VoiceMode;
   /** Orders mode transitions within one daemon across HTTP replies and the event stream.
    * Absent on the off state and on snapshots from older daemons. */
@@ -698,6 +741,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     canonicalVoiceModel(state.model),
     voice && [voice.engine, voice.id], reason, job && [job.id, job.purpose, job.state, job.cardId],
     entries(catalog.neural), entries(catalog.system), canonicalVoiceModel(model), lastAudition && [lastAudition.id, lastAudition.state],
+    state.callHold ?? null,
   ]);
 }
 

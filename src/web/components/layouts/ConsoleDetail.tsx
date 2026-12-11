@@ -241,6 +241,7 @@ export function ConsoleDetail({
   onBack?: () => void;
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("conversation");
+  const actionFeedbackRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // The Intent tab counts as a Foreman visit: the intent is the contract Foreman judges.
     return featureVisit("reader", `${session.id}:${tab}`, tab === "queue" ? "queues" : tab === "workflows" ? "workflow" : tab === "scouts" ? "archives" : tab === "intent" ? "foreman" : tab);
@@ -1160,6 +1161,7 @@ export function ConsoleDetail({
         )}
       </div>
 
+      {live && <div ref={actionFeedbackRef} />}
       <footer className="detail-foot">
         {/* No ModePicker here: it leads the header cluster now. Keeping a copy in both
             places would be exactly the duplication this band was tightened to remove. */}
@@ -1178,6 +1180,7 @@ export function ConsoleDetail({
         {live && (
           <ActionBar
             session={session}
+            feedbackTarget={actionFeedbackRef}
             hasReply={hasReply || inboxReplyBox}
             onToggleQueue={() => setTab((t) => (t === "queue" ? "conversation" : "queue"))}
             onFocusReply={() => focusReply()}

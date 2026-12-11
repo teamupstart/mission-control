@@ -173,10 +173,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
   // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
   // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
+  // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
+  // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 570);
+  assert.equal(others.length, 572);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "8b9ca3aea13513cc7974930377388782ce71ed41cb60abc3d3937e7c14cf8481");
+    "a5343099c36571283d903635eae6c08b8afc42ab208ddb3cb3b883573c6f76a3");
 });
 
 function sourceFiles(dir: string): string[] {

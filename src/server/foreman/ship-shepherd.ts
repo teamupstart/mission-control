@@ -365,6 +365,48 @@ function escalationSummary(cause: RecoveryCause): string {
   }
 }
 
+/**
+ * What happens to a pre-PR held-gap recovery or escalation while the editable-intent preview is on
+ * (docs/plans/editable-intent, plan section 4c). Foreman asks the operator about the intent once per
+ * episode before it escalates: with no Foreman card for the episode it files one in place of the
+ * escalation, and while any intent card is open it waits. After the operator's answer (`kept` or
+ * `closed`) both go ahead as today, except that a held verdict the answer already covered (decided at
+ * or before it) waits out one quiet window from the answer. A Keep notice that reaches the session
+ * starts a new work cycle inside that window, which retires the covered verdict (`recoveryCause`), so
+ * the Keep is followed by a new verification rather than a repeat of its gaps or an escalation. A
+ * notice that failed starts nothing, and after the window the covered verdict recovers or escalates
+ * as today, so the gaps are never stranded. Every other decision, and the preview off, proceeds
+ * unchanged. The attempt limit is not consulted here: `decideShipShepherd` alone spends the budget.
+ */
+export type IntentMismatchGate = "proceed" | "file" | "wait";
+
+export function intentMismatchGate(
+  decision: Exclude<ShipShepherdDecision, { kind: "skip" }>,
+  /** The daemon's answer: `disabled` is the preview off, null an unread state. */
+  read: { episodeKey: string; state: "none" | "open" | "kept" | "closed"; answeredAt: number | null } | "disabled" | null,
+  previewOn: boolean,
+  /** The current time and the recovery quiet window, which a covered verdict waits out after an answer. */
+  timing: { now: number; quietMs: number },
+): IntentMismatchGate {
+  if (!previewOn || decision.reason !== "held_gaps" || read === "disabled") return "proceed";
+  const settlingAfterAnswer = (answeredAt: number | null) =>
+    answeredAt !== null && (decision.decision?.decidedAt ?? 0) <= answeredAt && timing.now - answeredAt < timing.quietMs;
+  if (decision.kind === "recover") {
+    // Only this episode's card holds the gaps; an unread state or another episode's is today's recovery.
+    if (read === null || read.episodeKey !== decision.episodeKey || read.state === "none") return "proceed";
+    return read.state === "open" || settlingAfterAnswer(read.answeredAt) ? "wait" : "proceed";
+  }
+  // Unread, or the daemon already sees another episode: decide nothing this pass.
+  if (read === null || read.episodeKey !== decision.episodeKey) return "wait";
+  switch (read.state) {
+    case "none": return "file";
+    case "open": return "wait";
+    case "kept":
+    case "closed":
+      return settlingAfterAnswer(read.answeredAt) ? "wait" : "proceed";
+  }
+}
+
 function skip(why: string): ShipShepherdDecision {
   return { kind: "skip", why };
 }

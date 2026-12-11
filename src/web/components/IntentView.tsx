@@ -245,7 +245,9 @@ function IntentDocument({
             A proposed change to this intent is waiting for you.{" "}
             {proposal.source === "session"
               ? "The session proposed it."
-              : "It came from your last instruction."}{" "}
+              : proposal.source === "foreman"
+                ? "Foreman found the work and the intent do not match."
+                : "It came from your last instruction."}{" "}
             Automatic wrap-up waits until you answer it.
           </span>
           {onOpenReview && (

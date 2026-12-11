@@ -36,7 +36,8 @@ const { InspectorVerdictSchema, InspectorReplySchema } = await import(
   "../src/server/inspector/verdict.ts"
 );
 const { BacklogReportSchema } = await import("../src/server/foreman/backlog-plan.ts");
-const { QueueVerdictSchema } = await import("../src/server/foreman/queue-verify.ts");
+const { QueueVerdictSchema, IntentReviewVerdictSchema } = await import("../src/server/foreman/queue-verify.ts");
+const { IntentDraftSchema } = await import("../src/server/foreman/intent-draft.ts");
 const { ShipRecoveryReviewWireSchema } = await import(
   "../src/server/foreman/ship-recovery-review.ts"
 );
@@ -70,6 +71,8 @@ const SCHEMAS = [
   { identifier: "InspectorReplySchema", schema: InspectorReplySchema },
   { identifier: "BacklogReportSchema", schema: BacklogReportSchema },
   { identifier: "QueueVerdictSchema", schema: QueueVerdictSchema },
+  { identifier: "IntentReviewVerdictSchema", schema: IntentReviewVerdictSchema },
+  { identifier: "IntentDraftSchema", schema: IntentDraftSchema },
   { identifier: "ShipRecoveryReviewWireSchema", schema: ShipRecoveryReviewWireSchema },
   { identifier: "TriageReportSchema", schema: TriageReportSchema },
   { identifier: "CompactionSchema", schema: CompactionSchema },
@@ -207,6 +210,24 @@ test("a null optional lands on the same value an omitted key used to", () => {
   assert.equal(triage.answer, undefined, "null must not become an answer to deliver");
   assert.equal(triage.brief, undefined);
   assert.equal(triage.recommendation, undefined);
+});
+
+// Editable intent, phase 4: the intent review's verdict is the queue verdict plus one key, sent
+// only when the question is asked. The queue verdict above keeps exactly its five keys, so a verify
+// call that does not ask sends the provider the schema it always did.
+test("the intent review verdict adds intentStale, absent as null and present as a reason", () => {
+  assert.deepEqual(requiredOf(providerJsonSchema(IntentReviewVerdictSchema)), [
+    "complete", "confidence", "gaps", "intentStale", "resolved", "summary",
+  ]);
+  const absent = IntentReviewVerdictSchema.parse({ complete: true, summary: "s", gaps: null, resolved: null, confidence: null, intentStale: null });
+  assert.equal(absent.intentStale, undefined, "null reads as no judgment that the intent is stale");
+  const present = IntentReviewVerdictSchema.parse({
+    complete: false, summary: "s", gaps: [], resolved: [], confidence: 0.8, intentStale: { reason: "the operator asked for a lexer" },
+  });
+  assert.deepEqual(present.intentStale, { reason: "the operator asked for a lexer" });
+  assert.equal(IntentReviewVerdictSchema.safeParse({ complete: false, summary: "s", intentStale: { reason: "" } }).success, false);
+  // The queue verdict ignores the key: a queued item never asks.
+  assert.equal("intentStale" in QueueVerdictSchema.parse({ complete: false, summary: "s", intentStale: { reason: "x" } }), false);
 });
 
 test("a null optional never widens the answer a strict field is allowed to give", () => {

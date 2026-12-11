@@ -183,6 +183,9 @@ test("Replies and Reports name their session beside the call sign, in the row an
   // The untitled Reply: the call sign alone, in the row and in the header.
   const untitledRow = replies.getByRole("option").filter({ hasText: "Wren" });
   await expect(untitledRow.locator(".cs-mark.cs-chip")).toHaveText('Call sign "Wren"');
+  // Drawn whole, not only present: with no name beside it the chip once collapsed to its quote.
+  expect(await truncated(untitledRow.locator(".cs-mark.cs-chip"))).toBe(false);
+  expect((await untitledRow.locator(".cs-mark.cs-chip").boundingBox())!.width).toBeGreaterThan(40);
   await expect(untitledRow.locator(".inbox-subject-name")).toHaveCount(0);
   await untitledRow.click();
   const untitled = pane.locator('article[data-voice-id="reply-untitled"]');

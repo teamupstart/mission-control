@@ -8168,8 +8168,11 @@ a.btn {
   min-width: 0;
   max-width: 100%;
 }
+/* Never cut the chip: `.cs-chip`'s 40% cap resolves against this shrink-to-fit span, and with no
+   name beside it (an untitled session) that cap collapses the call sign to its opening quote. */
 .inbox-subject .cs-mark {
   flex: none;
+  max-width: none;
 }
 .inbox-subject-glyph {
   flex: none;

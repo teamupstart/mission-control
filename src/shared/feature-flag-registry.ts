@@ -3,6 +3,7 @@ import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -373,6 +374,17 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
+  },
+  {
+    id: VOICE_CUSTOM_WORDS_FLAG,
+    label: "Voice custom words",
+    description:
+      "Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, " +
+      "such as \"MySQL: my sequel\", and voice writes the word in dictation, routed messages and the live preview. " +
+      "Only whole words you list are replaced, never sound-alikes. The list stays on this machine.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,

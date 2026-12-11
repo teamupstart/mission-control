@@ -259,8 +259,9 @@ An explicit denial is sent in the hello and exits with status 2. The first-time 
 prompt belongs to the desktop launcher in [phase 10](plans/voice-addressing-for-agents/phase-10-shell-and-tray.md).
 
 On startup and every ten seconds, the helper posts to `/voice/listener/hello`. The Swift
-helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise.
-The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
+helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise, and
+sets `boostsVocabulary` to receive [custom words](#custom-words-preview). The Linux listener sends the
+daemon's own version, 4.4, with the same capability. The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
 can capture a minute and report overflow. Updated helpers also advertise `configurableCapture`.
 A supporting daemon sends `captureSeconds` in their directives. Its absence keeps the original
 negotiated limit. Changing the setting replaces the capture grant. Against a 4.0 or 4.1 daemon, the helper keeps
@@ -1265,7 +1266,8 @@ The listener validates the recording before claiming
 the daemon lease, so a rejected file can be corrected and retried immediately. With capture
 permission from the daemon, it detects speech and posts timed utterances. When a field has
 focus, Sherpa decodes the growing phrase during playback and replaces the preview with the
-final transcript. Outside a field, it applies roster hotwords and routes the completed phrase.
+final transcript. Outside a field, it applies roster hotwords and routes the completed phrase. Custom
+words are scored hotwords in both cases.
 If the daemon cannot confirm editor focus, Sherpa skips that phrase and continues listening to the recording.
 The selected pause still applies after 20 seconds of speech. If a command exceeds the 30-second
 capture limit before the pause completes, Sherpa drops the command and resumes at the next phrase. During
@@ -1401,6 +1403,7 @@ the utterance and the word is ordinary speech.
 | Separator word | Listening | `separatorWord` | `bagel` |
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
+| Custom words (preview) | Names & routing | `customWords [{ word, heardAs, boost }]` | none |
 | Speak replies aloud | Spoken replies | `speech.playback` | on |
 | Work started (preview) | Spoken replies | `spokenReplies.workStarted` | off |
 | Completion acknowledgment (preview) | Spoken replies | `spokenReplies.completionAcknowledgment` | off |
@@ -1414,6 +1417,138 @@ the utterance and the word is ordinary speech.
 | Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
+
+### Custom words (preview)
+
+Turn on **Voice custom words** (`voice-custom-words`) in Settings > Feature flags. A **Custom
+words** group then appears on the **Names & routing** tab, below **Who you can address**. It
+lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
+“my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
+field, in routed messages, and in the live preview.
+
+- **Add word** opens an editor with **Word**, **Heard as** (up to five forms, separated by
+  commas) and **Boost** (**Gentle**, **Normal** or **Strong**, default **Normal**). **Edit** and
+  **Remove** act on one row. The list holds at most 100 words; a word or form is 1 to 40
+  characters of letters, numbers, single spaces and `' . + # & -`.
+- The replacement is exact. A form matches whole words, case-insensitively, with nothing but
+  spacing between its words. There is no fuzzy or phonetic matching, so “my sequels” and “my
+  seequel” are left alone. Marks around a form stay where they were: “My sequel?” becomes
+  “MySQL?”. A word with any capital is written exactly as spelled wherever it is heard, so “My
+  sequel” and “my sequel” both become “MySQL”: speech-to-text capitalizes only sentence openings,
+  and following its case would lowercase a name mid-sentence. An all-lowercase word takes a capital
+  only where the heard form had one, so “Cube control get pods” becomes “Kubectl get pods” and
+  “run cube control” becomes “run kubectl”. `+`, `#` and `&`
+  are part of a spelling, never marks around it: a form “C++” matches only “C++”, and a form “c”
+  never matches inside “C++” or “C#”. A form is compared with every character it holds, so a
+  form “c-” matches “c-” and never a plain “c”. A longer form wins over a shorter one, and among forms of
+  the same length the word higher in the list wins. Replaced text is never read again.
+- “cancel” and the focus command's verbs (“focus”, “switch”, “swap”) are never replaced, so a
+  form that contains one is refused, and a word that is one is refused too. A stored list that
+  holds one anyway still never rewrites it.
+- **Check** warns, without blocking a save, when a form is how an agent is addressed, when the
+  word is already a name in Who you can address, when a word or form is the separator word, when
+  a form is an everyday word (`src/shared/voice-common-words.ts`), and when another word already
+  claims the form.
+- **Import or export** shows the list as text, one word per line, as `Word: heard as, heard as`.
+  Copy it out, or paste lines and press **Import**: a line naming a listed word replaces its forms
+  and keeps its boost, a new word is added, and nothing is removed. A refused line names its line
+  number and nothing is imported. Blank lines and lines starting with `#` are skipped.
+- **Try a word** runs the same replacement on what you type and shows what voice writes.
+- In **Recently heard**, each row has **Fix a word**. Select the misheard words in the row, then
+  press it: the Names & routing tab opens a new word with those words as its form, ready for the
+  right spelling.
+
+The daemon applies the list before anything reads a transcript, in `src/server/voice/custom-words.ts`:
+the final transcript and its word timings on `POST /voice/utterances` (so the separator split,
+routing, Recently heard, the decision model and dictation all see the corrected words), the
+dictation preview on `POST /voice/listener/speech`, and the live transcript on
+`POST /voice/listener/transcript`. `POST /voice/listener/dictation` carries only counts, never
+words. A typed line in voice practice is not speech and is left alone. A replaced form of several
+words becomes one timing spanning them, so the router's timing checks still line up.
+
+The list is stored in the `voice` app config entry on this machine and included in settings
+snapshots. It is never sent to a decision model, telemetry or an issue report; a decision model
+sees only the corrected text. Sessions reach it through `mission_settings` as `voice.customWords`,
+a versioned replacement of the whole list.
+
+**Boost** also makes the listener favor the word while it listens, so a word the recognizer would
+otherwise miss altogether can come out right; the exact replacements above still run afterwards.
+The daemon sends the list in the listener directive as `vocabulary` (word, heard-as forms and
+boost; protocol 4.4), only while the preview is on, the list has words, and the listener's hello
+sets `boostsVocabulary`. The FluidAudio listener keeps reporting 4.3 or 4.2 because its minor
+already names the local hold pipe, so the hello capability, not the version, says it boosts. An
+older listener gets the directive it always got. An edit reaches an open Always-on capture as a
+live edit, without closing the microphone, from its next phrase.
+
+- **macOS (FluidAudio).** The listener primes the custom words beside the roster, each word with
+  its heard-as forms as aliases, in one CTC rescoring session per boost level in use. Unlike the
+  roster, which corrects only the opening address, the custom words rescore the whole phrase, in
+  word-aligned windows of at most 15 seconds, for every phrase of a capture and for dictation into
+  a field. The thresholds are dictation-safe, far stricter than FluidAudio's recall-first defaults
+  (bias 4.5): **Gentle** needs the word to beat the heard words by 1 on acoustics alone with a
+  spelling similarity of 0.8, **Normal** is FluidAudio's own dictation setting (bias 0, similarity
+  0.7), and **Strong** allows a bias of 1 with similarity 0.6. A rescored word follows the same case
+  rule and keeps the heard words' outer punctuation, and is never written over Cancel, a focus
+  verb, the separator word, a roster name or the opening address the roster may correct. Live
+  previews are not rescored.
+- **Linux (sherpa-onnx).** Each word is appended to the decode's hotword string as written,
+  lowercased and with its first letter in either case, scored `:1.0`, `:1.5` or `:2.0` for
+  Gentle, Normal and Strong (roster names keep the default 1.5). Heard-as forms are never boosted.
+  The hotwords apply to the routed final, the field-focused dictation decode, and live previews.
+
+#### Custom word measurements
+
+False replacements were measured before the preview shipped boosting, in a local run on
+2026-12-11 on an Apple silicon Mac. The figures below are from that run. They are not checked by
+CI, so measure again after changing a boost's thresholds or hotword scores.
+
+The corpus is synthetic speech from `scripts/voice-custom-words/corpus.py`, written to the ignored
+`.tmp/voice-custom-words/audio`: eight custom words with their heard-as forms (kubectl, Nginx,
+MySQL, PyTorch, Supabase, Vercel, Hono, Zod) spoken in 32 clips by two macOS voices (Samantha and
+Daniel), and 41 clips that name none. Those include sound-alikes such as “my sequel to the novel”,
+“apple pie and a torch”, “an honor” and “lay the sod”, Cancel and focus commands, roster
+addresses, and the recorded fixture `test/fixtures/voice/steve-check-the-build.wav`. Each clip is
+decoded without and with the custom words at each boost. A control clip that decodes differently
+counts as a false replacement.
+
+To reproduce:
+
+```sh
+python3 scripts/voice-custom-words/corpus.py
+# macOS: the release listener's recognizer, with the installed FluidAudio models
+cd native/voice-listener && MISSION_VOICE_MODEL_DIR=<fluidaudio model dir> \
+  MISSION_CUSTOM_WORDS_CORPUS="$PWD/../../.tmp/voice-custom-words/audio" \
+  MISSION_CUSTOM_WORDS_REPORT=/tmp/custom-words-macos.json \
+  swift test --filter ListenerTests/testCustomWordFalseReplacementsOnRecordedSpeech
+# Linux path: sherpa-onnx with the listener's scored hotwords
+node --import tsx scripts/voice-custom-words/sherpa-measure.ts <sherpa model dir> \
+  .tmp/voice-custom-words/audio /tmp/custom-words-linux.json
+```
+
+On macOS (FluidAudio, Parakeet TDT 0.6b v2 with the CTC 110M rescoring model):
+
+| Boost | Clips without a custom word changed | Clips with the word written (plain decode: 17 of 32) |
+| --- | --- | --- |
+| Gentle | 0 of 41 | 19 of 32 |
+| Normal | 0 of 41 | 20 of 32 |
+| Strong | 0 of 41 | 23 of 32 |
+
+Boosting rescued spellings such as “super bass” and “supper base” (Supabase), “Varecell” (Vercel)
+and “ho-no” (Hono). The remaining misses, such as “cube control”, are what the heard-as
+replacement is for.
+
+On the Linux path, the clips were decoded by the pinned test recognizer the Linux recognizer job
+uses (NVIDIA Parakeet tdt_ctc-110m through sherpa-onnx):
+
+| Boost | Clips without a custom word changed | Clips with the word written (plain decode: 12 of 32) |
+| --- | --- | --- |
+| Gentle | 0 of 41 | 18 of 32 |
+| Normal | 0 of 41 | 19 of 32 |
+| Strong | 0 of 41 | 19 of 32 |
+
+In CI, the Linux recognizer job plays the recorded fixture with near-miss custom words (Stevia,
+Bilder) at Strong and requires the transcript to stay unchanged
+(`test/voice-sherpa-recognizer.test.ts`).
 
 ### Faster routing
 

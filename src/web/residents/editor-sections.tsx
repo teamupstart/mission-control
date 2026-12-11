@@ -19,6 +19,7 @@ import {
   RESIDENT_MARKER_LABEL_MAX,
   defaultResidentMarkerLabel,
   newResidentMcpSettings,
+  residentCadenceLabel,
   residentLoops,
   residentMarkerColor,
   residentMcpRefKey,
@@ -115,7 +116,7 @@ function ModeSection({ draft, update, disabled }: ResidentEditorSectionProps): R
             <input type="radio" name="resident-mode" checked={loops === enabled} disabled={disabled} onChange={() => choose(enabled)} />
           </Tooltip>
           {mode.title}
-          <span className="field-hint resident-mode-detail">{enabled ? `Wakes every ${cadenceLabel(draft.loop.delaySeconds)} with the loop prompt and paces itself.` : mode.detail}</span>
+          <span className="field-hint resident-mode-detail">{enabled ? `Wakes every ${residentCadenceLabel(draft.loop.delaySeconds, "long")} with the loop prompt and paces itself.` : mode.detail}</span>
         </label>
       ))}
     </div>
@@ -124,12 +125,6 @@ function ModeSection({ draft, update, disabled }: ResidentEditorSectionProps): R
       you message it. No loop prompt, no requested wakes, and no iteration or spend caps or active hours apply.
     </p>}
   </div>;
-}
-
-function cadenceLabel(seconds: number): string {
-  if (seconds % 3600 === 0) return seconds === 3600 ? "hour" : `${seconds / 3600} hours`;
-  if (seconds % 60 === 0) return seconds === 60 ? "minute" : `${seconds / 60} minutes`;
-  return `${seconds} seconds`;
 }
 
 /**

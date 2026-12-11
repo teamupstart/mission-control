@@ -4,7 +4,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   NewResidentProfileSettingsSchema, RESIDENT_LOOP_OFF_NOTICE, RESIDENT_OPENING_TURN, ResidentProfileRevisionSchema,
-  residentLaunchSummary, residentLoops, residentOpeningTurn, type ResidentRun, type ResidentRunSummary,
+  residentCadenceLabel, residentLaunchSummary, residentLoops, residentOpeningTurn, type ResidentRun, type ResidentRunSummary,
 } from "../src/shared/residents.ts";
 import { BUILTIN_RESIDENTS } from "../src/server/residents/builtin-residents.ts";
 import { RESIDENT_LOOP_OFF_SECTION, composeResidentLaunch } from "../src/server/residents/launch.ts";
@@ -122,4 +122,15 @@ test("the mode confirmation offers to restart live runs, and says a save alone a
   assert.match(none, /Save Desk as on call\?/);
   assert.match(none, /applies at the next launch/);
   assert.doesNotMatch(none, /restart/i);
+});
+
+test("one cadence rule names a cadence in its largest whole unit, short for summaries and long for the editor", () => {
+  const cases: Array<[number, string, string]> = [
+    [300, "5m", "5 minutes"], [60, "1m", "minute"], [3600, "1h", "hour"], [7200, "2h", "2 hours"],
+    [2700, "45m", "45 minutes"], [90, "90s", "90 seconds"], [1, "1s", "second"],
+  ];
+  for (const [seconds, short, long] of cases) {
+    assert.equal(residentCadenceLabel(seconds), short, `${seconds}s short`);
+    assert.equal(residentCadenceLabel(seconds, "long"), long, `${seconds}s long`);
+  }
 });

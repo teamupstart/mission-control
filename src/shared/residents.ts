@@ -436,11 +436,21 @@ export const ResidentLoopSectionSchema = ResidentLoopInputSchema.safeExtend({
 }).refine(delaysInOrder, delayOrderIssue());
 export type ResidentLoopSettings = z.infer<typeof ResidentLoopSectionSchema>;
 
-/** A cadence in the largest whole unit: "5m", "45m", "2h", "90s". */
-export function residentCadenceLabel(seconds: number): string {
-  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
-  if (seconds % 60 === 0) return `${seconds / 60}m`;
-  return `${seconds}s`;
+const CADENCE_UNITS = [
+  { seconds: 3600, short: "h", one: "hour", many: "hours" },
+  { seconds: 60, short: "m", one: "minute", many: "minutes" },
+  { seconds: 1, short: "s", one: "second", many: "seconds" },
+] as const;
+
+/**
+ * A cadence in the largest whole unit. Short: "5m", "45m", "2h", "90s". Long, to follow
+ * "every": "5 minutes", "hour", "2 hours", "90 seconds". Both forms choose the same unit.
+ */
+export function residentCadenceLabel(seconds: number, form: "short" | "long" = "short"): string {
+  const unit = CADENCE_UNITS.find((candidate) => seconds % candidate.seconds === 0) ?? CADENCE_UNITS[2];
+  const count = seconds / unit.seconds;
+  if (form === "short") return `${count}${unit.short}`;
+  return count === 1 ? unit.one : `${count} ${unit.many}`;
 }
 
 /** Whether a pinned or draft loop section wakes its resident on a cadence. */

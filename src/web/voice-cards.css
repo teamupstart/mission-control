@@ -111,15 +111,16 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .voice-card[data-pill] .btn { padding: 1px 7px; font-size: 11px; }
 .vc-pill-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .vc-pill-hint,.voice-card[data-pill] > .spoken-hint { position: absolute; left: 50%; top: calc(100% + 2px); transform: translateX(-50%); color: var(--muted); font: 11.5px var(--sans); }
-/* A delivered receipt is one control: the transparent button spans the whole card body. */
-.voice-card:has(> .vc-dismiss) { position: relative; }
-.vc-dismiss { position: absolute; inset: 0; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
+/* A status notice dismisses on a click anywhere. Its Dismiss button spans the card for the keyboard
+   and lets the pointer through, so the words stay selectable and inner links keep their clicks. */
+.voice-card:has(> .vc-dismiss) { position: relative; cursor: pointer; }
+.vc-dismiss { position: absolute; inset: 0; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; pointer-events: none; }
 .vc-dismiss:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
 .voice-card[data-pill]:is(.vc-sent,.vc-queued) { border-color: color-mix(in oklab,var(--idle) 45%,var(--border)); }
 .vc-ring { flex: none; border: 0; width: 22px; height: 22px; border-radius: 50%; padding: 2.5px; font: 700 10px var(--mono); color: var(--working); cursor: pointer; }
 .vc-ring span { display: grid; place-items: center; height: 100%; border-radius: 50%; background: var(--panel); }
 .vc-time-button { background: transparent; border: 0; cursor: pointer; padding: 0; }
-.voice-card .vc-history-link { width: fit-content; border: 0; background: transparent; text-decoration: underline; color: var(--muted); }
+.voice-card .vc-history-link { width: fit-content; border: 0; padding-inline: 0; background: transparent; text-decoration: underline; color: var(--muted); }
 .rh-pop { background: var(--panel); border: 1px solid var(--border); border-radius: 11px; width: min(318px,calc(100vw - 8px)); overflow: hidden; box-shadow: var(--shadow); }
 .rh-pop header,.rh-pop footer { display: flex; align-items: center; gap: 8px; padding: 9px 12px; }
 .rh-pop header { border-bottom: 1px solid var(--border-soft); font-size: 12.5px; font-weight: 600; }

@@ -122,6 +122,7 @@ const setMode = (
     | "amend-long"
     | "rapid"
     | "replace"
+    | "slow-replace"
     | "model-unclear",
 ): void => {
   // A run logs its prompt before reading the mode. Publish atomically so switching modes

@@ -544,9 +544,14 @@ compares retained parent entries and includes deletions; a boundary remains expl
 Each attempt allows 128 calls and 32 MiB of serialized successful results. Persona repository
 attempts have a 15-minute ceiling. Local Inspector repository access shares the Inspector
 Command deadline (20 minutes by default). Per-call defaults are 1 MiB, 100 items and 10 seconds.
-Blob/command buffering is also bounded at 1 MiB. A direct read of a larger blob returns `budget_exhausted`, even for a small
-requested window. Search skips oversized, binary and invalid UTF-8 blobs. Diffs report
-those paths as metadata. A missing allowed blob still fails the query. A result that
+The per-call byte limit applies to what a call returns, not to the size of the file it reads.
+The reader loads a blob up to 64 MiB, the largest object capture admits, then scrubs the
+whole text and cuts the requested line or byte window from it. A small window into a large
+file is served with the same coordinates, handles and paging as any other read. Other Git
+command output stays bounded at 1 MiB. A blob over 64 MiB returns `oversized`, which fails
+only that call: the review continues and still needs a usable query.
+Search skips oversized, binary and invalid UTF-8 blobs. Diffs report those paths as
+metadata. A missing allowed blob still fails the query. A result that
 cannot fit one item fails explicitly. Partial pages carry a
 limit and HMAC cursor bound to the snapshot, operation, normalized request and policy. Cursors
 cannot cross attempts. When a call times out after making progress, search resumes at the

@@ -155,11 +155,13 @@ const STEPS: readonly Step[] = [
   profileStop({
     id: "loop",
     ...tourStageContent("residents", "loop"),
+    // The Mode card, where a profile chooses a loop or on call. It sits under Identity, so it is
+    // on screen without scrolling, and the built-in's read-only choice shows which it uses.
     targets: [{
       target: "residents:editor",
-      side: "top",
+      side: "bottom",
       resolve: (context) =>
-        editorPart(context, 'section[aria-labelledby="resident-section-loop"]'),
+        editorPart(context, 'section[aria-labelledby="resident-section-mode"]'),
     }],
   }),
   profileStop({

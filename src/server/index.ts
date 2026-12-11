@@ -1494,6 +1494,9 @@ async function shutdown(): Promise<void> {
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
   await pauses.stop();
+  // Before the drivers drain, and awaited: a recovery scan already under way must not reopen or
+  // relaunch a resident after `stopAll` has closed every session.
+  await residentRecovery.stop();
   await sdkSessions.stopAll();
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.
@@ -1523,7 +1526,6 @@ async function shutdown(): Promise<void> {
   stopSchedules();
   stopSnoozeClock();
   await stoppingResidentLoop;
-  residentRecovery.stop();
   await residents.stop();
   // Closes the library watcher and cancels the cadence. A pass already in flight is left to
   // finish or be abandoned with the process: every write it makes is an idempotent replace of

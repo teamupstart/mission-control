@@ -35,10 +35,11 @@ test("the upgrade marks residents an older build left recoverable, and nothing e
   closeDb();
   // The database as an older build left it: no column, so no record of how anything ended.
   const raw = new DatabaseSync(join(home, "harness.db"));
-  raw.exec("ALTER TABLE sdk_sessions DROP COLUMN ended_unexpectedly_at");
+  raw.exec("ALTER TABLE sdk_sessions DROP COLUMN ended_unexpectedly_at; PRAGMA user_version = 131;");
   raw.close();
 
-  openDb();
+  const upgraded = openDb();
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 132);
   assert.equal(sdkSessionEndedUnexpectedly("sdk:stranded-resident"), true);
   assert.equal(sdkSessionEndedUnexpectedly("sdk:stranded-ship"), false, "a task that may ship keeps Session history");
   assert.equal(sdkSessionEndedUnexpectedly("sdk:completed-resident"), false);

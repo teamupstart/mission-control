@@ -315,3 +315,49 @@ test("a grant that cannot be restored does not undo a reopen or trigger a relaun
   assert.equal(managedEpisode(EPISODE)?.state, "live");
   assert.match(recorded.logs.join("\n"), /session control was not restored: grant refused/);
 });
+
+for (const [action, takeover] of [
+  ["Complete", "UPDATE managed_episodes SET state='ending', disposition='Ended without shipping' WHERE id=?"],
+  ["history Resume", "UPDATE managed_episodes SET receipt='resume-lease', claim_state='unsubmitted' WHERE id=?"],
+] as const) {
+  for (const departure of ["proven", "never proven"] as const) {
+    test(`an operator's ${action} during the departure check is never followed by a relaunch (departure ${departure})`, async () => {
+      seedEpisode();
+      let now = 1_000_000;
+      const { subject, recorded } = recovery({
+        now: () => now,
+        departureWaitMs: 0,
+        departureBlocker: async () => {
+          // The operator acts while recovery awaits the departure proof.
+          openDb().prepare(takeover).run(EPISODE);
+          now += 1;
+          return departure === "proven" ? null : "Original runtime departure is unconfirmed";
+        },
+      });
+      await subject.recover();
+      assert.deepEqual(recorded.reopened, [], "the episode is the operator's now");
+      assert.deepEqual(recorded.launched, [], "no replacement beside or after a deliberate end");
+      assert.deepEqual(recorded.completed, []);
+      assert.deepEqual(recorded.settled, [SESSION]);
+    });
+  }
+}
+
+test("stopping during an in-flight scan reopens and launches nothing, and waits for the scan", async () => {
+  seedEpisode();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { subject, recorded } = recovery({ departureBlocker: async () => { await gate; return null; } });
+  const scan = subject.recover();
+  let stopped = false;
+  const stopping = subject.stop().then(() => { stopped = true; });
+  await settled();
+  assert.equal(stopped, false, "stop waits for the scan already under way");
+  release();
+  await Promise.all([scan, stopping]);
+  assert.equal(stopped, true);
+  assert.deepEqual(recorded.reopened, []);
+  assert.deepEqual(recorded.launched, []);
+  assert.equal(managedEpisode(EPISODE)?.state, "recoverable", "left for the next start");
+  assert.deepEqual(recorded.settled, [], "its mark is kept, so the next start recovers it");
+});

@@ -149,10 +149,12 @@ export class ResidentRecovery {
     return scan;
   }
 
-  stop(): void {
+  /** Stop scanning, and wait for a scan already under way so nothing it starts outlives shutdown. */
+  async stop(): Promise<void> {
     this.stopped = true;
     for (const timer of this.retries.values()) clearTimeout(timer);
     this.retries.clear();
+    await this.scanning?.catch(() => {});
   }
 
   private async recoverRun({ run }: StoredResidentRun): Promise<void> {
@@ -175,6 +177,7 @@ export class ResidentRecovery {
         return;
       }
       const blocker = await this.deps.departureBlocker(episode);
+      if (this.stopped) return;
       if (blocker) {
         const now = this.now();
         const since = this.blockedSince.get(run.id) ?? now;
@@ -184,7 +187,20 @@ export class ResidentRecovery {
           return;
         }
         this.log(`resident run ${run.id}: ${blocker}; relaunching instead of reopening`);
-      } else if (await this.reopen(run.id, episode)) {
+      } else {
+        const reopened = await this.reopen(run.id, episode);
+        if (reopened !== "failed") {
+          // Running again, or the operator took the episode (history Resume or Complete) while
+          // departure was being checked. Either way there is nothing to replace.
+          if (reopened === "claim-refused") this.settle(run.id, episode.sessionId);
+          return;
+        }
+      }
+      if (this.stopped) return;
+      // The wait and the reopen both awaited: only a relaunch of an episode still left untouched.
+      const latest = managedEpisode(episode.id);
+      if (!latest || latest.state !== "recoverable" || latest.receipt || latest.disposition || latest.refusal) {
+        this.settle(run.id, episode.sessionId);
         return;
       }
       const outcome = await this.deps.launch(run.profileId, residentReplacementRequest(task, run, requestId));
@@ -232,15 +248,19 @@ export class ResidentRecovery {
     return recent;
   }
 
-  /** True when the session is running again; false hands the episode back for a relaunch. */
-  private async reopen(runId: string, episode: ManagedEpisode): Promise<boolean> {
-    if (!claimEpisodeInPlaceReopen(episode.id)) return false;
+  /**
+   * `reopened` when the session is running again. `claim-refused` when an operator action already
+   * owns the episode, so recovery must not replace it. `failed` when the claimed reopen did not
+   * adopt, which hands the episode back for a relaunch.
+   */
+  private async reopen(runId: string, episode: ManagedEpisode): Promise<"reopened" | "claim-refused" | "failed"> {
+    if (!claimEpisodeInPlaceReopen(episode.id)) return "claim-refused";
     try {
       await this.deps.reopen(episode.sessionId);
     } catch (error) {
       managedDeparture(episode.sessionId);
       this.log(`resident run ${runId} could not be reopened: ${error instanceof Error ? error.message : String(error)}`);
-      return false;
+      return "failed";
     }
     this.clearWait(runId);
     this.reopens.set(runId, [...this.recentReopens(runId), this.now()]);
@@ -251,7 +271,7 @@ export class ResidentRecovery {
     } catch (error) {
       this.log(`resident run ${runId}: session control was not restored: ${error instanceof Error ? error.message : String(error)}`);
     }
-    return true;
+    return "reopened";
   }
 
   /** One timer per run: a scan that finds the run still blocked leaves the armed one alone. */

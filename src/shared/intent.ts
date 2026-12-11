@@ -180,6 +180,34 @@ export const INTENT_EDITED_RATIONALE = "Edited by you:";
 export const INTENT_SUPERSEDED_RATIONALE = "Superseded by your edit:";
 /** The rationale prefix a revert writes on the Goal. */
 export const INTENT_REVERTED_RATIONALE = "Reverted by you:";
+/**
+ * The rationale prefix of a carried-over conversation's first instruction when it is the task's
+ * own dispatched prompt (phase 5): recorded as steering, because the carried intent is newer.
+ */
+export const INTENT_CARRIED_OVER_RATIONALE = "Carried over:";
+
+/** The most rows `GET /api/intent-changes` returns, newest first (plan section 1). */
+export const INTENT_LEDGER_LIMIT = 100;
+
+/**
+ * One row of the fleet-wide **Intent changes** list (phase 5): a change applied without the
+ * operator's click, with what the list needs to name its session and to offer Revert.
+ */
+export interface IntentLedgerEntry extends SessionIntentChange {
+  /** The live session's name, or null when no live session holds this conversation now. */
+  sessionName: string | null;
+  /** The task's title when the row names a task that still exists. */
+  taskTitle: string | null;
+  /** The session id to reveal the Intent tab of, when a live session still holds this conversation. */
+  liveSessionId: string | null;
+  /** Its session is live and contract C11 holds: the newest text-changing, unclicked row with a previous text. */
+  revertable: boolean;
+}
+
+/** `GET /api/intent-changes`: unclicked rows other than `opening` seeds, newest first. */
+export interface IntentChangesRead {
+  changes: IntentLedgerEntry[];
+}
 
 /** The id prefix of a queued intent notice: the outbox's mark that the daemon wrote it. */
 export const INTENT_NOTICE_TURN_PREFIX = "intent-notice:";

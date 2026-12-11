@@ -2073,7 +2073,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("schedule_next_iteration", {
-  description: "Set the next resident wake delay within your pinned profile bounds. During a turn the delay starts at completion. Returns a callId; replay that id after any unknown outcome to read the original receipt safely. A new callId is a new intent.",
+  description: "Set the next resident wake delay within your pinned profile bounds. During a turn the delay starts at completion. Returns a callId; replay that id after any unknown outcome to read the original receipt safely. A new callId is a new intent. Refused when your profile's loop is off: an on-call resident acts only when the operator messages it.",
   inputSchema: ScheduleNextIterationSchema.extend({ callId: z.string().min(1).max(200).optional() }).shape,
 }, async (input) => {
   const result = await scheduleResidentIteration(input, (body, signal) =>

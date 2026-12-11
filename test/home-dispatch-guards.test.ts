@@ -161,19 +161,22 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
   // /api/tasks/:id/intent-stop-asking, which answer 404 with `editable-intent` off, and the session
   // tools' POST /mcp/intent/read and POST /mcp/intent/propose, which answer 401 without a token.
+  // Its fleet-wide list adds GET /api/intent-changes, which answers 404 with `editable-intent` off.
   // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
   // which answer 404 with Voice off.
   // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
   // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
   // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
-  // GET /api/ui/config's default body adds the `replies` inbox category, on.
+  // GET /api/ui/config's default body adds the `replies` inbox category, on. Answering a Reply adds
+  // POST /api/voice/replies/:id/reply and POST /api/voice/replies/:id/follow-up, which answer 404
+  // with Voice off.
   // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
   // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
   // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 567);
+  assert.equal(others.length, 570);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a3e386fd072b20ae2bfd1ec73f9eb399bf921353f7234eb52bfd71687a083182");
+    "8b9ca3aea13513cc7974930377388782ce71ed41cb60abc3d3937e7c14cf8481");
 });
 
 function sourceFiles(dir: string): string[] {

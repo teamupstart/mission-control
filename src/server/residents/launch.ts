@@ -1,5 +1,5 @@
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import type { ResidentRun } from "@shared/residents.ts";
+import { residentLoops, type ResidentRun } from "@shared/residents.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import type { AgentType, SessionRuntime, Task } from "@shared/types.ts";
 import { taskRepoManifest } from "../repo-manifest.ts";
@@ -86,11 +86,18 @@ export const activeHoursContributor: ResidentLaunchContributor = {
   id: "activeHours",
   contribute({ run }) {
     const schedule = run.settings.schedule;
-    if (!schedule.enabled) return {};
+    // Active hours hold only loop wakes; a resident with no loop is never woken by one.
+    if (!schedule.enabled || !residentLoops(run.settings.loop)) return {};
     const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "the daemon's local time";
     return { standingInstructions: `### Active hours\n\nYour profile sets active hours: ${residentScheduleSummary(schedule, localZone)}. The loop wakes you only inside them. Outside them you sleep: no loop prompt is sent, and a wake that falls due, including one you request with \`schedule_next_iteration\`, waits until the next window opens. A message from the operator still reaches you at any time.` };
   },
 };
+
+/**
+ * The standing section a resident whose loop is off is launched with. It comes after the
+ * Persona and profile instructions, so it overrides any of theirs that describe a recurring loop.
+ */
+export const RESIDENT_LOOP_OFF_SECTION = `### Loop off\n\nYour profile turns the loop off, and this overrides anything above that describes recurring check-ins or iterations. Mission Control never wakes you on a cadence and sends no loop prompt. You act only when the operator messages you, answers one of your questions or resolves a review you requested. \`schedule_next_iteration\` is refused. End each turn with what you have and wait: do not promise to check back later.`;
 
 /** Ordered. Append; never reorder an existing entry, because order is delivery order. */
 export const RESIDENT_LAUNCH_CONTRIBUTORS: readonly ResidentLaunchContributor[] = [
@@ -101,6 +108,7 @@ export const RESIDENT_LAUNCH_CONTRIBUTORS: readonly ResidentLaunchContributor[] 
   { id: "durableState", contribute: ({ run }) => ({ standingInstructions:
     `### Durable resident state\n\nYour profile state directory is ${residentStateDir(run.profileId)} (RESIDENT_STATE_DIR). Read it at the start of each run. Store notes, corrections, ledgers and already-handled watermarks here. It survives restarts and profile edits; the run workspace is temporary. Concurrent runs of this profile share this directory; coordinate writes.` }) },
   activeHoursContributor,
+  { id: "loopOff", contribute: ({ run }) => residentLoops(run.settings.loop) ? {} : { standingInstructions: RESIDENT_LOOP_OFF_SECTION } },
 ];
 
 /** The composed resident additions to one launch. */

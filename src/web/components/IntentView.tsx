@@ -650,7 +650,7 @@ function IntentEditor({
 }
 
 /** Who made a change, in History's words. */
-function actorLabel(change: SessionIntentChange): string {
+export function actorLabel(change: SessionIntentChange): string {
   if (change.actor === "human") return change.surface ? `you, ${change.surface}` : "you";
   if (change.actor === "mctl") return "mctl";
   if (change.actor === "classifier") return "the classifier";
@@ -733,7 +733,8 @@ function IntentHistory({
   );
 }
 
-function IntentDiff({ before, after }: { before: string; after: string }): React.JSX.Element {
+/** The line diff History and the fleet-wide Intent changes list both draw. */
+export function IntentDiff({ before, after }: { before: string; after: string }): React.JSX.Element {
   return (
     <pre className="intent-diff" aria-label="Changes">
       {lineDiff(before, after).map((row, index) => (

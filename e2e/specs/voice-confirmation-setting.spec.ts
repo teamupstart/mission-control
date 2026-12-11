@@ -22,7 +22,7 @@ test("three placement previews persist across reload, with a toast fallback and 
     await expect(radio).toBeChecked();
   }
   await captureCard(choices, "placements");
-  await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Steve", description: "Builds and releases" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } });
   await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: true, seconds: 30 } } });
@@ -284,7 +284,7 @@ for (const [placement, label] of [["pill", "Floating pill"], ["popover", "Tray p
     await setupCards(page, daemon);
     await allowStreamDisconnect(page);
     expect((await page.request.put(daemon.baseURL + "/api/voice/confirmation", { data: { confirmation: placement } })).ok()).toBe(true);
-    expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Builds and releases" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } })).ok()).toBe(true);
     await page.clock.install({ time: new Date(Date.now() + 120_000) });
@@ -316,7 +316,7 @@ for (const [placement, label] of [["pill", "Floating pill"], ["popover", "Tray p
     await enableVoice(daemon);
     expect((await page.request.put(daemon.baseURL + "/api/voice/confirmation", { data: { confirmation: placement } })).ok()).toBe(true);
     expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: true, seconds: 30 } } })).ok()).toBe(true);
-    expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Builds and releases" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } })).ok()).toBe(true);
     await page.goto(daemon.baseURL + "/#/voice/" + placement);
@@ -370,7 +370,7 @@ for (const [placement, label] of [["pill", "Floating pill"], ["popover", "Tray p
     const radio = choices.getByRole("radio", { name: new RegExp(label) });
     await radio.check();
     await expect(radio).toBeChecked();
-    const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Builds and releases" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } });
     expect(resident.ok(), await resident.text()).toBe(true);
@@ -441,7 +441,7 @@ test("standalone held messages can be switched and recalled while a new countdow
 test("a standalone relaunch keeps its feedback and retry ID while another card occupies the surface", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   expect((await page.request.put(daemon.baseURL + "/api/voice/confirmation", { data: { confirmation: "pill" } })).ok()).toBe(true);
-  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } })).ok()).toBe(true);
   const release = Promise.withResolvers<void>();
@@ -492,7 +492,7 @@ test("a standalone relaunch keeps its feedback and retry ID while another card o
 
 test("an accepted resident relaunch keeps its retry ID across dashboard and standalone routes", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
-  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } })).ok()).toBe(true);
   const accepted = Promise.withResolvers<number>();

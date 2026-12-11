@@ -165,7 +165,7 @@ export const FEATURE_FLAGS = [
   {
     id: EDITABLE_INTENT_FLAG_ID,
     label: "Editable intent",
-    description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change.",
+    description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.",
     stage: "preview",
     sessionSetting: "Only the operator can turn on editing the intent sessions are judged against.",
     keywords: ["intent", "goal", "objective", "history", "foreman"],
@@ -382,10 +382,11 @@ export const FEATURE_FLAGS = [
     description:
       "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, " +
       "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
+      "answered with a reply or followed up with a new task as a report is, " +
       "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
     stage: "preview",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
-    keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play"],
+    keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
   },
   {
     id: VOICE_ANSWER_LENGTH_FLAG,

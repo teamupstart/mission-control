@@ -52,7 +52,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     identity: { referenceName: "Bugfix" },
     mcp: { nativeSources: "pinned" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
-    loop: { delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
+    loop: { enabled: true, delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
     authority: { inspectOtherSessions: true },
   },
   "agent-shepherd": {
@@ -61,7 +61,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     mcp: { nativeSources: "pinned" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
     board: { colorId: "amber", label: null, pin: true },
-    loop: { spendCapUsd: 40 },
+    loop: { enabled: true, spendCapUsd: 40 },
     // Its role is controlling other sessions. The grant is still only ever given by an
     // operator's desktop Launch click; see docs/residents.md#session-control.
     authority: { controlOtherSessions: true },
@@ -77,7 +77,9 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     mcp: { nativeSources: "all" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
     board: { colorId: "teal", label: null, pin: true },
-    loop: { spendCapUsd: 40 },
+    // On call: it runs its opening turn and then acts only when the operator talks to it. A
+    // running Sidekick that launched on a loop keeps looping until Restart on new profile.
+    loop: { enabled: false, spendCapUsd: 40 },
     // Like Agent Shepherd, the grant is only ever given by an operator's desktop Launch click.
     authority: { controlOtherSessions: true },
   },

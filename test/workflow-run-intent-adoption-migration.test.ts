@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
-// Schema 130: run intent adoptions on a database schema 129 wrote. The table arrives empty, an
+// Schema 131: run intent adoptions on a database schema 130 wrote. The table arrives empty, an
 // existing run reads exactly as before, and reopening is idempotent.
 
 const home = tempDir("mission-run-intent-adoption-migration-");
@@ -17,22 +17,22 @@ after(() => rmSync(home, { recursive: true, force: true }));
 const tables = (): string[] =>
   (db.openDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
 
-test("a schema 129 database gains the empty run intent adoption table", () => {
+test("a schema 130 database gains the empty run intent adoption table", () => {
   const d = db.openDb();
   d.exec(`
     DROP TABLE workflow_run_intent_adoptions;
-    PRAGMA user_version = 129;
+    PRAGMA user_version = 130;
   `);
   assert.equal(tables().includes("workflow_run_intent_adoptions"), false);
   db.closeDb();
 
   const upgraded = db.openDb();
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 130);
-  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 130);
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 131);
+  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 131);
   assert.ok(tables().includes("workflow_run_intent_adoptions"));
   assert.equal((upgraded.prepare("SELECT COUNT(*) AS n FROM workflow_run_intent_adoptions").get() as { n: number }).n, 0);
   assert.deepEqual(new WorkflowStore().listRunIntentAdoptions("run-none"), []);
 
   db.closeDb();
-  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 130);
+  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 131);
 });

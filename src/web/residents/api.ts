@@ -64,8 +64,12 @@ export function archiveResidentProfile(id: string, expectedRevision: number): Pr
 }
 
 export type ResidentControlAction = "pause" | "resume" | "run-now" | "cancel-run-now" | "restart";
-export function controlResident(id: string, action: ResidentControlAction): Promise<unknown> {
-  return residentRequest(`/api/residents/runs/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+/** `expectedRevision` (restart only): refuse unless the replacement would launch exactly this revision. */
+export function controlResident(id: string, action: ResidentControlAction, expectedRevision?: number): Promise<unknown> {
+  return residentRequest(`/api/residents/runs/${encodeURIComponent(id)}/${action}`, {
+    method: "POST",
+    ...(expectedRevision !== undefined ? { body: JSON.stringify({ expectedRevision }) } : {}),
+  });
 }
 export function fetchResidentSkills(): Promise<ResidentSkillIndex> {
   return residentRequest("/api/residents/skills", { method: "GET" });

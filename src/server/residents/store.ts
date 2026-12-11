@@ -502,7 +502,12 @@ export function reconcileBuiltinResidentProfiles(
         continue;
       }
       const stored = storedResidentSettings(builtin.id, current.revision);
-      const same = canonicalResidentJson(stored) === canonicalResidentJson(builtin.settings);
+      // Same when the bytes match, or when they read back as exactly these settings: a field this
+      // build added with a default the shipped copy states anyway (the loop's `enabled: true`) is
+      // no change, so a running built-in is not told its profile changed.
+      const shipped = canonicalResidentJson(builtin.settings);
+      const parsed = stored === null ? null : ResidentProfileRevisionSchema.safeParse(stored);
+      const same = canonicalResidentJson(stored) === shipped || (!!parsed?.success && canonicalResidentJson(parsed.data) === shipped);
       if (same && current.archived_at === null) continue;
       const revision = same ? current.revision : current.revision + 1;
       if (!same) insertRevision(d, builtin.id, revision, builtin.settings, at);

@@ -14,10 +14,17 @@ import type { PersonaView } from "@shared/workflow.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { LibraryRailGroup, LibraryRailRow } from "../library/LibraryRail.tsx";
 import { ResidentProfileEditor } from "./ResidentProfileEditor.tsx";
+import { residentMode } from "./ResidentModeChip.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
 /** A built-in's rail tag: an application-owned identity, as the Library marks its own. */
 const BUILTIN_TAGS = [{ label: "built-in", tone: "system" }] as const;
+
+/** The rail's tags for a profile: built-in, then its mode (loop or on call). */
+function residentRailTags(profile: ResidentProfile) {
+  const mode = { label: residentMode(profile.settings.loop).chip, tone: "quiet" } as const;
+  return profile.builtin ? [...BUILTIN_TAGS, mode] : [mode];
+}
 
 /** The rail row's distinguishing facts: whose role it is, and on which harness. */
 export function residentProfileFact(profile: ResidentProfile, personas: readonly PersonaView[]): string {
@@ -176,7 +183,7 @@ export function ResidentsPage({
                     className="resident-list-item"
                     name={profile.name}
                     detail={residentProfileFact(profile, personas)}
-                    tags={BUILTIN_TAGS}
+                    tags={residentRailTags(profile)}
                     selected={!creating && profile.id === selectedId}
                     tooltip={`Open ${profile.name}, which ships with Mission Control`}
                     onSelect={() => onSelect(profile.id)}
@@ -191,6 +198,7 @@ export function ResidentsPage({
                   className="resident-list-item"
                   name={profile.name}
                   detail={residentProfileFact(profile, personas)}
+                  tags={residentRailTags(profile)}
                   selected={!creating && profile.id === selectedId}
                   tooltip={`Open ${profile.name}`}
                   onSelect={() => onSelect(profile.id)}
@@ -252,6 +260,7 @@ export function ResidentsPage({
               onLaunch={onLaunch}
               onDuplicate={duplicate}
               onCreatePersona={onCreatePersona}
+              liveRuns={runs.filter((run) => run.profileId === shown.id)}
             />
           ) : (
             <section className="workflow-empty resident-empty">

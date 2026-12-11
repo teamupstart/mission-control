@@ -19,6 +19,9 @@ import {
   RESIDENT_MARKER_LABEL_MAX,
   defaultResidentMarkerLabel,
   newResidentMcpSettings,
+  residentCadenceLabel,
+  residentLoopInvalidFields,
+  residentLoops,
   residentMarkerColor,
   residentMcpRefKey,
   type ResidentAgent,
@@ -44,6 +47,7 @@ import { SPEAKER_VOICE_IDS, speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG } from "
 import { useSpeaker } from "../components/SpeakerToggle.tsx";
 import { residentAccentStyle } from "./marker.ts";
 import { McpAllSourcesConfirm } from "./McpAllSourcesConfirm.tsx";
+import { RESIDENT_MODES } from "./ResidentModeChip.tsx";
 import { residentMcpRefTarget, residentMcpSelectable, useResidentMcpCatalog } from "./mcp-catalog.ts";
 
 /**
@@ -84,11 +88,44 @@ const CREATE_PERSONA_OPTION = "__create-persona__";
  * none edits another's entry.
  */
 export interface ResidentEditorSection {
-  id: ResidentProfileSectionId;
-  title: string;
+  /**
+   * The schema section it edits, or `mode`: the loop's on/off switch, drawn as a card of its own
+   * at the top of the profile though it is stored in the `loop` section.
+   */
+  id: ResidentProfileSectionId | "mode";
+  /** A heading, or one that follows the draft (Loop and guardrails reads Compaction when on call). */
+  title: string | ((draft: ResidentProfileRevision) => string);
   /** One line under the heading saying what the section decides. */
-  blurb: string;
+  blurb: string | ((draft: ResidentProfileRevision) => string);
   Body: (props: ResidentEditorSectionProps) => React.JSX.Element;
+  /** Hide the card for this draft, keeping what it holds for when it comes back. */
+  hidden?: (draft: ResidentProfileRevision) => boolean;
+}
+
+/**
+ * The resident's mode: on a loop, or on call. Stored as `loop.enabled`. The settings that only
+ * mean something on a loop are hidden when it is off and kept for when it is turned back on.
+ */
+function ModeSection({ draft, update, disabled }: ResidentEditorSectionProps): React.JSX.Element {
+  const loops = residentLoops(draft.loop);
+  const choose = (enabled: boolean) => update("loop", { ...draft.loop, enabled });
+  return <div className="resident-fields resident-mode">
+    <div className="resident-mode-options" role="radiogroup" aria-label="Mode">
+      {([[true, RESIDENT_MODES.loop], [false, RESIDENT_MODES.onCall]] as const).map(([enabled, mode]) => (
+        <label key={mode.chip} className={`resident-mode-option${loops === enabled ? " is-selected" : ""}`}>
+          <Tooltip label={enabled ? "Wake on the profile's cadence with the loop prompt" : "Act only when you message it, answer or review"}>
+            <input type="radio" name="resident-mode" checked={loops === enabled} disabled={disabled} onChange={() => choose(enabled)} />
+          </Tooltip>
+          {mode.title}
+          <span className="field-hint resident-mode-detail">{enabled ? `Wakes every ${residentCadenceLabel(draft.loop.delaySeconds, "long")} with the loop prompt and paces itself.` : mode.detail}</span>
+        </label>
+      ))}
+    </div>
+    {!loops && <p className="field-hint resident-mode-note">
+      If its Persona or instructions describe recurring check-ins, it is told at launch that its loop is off and to act only when
+      you message it. No loop prompt, no requested wakes, and no iteration or spend caps or active hours apply.
+    </p>}
+  </div>;
 }
 
 /**
@@ -304,7 +341,7 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
           >
             <option value="">harness default</option>
             <ModelCatalogOptions catalog={resolveModels(agent, model ?? "")}
-              optionSuffix={(choice) => residentModelSpendAvailable(agent, choice.id) ? null : "spend cap unavailable"} />
+              optionSuffix={(choice) => !residentLoops(draft.loop) || residentModelSpendAvailable(agent, choice.id) ? null : "spend cap unavailable"} />
           </select>
         </Tooltip>
       </label>
@@ -727,24 +764,31 @@ function McpSection({ draft, update, disabled }: ResidentEditorSectionProps): Re
 
 function ResidentLoopSection({ draft, update, disabled, spendUnavailable }: ResidentEditorSectionProps): React.JSX.Element {
   const loop = draft.loop;
-  const numeric = [
+  const loops = residentLoops(loop);
+  // On call the loop's own fields are hidden but still saved and validated: an invalid one stays
+  // shown, marked invalid, so the operator can correct what blocks Save.
+  const invalid = residentLoopInvalidFields(loop);
+  const shown = (key: string) => loops || key === "contextThreshold" || invalid.has(key);
+  const numeric = ([
     ["delaySeconds", "Wake cadence (seconds)"], ["minDelaySeconds", "Minimum requested delay (seconds)"],
     ["maxDelaySeconds", "Maximum requested delay (seconds)"], ["iterationCap", "Iterations per 24 hours"],
     ["spendCapUsd", "Spend per 24 hours (USD)"], ["contextThreshold", "Compact at context (%)"],
-  ] as const;
-  return <div className="resident-fields resident-loop">
+  ] as const).filter(([key]) => shown(key));
+  return <div className={`resident-fields resident-loop${loops ? "" : " is-on-call"}`}>
     <div className="resident-loop-text">
-      <label className="field"><span className="field-label">Loop prompt</span>
-        <textarea className="field-input" value={loop.prompt} disabled={disabled}
+      {shown("prompt") && <label className="field"><span className="field-label">Loop prompt</span>
+        <textarea className="field-input" value={loop.prompt} disabled={disabled} aria-invalid={invalid.has("prompt") || undefined}
           onChange={(e) => update("loop", { ...loop, prompt: e.target.value })} />
-      </label>
+      </label>}
       <label className="field"><span className="field-label">Compaction focus</span>
         <input className="field-input" value={loop.compactionFocus} disabled={disabled} aria-describedby="resident-compaction-focus-hint"
           onChange={(e) => update("loop", { ...loop, compactionFocus: e.target.value })} />
       </label>
       <p id="resident-compaction-focus-hint" className="field-hint">{RESIDENT_COMPACTION_FOCUS_HINT}</p>
       <p className="field-hint">Compaction before wakes is active. Native backstop: {capabilitiesFor(draft.execution.agent).residentCompaction?.nativeBackstop ? "active" : "unavailable on this harness"}.</p>
-      <p className="field-hint">Guardrails pause the resident. Clear a cap to disable it. Profile edits apply on the next launch.</p>
+      {loops
+        ? <p className="field-hint">Guardrails pause the resident. Clear a cap to disable it. Profile edits apply on the next launch.</p>
+        : <p className="field-hint">On call, a turn that ends above the threshold is compacted while the resident stands by, and your next message restates its standing task. The loop's cadence and caps are kept for when you switch back to a loop.</p>}
     </div>
     <div className="resident-loop-limits">
       {numeric.map(([key, label]) => <label className="field resident-loop-limit" key={key}>
@@ -752,12 +796,12 @@ function ResidentLoopSection({ draft, update, disabled, spendUnavailable }: Resi
         <input className="field-input" type="number" min="1" step={key === "spendCapUsd" ? "0.01" : "1"}
           id={key === "spendCapUsd" ? "resident-spend-cap" : undefined}
           aria-describedby={key === "spendCapUsd" && spendUnavailable ? "resident-cap-spend" : undefined}
-          aria-invalid={key === "spendCapUsd" && !!spendUnavailable && loop.spendCapUsd !== null}
+          aria-invalid={invalid.has(key) || (key === "spendCapUsd" && !!spendUnavailable && loop.spendCapUsd !== null)}
           value={loop[key] ?? ""} disabled={disabled}
           onChange={(e) => update("loop", { ...loop, [key]: e.target.value === "" && (key === "iterationCap" || key === "spendCapUsd") ? null : Number(e.target.value) })} />
       </label>)}
     </div>
-    {spendUnavailable && <div className="field resident-loop-spend">
+    {loops && spendUnavailable && <div className="field resident-loop-spend">
       <p id="resident-cap-spend" className="field-hint resident-problem" role="status">{spendUnavailable}</p>
       {loop.spendCapUsd !== null && <Tooltip label="Disable the spend guardrail for future launches; keep the selected model">
         <button type="button" className="btn btn-ghost" disabled={disabled}
@@ -988,6 +1032,12 @@ export const RESIDENT_EDITOR_SECTIONS: readonly ResidentEditorSection[] = [
     Body: IdentitySection,
   },
   {
+    id: "mode",
+    title: "Mode",
+    blurb: "Whether this resident keeps working on its own, or acts only when you talk to it.",
+    Body: ModeSection,
+  },
+  {
     id: "persona",
     title: "Persona",
     blurb: "Who the agent is, if a Library Persona says it. Its guidance arrives as standing instructions, never as a message.",
@@ -1017,9 +1067,17 @@ export const RESIDENT_EDITOR_SECTIONS: readonly ResidentEditorSection[] = [
     blurb: "Choose a repository for a task worktree, or no repository for a private directory removed when the run ends.",
     Body: WorkspaceSection,
   },
-  { id: "loop", title: "Loop and guardrails", blurb: "Cadence, self-pacing and rolling 24-hour limits.", Body: ResidentLoopSection },
+  {
+    id: "loop",
+    title: (draft) => residentLoops(draft.loop) ? "Loop and guardrails" : "Compaction",
+    blurb: (draft) => residentLoops(draft.loop)
+      ? "Cadence, self-pacing and rolling 24-hour limits."
+      : "When the conversation is compacted. On call, nothing wakes the resident, so no cadence or caps apply.",
+    Body: ResidentLoopSection,
+  },
   {
     id: "schedule",
+    hidden: (draft) => !residentLoops(draft.loop),
     title: "Active hours",
     blurb: "The days and hours the loop may wake this resident. Outside them it stays running but sleeps.",
     Body: ActiveHoursSection,

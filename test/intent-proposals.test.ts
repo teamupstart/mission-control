@@ -663,7 +663,7 @@ test("an identical ordinary question already pending is not reported as a filed 
   const s = opened(registry, "occupied");
   classifierCard(registry, reviews, s, "write the docs instead");
   const review = card(registry, s);
-  // The same question with no stored proposal: an ordinary review, as one from before schema 129.
+  // The same question with no stored proposal: an ordinary review, as one from before schema 130.
   db.openDb().prepare("DELETE FROM intent_proposals WHERE review_id = ?").run(review.id);
   const filing = proposals.fileIntentProposal(registry, reviews, {
     sessionId: s.id, source: "classifier", proposed: "Write the docs", instruction: "write the docs instead",

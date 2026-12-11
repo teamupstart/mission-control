@@ -18,6 +18,7 @@ Mission Control's product reference is organized by feature below.
 - [Recurring missions](recurring-missions.md)
 - [Multi-agent ensembles](ensembles.md)
 - [Residents](residents.md): long-running agents launched from resident profiles.
+- [Copilot](copilot.md): Mission Control's built-in guide, its generated knowledge digest and its docs lookup tools, behind the `copilot` preview.
 - [Pipelines (external SDLC engines)](pipelines.md)
 - [Archives](archives.md)
 - [Attention, alerts, and away mode](attention-and-alerts.md)

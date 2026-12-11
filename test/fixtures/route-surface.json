@@ -483,6 +483,8 @@
   "POST /mcp/awaiting/clear": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/blocker": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/blocker/clear": "401 {\"error\":\"unauthorized\"}",
+  "POST /mcp/copilot/docs/read": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"copilot\"}",
+  "POST /mcp/copilot/docs/search": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"copilot\"}",
   "POST /mcp/ensembles/submit": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/file-comments/replies": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/intent/propose": "401 {\"error\":\"unauthorized\"}",

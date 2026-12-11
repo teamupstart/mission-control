@@ -642,6 +642,26 @@ async function smokeModPlugin(name) {
 }
 
 /**
+ * Copilot's docs index (`dist/copilot/docs-index.json`): the packaged app has no `docs/`, so the
+ * lookup tools answer only from this file. A build that skipped it ships a Copilot that can search
+ * nothing.
+ */
+async function smokeCopilotDocsIndex() {
+  const path = resolve("dist/copilot/docs-index.json");
+  if (!existsSync(path)) {
+    fail(`the build is missing ${path}; run npm run build:copilot-knowledge`);
+    return;
+  }
+  const index = JSON.parse(await readFile(path, "utf8"));
+  const keys = new Set((index.sections ?? []).map((section) => section.key));
+  if (index.version !== 1 || !keys.has("docs/copilot.md#copilot") || !keys.has("docs/voice.md#turning-voice-on")) {
+    fail("the Copilot docs index is not a version 1 index of this checkout's docs");
+    return;
+  }
+  console.log(`[smoke] Copilot docs index carries ${keys.size} doc sections`);
+}
+
+/**
  * Prove the second Vite entry is a real isolated document and Mermaid remains outside
  * the dashboard's initial static import graph. A missing file would otherwise be answered
  * by the daemon's SPA fallback, which looks like a successful HTTP load until the bridge
@@ -992,6 +1012,7 @@ try {
   fail(`Factory Droid probe: ${error instanceof Error ? error.message : String(error)}`);
 }
 await smokeMermaidRenderer();
+await smokeCopilotDocsIndex();
 // This server is a separate capability boundary from the Mission MCP smoke above.
 try {
   await (await import("./smoke-repository-mcp.mjs")).smokeRepositoryMcp();

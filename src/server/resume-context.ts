@@ -1,6 +1,8 @@
 import type { Task } from "@shared/types.ts";
 import { terminalLaunchEnvironment } from "./agent-environment.ts";
 import { kindMissionMcpRequirement, type MissionMcpTool } from "./mission-mcp.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "./feature-flags/index.ts";
 import type { ResumeContext, ResumeSource } from "./harness/resume.ts";
 import { resolveDispatchAdvisor, resolveDispatchModel } from "./harnesses.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
@@ -13,7 +15,10 @@ export function resumeContext(
   ensembleMember: boolean,
   managedLaunch = false,
 ): ResumeContext {
-  const tools = new Set<MissionMcpTool>(task ? kindMissionMcpRequirement(task, null, evidence)?.tools : []);
+  // The intent tools a launch with the preview on pre-approved stay pre-approved on its resume.
+  const tools = new Set<MissionMcpTool>(task
+    ? kindMissionMcpRequirement(task, null, evidence, featureEnabled(EDITABLE_INTENT_FLAG_ID))?.tools
+    : []);
   if (evidence) tools.add("submit_workflow_evidence");
   if (ensembleMember) tools.add("submit_ensemble_result");
   const extraDirs = task ? [task.worktreePath, ...task.extraRepos.map((repo) => repo.worktreePath)]

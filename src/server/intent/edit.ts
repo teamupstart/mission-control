@@ -150,12 +150,17 @@ export function editIntent(
   const { change } = written;
   // The edit has committed: a failing subscriber must not turn it into an error the operator
   // retries against a version that no longer exists, nor stop the session being told.
-  try {
-    prepared.publish();
-    closing?.publish();
-  } catch (error) {
-    console.error(`[intent] publishing the edit of ${sessionId} failed:`, error instanceof Error ? error.message : String(error));
-  }
+  // Each publication is contained on its own: a throwing Goal subscriber must not leave the
+  // superseded card pending in the Registry, where no later read could close it.
+  const publish = (what: string, step: () => void): void => {
+    try {
+      step();
+    } catch (error) {
+      console.error(`[intent] publishing ${what} for ${sessionId} failed:`, error instanceof Error ? error.message : String(error));
+    }
+  };
+  publish("the edit", () => prepared.publish());
+  if (closing) publish("the superseded intent card", () => closing.publish());
   // After the commit, like every daemon turn: the notice reports a change that already happened.
   // The caller gets the outcome too, so the operator learns when the session was not told.
   const notice = sendIntentNotice(sessionId, intentChangedNotice(version, objective), change?.id);

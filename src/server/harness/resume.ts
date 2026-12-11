@@ -5,7 +5,7 @@ import { agentSubprocessEnv, dropPaneIdentityEnv } from "../agent-subprocess-env
 import { workUnitEnv } from "../agent-work-unit.ts";
 import { STATE_DIR, resumeGuardPath } from "../config.ts";
 import { missionToolsAvailability } from "../mission-tools.ts";
-import { MISSION_MCP_TOOLS, missionMcpDescriptor, resolveMissionMcpRuntime, verifyMissionMcpTools,
+import { missionMcpDescriptor, missionMcpVocabulary, resolveMissionMcpRuntime, verifyMissionMcpTools,
   type MissionMcpDescriptor, type MissionMcpTool } from "../mission-mcp.ts";
 import { FIXED_OS_EXECUTABLES } from "../executables/catalog.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
@@ -15,6 +15,8 @@ import { LAUNCH_SCRIPT_FILE } from "../terminal/launch-process.ts";
 import { beginResumeLaunch, createResumeLease, reconcileResumeLeases, resumeLeaseRoot,
   revokeResumeLease, writeResumeRecord, type ResumeLease } from "../terminal/resume-lease.ts";
 import { harnessFor, resumeArgvFor } from "./index.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { prepareSessionSkills, sessionSkillsTrustTarget } from "../skills/delivery.ts";
 
@@ -122,16 +124,26 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     // launched this conversation without tools on either runtime, so being managed asks it to
     // carry nothing; tools the task itself requires still refuse below, exactly as dispatch does.
     const carriesTools = harness.missionTools !== null;
+    const vocabulary = missionMcpVocabulary(featureEnabled(EDITABLE_INTENT_FLAG_ID));
     const requiredTools = [...new Set([...context.requiredTools,
-      ...(session.runtime === "sdk" && carriesTools ? MISSION_MCP_TOOLS : [])])];
+      ...(session.runtime === "sdk" && carriesTools ? vocabulary : [])])];
     const needsTools = (carriesTools && context.managed) || requiredTools.length > 0;
-    if (needsTools && requiredTools.length === 0) requiredTools.push(...MISSION_MCP_TOOLS);
+    if (needsTools && requiredTools.length === 0) requiredTools.push(...vocabulary);
     let descriptor: MissionMcpDescriptor | null = null;
     let instrumented = false;
     let toolsEnv: Record<string, string> = {};
     // The launch's snapshot, carried whether or not this resume is managed: a conversation whose
     // task is gone resumes unmanaged and still has the rules it launched with.
     const standingInstructions = standingInstructionsForResume(session.agentSessionId ?? session.id);
+    // A resumed terminal agent gets a fresh private skill folder, owned by this lease's home,
+    // which its guard holds for as long as the agent runs. Nothing unless session delivery holds.
+    // Prepared first, so a harness that carries it in its private home builds that home with it.
+    const sessionSkills = prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
+      trustTarget: await sessionSkillsTrustTarget(session.agent, "terminal", {
+        forwardsAgentEnvironment: context.forwardsAgentEnvironment ?? context.resolveNamedEnvironment !== undefined,
+      }),
+    });
+    const sessionSkillsDir = sessionSkills.directory;
     if (needsTools) {
       const available = await missionToolsAvailability(session.agent);
       if (!available.available) throw new Error(available.reason ?? "Mission tools are unavailable");
@@ -147,24 +159,19 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
         if (!checked.ok) throw new Error(checked.reason);
       }
       const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home, cwd: session.cwd,
-        requiredTools, standingInstructions });
+        requiredTools, standingInstructions, sessionSkillsDir });
       argv.push(...rendered.args);
       toolsEnv = rendered.env ?? {};
       instrumented = rendered.instrumented;
-    } else if (standingInstructions && harness.resumeStandingInstructions) {
-      const rendered = await harness.resumeStandingInstructions({ stateHome: lease.home, cwd: session.cwd, standingInstructions });
+    } else if ((standingInstructions || sessionSkillsDir) && harness.resumeStandingInstructions) {
+      const rendered = await harness.resumeStandingInstructions({ stateHome: lease.home, cwd: session.cwd, standingInstructions,
+        sessionSkillsDir });
       argv.push(...rendered.args);
       toolsEnv = rendered.env ?? {};
     }
     const scope = harness.multiRepoDispatch;
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));
-    // A resumed terminal agent gets a fresh private skill folder, owned by this lease's home,
-    // which its guard holds for as long as the agent runs. Nothing unless session delivery holds.
-    argv.push(...prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
-      trustTarget: await sessionSkillsTrustTarget(session.agent, "terminal", {
-        forwardsAgentEnvironment: context.forwardsAgentEnvironment ?? context.resolveNamedEnvironment !== undefined,
-      }),
-    }).args);
+    argv.push(...sessionSkills.args);
     const advisor = context.advisorModel && harness.advisor
       ? { args: harness.advisor.launchArgs(context.advisorModel), env: harness.advisor.launchEnv(context.advisorModel) }
       : { args: [], env: {} };

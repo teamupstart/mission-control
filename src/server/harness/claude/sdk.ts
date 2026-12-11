@@ -1784,7 +1784,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // REFUSED rather than started: keeping the built-in would let the session ask a
       // decision with no room for its context, and removing it with no replacement would
       // leave the agent no way to ask at all. Checked before anything is started.
-      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null);
+      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null, opts.preapprovedMissionTools ?? []);
       if (!askChannel) {
         throw new Error(
           "Claude sessions on the Agent SDK runtime ask every decision through Mission Control's " +

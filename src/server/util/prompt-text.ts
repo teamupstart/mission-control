@@ -32,3 +32,15 @@ export function clampPrompt(text: string, cap = PROMPT_CAP): string {
   const tail = Math.min(PROMPT_TAIL, Math.floor(cap / 2));
   return `${text.slice(0, cap - tail)} […] ${text.slice(-tail)}`;
 }
+
+/** The marker `clampPrompt` puts where it elides the middle. */
+const ELISION = " […] ";
+
+/**
+ * `clampPrompt` with the elision marker counted inside the cap, for a field whose length is
+ * validated again later (an intent card's text must still fit `INTENT_MAX` when accepted as is).
+ * Text at or under the cap is returned unchanged.
+ */
+export function clampPromptWithin(text: string, cap: number): string {
+  return text.length <= cap ? text : clampPrompt(text, cap - ELISION.length);
+}

@@ -1098,7 +1098,7 @@ export function ConsoleDetail({
               key={session.id}
               sessionId={session.id}
               // A card opening or closing rereads the tab too: its banner and switch come from the read.
-              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}`}
+              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}`}
               onOpenReview={(reviewId) => view.onOpenReviews(session.id, reviewId)}
             />
           </div>

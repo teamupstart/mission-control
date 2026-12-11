@@ -450,6 +450,8 @@ pauses.start();
 const sdkSessions: SdkSupervisor = new SdkSupervisor(registry, { pause: pauses });
 const pendingTurns = new PendingTurnManager(registry, sdkSessions, {
   unseenReports: session => unseenReportsNote(reports.openReportsBy(reports.authorFor(session).key)),
+  // Bound lazily: the resident loop is built below, and no turn is claimed before startup ends.
+  prefaceTurn: (session, turnId) => residentLoop.prefaceHumanTurn(session, turnId),
 });
 // The portable archive library and its disposable index. CONSTRUCTED here, above `TaskManager`,
 // and that ordering is load-bearing rather than tidy: the TaskManager constructor's startup

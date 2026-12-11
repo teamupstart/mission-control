@@ -34,7 +34,7 @@ async function launch(daemon: DaemonHandle, name: string): Promise<ResidentProfi
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" }, // The fake measures 18% context for this catalog model.
     // Above the 10% threshold after the launch turn, so Run now compacts before it wakes.
-    loop: { delaySeconds: 3600, minDelaySeconds: 1, maxDelaySeconds: 3600, contextThreshold: 10 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 1, maxDelaySeconds: 3600, contextThreshold: 10 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, instructions: RUN_BRIEF, requestId: `launch-${profile.id}` });
   return profile;
@@ -105,6 +105,8 @@ test("the profile editor says what Compaction focus adds to, and what follows ev
   await page.goto(`${daemon.baseURL}/#/residents`);
   await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button", { name: "New" }).click();
   const editor = page.getByRole("region", { name: "New resident profile" });
+  // A new profile starts on call; the loop's own fields show once it is put on a loop.
+  await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
   const guardrails = editor.getByRole("region", { name: "Loop and guardrails" });
   const focus = guardrails.getByLabel("Compaction focus", { exact: true });
   await expect(focus).toHaveValue("");

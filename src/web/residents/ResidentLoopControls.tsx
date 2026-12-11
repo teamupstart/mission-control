@@ -4,7 +4,8 @@ import { residentRestartRequestId } from "@shared/residents.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { authorizeResidentLaunch } from "../lib/session-control-authorization.ts";
 import { controlResident, type ResidentControlAction } from "./api.ts";
-import { residentLoopActions, residentLoopPresentation, type ResidentLoopDetails } from "./loop-presentation.ts";
+import { residentLoopActions, residentLoopPresentation, residentMarkOnCall, type ResidentLoopDetails } from "./loop-presentation.ts";
+import { requestComposerFocus } from "../lib/composer-focus.ts";
 import type { ResidentSessionMark } from "./marker.ts";
 import { ResidentRestartPromptContext } from "./restart-prompt.ts";
 
@@ -40,7 +41,7 @@ export function ResidentLoopStatusLine({ loop, session, tags = false }: {
     return <span className="resident-loop-status resident-loop-tags" aria-label="Resident loop status">
       <span className="resident-loop-tag-row">
         <span className={`resident-loop-tag is-${tone}`}>{label}</span>
-        <span className="resident-loop-tag">{iteration}</span>
+        {iteration && <span className="resident-loop-tag">{iteration}</span>}
         {next && <span className="resident-loop-tag">{next}</span>}
         {queued && <span className="resident-loop-tag is-queued">{queued}</span>}
       </span>
@@ -71,10 +72,14 @@ export interface ResidentLoopFeedbackBinding {
 const idleFeedback: ResidentLoopFeedback = { busy: false, error: null };
 
 /** Every resident surface sends the same run controls and renders the same refusal. */
-export function ResidentLoopControls({ mark, menu = false, feedback }: {
+export function ResidentLoopControls({ mark, menu = false, feedback, sessionId, onTalk }: {
   mark: ResidentSessionMark;
   menu?: boolean;
   feedback?: ResidentLoopFeedbackBinding;
+  /** The run's session, for Talk to it: put the caret in its reply box. */
+  sessionId?: string | null;
+  /** Show the conversation Talk to it focuses. Absent where it is already on screen. */
+  onTalk?: () => void;
 }): React.JSX.Element | null {
   const [localFeedback, setLocalFeedback] = useState(idleFeedback);
   const { busy, error } = feedback ? feedback.value ?? idleFeedback : localFeedback;
@@ -103,6 +108,10 @@ export function ResidentLoopControls({ mark, menu = false, feedback }: {
   };
   // The click only stops propagation so a press does not also open the row beneath.
   return <span className="resident-loop-controls" role="presentation" onClick={(event) => event.stopPropagation()}>
+    {residentMarkOnCall(mark) && sessionId && <Tooltip label={`Open ${mark.name}'s conversation with the reply box ready; your message is what wakes it`}>
+      <button type="button" role={menu ? "menuitem" : undefined} className="btn btn-ghost"
+        onClick={() => { requestComposerFocus(sessionId); onTalk?.(); }}>Talk to it</button>
+    </Tooltip>}
     {residentLoopActions(mark).map(({ label, action }, index) => (
       <Tooltip key={index} label={actionDescriptions[action]}>
         <button type="button" role={menu ? "menuitem" : undefined} className="btn btn-ghost" disabled={busy}

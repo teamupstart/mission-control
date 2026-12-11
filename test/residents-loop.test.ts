@@ -1095,3 +1095,135 @@ test("a window that closes while a compaction runs sends no wake after it; the w
   await elapse(1);
   assert.match(f.calls.at(-1)!, /mission-resident:run:2/, "the held wake goes out when Monday's window opens");
 });
+
+// ---- on call: the loop turned off ----
+
+test("on call: the opening turn stands by, no cadence ever wakes it, and Run now and pacing are refused", async () => {
+  const f = fixture({ enabled: false, delaySeconds: 1, minDelaySeconds: 1 }); const loop = f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null, "nothing is scheduled after the opening turn");
+  f.advance(3_600_000); f.patch({}); await flush();
+  assert.deepEqual(f.calls, [], "no loop prompt is ever sent");
+  await assert.rejects(loop.runNow("run"), /loop is off/);
+  assert.throws(() => loop.schedule(f.session, { delaySeconds: 60, reason: "check CI", callId: "c1" }), /Your loop is off/);
+  assert.throws(() => state.paceResident("run", { delaySeconds: 60, reason: "", callId: "c2" }, 1, f.now), /Your loop is off/);
+  assert.equal(f.run().iteration, 1, "only the launch counted");
+});
+
+test("on call: a human turn is answered and the resident stands by again, without a wake or an iteration", async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  f.human(); await flush();
+  assert.equal(f.run().loopState, "working");
+  f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.rows().length, 1, "only the launch row");
+});
+
+test("on call: a turn ending above the threshold compacts once while idle, and the next human message carries the restatement", async () => {
+  const f = fixture({ enabled: false }); const loop = f.loop(); await flush();
+  f.human("first"); f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "compacted, and no loop prompt followed");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1, "compaction is not an iteration");
+  assert.match(f.focuses[0]!, new RegExp(RESIDENT_COMPACTION_FOCUS.slice(0, 40)));
+  f.patch({ meta: meta({ contextPct: 5 }) }); await flush();
+  assert.deepEqual(f.calls, ["compact"], "no second compaction for the same turn");
+  // The restatement prefaces the operator's next message, and its delivery settles it.
+  const preface = loop.prefaceHumanTurn(f.session, "second");
+  assert.ok(preface?.startsWith(RESIDENT_RESTATEMENT_HEADING));
+  assert.match(preface!, /The operator's message follows\.$/);
+  f.human("second"); await flush();
+  assert.equal(state.residentRestatementOwed("run"), false);
+  assert.equal(loop.prefaceHumanTurn(f.session, "third"), null, "settled: the next message carries none");
+});
+
+test("on call: a compaction that leaves context high stands by with a reason, never pauses, and waits for the next message", async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  f.setCompact(async () => { f.calls.push("compact"); return 90; });
+  f.human(); f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.match(f.run().wakeReason ?? "", /tried again after your next message/);
+  f.patch({}); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "no chain of compactions on its own");
+  f.human(); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact", "compact"], "the next human turn earns another try");
+  f.setCompact(async () => { throw new Error("harness refused"); });
+  f.human(); f.complete(); await flush(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.match(f.run().wakeReason ?? "", /Compaction failed: harness refused/);
+});
+
+test("on call: a looping resident's restatement still rides on its wake, never on a human message", async () => {
+  const f = fixture(); const loop = f.loop(); await flush();
+  f.compacted();
+  assert.equal(loop.prefaceHumanTurn(f.session, "human"), null);
+});
+
+test("on call: restart recovery stands a compaction it interrupted by, without pausing or sending anything", async () => {
+  const f = fixture({ enabled: false }); const first = f.loop(); await flush(); await first.stop();
+  state.beginResidentCompaction("run");
+  f.advance(3_600_000);
+  f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().wakeReason, "Compaction interrupted by daemon restart.");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.deepEqual(f.calls.filter(call => call !== "compact"), []);
+});
+
+test("on call: a daemon restart restores a standing-by resident idle, arms no wake and sends nothing", async () => {
+  const f = fixture({ enabled: false, delaySeconds: 60, minDelaySeconds: 60 }); const first = f.loop(); await flush();
+  f.human(); f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  await first.stop();
+  f.advance(3_600_000);
+  f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting", "restored standing by, not paused");
+  assert.equal(f.run().nextWakeAt, null, "no wake is armed on restore");
+  f.advance(3_600_000); f.patch({}); await flush();
+  assert.deepEqual(f.calls, [], "nothing is sent after the restore, however long it waits");
+  assert.equal(f.run().iteration, 1, "only the launch counted");
+  assert.equal(f.rows().length, 1, "no new iteration row");
+});
+
+test("on call: a daemon restart never compacts a standing-by resident above the threshold; the next human turn may", async () => {
+  // A turn ended above the threshold and its one compaction left context high; then the daemon restarted.
+  const f = fixture({ enabled: false }); const first = f.loop(); await flush();
+  f.setCompact(async () => { f.calls.push("compact"); return 90; });
+  f.human(); f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"]);
+  await first.stop();
+  f.advance(3_600_000);
+  f.loop(); await flush(); await flush();
+  f.patch({}); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "the restart sends nothing, a compaction included");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  f.human(); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact", "compact"], "the operator's next turn earns another try");
+});
+
+test("on call: idle compaction starts at the threshold, not below it", async () => {
+  // The default threshold is 70%: a turn ending at 69% stands by uncompacted; one ending at 70% compacts.
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  assert.equal(f.run().settings.loop.contextThreshold, 70);
+  f.human("below"); f.patch({ meta: meta({ contextPct: 69 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, [], "69% is below the threshold");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(state.residentRestatementOwed("run"), false, "no compaction, so no restatement is owed");
+  f.human("at"); f.patch({ meta: meta({ contextPct: 70 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "70% meets the threshold");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+});
+
+test("on call: Resume after a pause stands by rather than arming a wake", async () => {
+  const f = fixture({ enabled: false }); const loop = f.loop(); await flush();
+  loop.pause("run"); loop.resume("run"); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.deepEqual(f.calls, []);
+});

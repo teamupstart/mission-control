@@ -24,7 +24,7 @@ test("send that to Luna resends a message a stopped resident never received, onc
   async ({ dashboard: page, daemon }) => {
     await setupCards(page, daemon, 3);
     const luna = await runningAgent(page, daemon, "Luna");
-    const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } });
     expect(resident.ok(), await resident.text()).toBe(true);

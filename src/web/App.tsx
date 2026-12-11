@@ -224,7 +224,7 @@ import { isBuiltinResidentProfileId } from "@shared/residents.ts";
 import { pinnedResidentSessions, residentMarksBySession, residentMarkTitle, residentReplacementsBySession } from "./residents/marker.ts";
 import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesResidentDrawerFilter, residentDrawerEntries, residentDrawerGroups, residentEntryAmber } from "./residents/ResidentsDrawer.tsx";
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
-import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields } from "./residents/loop-presentation.ts";
+import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
 import { PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
@@ -3192,6 +3192,7 @@ export function App(): React.JSX.Element {
             residentFields.push(
               RESIDENT_LOOP_CONTROLS_LABEL,
               ...residentLoopActions(mark).map(({ label }) => label),
+              residentMarkOnCall(mark) ? "Talk to it" : null,
               residentLoopFeedback.get(mark.runId)?.error ?? null,
             );
           }

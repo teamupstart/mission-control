@@ -246,7 +246,7 @@ test("the default pill opens inactive and the keyboard focus command reaches Can
     await expect(dashboard.locator(".app")).toBeVisible();
     await enableVoice(daemon);
     expect((await dashboard.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: true, seconds: 30 } } })).ok()).toBe(true);
-    expect((await dashboard.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    expect((await dashboard.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } })).ok()).toBe(true);
     const main = await app.browserWindow(dashboard);
@@ -297,7 +297,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     const dashboard = await app.firstWindow();
     await expect(dashboard.locator(".app")).toBeVisible();
     await setupCards(dashboard, daemon);
-    expect((await dashboard.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    expect((await dashboard.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } })).ok()).toBe(true);
     const dashboardWindow = await app.browserWindow(dashboard);

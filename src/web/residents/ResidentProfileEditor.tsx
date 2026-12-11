@@ -9,6 +9,9 @@ import type { HarnessesConfig } from "@shared/protocol.ts";
 import { fetchHarnessesConfig } from "../lib/api.ts";
 import {
   newResidentMcpSettings,
+  residentCadenceLabel,
+  residentLoops,
+  residentRestartRequestId,
   ResidentProfileRevisionSchema,
   ResidentProfileRevisionRequestSchema,
   type ResidentAgent,
@@ -16,24 +19,35 @@ import {
   type ResidentProfile,
   type ResidentProfileRevision,
   type ResidentProfileSectionId,
+  type ResidentRunSummary,
 } from "@shared/residents.ts";
 import type { PersonaView } from "@shared/workflow.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import {
   ResidentRequestError,
   archiveResidentProfile,
+  controlResident,
   createResidentProfile,
   updateResidentProfile,
 } from "./api.ts";
 import { RESIDENT_EDITOR_SECTIONS } from "./editor-sections.tsx";
 import { WorkflowConfirmModal, type WorkflowConfirmRequest } from "../workflows/WorkflowConfirmModal.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
+import { authorizeResidentLaunch } from "../lib/session-control-authorization.ts";
+import { ResidentRestartPromptContext } from "./restart-prompt.ts";
+import { ResidentModeConfirm } from "./ResidentModeConfirm.tsx";
 
 const BlankDraftSections = ResidentProfileRevisionSchema.omit({ identity: true, mcp: true });
 
+/** A new profile starts on call: its loop is off until the operator chooses one. */
 export function blankResidentDraft(): ResidentProfileRevision {
   const sections = BlankDraftSections.parse({});
-  return { ...sections, identity: { name: "", description: "" }, mcp: newResidentMcpSettings(sections.execution.agent) };
+  return {
+    ...sections,
+    identity: { name: "", description: "" },
+    mcp: newResidentMcpSettings(sections.execution.agent),
+    loop: { ...sections.loop, enabled: false },
+  };
 }
 
 /** The first thing wrong with a draft, in the operator's words, or null when it can be saved. */
@@ -61,6 +75,7 @@ export function ResidentProfileEditor({
   onCreatePersona,
   seed,
   archivedElsewhere = false,
+  liveRuns = [],
 }: {
   /** The profile being edited, or null for a new one. The parent keys this per profile. */
   profile: ResidentProfile | null;
@@ -80,6 +95,8 @@ export function ResidentProfileEditor({
   onDirtyChange?: (dirty: boolean) => void;
   /** Open the Library's blank Persona editor, offered at the end of the Persona picker. */
   onCreatePersona?: () => void;
+  /** This profile's live runs: a save that switches its mode offers to restart them. */
+  liveRuns?: readonly ResidentRunSummary[];
 }): React.JSX.Element {
   const [draft, setDraft] = useState<ResidentProfileRevision>(() => profile?.settings ?? seed ?? blankResidentDraft());
   // A built-in ships with Mission Control and is replaced on upgrade: nothing here can save it.
@@ -94,6 +111,8 @@ export function ResidentProfileEditor({
   const tourDuplicateRef = useTourTargetRef<HTMLButtonElement>("residents:duplicate");
   const tourLaunchRef = useTourTargetRef<HTMLButtonElement>("residents:launch");
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
+  const [confirmMode, setConfirmMode] = useState(false);
+  const promptToComplete = useContext(ResidentRestartPromptContext);
   const setDirty = (next: boolean): void => {
     setDirtyState(next);
     onDirtyChange?.(next);
@@ -143,7 +162,8 @@ export function ResidentProfileEditor({
   const spendModel = draft.execution.model ?? (harnesses
     ? resolveLaunchModel(harnesses, draft.execution.agent, "resident", null, null).model
     : undefined);
-  const spendUnavailable = spendModel === undefined
+  // An on-call resident runs no guardrails: its stored cap is hidden and never enforced.
+  const spendUnavailable = !residentLoops(draft.loop) ? null : spendModel === undefined
     ? harnesses === undefined
       ? "Checking spend cap availability for the harness default. Wait for settings to load, choose a priced Model, or clear Spend per 24 hours (USD)."
       : "Could not check spend cap availability for the harness default. Reload to retry, choose a priced Model, or clear Spend per 24 hours (USD)."
@@ -161,8 +181,8 @@ export function ResidentProfileEditor({
   const problem = residentDraftProblem(saveDraft) ?? spendProblem;
 
   /** Save the draft, on top of `expectedRevision` - the base, or a newer one the operator chose to overwrite. */
-  async function save(expectedRevision = base?.revision ?? null): Promise<void> {
-    if (problem || busy) return;
+  async function save(expectedRevision = base?.revision ?? null): Promise<ResidentProfile | null> {
+    if (problem || busy) return null;
     setBusy(true);
     setError(null);
     try {
@@ -173,11 +193,36 @@ export function ResidentProfileEditor({
       setDraft(saved.settings);
       setDirty(false);
       onSaved(saved);
+      return saved;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save this profile");
+      return null;
     } finally {
       setBusy(false);
     }
+  }
+
+  /** Save, asking first when the save switches an existing profile between a loop and on call. */
+  function requestSave(): void {
+    if (base && residentLoops(base.settings.loop) !== residentLoops(draft.loop)) setConfirmMode(true);
+    else void save();
+  }
+
+  /** Save, then restart every live run of this profile on the saved revision. */
+  async function saveAndRestart(): Promise<void> {
+    const runs = [...liveRuns];
+    const saved = await save();
+    if (!saved) return;
+    let failure: string | null = null;
+    for (const run of runs) {
+      // Each replacement is a new launch, armed with its own click as Restart on new profile is.
+      authorizeResidentLaunch({ requestId: residentRestartRequestId(run.id), profileId: saved.id, revision: saved.revision });
+      try { await controlResident(run.id, "restart"); }
+      catch (cause) { failure = cause instanceof Error ? cause.message : String(cause); }
+    }
+    if (failure) setError(`Saved, but a restart failed: ${failure}`);
+    // One replaced run is offered for completion here; with several, each old session's band offers it.
+    else if (runs.length === 1) promptToComplete?.(runs[0]!.taskId);
   }
 
   /** Discard the draft and adopt the revision saved elsewhere. */
@@ -281,7 +326,7 @@ export function ResidentProfileEditor({
               type="button"
               className="btn"
               disabled={busy || !dirty || problem !== null || conflict !== null || archivedElsewhere}
-              onClick={() => void save()}
+              onClick={requestSave}
             >
               {busy ? "Saving…" : "Save"}
             </button>
@@ -355,13 +400,13 @@ export function ResidentProfileEditor({
       {error && <p className="resident-error" role="alert">{error}</p>}
       {!error && dirty && problem && <p className="field-hint resident-problem">{problem}</p>}
       <div className="resident-cards">
-        {RESIDENT_EDITOR_SECTIONS.map(({ id, title: heading, blurb, Body }) => (
+        {RESIDENT_EDITOR_SECTIONS.filter(({ hidden }) => !hidden?.(draft)).map(({ id, title, blurb, Body }) => (
           <section key={id} className={`resident-section resident-editor-card resident-editor-card-${id}`} aria-labelledby={`resident-section-${id}`}>
-            <h4 id={`resident-section-${id}`}>{heading}</h4>
+            <h4 id={`resident-section-${id}`}>{typeof title === "function" ? title(draft) : title}</h4>
             <p className="resident-section-blurb">
               {id === "identity" && resolveFeatureFlag(VOICE_FLAG, featureFlags)
                 ? "Residents are addressed by their profile name unless a reference name is set."
-                : blurb}
+                : typeof blurb === "function" ? blurb(draft) : blurb}
             </p>
             <Body draft={draft} update={update} changeHarness={changeHarness} useMcpDefault={!base && !seed && !mcpEdited} personas={personas} disabled={busy || readOnly} onCreatePersona={onCreatePersona} spendUnavailable={spendUnavailable} profileId={profile?.id ?? null} />
           </section>
@@ -369,6 +414,15 @@ export function ResidentProfileEditor({
         {profile && <ResidentState key={profile.id} profileId={profile.id} profileName={profile.name} />}
       </div>
       {confirm && <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />}
+      {confirmMode && base && <ResidentModeConfirm
+        name={draft.identity.name.trim() || base.name}
+        loops={residentLoops(draft.loop)}
+        cadence={residentCadenceLabel(draft.loop.delaySeconds)}
+        liveRuns={liveRuns.length}
+        onClose={() => setConfirmMode(false)}
+        onSave={() => { setConfirmMode(false); void save(); }}
+        onSaveAndRestart={() => { setConfirmMode(false); void saveAndRestart(); }}
+      />}
     </section>
   );
 }

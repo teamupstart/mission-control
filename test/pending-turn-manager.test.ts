@@ -92,7 +92,7 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 2_000):
 function sdkFixture(
   name: string,
   send: (text: string) => Promise<"started" | null>,
-  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean } = {},
+  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean; prefaceTurn?: (session: unknown, turnId: string) => string | null } = {},
 ) {
   const registry = new Registry();
   const id = `sdk:${name}`;
@@ -116,7 +116,7 @@ function sdkFixture(
         return send(turn.text);
       },
     },
-    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }) },
+    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }), ...(options.prefaceTurn && { prefaceTurn: options.prefaceTurn }) },
   );
   manager.start();
   return { registry, manager, id, key, calls };
@@ -4213,3 +4213,22 @@ for (const agent of ["claude", "codex", "pi"] as const) {
     });
   }
 }
+
+test("a preface the daemon owes is put ahead of the operator's words at claim, and only the words are theirs", async () => {
+  const prefaced: string[] = [];
+  const f = sdkFixture("preface", async () => "started", {
+    prefaceTurn: (_session, turnId) => { prefaced.push(turnId); return prefaced.length === 1 ? "## Your standing task, restated" : null; },
+  });
+  working(f.registry, f.id);
+  f.manager.submit(f.id, "What is blocking the release?");
+  f.manager.submit(f.id, "And the docs?");
+  idle(f.registry, f.id);
+  await tick();
+  assert.deepEqual(f.calls, ["## Your standing task, restated\n\nWhat is blocking the release?"]);
+  working(f.registry, f.id);
+  idle(f.registry, f.id);
+  await tick();
+  assert.equal(f.calls[1], "And the docs?", "a turn with nothing owed goes out as written");
+  assert.equal(prefaced.length, 2, "asked once per claimed turn");
+  f.manager.stop();
+});

@@ -284,7 +284,7 @@ test("a running resident's question card follows its renamed profile only with V
     identity: { name: "Release Captain" },
     persona: { personaId: "builtin:code-risk-reviewer" },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "spoken-rename" });
   const residentCwd = async () => (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.kind === "resident")?.cwd;
@@ -313,7 +313,7 @@ test("a resident's question in the split inbox is named by its profile name in i
     persona: { personaId: "builtin:code-risk-reviewer" },
     execution: { model: "claude-fable-5" },
     board: { colorId: "violet" },
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   expect(profile.settings.identity.referenceName).toBe("Scout");
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "scout-inbox" });

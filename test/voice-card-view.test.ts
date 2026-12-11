@@ -213,3 +213,19 @@ test("each resend notice shows its sentence, a too-old one keeps its words, and 
   // Any other cancelled card keeps its plain receipt, whatever routing detail it carries.
   assert.doesNotMatch(render({ ...notice("picked", "scripted: mention", [{ target, text: "check CI" }]) }), /scripted/);
 });
+
+test("every candidate card puts its rows in one capped list, with the heading, hint and Cancel outside it", () => {
+  const agents = Array.from({ length: 20 }, (_, i) => ({ kind: "agent" as const, id: "a" + i, title: "Agent " + i, detail: "" }));
+  const questions = agents.map(row => ({ ...row, kind: "question" as const }));
+  for (const [reason, candidates, heading] of [["unaddressed-hold", agents, "Who is this for?"], ["focus-unsure", agents, "Focus which?"],
+    ["", questions, "Which question?"]] as const) {
+    const card: VoiceCard = { id: "many", state: "unsure", reason, deadline: null, openQuestions: 0,
+      parts: [{ target: null, text: "check the deploy logs" }], candidates: [...candidates] };
+    const html = renderToStaticMarkup(createElement(VoiceCardView, { card, actions, operation }));
+    const list = html.match(new RegExp(`<div class="vc-candidates" role="group" aria-label="${heading.replace("?", "\\?")}">(.*?)</div><div class="vc-row">`))?.[1];
+    assert.ok(list, heading + " wraps its rows in the capped list");
+    assert.equal(list.match(/<button [^>]*class="vc-roster"/g)?.length, 20);
+    assert.doesNotMatch(list, />Cancel</);
+    assert.match(html, new RegExp(`<b>${heading.replace("?", "\\?")}</b>`));
+  }
+});

@@ -59,7 +59,10 @@ export function globalDelivery(agent: AgentType, deps: DeliveryDeps = defaultDel
 export interface SessionSkillsLaunch {
   /** Argv for a `launch-args` runtime. */
   args: readonly string[];
-  /** The bundle root, for a runtime that passes it through its SDK. Null otherwise. */
+  /**
+   * The bundle root, for a runtime that passes it through its SDK (`sdk-option`) or links its
+   * skills into the launch's private home (`home-overlay`). Null otherwise.
+   */
   directory: string | null;
   /** The skill ids the delivered bundle holds. Empty when nothing is delivered. */
   skills: readonly string[];
@@ -155,7 +158,7 @@ export function prepareSessionSkills(
     const root = realpathSync(bundle.root);
     const skills = bundle.manifest.skills;
     if (delivery.kind === "launch-args") return { args: delivery.args(root), directory: null, skills, problems };
-    if (delivery.kind === "sdk-option") return { args: [], directory: root, skills, problems };
+    if (delivery.kind === "sdk-option" || delivery.kind === "home-overlay") return { args: [], directory: root, skills, problems };
     // A runtime shape this phase does not launch: nothing carries the folder, so it must not stay.
     discardSessionBundle(bundle.key);
     return { ...NOTHING, problems };

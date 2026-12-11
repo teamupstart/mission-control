@@ -14,6 +14,7 @@ import type {
   PromptedRecoveryClaim,
 } from "@shared/protocol.ts";
 import {
+  INTENT_MAX,
   PROMPTED_DECISION_GAPS_MAX,
   PROMPTED_DECISION_GAP_DETAIL_MAX,
   PROMPTED_DECISION_GAP_ID_MAX,
@@ -158,7 +159,7 @@ import type { IntentMismatchTrigger } from "@shared/intent.ts";
 import {
   decideImmediateHeldGapDelivery,
   decideShipShepherd,
-  intentMismatchEscalation,
+  intentMismatchGate,
   shipRecoveryBrief,
 } from "./ship-shepherd.ts";
 import type {
@@ -1391,7 +1392,9 @@ function intentGapLine(gap: { path?: string | null; detail: string }): string {
 /**
  * Draft a replacement intent and file Foreman's mismatch card for the episode `intent` names. A
  * failed draft files the card with the current intent in the box rather than losing the question.
- * Returns what the daemon answered; a refusal changes nothing and the next pass reads the state again.
+ * `asked` when the operator now has a card for the conversation: this one, or one the daemon says is
+ * already open. Any other refusal changes nothing and returns `not-asked`, so the caller goes on as
+ * the preview off would.
  */
 async function fileIntentMismatchCard(
   client: ForemanClient,
@@ -1402,7 +1405,7 @@ async function fileIntentMismatchCard(
   reason: string,
   gaps: string[],
   transcript: TranscriptMessage[],
-): Promise<"filed" | "refused"> {
+): Promise<"asked" | "not-asked"> {
   const drafted = await observeModel("review", cfg, session, () => draftProposedIntent({
     currentIntent: intent.objective,
     reason,
@@ -1417,35 +1420,38 @@ async function fileIntentMismatchCard(
     trigger,
     reason: oneLine(reason, 2_000),
     gaps: gaps.slice(0, 10),
-    proposedIntent: drafted.kind === "draft" ? drafted.proposedIntent : intent.objective,
+    // The fallback is the current intent, cut to what the card's box and Accept can hold.
+    proposedIntent: drafted.kind === "draft" ? drafted.proposedIntent : intent.objective.trim().slice(0, INTENT_MAX),
   });
   if (filing.kind === "filed") {
     log(`${session.name}: asked the operator whether the intent is out of date (${trigger}, review ${filing.reviewId})`);
-    return "filed";
+    return "asked";
   }
+  if (filing.kind === "refused" && filing.state === "open") return "asked";
   log(`${session.name}: intent mismatch card not filed (${filing.kind === "disabled" ? "the preview is off" : filing.error})`);
-  return "refused";
+  return "not-asked";
 }
 
 /**
- * The mismatch gate in front of a pre-PR held-gap escalation (plan section 4c, budget spent). With
- * the preview on, Foreman asks the operator about the intent once per episode before it escalates:
+ * The mismatch gate in front of a pre-PR held-gap delivery (plan section 4c). With the preview on,
+ * Foreman asks the operator about the intent once per episode before it escalates a spent budget:
  * `none` drafts and files the card in place of the escalation, `open` waits for the answer, and after
  * an answer (`kept` or `closed`) the escalation goes ahead as today, but only for a held verdict
- * newer than the answer, so a Keep is followed by at least one new verification first. The recovery
- * budget itself is untouched. True when the escalation goes ahead.
+ * newer than the answer, so a Keep is followed by at least one new verification first. A held-gap
+ * recovery waits while a card is open and never repeats gaps the operator's answer already sent. The
+ * recovery budget itself is untouched. True when the delivery goes ahead.
  */
-async function heldEscalationProceeds(
+async function heldGapDeliveryProceeds(
   client: ForemanClient,
   cfg: ForemanConfig,
   candidate: ShipRecoveryCandidate,
   previews: PassPreviews,
 ): Promise<boolean> {
   const { decision, session } = candidate;
-  // Decided without a read when it cannot matter: the preview is off, or this is not a held-gap escalation.
-  if (intentMismatchEscalation(decision, null, previews.editableIntent) === "proceed") return true;
+  // Decided without a read when it cannot matter: the preview is off, or the gaps are not held gaps.
+  if (!previews.editableIntent || decision.reason !== "held_gaps") return true;
   const read = await client.intentMismatch(session.id).catch(() => null);
-  const gate = intentMismatchEscalation(decision, read, previews.editableIntent);
+  const gate = intentMismatchGate(decision, read, previews.editableIntent);
   if (gate !== "file" || read === null || read === "disabled" || decision.kind !== "escalate") return gate === "proceed";
   const [goal, window] = await Promise.all([
     client.goal(session.id).catch(() => null),
@@ -1661,7 +1667,7 @@ async function runShipShepherd(
       }
     }
 
-    if (decision.kind === "escalate" && !await heldEscalationProceeds(client, cfg, { ...candidate, decision }, previews)) continue;
+    if (!await heldGapDeliveryProceeds(client, cfg, { ...candidate, decision }, previews)) continue;
     const delivered = await deliverShipRecovery(
       client,
       { ...candidate, decision },
@@ -2908,15 +2914,14 @@ export async function processPromptedWrapup(
   if (plan.kind === "hold") {
     // The verifier judged the intent itself out of date (plan section 4c). The cycle is consumed as
     // held, as for any hold; then, once per episode, the operator is asked instead of the gaps going
-    // to recovery. An episode the operator already answered is an ordinary hold.
+    // to recovery. An episode the operator already answered is an ordinary hold, and so is a card the
+    // daemon would not take: the next verification that judges the intent stale asks again.
     if (intentReview && result.verdict.intentStale) {
       const read = await client.intentMismatch(current.session.id).catch(() => null);
       if (read !== null && read !== "disabled" && read.episodeKey === candidate.episodeKey
-        && (read.state === "none" || read.state === "open")) {
-        if (read.state === "none") {
-          await fileIntentMismatchCard(client, cfg, current.session, intentGuard, "stale",
-            result.verdict.intentStale.reason, blockingDecisionGaps(trackedDecisionGaps).map(intentGapLine), window.messages);
-        }
+        && (read.state === "open" || (read.state === "none" && await fileIntentMismatchCard(client, cfg, current.session,
+          intentGuard, "stale", result.verdict.intentStale.reason, blockingDecisionGaps(trackedDecisionGaps).map(intentGapLine),
+          window.messages) === "asked"))) {
         log(`${session.name}: prompted wrap-up held - the intent looks out of date; ${read.state === "none" ? "asked" : "waiting for"} the operator`);
         return true;
       }
@@ -2942,7 +2947,7 @@ export async function processPromptedWrapup(
           latestSessions,
           "immediate-held",
         );
-        if (recovery && (recovery.decision.kind !== "escalate" || await heldEscalationProceeds(client, cfg, recovery, previews))) {
+        if (recovery && await heldGapDeliveryProceeds(client, cfg, recovery, previews)) {
           const payload = recovery.decision.kind === "recover" ? recovery.decision.payload : null;
           const delivered = await deliverShipRecovery(
             client,

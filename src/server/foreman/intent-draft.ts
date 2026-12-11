@@ -39,10 +39,13 @@ export type IntentDraftResult =
   | { kind: "draft"; proposedIntent: string }
   | { kind: "failed"; reason: string };
 
-/** The operator's own recent messages: user turns no automation authored, newest last. */
+/**
+ * The operator's own recent messages: user turns no automation authored, newest last. A turn whose
+ * sender could not be established (`originUnresolved`) may be delegated, so it is not counted.
+ */
 export function recentOperatorMessages(transcript: readonly TranscriptMessage[]): string[] {
   return transcript
-    .filter((m) => m.role === "user" && m.origin === undefined && m.text.trim())
+    .filter((m) => m.role === "user" && m.origin === undefined && !m.originUnresolved && m.text.trim())
     .slice(-OPERATOR_MESSAGES_MAX)
     .map((m) => (m.text.length > OPERATOR_MESSAGE_CHARS ? `${m.text.slice(0, OPERATOR_MESSAGE_CHARS)}…` : m.text).trim());
 }

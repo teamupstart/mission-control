@@ -3141,6 +3141,8 @@ async function runIntentStalePass(opts: {
   budgetSpent?: boolean;
   /** Foreman's draft call answers with text that is not a draft. */
   draftFails?: boolean;
+  /** The daemon refuses the card with an error that names no open card. */
+  filingRefused?: boolean;
   /** Fields laid over the session's goal record, such as the operator's confirmation. */
   goal?: Partial<typeof shipGoalRecord> & { operatorConfirmedAt?: number; operatorConfirmedVersion?: number };
 }) {
@@ -3188,6 +3190,7 @@ async function runIntentStalePass(opts: {
     if (p === "/api/sessions/s1/intent/mismatch") {
       if (!opts.preview) return { status: 404, json: { error: "This feature is disabled.", feature: "editable-intent" } };
       if (_req.method === "POST") {
+        if (opts.filingRefused) return { status: 500, json: { error: "the card could not be stored" } };
         settledAt = Date.now();
         return { status: 201, json: { reviewId: "review-mismatch" } };
       }
@@ -3265,6 +3268,15 @@ for (const mismatch of ["none", "open", "kept", "closed"] as const) {
     }
   });
 }
+
+test("a stale-intent card the daemon will not take falls back to today's hold: the gaps are delivered", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", filingRefused: true });
+  assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 1, out);
+  assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 1, `the hold goes on as the preview off would\n${out}`);
+  const injects = stub.to("POST", "/api/sessions/s1/inject");
+  assert.equal(injects.length, 1, out);
+  assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+});
 
 test("with the preview off a held verdict is today's: no intent review, no mismatch route, gaps delivered", async () => {
   const { stub, out, calls } = await runIntentStalePass({ preview: false, mismatch: "none" });

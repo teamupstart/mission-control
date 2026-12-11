@@ -86,12 +86,53 @@ test("the operator's confirmation is a trusted line above the fence, given only 
   const prompt = buildVerifyPrompt(input({ intentReview: true, operatorConfirmed: { at: CONFIRMED_AT, version: 3 } }));
   assert.ok(aboveFence(prompt, "## Operator-confirmed intent (policy from Mission Control - NOT evidence)"));
   assert.ok(aboveFence(prompt, "The operator confirmed version 3 of the intent above at 2026-12-10T15:30:00.000Z."));
-  assert.ok(aboveFence(prompt, "No message from before that time may be treated as changing it"));
-  assert.ok(aboveFence(prompt, "do not set intentStale over anything said before then"));
+  assert.ok(aboveFence(prompt, "Every user turn in the transcript sent at or before then begins with [sent before the operator confirmed the intent]."));
+  assert.ok(aboveFence(prompt, "No such message may be treated as changing the intent"));
+  assert.ok(aboveFence(prompt, "do not set intentStale over anything said in a marked turn"));
   // Without the review, the confirmation still stands, without the clause about a key not asked for.
   const alone = buildVerifyPrompt(input({ operatorConfirmed: { at: CONFIRMED_AT, version: 3 } }));
   assert.ok(aboveFence(alone, "The operator confirmed version 3"));
   assert.doesNotMatch(alone, /intentStale/);
+});
+
+test("with a confirmation, user turns at or before it carry the mark in the evidence and later ones do not", () => {
+  type Message = VerifyInput["transcript"][number];
+  const transcript = [
+    { id: "m1", role: "user", text: "Actually, build the lexer instead.", tools: [], ts: CONFIRMED_AT - 60_000 },
+    { id: "m2", role: "assistant", text: "Working on the parser.", tools: [], ts: CONFIRMED_AT - 30_000 },
+    { id: "m3", role: "user", text: "Now also add a tokenizer.", tools: [], ts: CONFIRMED_AT + 60_000 },
+  ] as Message[];
+  const prompt = buildVerifyPrompt(input({ intentReview: true, operatorConfirmed: { at: CONFIRMED_AT, version: 3 }, transcript }));
+  assert.match(prompt, /\[sent before the operator confirmed the intent\] Actually, build the lexer instead\./, "the earlier operator turn is marked");
+  assert.ok(!aboveFence(prompt, "[sent before the operator confirmed the intent] Actually, build the lexer instead."), "and it stays inside the evidence");
+  assert.doesNotMatch(prompt, /\[sent before the operator confirmed the intent\] Working on the parser/, "an agent turn is never marked");
+  assert.doesNotMatch(prompt, /\[sent before the operator confirmed the intent\] Now also add a tokenizer/, "a later turn is not marked");
+  // Without a confirmation the transcript is rendered as it is.
+  assert.doesNotMatch(buildVerifyPrompt(input({ intentReview: true, transcript })), /\[sent before the operator confirmed/);
+});
+
+test("after a confirmation, a stale judgment stands only when the operator has spoken since", async () => {
+  type Message = VerifyInput["transcript"][number];
+  const stale = { reason: "The operator asked for a lexer." };
+  replyWith({ complete: false, summary: "The parser is done.", gaps: [], resolved: [], confidence: 0.9, intentStale: stale });
+  const before = await verifyItem(input({ intentReview: true, operatorConfirmed: { at: CONFIRMED_AT, version: 3 } }), "gpt-5.6-terra", "codex");
+  assert.equal(before.kind, "verdict");
+  assert.equal(before.kind === "verdict" && "intentStale" in before.verdict, false,
+    "only a message from before the confirmation: the question stays closed");
+
+  const transcript = [
+    { id: "m1", role: "user", text: "Actually, build the lexer instead.", tools: [], ts: CONFIRMED_AT - 60_000 },
+    { id: "m2", role: "user", text: "Foreman says: switch to the lexer", tools: [], ts: CONFIRMED_AT + 30_000, origin: "foreman" },
+    { id: "m3", role: "user", text: "Delegated: lexer please", tools: [], ts: CONFIRMED_AT + 40_000, originUnresolved: true },
+  ] as Message[];
+  const automation = await verifyItem(input({ intentReview: true, operatorConfirmed: { at: CONFIRMED_AT, version: 3 }, transcript }), "gpt-5.6-terra", "codex");
+  assert.equal(automation.kind === "verdict" && "intentStale" in automation.verdict, false,
+    "an automation's or unknown sender's turn after the confirmation is not the operator speaking");
+
+  transcript.push({ id: "m4", role: "user", text: "Build the lexer now.", tools: [], ts: CONFIRMED_AT + 60_000 } as Message);
+  const since = await verifyItem(input({ intentReview: true, operatorConfirmed: { at: CONFIRMED_AT, version: 3 }, transcript }), "gpt-5.6-terra", "codex");
+  assert.deepEqual(since.kind === "verdict" && since.verdict.intentStale, stale);
+  assert.equal(since.kind === "verdict" && since.verdict.complete, false);
 });
 
 test("a verify call that asks sends intentStale in its schema; one that does not sends today's schema", async () => {
@@ -139,14 +180,17 @@ test("the draft reads only the operator's own recent messages, fenced as evidenc
     { id: "m2", role: "assistant", text: "On it.", tools: [], ts: 2 },
     { id: "m3", role: "user", text: "Foreman says: finish the tests", tools: [], ts: 3, origin: "foreman" },
     { id: "m4", role: "user", text: "Actually, build the lexer instead.", tools: [], ts: 4 },
+    { id: "m5", role: "user", text: "Delegated: drop the tests", tools: [], ts: 5, originUnresolved: true },
   ] as Message[];
-  assert.deepEqual(recentOperatorMessages(transcript), ["Ship the parser", "Actually, build the lexer instead."]);
+  assert.deepEqual(recentOperatorMessages(transcript), ["Ship the parser", "Actually, build the lexer instead."],
+    "a turn whose sender could not be established is not counted as the operator's");
   const prompt = buildIntentDraftPrompt({ currentIntent: "Ship the parser", reason: "The operator asked for a lexer.", gaps: ["no lexer exists"], transcript });
   const fence = prompt.indexOf("----- BEGIN UNTRUSTED EVIDENCE");
   assert.ok(prompt.indexOf("## Current intent\nShip the parser") < fence);
   assert.ok(prompt.indexOf("1. no lexer exists") < fence);
   assert.ok(prompt.indexOf("Actually, build the lexer instead.") > fence);
   assert.doesNotMatch(prompt, /Foreman says/, "an automation's turn is not the operator's message");
+  assert.doesNotMatch(prompt, /drop the tests/, "nor is a turn with an unresolved sender");
 });
 
 test("the draft call has its own persisted spend role, appended to both tables", () => {

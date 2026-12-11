@@ -215,9 +215,20 @@ export async function verifyItem(
   );
   if (r.kind !== "ok") return { kind: "failed", reason: r.reason };
   const verdict = r.value as QueueVerdict;
+  // After the operator confirmed this intent, only something the operator said since can reopen it:
+  // a stale judgment with no operator message after the confirmation is dropped, whatever the model
+  // read into older turns.
+  if (verdict.intentStale && input.operatorConfirmed && !operatorSpokeSince(input.transcript, input.operatorConfirmed.at)) {
+    delete verdict.intentStale;
+  }
   // An out-of-date intent is never a finished one, whatever the verdict says beside it.
   if (verdict.intentStale) verdict.complete = false;
   return { kind: "verdict", verdict };
+}
+
+/** Whether the operator's own words (a user turn no automation or unknown sender wrote) came after `at`. */
+function operatorSpokeSince(transcript: VerifyInput["transcript"], at: number): boolean {
+  return transcript.some((m) => m.role === "user" && m.origin === undefined && !m.originUnresolved && m.ts > at);
 }
 
 /**

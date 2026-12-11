@@ -467,7 +467,10 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
     // Keep on Foreman's card: the gaps go to the session once, from the daemon, whatever the
     // keep-ship-tasks-moving setting says and without spending Foreman's recovery budget. The same
     // notice tells a session whose wording joined the card not to propose it again.
-    sendIntentNotice(p.sessionId, intentKeptWithGapsNotice(goal.objectiveVersion, p.gaps ?? [], sessionProposed));
+    // Not retried: the card is settled. A session that could not take the gaps is named in the log.
+    if (sendIntentNotice(p.sessionId, intentKeptWithGapsNotice(goal.objectiveVersion, p.gaps ?? [], sessionProposed)) !== "sent") {
+      console.error(`[intent] ${id}: the operator kept the intent, but the gaps did not reach session ${p.sessionId}`);
+    }
   } else if (sessionProposed) {
     sendIntentNotice(p.sessionId, intentKeptNotice(goal.objectiveVersion));
   }

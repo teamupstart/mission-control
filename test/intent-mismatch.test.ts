@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { realpathSync, rmSync } from "node:fs";
 import { after, beforeEach, test } from "node:test";
 import type { Session } from "../src/shared/types.ts";
+import { reportBucket } from "../src/shared/session.ts";
+import { INTENT_MAX } from "../src/shared/protocol.ts";
 import { INTENT_NOTICE_LEAD, INTENT_PROPOSAL_DECISION, type IntentMismatchRead } from "../src/shared/intent.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -57,13 +59,13 @@ const guard = (version = 1, revision = 1, objective = INTENT) =>
   ({ objective, objectiveVersion: version, promptRevision: revision, episodeKey: `intent:${version}:${revision}` });
 
 /** A Foreman-invited SDK session (an SDK session's implicit invite) with intent "Ship the parser" and a task. */
-function opened(name: string): { session: Session; taskId: string } {
+function opened(name: string, intent = INTENT): { session: Session; taskId: string } {
   const session = registry.registerSdkSession({ id: `sdk:${name}`, agent: "claude", name, cwd: `/wt/${name}`, agentSessionId: `agent:${name}` });
-  registry.captureAcceptedPrompt(session.id, INTENT, `agent:${name}`);
+  registry.captureAcceptedPrompt(session.id, intent, `agent:${name}`);
   registry.resolveGoal(session.id, {
-    objective: INTENT, text: INTENT, source: "model", relationship: "initial",
+    objective: intent, text: intent, source: "model", relationship: "initial",
     rationale: "opening request", objectiveVersion: 1, resolvedPromptRevision: 1, pendingPrompts: [],
-  }, INTENT);
+  }, intent);
   const taskId = `task-${name}`;
   registry.upsertTask(mkTask({ id: taskId, sessionId: session.id, status: "running", worktreePath: session.cwd }));
   assert.notEqual(registry.getSession(session.id)?.foremanInvite, null, "an SDK session is Foreman-invited");
@@ -115,10 +117,21 @@ test("the episode reads none, files one card, then reads open; a second card for
   assert.equal(review.intentProposal?.canStopAsking, false, "a Foreman card has no stop-asking checkbox");
   assert.match(review.body ?? "", /Gaps Foreman found\n1\. src\/lexer\.ts: no lexer exists/);
   assert.equal((await state(session.id)).state, "open");
+  // The card holds the session for the operator, so the ship shepherd's recovery skips it
+  // (`humanOwnsSession`): no held gaps reach the session before the answer sends them once.
+  assert.equal(reportBucket(registry.getSession(session.id)!), "needs-you");
 
   const again = await file(session.id, filing({ trigger: "budget_spent" }));
   assert.equal(again.status, 409);
   assert.equal(((await again.json()) as { state: string }).state, "open");
+});
+
+test("an intent longer than the editor allows is still the guard Foreman files against", async () => {
+  const long = `Ship the parser. ${"Keep every token's position. ".repeat(400)}`.trim();
+  assert.ok(long.length > INTENT_MAX);
+  const { session } = opened("long", long);
+  const res = await file(session.id, filing({ expectedIntent: guard(1, 1, long) }));
+  assert.equal(res.status, 201, await res.clone().text());
 });
 
 test("a filing against an intent that moved on is refused, and so is one while another source's card is open", async () => {
@@ -178,9 +191,25 @@ test("Keep sets the operator-confirmed fields and sends the gaps once; Foreman t
 
   const after = await state(session.id);
   assert.equal(after.state, "kept");
+  assert.equal(registry.getSession(session.id)!.pendingReviews, 0, "the answer releases the session");
   assert.equal(typeof after.answeredAt, "number");
   assert.equal((await file(session.id)).status, 409, "no second card for an answered episode");
   assert.equal(sent.length, 1, "the refused filing sends nothing");
+});
+
+test("a Keep whose gaps cannot reach the session settles the card and says so in the log", async (t) => {
+  const { session } = opened("unreachable");
+  const reviewId = await filed(session);
+  bindIntentNoticeOutbox({ submitIntentNotice: () => ({ ok: false }) });
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => { logged.push(args.map(String).join(" ")); });
+  try {
+    assert.equal((await answer(reviewId, "answer", "keep")).status, 200);
+  } finally {
+    bindIntentNoticeOutbox({ submitIntentNotice: (sessionId, text) => (sent.push({ sessionId, text }), { ok: true }) });
+  }
+  assert.equal((await state(session.id)).state, "kept", "the answer stands");
+  assert.ok(logged.some((line) => line.includes(reviewId) && line.includes(`the gaps did not reach session ${session.id}`)), logged.join("\n"));
 });
 
 test("a dismissal is Keep: the gaps go to the session once, with the keep-ship-tasks-moving setting off", async () => {

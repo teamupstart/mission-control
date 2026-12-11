@@ -538,7 +538,9 @@ whether the transcript shows you changed the outcome after the stored intent was
 verdict that says so (`intentStale`, with a reason) is never complete. When your confirmed
 version (`SessionGoal.operatorConfirmedVersion`) is the current one, the verifier is also told,
 above the fence, that you confirmed it at that time and that no earlier message may be treated as
-changing it. Queued work items are verified as before and never asked. With the preview off,
+changing it. Each user turn sent at or before your confirmation is marked as such in the
+transcript, and a stale judgment is dropped unless a message of yours (not an automation's, and
+not one whose sender is unknown) came after it. Queued work items are verified as before and never asked. With the preview off,
 the verify prompt and its response schema are exactly what they were.
 
 Foreman learns the episode's mismatch state from `GET /api/sessions/:id/intent/mismatch` and
@@ -554,12 +556,15 @@ SQLite, so a restart of either process changes nothing.
 - **Stale intent.** The cycle is consumed as held, as for any hold. With the state `none`, Foreman
   drafts a replacement intent with one model call (the review model role, billed as **Foreman
   intent draft**) and files the card with trigger `stale`; the gaps are not sent to recovery in
-  that pass. With `open` it waits. With `kept` or `closed` the verdict is an ordinary hold.
+  that pass. With `open` it waits. With `kept` or `closed` the verdict is an ordinary hold, and so
+  is a card the daemon would not take; the next verification that finds the intent stale asks again.
 - **Budget spent.** Where a pre-PR held-gap recovery would escalate after its three attempts,
   Foreman reads the state first. With `none` it drafts and files the card with trigger
   `budget_spent` instead of escalating. With `open` it waits. With `kept` or `closed` it escalates
   as before, but only for a held verdict decided after your answer, so a Keep is always followed
   by one more verification. The three-attempt budget itself is unchanged.
+- **Held-gap recovery.** A recovery that would send held gaps waits while an intent card is open,
+  and never repeats the gaps of a verdict that your Keep already sent.
 
 A failed draft does not lose the question: the card is filed with the current intent in the box.
 What the operator's answers do is described under

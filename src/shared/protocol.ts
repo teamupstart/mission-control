@@ -6314,12 +6314,28 @@ const SessionIntentGuardSchema = z.object({
 );
 
 /**
+ * The intent Foreman's mismatch card judged, exactly as `resolvedSessionIntent` gave it: the daemon
+ * compares it whole with the Goal's, so it is neither trimmed nor held to the editor's `INTENT_MAX`
+ * (a resolved objective is not). The ceiling only bounds the request.
+ */
+const MISMATCH_INTENT_OBJECTIVE_MAX = 1_000_000;
+const MismatchIntentGuardSchema = z.object({
+  objective: z.string().min(1).max(MISMATCH_INTENT_OBJECTIVE_MAX),
+  objectiveVersion: z.number().int().min(1),
+  promptRevision: z.number().int().min(1),
+  episodeKey: z.string().min(1).max(200),
+}).refine(
+  (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
+  { message: "Intent episode key does not match its revisions" },
+);
+
+/**
  * `POST /api/sessions/:id/intent/mismatch` (docs/plans/editable-intent, phase 4): Foreman files its
  * mismatch card. `expectedIntent` is the intent it judged; the daemon refuses the filing once that is
  * no longer the Goal's. Only Foreman's own client may send it.
  */
 export const FileIntentMismatchSchema = z.strictObject({
-  expectedIntent: SessionIntentGuardSchema,
+  expectedIntent: MismatchIntentGuardSchema,
   trigger: z.enum(INTENT_MISMATCH_TRIGGERS),
   reason: z.string().trim().min(1).max(INTENT_MISMATCH_REASON_MAX),
   gaps: z.array(z.string().trim().min(1).max(INTENT_MISMATCH_GAP_MAX)).max(INTENT_MISMATCH_GAPS_MAX),

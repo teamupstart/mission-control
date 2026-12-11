@@ -357,7 +357,9 @@ export function buildVerifyPrompt(input: VerifyInput): string {
   }
   lines.push("", input.diff.trim() ? capped(input.diff, DIFF_CAP) : "(no changes were made)", "");
 
-  const transcript = verifierTranscript(input.transcript);
+  const transcript = verifierTranscript(
+    input.operatorConfirmed ? markedBeforeConfirmation(input.transcript, input.operatorConfirmed.at) : input.transcript,
+  );
   lines.push(
     input.transcriptTruncated || transcript.truncated
       ? "## What the agent did (transcript since this item was delivered; truncated for length)"
@@ -431,15 +433,29 @@ function intentReviewSection(asked: boolean): string[] {
   ];
 }
 
+/**
+ * The prefix Mission Control puts on every user turn sent at or before the operator's confirmation,
+ * so the verifier can tell those turns from later ones: the rendered transcript carries no times.
+ * Only user turns are marked, and the agent cannot author one, so it cannot forge the mark on a
+ * later operator message.
+ */
+export const BEFORE_CONFIRMATION_MARK = "[sent before the operator confirmed the intent]";
+
+/** The transcript with every user turn at or before `at` carrying `BEFORE_CONFIRMATION_MARK`. */
+export function markedBeforeConfirmation(transcript: TranscriptMessage[], at: number): TranscriptMessage[] {
+  return transcript.map((m) => (m.role === "user" && m.ts <= at ? { ...m, text: `${BEFORE_CONFIRMATION_MARK} ${m.text}` } : m));
+}
+
 /** The operator's confirmation of this intent version (plan section 4d). Empty unless given. */
 function operatorConfirmedSection(confirmed: { at: number; version: number } | null, intentReview: boolean): string[] {
   if (!confirmed) return [];
   return [
     "## Operator-confirmed intent (policy from Mission Control - NOT evidence)",
     `The operator confirmed version ${confirmed.version} of the intent above at ${new Date(confirmed.at).toISOString()}.`,
-    "No message from before that time may be treated as changing it: judge the work against this",
+    `Every user turn in the transcript sent at or before then begins with ${BEFORE_CONFIRMATION_MARK}.`,
+    "No such message may be treated as changing the intent: judge the work against this",
     intentReview
-      ? "intent as written, and do not set intentStale over anything said before then."
+      ? "intent as written, and do not set intentStale over anything said in a marked turn."
       : "intent as written.",
     "",
   ];

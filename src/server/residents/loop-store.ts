@@ -1,4 +1,4 @@
-import type { ResidentPacingReceipt, ResidentPacingRequest, ResidentRun } from "@shared/residents.ts";
+import { RESIDENT_LOOP_OFF_REFUSAL, residentLoops, type ResidentPacingReceipt, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import type { TranscriptMessage } from "@shared/types.ts";
 import { residentWakeMarker } from "@shared/resident-turn.ts";
 import type { DelegatedConversation } from "../delegated-turns.ts";
@@ -55,8 +55,26 @@ export function resumeResident(id: string, working: boolean, generation: number 
   const run = liveRun(id);
   openDb().prepare(`UPDATE resident_runs SET loop_state = ?, pause_reason = NULL, wake_reason = NULL, next_wake_at = ?,
     consumed_generation = ?, compaction_failures = 0 WHERE id = ?`).run(working ? "working" : "waiting",
-    working ? null : at + run.settings.loop.delaySeconds * 1000,
+    working || !residentLoops(run.settings.loop) ? null : at + run.settings.loop.delaySeconds * 1000,
     working ? run.consumedGeneration : generation ?? run.consumedGeneration, id);
+}
+/**
+ * End an idle compaction of a resident whose loop is off without pausing it: it goes back to
+ * standing by, with `reason` shown beside its state when the compaction did not succeed.
+ */
+export function settleIdleResidentCompaction(id: string, reason: string | null): void {
+  openDb().prepare(`UPDATE resident_runs SET loop_state = 'waiting', wake_reason = ?, next_wake_at = NULL
+    WHERE id = ? AND ended_at IS NULL AND loop_state = 'compacting'`).run(reason, id);
+}
+/** Settle a restatement delivered ahead of a human message, as a delivered wake settles its own. */
+export function settleResidentRestatement(id: string, epoch: number): void {
+  openDb().prepare("UPDATE resident_runs SET reanchored_epoch = MAX(reanchored_epoch, ?) WHERE id = ?").run(epoch, id);
+}
+/** The compaction a restatement composed now would settle, or null when none is owed. */
+export function residentOwedRestatementEpoch(id: string): number | null {
+  const row = openDb().prepare("SELECT compaction_epoch, reanchored_epoch FROM resident_runs WHERE id = ?")
+    .get(id) as { compaction_epoch: number; reanchored_epoch: number } | undefined;
+  return row && row.compaction_epoch > row.reanchored_epoch ? row.compaction_epoch : null;
 }
 export function beginResidentCompaction(id: string): void {
   liveRun(id);
@@ -138,10 +156,12 @@ export function completeResidentGeneration(id: string, generation: number, at: n
     // request once on release, while repeated completion events remain inert.
     const applies = request.generation !== null && request.generation >= (run.consumedGeneration ?? -1) && request.generation <= generation;
     if (generation === run.consumedGeneration && !applies) return false;
+    // A resident whose loop is off stands by after every turn: nothing is scheduled.
+    const loops = residentLoops(run.settings.loop);
     openDb().prepare(`UPDATE resident_runs SET loop_state = 'waiting', consumed_generation = ?,
       next_wake_at = ?, wake_reason = ?, ${CLEAR_REQUEST} WHERE id = ?`).run(
-      generation, at + (applies ? request.delay! : run.settings.loop.delaySeconds) * 1000,
-      applies ? request.reason : null, id);
+      generation, loops ? at + (applies ? request.delay! : run.settings.loop.delaySeconds) * 1000 : null,
+      loops && applies ? request.reason : null, id);
     return true;
   });
 }
@@ -151,6 +171,7 @@ export function paceResident(id: string, request: ResidentPacingRequest, generat
     const prior = openDb().prepare("SELECT receipt FROM resident_pacing_calls WHERE run_id = ? AND call_id = ?")
       .get(id, request.callId) as { receipt: string } | undefined;
     if (prior) return JSON.parse(prior.receipt) as ResidentPacingReceipt;
+    if (!residentLoops(run.settings.loop)) throw new ResidentLoopRefusal(RESIDENT_LOOP_OFF_REFUSAL);
     if (run.loopState === "paused") throw new ResidentLoopRefusal(`This resident is paused. Recorded pause reason: ${run.pauseReason ?? "unspecified reason"}. Use Resume or Run now in the resident controls after resolving any guardrail.`);
     const settings = run.settings.loop;
     const delay = Math.min(settings.maxDelaySeconds, Math.max(settings.minDelaySeconds, request.delaySeconds));
@@ -241,6 +262,8 @@ export function pruneResidentLoop(at: number): void {
     (delivery = 'unconfirmed' AND run_id IN (SELECT id FROM resident_runs WHERE ended_at IS NOT NULL))`).run(at - RESIDENT_RETENTION_MS);
 }
 export function residentGuardrail(run: ResidentRun, at: number): string | null {
+  // An on-call resident runs no guardrails: its stored caps are kept for a switch back to a loop.
+  if (!residentLoops(run.settings.loop)) return null;
   const settings = run.settings.loop;
   const rows = openDb().prepare(`SELECT claimed_at FROM resident_iterations WHERE run_id = ?
     AND delivery IN ('claimed', 'sent', 'unconfirmed') AND claimed_at > ? ORDER BY claimed_at`)

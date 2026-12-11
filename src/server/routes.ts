@@ -19,6 +19,7 @@ import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/pro
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { editIntent } from "./intent/edit.ts";
 import { readSessionIntent } from "./intent/read.ts";
+import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
@@ -8325,6 +8326,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const read = readSessionIntent(registry, id);
     return read ? c.json(read) : c.json({ error: "no goal for this session" }, 404);
   });
+
+  // The fleet-wide Intent changes list (docs/plans/editable-intent, phase 5): the newest 100
+  // changes applied without the operator's click, other than opening seeds, across every session,
+  // each with its live session and whether it can be reverted. A dashboard read (contract C9),
+  // behind the `editable-intent` preview; Revert goes through the edit route below.
+  app.get("/api/intent-changes", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => c.json(readIntentChangesLedger(registry)));
 
   // The operator's edit or revert of a session's intent (plan section 2). The operator's alone
   // (contract C9): an agent, a session acting through session control and Foreman are refused,

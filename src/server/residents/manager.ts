@@ -35,7 +35,7 @@ import {
   writeRunMcpSnapshot,
 } from "./mcp-store.ts";
 import {
-  RESIDENT_OPENING_TURN,
+  residentOpeningTurn,
   isResidentAgent,
   launchInputsMatch,
   normalizeRunInstructions,
@@ -450,12 +450,13 @@ export class ResidentManager {
   ): ResidentProfileOutcome {
     // A client that omits the mode inherits it from the immutable revision it edited.
     // The store rejects a missing or stale base before writing.
-    const nativeSources = request.mcp.nativeSources
-      ?? residentProfileRevision(id, expectedRevision)?.mcp.nativeSources
-      ?? "pinned";
-    const settings = { ...request, mcp: { ...request.mcp, nativeSources } };
+    const base = residentProfileRevision(id, expectedRevision);
+    const nativeSources = request.mcp.nativeSources ?? base?.mcp.nativeSources ?? "pinned";
+    // The loop switch is inherited the same way; a revision from before it existed loops.
+    const enabled = request.loop.enabled ?? base?.loop.enabled ?? true;
+    const settings = { ...request, mcp: { ...request.mcp, nativeSources }, loop: { ...request.loop, enabled } };
     const problem = this.settingsProblem(settings)
-      ?? reservedReferenceNameProblem(settings, residentProfileRevision(id, expectedRevision)?.identity.referenceName ?? null);
+      ?? reservedReferenceNameProblem(settings, base?.identity.referenceName ?? null);
     if (problem) return { ok: false, status: 400, error: problem };
     let write;
     try {
@@ -775,7 +776,7 @@ export class ResidentManager {
         {
           repoRoot: run.workspaceDir ?? request.repoRoot!,
           ...(request.additionalRepoRoots.length > 0 ? { extraRepoRoots: request.additionalRepoRoots } : {}),
-          intent: RESIDENT_OPENING_TURN,
+          intent: residentOpeningTurn(run.settings.loop),
           title: run.settings.identity.name,
           kind: "resident",
           agent: execution.agent,

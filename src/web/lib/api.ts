@@ -1,6 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
-import type { IntentNoticeStatus, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
+import type { IntentChangesRead, IntentNoticeStatus, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -3058,6 +3058,12 @@ export const api = {
     }),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
+  /**
+   * The fleet-wide Intent changes list: the newest changes applied without the operator's click,
+   * other than opening seeds, across every session. Null when `editable-intent` is off or the
+   * read failed.
+   */
+  intentChanges: () => fetchJson<IntentChangesRead>("/api/intent-changes"),
 
   /**
    * The answers this session's human gave, oldest first - the durable half of the

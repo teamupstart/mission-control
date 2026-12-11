@@ -436,6 +436,10 @@ async function refine(
   isStopped: () => boolean,
 ): Promise<void> {
   const { goal, prompt } = pending;
+  // A conversation's first instruction is its opening, unless the conversation was seeded by
+  // carrying its task's intent over (phase 5): then it is classified against that intent like any
+  // later instruction, because forcing `initial` would overwrite the carried text with it.
+  const initial = prompt.revision === 1 && !registry.intentCarriedOver(s.id);
   try {
     await limit(async () => {
       if (!prompt.prompt) {
@@ -457,7 +461,7 @@ async function refine(
       // Whether this classification will see no reply for a reason that can clear later: the
       // transcript unreadable, the instruction or its reply not yet in view, or its own turn
       // not yet provable. Too long, repeated and no-reply cases are final and never rechecked.
-      const answered = prompt.revision === 1 ? undefined : answeredReply(window, prompt.prompt, prompt.acceptedAt, provenance);
+      const answered = initial ? undefined : answeredReply(window, prompt.prompt, prompt.acceptedAt, provenance);
       const replyMayArrive = answered === null ||
         (answered?.text === null && (answered.unavailable === "outside the window" || answered.unavailable === "unverifiable"));
       const r = await runJobStructured<typeof GoalSchema>(
@@ -465,7 +469,7 @@ async function refine(
         buildGoalPrompt({
           session: s,
           currentObjective: goal.objective,
-          initial: prompt.revision === 1,
+          initial,
           prompt: prompt.prompt,
           window,
           ...(prompt.acceptedAt === undefined ? {} : { promptAcceptedAt: prompt.acceptedAt }),
@@ -584,7 +588,6 @@ async function refine(
         current.resolvedPromptRevision >= prompt.revision
       ) return;
 
-      const initial = prompt.revision === 1;
       let relationship = r.value.relationship;
       if (initial) relationship = "initial";
       else if (relationship === "initial") relationship = "unclear";

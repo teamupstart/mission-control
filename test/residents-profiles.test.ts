@@ -124,7 +124,7 @@ test("a revision fills every later section with its defaults and round-trips unc
     execution: { agent: "claude", model: null, effort: null },
     workspace: { defaultRepoRoot: null, additionalRepoRoots: [] },
     board: { colorId: "cyan", label: null, pin: true },
-    loop: { prompt: "Continue your standing task. Check what has changed since your last iteration, act on it, and end with a one-line status. Before asking the operator anything, check whether your earlier questions were answered, and do not ask again a question that is still open. Call `schedule_next_iteration` if you need to wake sooner or later than usual.", delaySeconds: 300, minDelaySeconds: 60, maxDelaySeconds: 3600, iterationCap: 200, spendCapUsd: 20, contextThreshold: 70, compactionFocus: "" },
+    loop: { enabled: true, prompt: "Continue your standing task. Check what has changed since your last iteration, act on it, and end with a one-line status. Before asking the operator anything, check whether your earlier questions were answered, and do not ask again a question that is still open. Call `schedule_next_iteration` if you need to wake sooner or later than usual.", delaySeconds: 300, minDelaySeconds: 60, maxDelaySeconds: 3600, iterationCap: 200, spendCapUsd: 20, contextThreshold: 70, compactionFocus: "" },
     authority: { controlOtherSessions: false },
     mcp: { nativeSources: "pinned", inheritDefaults: true, selected: [] },
     schedule: { enabled: false, days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00", timeZone: null },
@@ -646,4 +646,35 @@ test("malformed stored sources keep global skills readable and require the curre
     if (original) db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)").run(key, original.value);
     else db.prepare("DELETE FROM app_config WHERE key = ?").run(key);
   }
+});
+
+test("the profile API creates new residents on call and inherits the saved loop switch on a revision", async () => {
+  const settings = body("API on call");
+  const created = await request("POST", "/api/residents/profiles", { settings });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const profile = created.json as unknown as ResidentProfile;
+  assert.equal(profile.settings.loop.enabled, false, "a new profile that omits the switch starts on call");
+  const looping = await request("POST", "/api/residents/profiles", { settings: body("API looping", { loop: { enabled: true } }) });
+  assert.equal((looping.json as unknown as ResidentProfile).settings.loop.enabled, true);
+  const path = `/api/residents/profiles/${profile.id}`;
+  let revision = 1;
+  for (const [loop, expected] of [
+    [undefined, false], [{}, false], [{ enabled: true }, true], [undefined, true], [{ delaySeconds: 600 }, true], [{ enabled: false }, false],
+  ] as const) {
+    const result = await request("PATCH", path, { settings: { ...settings, ...(loop ? { loop } : {}) }, expectedRevision: revision });
+    assert.equal(result.status, 200, JSON.stringify(result.json));
+    revision++;
+    assert.equal(store.residentProfileRevision(profile.id, revision)?.loop.enabled, expected, JSON.stringify(loop));
+  }
+});
+
+test("a revision saved before the loop could be turned off reads as looping, and an edit that omits the switch keeps it looping", async () => {
+  const created = await request("POST", "/api/residents/profiles", { settings: body("Legacy looper", { loop: { enabled: true } }) });
+  const profile = created.json as unknown as ResidentProfile;
+  openDb().prepare("UPDATE resident_profile_revisions SET settings_json = json_remove(settings_json, '$.loop.enabled') WHERE profile_id = ? AND revision = 1")
+    .run(profile.id);
+  assert.equal(store.residentProfileRevision(profile.id, 1)?.loop.enabled, true);
+  const saved = await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 1, settings: body("Legacy looper") });
+  assert.equal(saved.status, 200);
+  assert.equal((saved.json as unknown as ResidentProfile).settings.loop.enabled, true);
 });

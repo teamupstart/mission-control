@@ -2,6 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 /**
  * A recurring mission's selected Workflow, from the template through to a started run.
@@ -282,7 +283,7 @@ test("Foreman's completion of the mission's task starts the Workflow the mission
   // Prompt revision one: `resolvedSessionIntent` refuses a goal whose resolved revision does
   // not match a captured prompt, so the objective below has to have something to resolve.
   f.registry.captureAcceptedPrompt(f.sessionId, INTENT, f.noteKey, 2);
-  f.registry.upsertGoal(f.sessionId, {
+  seedGoal(f.registry, f.sessionId, {
     objective: INTENT,
     text: INTENT,
     focus: INTENT,

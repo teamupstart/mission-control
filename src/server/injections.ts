@@ -132,10 +132,10 @@ export function observeInjections(fn: InjectionObserver | null): void {
 
 /**
  * The origins that are Mission Control's own automation: Foreman, a workflow, the harness (the
- * restart continuation, the skills broadcast, the retro packet) and a resident's scheduled
- * wake. Not `session`: a controlling session is another agent speaking, like a person would.
+ * restart continuation, the skills broadcast, the retro packet), a resident's scheduled wake and
+ * an intent notice. Not `session`: a controlling session is another agent speaking, like a person would.
  */
-const AUTOMATED_ORIGINS: ReadonlySet<TurnOrigin> = new Set<TurnOrigin>(["foreman", "workflow", "harness", "resident"]);
+const AUTOMATED_ORIGINS: ReadonlySet<TurnOrigin> = new Set<TurnOrigin>(["foreman", "workflow", "harness", "resident", "intent"]);
 
 /**
  * Every delivery Mission Control's automation has claimed into each session and not given back,

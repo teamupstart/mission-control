@@ -20,13 +20,14 @@ interface NativePlanFilesBinding {
   linkMissingEntry(source: number, destination: number, name: string): void;
   stageRemovalFile(source: number, name: string, parent: number, slot: string, identity: string): Promise<void>;
   openRemovalSlots(guard: number): number;
+  openRemovalSlotsAsync(guard: number): Promise<number>;
   unlinkEntryAt(parent: number, name: string, expected: number | string): Promise<void>;
   replaceEmptyDirectoryAt(parent: number, name: string, expectedDirectory: number, receipt: string): Promise<void>;
   removePlanDirectory(parent: number, name: string): Promise<void>;
 }
 
 export function validateNativePlanFilesBinding(value: unknown): NativePlanFilesBinding {
-  for (const name of ["openPlanEntry", "openPlanDirectory", "enterCheckoutDirectory", "makePlanDirectory", "renamePlanEntry", "replaceFileEntry", "unlinkPlanEntry", "readPlanDirectory", "readPlanDirectoryEntries", "readPlanDirectoryEntriesStrict", "removePlanDirectory", "heldRemovalFileIdentity", "readBoundedRemovalFiles", "hasEntryWithPrefix", "linkMissingEntry", "stageRemovalFile", "unlinkEntryAt", "openRemovalSlots", "replaceEmptyDirectoryAt"] as const) {
+  for (const name of ["openPlanEntry", "openPlanDirectory", "enterCheckoutDirectory", "makePlanDirectory", "renamePlanEntry", "replaceFileEntry", "unlinkPlanEntry", "readPlanDirectory", "readPlanDirectoryEntries", "readPlanDirectoryEntriesStrict", "removePlanDirectory", "heldRemovalFileIdentity", "readBoundedRemovalFiles", "hasEntryWithPrefix", "linkMissingEntry", "stageRemovalFile", "unlinkEntryAt", "openRemovalSlots", "openRemovalSlotsAsync", "replaceEmptyDirectoryAt"] as const) {
     if (typeof value !== "object" || value === null || !(name in value)
       || typeof (value as Record<string, unknown>)[name] !== "function") {
       throw new Error(`native filesystem addon must export ${name}`);

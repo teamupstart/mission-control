@@ -69,6 +69,12 @@ workflows, personas, and session actions.
 The Line is the pipeline strip above the fleet that summarizes work moving from intake
 through review and shipping, with drawers for its stages.
 
+## [Intent](sessions.md#the-intent-tab-preview)
+
+A session's intent is its Goal's objective: the completion contract Foreman and workflows judge
+the work against. Every change to it is logged with who or what made it, and with the
+`editable-intent` preview the operator reads, edits and reverts it in the session's Intent tab.
+
 ## [Mission / recurring mission](recurring-missions.md)
 
 A mission is scheduled work. A recurring mission stores a schedule and policy that create

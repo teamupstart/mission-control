@@ -13,6 +13,7 @@ import type {
   ForemanInstructionsConflict,
   ForemanInstructionsView,
 } from "../src/shared/protocol.ts";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // Isolate the daemon's state dir (token + sqlite) BEFORE anything reads config.
 // This is what proves the DRY refactor's single-source-of-truth runtime module:
@@ -1115,7 +1116,7 @@ test("the prompted endpoint consumes exact work-cycle generations and raises its
     body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: agentSessionId, prompt: goal }),
   });
   assert.equal(prompt.status, 204);
-  registry.upsertGoal("sess-1", {
+  seedGoal(registry, "sess-1", {
     prompt: goal,
     text: goal,
     objective: goal,
@@ -1219,7 +1220,7 @@ test("an undelivered direct handoff is corrected over its own route, and only th
     body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: agentSessionId, prompt: goal }),
   });
   assert.equal(prompt.status, 204);
-  registry.upsertGoal("sess-1", {
+  seedGoal(registry, "sess-1", {
     prompt: goal,
     text: goal,
     objective: goal,

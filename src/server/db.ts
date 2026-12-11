@@ -1,5 +1,9 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
+import {
+  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES,
+  isIntentActor, type IntentNoticeStatus, type SessionIntentChange,
+} from "@shared/intent.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
@@ -151,6 +155,7 @@ import {
   type PromptedRecoveryDelivery,
 } from "@shared/protocol.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
+import { clampPrompt } from "./util/prompt-text.ts";
 import { isInspectorLegacyPosted } from "@shared/inspector-findings.ts";
 import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
@@ -431,7 +436,11 @@ let db: DatabaseSync | undefined;
 // 126: voice replies in the inbox (`voice_replies`, `reply_mutes`), two new empty tables written only
 //      while the `voice-inbox-replies` flag is on, and the nullable `reports.request_id` a report
 //      binds to the one open operator request it answers. No backfill: nothing was filed before.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 126;
+// 127: the intent change log (`session_intent_changes`), a new empty table written for every
+//      objective change whatever the `editable-intent` flag says, `session_goals`'
+//      `operator_confirmed_at` and `operator_confirmed_version`, and `tasks.intent_edited_at`.
+//      All nullable, with no backfill.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 127;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6525,6 +6534,8 @@ function migrate(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_outcome ON retro_outcome_reports(outcome_id);
   `);
 
+  migrateIntentChangeLog(d);
+
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
   // kept until the operator clears it, until it is dropped past the newest 50, until the next
@@ -6791,6 +6802,62 @@ function rebuildDerivedPartialIndexIfStale(
       `[db] could not rebuild ${name} (rows may already violate ` +
         `${label}); keeping the previous index: ${String(err)}`,
     );
+  }
+}
+
+/**
+ * The intent change log and its columns (schema 127), in one transaction: outside one, each of
+ * its seven statements is its own commit and WAL sync on every fresh state home.
+ */
+function migrateIntentChangeLog(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    // The intent change log (schema 127, `Registry.prepareIntentChange` writes it through
+    // `insertSessionIntentChange`, the one INSERT). One row per change to a Goal's objective, by
+    // any path, written in the transaction that writes the Goal row, whether the `editable-intent`
+    // flag is on or off. `origin` holds `INTENT_CHANGE_ORIGINS` ids, append-only. A row with a
+    // `task_id` lives as long as its task (a foreign key, and `deleteTask`; a task already deleted
+    // is stored as no task rather than refused); a task-less row goes with its
+    // conversation's Goal row (`pruneSessionGoals`). `notice` is set once, after an intent
+    // notice was attempted (`markIntentNotice`). Old Goals have no rows: History says so.
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS session_intent_changes (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        note_key            TEXT NOT NULL,
+        session_id          TEXT,
+        task_id             TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+        objective_version   INTEGER NOT NULL,
+        previous_version    INTEGER NOT NULL,
+        objective           TEXT NOT NULL,
+        previous_objective  TEXT,
+        origin              TEXT NOT NULL,
+        source              TEXT,
+        actor               TEXT NOT NULL,
+        surface             TEXT,
+        clicked             INTEGER NOT NULL DEFAULT 0,
+        instruction         TEXT,
+        review_id           TEXT,
+        reverted_change_id  INTEGER,
+        notice              TEXT,
+        created_at          INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_intent_changes_note ON session_intent_changes(note_key, created_at);
+      CREATE INDEX IF NOT EXISTS idx_session_intent_changes_task ON session_intent_changes(task_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_session_intent_changes_clicked ON session_intent_changes(clicked, created_at);
+    `);
+    // When the operator last confirmed the intent, and at which objective version (schema 127).
+    // Set by a clicked intent change and, with the flag on, by an operator's accept.
+    addColumn(d, "session_goals", "operator_confirmed_at", "INTEGER");
+    addColumn(d, "session_goals", "operator_confirmed_version", "INTEGER");
+    // When the task's saved prompt last changed through an edit (schema 127). NULL for a task never
+    // edited, which reads as its creation time.
+    addColumn(d, "tasks", "intent_edited_at", "INTEGER");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
   }
 }
 
@@ -8540,6 +8607,8 @@ export function sessionsBoundToAgents(agentSessionIds: Iterable<string>): Set<st
 // ---- tasks ----
 
 interface TaskRow {
+  /** Optional: a row read before schema 127 has none. */
+  intent_edited_at?: number | null;
   workspace_kind: string | null;
   id: string;
   /** Optional: a row read before `migrate` added the column has none. */
@@ -9104,6 +9173,8 @@ function rowToTask(
     residentRestart,
     ...readTaskClaimWarnings(r.claim_warnings ?? null),
     ...readTaskShaping(r.shaping ?? null, r.shaping_delivery ?? null),
+    // Present only when set, so a task never edited decodes exactly as it did before the column.
+    ...(Number.isSafeInteger(r.intent_edited_at) ? { intentEditedAt: r.intent_edited_at! } : {}),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     dispatchedAt: r.dispatched_at,
@@ -9288,6 +9359,12 @@ export function upsertTask(
     // A turn-one binding carries its delivery id in the same transaction as the row naming the
     // session, so the binding never lands without it (see `currentShaping`).
     if (binding) d.prepare(`UPDATE tasks SET shaping_delivery = ? WHERE id = ?`).run(binding.shapingDelivery, t.id);
+    // Only ever moved forward: a copy of the task that predates an edit carries no value, or an
+    // older one, and must not take the newer timestamp away (phase 5 reads it for carry-over).
+    if (t.intentEditedAt !== undefined) {
+      d.prepare(`UPDATE tasks SET intent_edited_at = ? WHERE id = ? AND (intent_edited_at IS NULL OR intent_edited_at < ?)`)
+        .run(t.intentEditedAt, t.id, t.intentEditedAt);
+    }
     if (ownsTransaction) d.exec("COMMIT");
     taskTitleCache.delete(t.id);
     notATask.delete(t.id);
@@ -11289,6 +11366,8 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_source_sync WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_shaping_text WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
+    // A task's intent history lives exactly as long as the task (schema 127).
+    d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
     taskTitleCache.delete(id);
@@ -15214,6 +15293,8 @@ export function loadSessionNotes(): SessionNote[] {
 // ---- session goals ----
 
 interface SessionGoalRow {
+  operator_confirmed_at?: number | null;
+  operator_confirmed_version?: number | null;
   handoff_released_at: number | null;
   deliverable_updated_at: number | null;
   latest_prompt_accepted_at: number | null;
@@ -15329,10 +15410,18 @@ function rowToGoal(r: SessionGoalRow): SessionGoal {
     ...recentGoalPrompts(r.recent_prompts),
     ...(r.handoff_released_at === null ? {} : { handoffReleasedAt: r.handoff_released_at }),
     ...(r.deliverable_updated_at === null ? {} : { deliverableUpdatedAt: r.deliverable_updated_at }),
+    // Both or neither: a confirmation names the version it confirmed.
+    ...(Number.isSafeInteger(r.operator_confirmed_at) && Number.isSafeInteger(r.operator_confirmed_version)
+      ? { operatorConfirmedAt: r.operator_confirmed_at!, operatorConfirmedVersion: r.operator_confirmed_version! }
+      : {}),
     updatedAt: r.updated_at,
   };
 }
 
+/**
+ * Write one Goal row. Joins a transaction that is already open, so the intent writer can commit
+ * the row, its steering notes and its change-log row together (`Registry.prepareIntentChange`).
+ */
 export function upsertSessionGoal(g: SessionGoal): void {
   openDb()
     .prepare(
@@ -15340,8 +15429,8 @@ export function upsertSessionGoal(g: SessionGoal): void {
          (note_key, text, source, objective, opening_prompt, prompt, focus, relationship, rationale,
           objective_version, prompt_revision, resolved_prompt_revision, pending_prompts, updated_at,
           handoff_released_at, deliverable_updated_at, latest_prompt_accepted_at, context_policy,
-          recent_prompts, context_pending)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          recent_prompts, context_pending, operator_confirmed_at, operator_confirmed_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(note_key) DO UPDATE SET
          text=excluded.text, source=excluded.source, objective=excluded.objective,
          opening_prompt=COALESCE(session_goals.opening_prompt, excluded.opening_prompt),
@@ -15355,6 +15444,8 @@ export function upsertSessionGoal(g: SessionGoal): void {
          latest_prompt_accepted_at=excluded.latest_prompt_accepted_at,
          context_policy=excluded.context_policy, recent_prompts=excluded.recent_prompts,
          context_pending=excluded.context_pending,
+         operator_confirmed_at=excluded.operator_confirmed_at,
+         operator_confirmed_version=excluded.operator_confirmed_version,
          updated_at=excluded.updated_at`,
     )
     .run(
@@ -15364,7 +15455,22 @@ export function upsertSessionGoal(g: SessionGoal): void {
       g.deliverableUpdatedAt ?? null, g.latestPromptAcceptedAt ?? null, g.contextPolicy ?? null,
       JSON.stringify({ since: g.recentPromptsSince ?? null, entries: g.recentPrompts ?? [] }),
       g.contextPending ? 1 : null,
+      g.operatorConfirmedAt ?? null, g.operatorConfirmedVersion ?? null,
     );
+}
+
+/** Run `write` in a transaction, joining one that is already open rather than nesting. */
+export function inSessionGoalTransaction(write: () => void): void {
+  const db = openDb();
+  const ownsTransaction = !db.isTransaction;
+  if (ownsTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    write();
+    if (ownsTransaction) db.exec("COMMIT");
+  } catch (error) {
+    if (ownsTransaction && db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 /** Commit the classification and its steering record together, before Registry publishes it. */
@@ -15373,50 +15479,40 @@ export function upsertSessionGoalWithSteering(g: SessionGoal, note: WorkflowStee
   if (g.relationship !== "steer" || g.resolvedPromptRevision !== parsed.revision) {
     throw new Error("Steering must belong to the resolved goal revision");
   }
-  const db = openDb();
-  db.exec("BEGIN IMMEDIATE");
-  try {
+  inSessionGoalTransaction(() => {
     upsertSessionGoal(g);
-    db.prepare(`INSERT INTO session_goal_steering
+    openDb().prepare(`INSERT INTO session_goal_steering
       (note_key, revision, instruction, relationship, rationale, timestamp)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(note_key, revision) DO NOTHING`)
       .run(g.noteKey, parsed.revision, parsed.instruction, parsed.relationship, parsed.rationale, parsed.timestamp);
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }
 
 /**
  * Commit a goal and several steering records together: a person accepting the objective as
- * is resolves every pending revision at once. Same transaction and conflict rule as the
- * single-note writer, which stays the refiner's path; this one never replaces it.
+ * is resolves every pending revision at once, and so does an operator's intent edit, which
+ * records the instructions it supersedes (its relationship is `replace`). Same transaction and
+ * conflict rule as the single-note writer, which stays the refiner's path; this one never
+ * replaces it.
  */
 export function upsertSessionGoalWithSteeringNotes(g: SessionGoal, notes: WorkflowSteeringNote[]): void {
   const parsed = notes.map((note) => WorkflowSteeringNoteSchema.parse(note));
   if (
-    g.relationship !== "steer" ||
+    (g.relationship !== "steer" && g.relationship !== "replace") ||
     parsed.length === 0 ||
     parsed.some((note) => note.revision > g.resolvedPromptRevision)
   ) {
     throw new Error("Steering must belong to the resolved goal revision");
   }
-  const db = openDb();
-  db.exec("BEGIN IMMEDIATE");
-  try {
+  inSessionGoalTransaction(() => {
     upsertSessionGoal(g);
-    const insert = db.prepare(`INSERT INTO session_goal_steering
+    const insert = openDb().prepare(`INSERT INTO session_goal_steering
       (note_key, revision, instruction, relationship, rationale, timestamp)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(note_key, revision) DO NOTHING`);
     for (const note of parsed) {
       insert.run(g.noteKey, note.revision, note.instruction, note.relationship, note.rationale, note.timestamp);
     }
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }
 
 /** Select newest revisions first, then return the retained suffix in conversation order. */
@@ -15470,6 +15566,111 @@ export function getSessionGoal(noteKey: string): SessionGoal | undefined {
   return r ? rowToGoal(r) : undefined;
 }
 
+// ---- intent change log (schema 127) ----
+
+interface SessionIntentChangeRow {
+  id: number;
+  note_key: string;
+  session_id: string | null;
+  task_id: string | null;
+  objective_version: number;
+  previous_version: number;
+  objective: string;
+  previous_objective: string | null;
+  origin: string;
+  source: string | null;
+  actor: string;
+  surface: string | null;
+  clicked: number;
+  instruction: string | null;
+  review_id: string | null;
+  reverted_change_id: number | null;
+  notice: string | null;
+  created_at: number;
+}
+
+/** A row a newer build wrote with an origin or actor this build does not know reads as absent. */
+function rowToIntentChange(r: SessionIntentChangeRow): SessionIntentChange | null {
+  const origin = readPersistedEnum(INTENT_CHANGE_ORIGINS, r.origin);
+  if (!origin || !isIntentActor(r.actor)) return null;
+  return {
+    id: r.id,
+    noteKey: r.note_key,
+    sessionId: r.session_id,
+    taskId: r.task_id,
+    objectiveVersion: r.objective_version,
+    previousVersion: r.previous_version,
+    objective: r.objective,
+    previousObjective: r.previous_objective,
+    origin,
+    source: readPersistedEnum(INTENT_PROPOSAL_SOURCES, r.source),
+    actor: r.actor,
+    surface: readPersistedEnum(INTENT_SURFACES, r.surface),
+    clicked: r.clicked === 1,
+    instruction: r.instruction,
+    reviewId: r.review_id,
+    revertedChangeId: r.reverted_change_id,
+    notice: readPersistedEnum(INTENT_NOTICE_STATUSES, r.notice),
+    createdAt: r.created_at,
+  };
+}
+
+export type NewSessionIntentChange = Omit<SessionIntentChange, "id" | "notice">;
+
+/**
+ * The one INSERT into the intent change log. `Registry.prepareIntentChange` calls it inside the
+ * transaction that writes the Goal row; phase 2's stop-asking rows call it directly. Both objective
+ * texts are stored exactly as the Goal held them, never elided: Revert restores `previous_objective`
+ * as the live intent, and the refiner can append a handoff hold past the edit route's `INTENT_MAX`.
+ * Only the instruction that caused the change, which is shown and never restored, is bounded.
+ */
+export function insertSessionIntentChange(change: NewSessionIntentChange): SessionIntentChange {
+  const row = {
+    ...change,
+    instruction: change.instruction === null ? null : clampPrompt(change.instruction),
+  };
+  const result = openDb().prepare(`INSERT INTO session_intent_changes
+      (note_key, session_id, task_id, objective_version, previous_version, objective, previous_objective,
+       origin, source, actor, surface, clicked, instruction, review_id, reverted_change_id, created_at)
+      VALUES (?, ?, (SELECT id FROM tasks WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(row.noteKey, row.sessionId, row.taskId, row.objectiveVersion, row.previousVersion, row.objective,
+      row.previousObjective, row.origin, row.source, row.actor, row.surface, row.clicked ? 1 : 0,
+      row.instruction, row.reviewId, row.revertedChangeId, row.createdAt);
+  const id = Number(result.lastInsertRowid);
+  // A task deleted while its session ran is stored as no task, so the row is what was written.
+  return getSessionIntentChange(id) ?? { ...row, id, notice: null };
+}
+
+/** A conversation's change log, newest first, at most `limit` rows. */
+export function loadSessionIntentChanges(noteKey: string, limit = INTENT_HISTORY_LIMIT): SessionIntentChange[] {
+  // Newest first by insertion order, not by clock: a clock that steps back must not put an older
+  // row first, or the stale token (`latestSessionIntentChangeId`) would name a superseded change.
+  const rows = openDb().prepare(`SELECT * FROM session_intent_changes WHERE note_key = ?
+      ORDER BY id DESC LIMIT ?`)
+    .all(noteKey, Math.max(1, Math.min(limit, INTENT_HISTORY_LIMIT))) as unknown as SessionIntentChangeRow[];
+  return rows.flatMap((r) => rowToIntentChange(r) ?? []);
+}
+
+/**
+ * The id of a conversation's newest change in its History, or null when it has none: an edit's
+ * stale token. Read through the same list the Intent tab shows, so the token a client sends (the
+ * first History row it read) always matches when nothing has changed since.
+ */
+export function latestSessionIntentChangeId(noteKey: string): number | null {
+  return loadSessionIntentChanges(noteKey)[0]?.id ?? null;
+}
+
+export function getSessionIntentChange(id: number): SessionIntentChange | null {
+  const r = openDb().prepare(`SELECT * FROM session_intent_changes WHERE id = ?`).get(id) as
+    | unknown as SessionIntentChangeRow | undefined;
+  return r ? rowToIntentChange(r) : null;
+}
+
+/** Record an intent notice's outcome on its row, once: a later attempt never overwrites it. */
+export function markIntentNotice(id: number, status: IntentNoticeStatus): void {
+  openDb().prepare(`UPDATE session_intent_changes SET notice = ? WHERE id = ? AND notice IS NULL`).run(status, id);
+}
+
 /** All goals, reloaded into the registry on start so a card keeps its Goal across one. */
 export function loadSessionGoals(): SessionGoal[] {
   const rows = openDb()
@@ -15505,12 +15706,21 @@ export function pruneSessionGoals(liveKeys: Iterable<string>, olderThan: number)
   const keys = [...new Set(liveKeys)];
   if (!keys.length) return 0;
   const placeholders = keys.map(() => "?").join(",");
-  const r = openDb()
-    .prepare(
-      `DELETE FROM session_goals WHERE updated_at < ? AND note_key NOT IN (${placeholders})`,
-    )
-    .run(olderThan, ...keys);
-  return Number(r.changes);
+  let removed = 0;
+  inSessionGoalTransaction(() => {
+    // A conversation's task-less change rows go with its Goal row. Rows that name a task stay
+    // while the task exists (`deleteTask`), so a task's history outlives any one conversation.
+    openDb().prepare(
+      `DELETE FROM session_intent_changes WHERE task_id IS NULL AND note_key IN (
+         SELECT note_key FROM session_goals WHERE updated_at < ? AND note_key NOT IN (${placeholders}))`,
+    ).run(olderThan, ...keys);
+    removed = Number(openDb()
+      .prepare(
+        `DELETE FROM session_goals WHERE updated_at < ? AND note_key NOT IN (${placeholders})`,
+      )
+      .run(olderThan, ...keys).changes);
+  });
+  return removed;
 }
 
 // ---- foreman invites (whether Foreman may act in a session) ----

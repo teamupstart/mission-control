@@ -423,3 +423,31 @@ test("the login picker advertises voice practice to a profile that predates it, 
   await expect.poll(() => page.evaluate(() => location.hash)).toBe("#/fleet");
   await expectDashboardReady(page);
 });
+
+test("in Push-to-talk, a resend said while the message to stopped Nova still counts down carries its words to Echo", async ({ dashboard: page, daemon }) => {
+  // holdToTalk keeps the 30-second Cancel window, so "send that to Echo" is said while the card
+  // for Nova, who is stopped and can never receive it, is still counting down.
+  const pushToTalk = await holdToTalk(page, daemon);
+  try {
+    await resumeAt(page, "resend");
+    await openFromPalette(page);
+    await expect(heading(page, "Rescue a lost message")).toBeVisible();
+    await practiceReady(page, daemon);
+    await pushToTalk.hold("Nova, check the build");
+    const novaCard = page.getByRole("status").filter({ hasText: "check the build" }).filter({ has: page.getByRole("button", { name: "Cancel" }) });
+    await expect(novaCard).toBeVisible();
+    await pushToTalk.hold("send that to Echo");
+    const resend = page.getByRole("status").filter({ hasText: "Resend to Echo" });
+    await expect(resend).toContainText("check the build");
+    await expect(resend).toContainText(/first for Nova, who isn't running/u);
+    await expect(page.getByRole("status").filter({ hasText: "Still on its way" })).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: /Nova has finished/u })).toBeVisible();
+    await evidence(page, "7-push-to-talk-resend-during-countdown");
+    await resend.getByRole("button", { name: "Send now" }).click();
+    await expect(done(page)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByLabel("Echo's reply")).toContainText(/I heard: "check the build/i, { timeout: 30_000 });
+    await evidence(page, "8-push-to-talk-resend-passed");
+  } finally {
+    pushToTalk.stop();
+  }
+});

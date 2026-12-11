@@ -188,8 +188,8 @@ test("valid installed skill links appear without stale symlink warnings", async 
   }
 });
 
-test("all seven pre-installed Mission skills appear despite stale global installation links", async ({ dashboard: page, daemon }) => {
-  const names = ["grill", "html-plans", "html-report", "mockups", "phased-plan", "pull-request", "retro"];
+test("all eight pre-installed Mission skills appear despite stale global installation links", async ({ dashboard: page, daemon }) => {
+  const names = ["grill", "html-plans", "html-report", "mockups", "phased-plan", "pull-request", "retro", "setup"];
   for (const global of [".claude/skills", ".agents/skills"]) {
     const root = join(daemon.home, global);
     mkdirSync(root, { recursive: true });

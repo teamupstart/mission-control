@@ -18,7 +18,7 @@ import {
   type VoiceReplyItem,
 } from "@shared/voice-replies.ts";
 import type { VoiceSpeechJob } from "@shared/voice-speech.ts";
-import { DIRECT_ANSWER_FALLBACK } from "@shared/voice-direct-answers.ts";
+import { DIRECT_ANSWER_FALLBACK, longAnswerLevel, SPOKEN_REPLY_ANSWER_CHARS, type SpokenAnswerLevel } from "@shared/voice-direct-answers.ts";
 import { openDb } from "./db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import type { Registry } from "./registry.ts";
@@ -26,6 +26,7 @@ import { sessionReportAuthor } from "./reports.ts";
 import { unref } from "./util/timers.ts";
 import { resolveSpeaker } from "./voice/announcements.ts";
 import { getVoiceConfig, onVoiceConfigChanged } from "./voice/config.ts";
+import { answerLengthEnabled } from "./voice/direct-answer-policy.ts";
 import type { WrittenFinal, WrittenFinalEvidence } from "./voice/direct-answer-records.ts";
 import type { AnnouncementJob, AnnouncementOutcome } from "./voice/speech.ts";
 import { speakerStore, type SpeakerStore } from "./voice/speakers.ts";
@@ -78,6 +79,7 @@ interface Row {
   truncated: number;
   takeaway: string | null;
   spoken_answer: string | null;
+  spoken_level: string | null;
   covers: number;
   state: "staged" | "awaiting-outcome" | "filed" | "handled";
   staged_at: number | null;
@@ -108,6 +110,8 @@ export interface ReplyManagerOptions {
   speakerUnavailable?: (voiceId: string) => string | null;
   /** The speech manager, read when Play is pressed. */
   speech?: () => ReplySpeech;
+  /** Whether the live listener plays a job in parts, so Play may speak a stored long answer. */
+  speechParts?: () => boolean;
 }
 
 /**
@@ -177,9 +181,14 @@ function item(row: Row): VoiceReplyItem {
     channel: row.channel === "voice" ? "voice" : "typed",
     text: row.written_text ?? "",
     truncated: !!row.truncated,
-    playable: replyPlaybackVersion({ takeaway: row.takeaway, spokenAnswer: row.spoken_answer }) !== null,
+    // Whether any stored version could be said: the spoken answer counts while answer length is on.
+    playable: replyPlaybackVersion(versionsOf(row), { long: answerLengthEnabled() }) !== null,
     filedAt: Number(row.filed_at),
   };
+}
+
+function versionsOf(row: Row) {
+  return { takeaway: row.takeaway, spokenAnswer: row.spoken_answer, spokenLevel: row.spoken_level };
 }
 
 function readRow(requestId: string): Row | undefined {
@@ -276,19 +285,23 @@ export class ReplyManager {
 
   /**
    * The agent's spoken versions for one request, while the flag is on. The first takeaway wins, as
-   * it does in memory, and `covers` is the attestation made with it. Phase 3 adds the spoken
-   * answer and its level through this same call.
+   * it does in memory, and `covers` is the attestation made with it. The longer spoken answer and
+   * the level it was asked for (`voice-answer-length`) are kept with the takeaway they came with.
    */
-  stage(sessionId: string, requestId: string, input: { takeaway?: string; covers?: boolean }): void {
+  stage(sessionId: string, requestId: string, input: { takeaway?: string; covers?: boolean; spokenAnswer?: string; level?: SpokenAnswerLevel | null }): void {
     if (!this.enabled) return;
     const takeaway = input.takeaway && input.takeaway.length <= SPOKEN_REPLY_TAKEAWAY_CHARS ? input.takeaway : null;
-    this.guard("stage", () => openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, takeaway, covers, state, staged_at)
-      VALUES (?, ?, ?, ?, 'staged', ?)
+    const level = longAnswerLevel(input.level);
+    const spokenAnswer = level && input.spokenAnswer?.trim() && input.spokenAnswer.length <= SPOKEN_REPLY_ANSWER_CHARS ? input.spokenAnswer.trim() : null;
+    this.guard("stage", () => openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, takeaway, spoken_answer, spoken_level, covers, state, staged_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'staged', ?)
       ON CONFLICT(request_id) DO UPDATE SET
-        covers = CASE WHEN voice_replies.takeaway IS NULL THEN excluded.covers ELSE voice_replies.covers END,
+        covers = CASE WHEN voice_replies.takeaway IS NULL AND voice_replies.spoken_answer IS NULL THEN excluded.covers ELSE voice_replies.covers END,
+        spoken_level = CASE WHEN voice_replies.spoken_answer IS NULL THEN excluded.spoken_level ELSE voice_replies.spoken_level END,
+        spoken_answer = COALESCE(voice_replies.spoken_answer, excluded.spoken_answer),
         takeaway = COALESCE(voice_replies.takeaway, excluded.takeaway)
       WHERE voice_replies.state = 'staged' AND voice_replies.session_id = excluded.session_id`)
-      .run(requestId, sessionId, takeaway, Number(input.covers === true), this.now()));
+      .run(requestId, sessionId, takeaway, spokenAnswer, spokenAnswer ? level : null, Number(input.covers === true), this.now()));
   }
 
   // ---- confirmation and filing ----
@@ -499,7 +512,7 @@ export class ReplyManager {
   playUnavailable(requestId: string): string | null | undefined {
     const row = this.enabled ? readRow(requestId) : undefined;
     if (row?.state !== "filed") return undefined;
-    if (!replyPlaybackVersion({ takeaway: row.takeaway, spokenAnswer: row.spoken_answer })) return NO_SPOKEN_VERSION;
+    if (!replyPlaybackVersion(versionsOf(row), { long: this.longPlayback() })) return NO_SPOKEN_VERSION;
     if (row.speaker_key && this.speakers.muted(row.speaker_key)) return "This speaker is muted.";
     return row.voice_id ? this.options.speakerUnavailable?.(row.voice_id) ?? null : "This voice is unavailable.";
   }
@@ -513,7 +526,7 @@ export class ReplyManager {
     if (reason === undefined) return { ok: false, status: 404, reason: "This reply is not in the inbox." };
     if (reason !== null) return { ok: false, status: 409, reason };
     const row = readRow(requestId)!;
-    const version = replyPlaybackVersion({ takeaway: row.takeaway, spokenAnswer: row.spoken_answer })!;
+    const version = replyPlaybackVersion(versionsOf(row), { long: this.longPlayback() })!;
     const speakerKey = row.speaker_key!;
     const voiceId = row.voice_id!;
     const job = this.options.speech?.().open("reply", "", requestId, {
@@ -525,9 +538,16 @@ export class ReplyManager {
       valid: () => this.enabled && readRow(requestId)?.state === "filed" && !this.speakers.muted(speakerKey)
         && (this.options.speakerUnavailable?.(voiceId) ?? null) === null,
       render: () => version.text,
+      // A stored long answer plays in parts at the level it was written for (`voice-answer-length`).
+      budget: () => version.level,
     });
     if (!job) return { ok: false, status: 409, reason: "Speech is busy. Try again after playback ends." };
     return { ok: true, jobId: job.id };
+  }
+
+  /** Play may speak a stored long answer: answer length is on and the listener plays parts. */
+  private longPlayback(): boolean {
+    return answerLengthEnabled() && (this.options.speechParts?.() ?? false);
   }
 
   // ---- mutes ----

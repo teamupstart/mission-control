@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import type { ReportAuthor } from "./reports.ts";
-import { DIRECT_ANSWER_FALLBACK, directAnswerLine } from "./voice-direct-answers.ts";
+import { DIRECT_ANSWER_FALLBACK, directAnswerLine, longAnswerLevel, spokenAnswerLine, type LongAnswerLevel } from "./voice-direct-answers.ts";
 import { SpeakerSourceKeySchema } from "./voice-announcements.ts";
 export { REPLY_FILING_MODES, REPLY_RETENTION_DAYS, REPLY_SCOPES, type ReplyFilingMode, type ReplyScope } from "./voice.ts";
 
@@ -108,14 +108,20 @@ export function replyComplete(reply: { covers: boolean; takeaway: string | null;
 }
 
 /**
- * The text Play speaks for a stored Reply, and which version it is, or null when no spoken version
- * was written or none may be said. This phase speaks the brief takeaway through the same plain-text
- * filter a final line uses; Phase 3 prefers the stored spoken answer at its level.
+ * The text Play speaks for a stored Reply, which version it is, and the longer budget it is held to,
+ * or null when no spoken version was written or none may be said. With `long` (Spoken answer length
+ * on, and a listener that plays parts) the stored spoken answer is preferred at the level it was
+ * written for, through the same checks a final line uses; otherwise, and whenever that answer may
+ * not be said, the brief takeaway through the same plain-text filter.
  */
-export function replyPlaybackVersion(reply: { takeaway: string | null; spokenAnswer: string | null }):
-  { text: string; version: Exclude<ReplySpokenVersion, "cue"> } | null {
+export function replyPlaybackVersion(reply: { takeaway: string | null; spokenAnswer: string | null; spokenLevel?: string | null },
+  options: { long?: boolean } = {}):
+  { text: string; version: Exclude<ReplySpokenVersion, "cue">; level: LongAnswerLevel | null } | null {
+  const level = longAnswerLevel(reply.spokenLevel);
+  const answer = options.long ? spokenAnswerLine(reply.spokenAnswer, level) : null;
+  if (answer && level) return { text: answer, version: "spoken-answer", level };
   const line = directAnswerLine(reply.takeaway);
-  return line === DIRECT_ANSWER_FALLBACK ? null : { text: line, version: "takeaway" };
+  return line === DIRECT_ANSWER_FALLBACK ? null : { text: line, version: "takeaway", level: null };
 }
 
 /** The disabled Play's reason when no stored version can be spoken. */

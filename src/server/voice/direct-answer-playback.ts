@@ -1,4 +1,4 @@
-import { DIRECT_ANSWER_FALLBACK } from "@shared/voice-direct-answers.ts";
+import { DIRECT_ANSWER_FALLBACK, longAnswerLevel, spokenAnswerLine } from "@shared/voice-direct-answers.ts";
 import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -8,14 +8,14 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import type { ReplyFiling } from "../voice-replies.ts";
 import { resolveSpeaker } from "./announcements.ts";
 import { getVoiceConfig } from "./config.ts";
-import { spokenFinalEligibility } from "./direct-answer-policy.ts";
-import { recordWorkStart, takeWrittenAnswerLine, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
+import { answerLengthEnabled, spokenFinalEligibility } from "./direct-answer-policy.ts";
+import { recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
 import type { AnnouncementJob } from "./speech.ts";
 import { speakerStore } from "./speakers.ts";
 import { voiceStateStore } from "./state.ts";
 
-/** What the final-slot line adds for the Replies owner: words after the line, and its outcome. */
-type FinalHooks = Pick<AnnouncementJob, "tail" | "handedOff" | "settled">;
+/** What the final-slot line adds: its longer budget, and for the Replies owner words after the line and its outcome. */
+type FinalHooks = Pick<AnnouncementJob, "budget" | "tail" | "handedOff" | "settled">;
 
 /** Queue one start or final line. True when the speech manager admitted it. */
 function enqueue(registry: Registry, sessionId: string, requestId: string,
@@ -75,7 +75,7 @@ export interface WrittenAnswerReplies {
 export function admitWrittenAnswer(registry: Registry, sessionId: string, requestId: string, evidence: WrittenFinalEvidence,
   final: WrittenFinal, replies?: WrittenAnswerReplies): void {
   const row = verifiedAnswerDelivery(sessionId, requestId);
-  const line = takeWrittenAnswerLine(requestId);
+  const { line, spokenAnswer } = takeWrittenAnswer(requestId);
   if (!row) return;
   const filing = replies?.confirm(sessionId, requestId, final, evidence, line) ?? null;
   let admitted = false;
@@ -93,12 +93,30 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
     // The written final starts the completion window. The answer keeps its proposal's deadline.
     const verifiedAt = Date.now();
     const answerExpiresAt = row.staged_at + ANNOUNCEMENT_FRESH_MS;
-    // Which version the line renders now: the takeaway, or the generic cue in its place.
+    // Spoken answer length (D9): the agent's longer spoken answer, at the level recorded at
+    // delivery, checked once here. It is offered only while the preview is on and only to a
+    // listener that plays parts; otherwise the brief takeaway stands in, then the generic cue.
+    const level = longAnswerLevel(row.answer_level);
+    const longLine = spokenAnswerLine(spokenAnswer, level);
+    const longUsable = () => longLine !== null && answerLengthEnabled() && voiceStateStore.speechParts();
+    // Which version the line renders now: the spoken answer, the takeaway, or the generic cue.
     let rendered: ReplySpokenVersion = "cue";
     const current = () => {
-      if (eligible.directAnswers && Date.now() < answerExpiresAt) {
+      const fresh = Date.now() < answerExpiresAt;
+      if (eligible.directAnswers && fresh) {
+        if (longUsable()) {
+          rendered = "spoken-answer";
+          return longLine;
+        }
         rendered = line === DIRECT_ANSWER_FALLBACK ? "cue" : "takeaway";
         return rendered === "cue" && filing ? filing.cue : line;
+      }
+      // A work final at Detailed or Extended speaks the agent's own account of what it did and
+      // what is blocked, but only while Direct answers is on too: with it off the completion slot
+      // names no content. The daemon adds no outcome words of its own.
+      if (eligible.completionAcknowledgment && row.reply_kind === "work" && fresh && getVoiceConfig().spokenReplies.directAnswers && longUsable()) {
+        rendered = "spoken-answer";
+        return longLine;
       }
       rendered = "cue";
       return eligible.completionAcknowledgment ? filing?.cue ?? DIRECT_ANSWER_FALLBACK : null;
@@ -108,12 +126,16 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
     filing?.wait();
     // Held for a call, the final of a task reads as done; an answer to anything else, as a reply.
     admitted = enqueue(registry, sessionId, requestId, row, verifiedAt, "final", row.reply_kind === "work" ? "done" : "reply",
-      current, refreshPolicy, filing ? {
-        tail: () => filing.tail(rendered),
-        // The handoff check renders the line just before this, so `rendered` names what was said.
-        handedOff: () => filing.handedOff(rendered),
-        settled: outcome => filing.settled(outcome),
-      } : {});
+      current, refreshPolicy, {
+        // Read with the line it renders, so only the spoken answer is held to the longer budget.
+        budget: () => rendered === "spoken-answer" ? level : null,
+        ...(filing && {
+          tail: () => filing.tail(rendered),
+          // The handoff check renders the line just before this, so `rendered` names what was said.
+          handedOff: () => filing.handedOff(rendered),
+          settled: outcome => filing.settled(outcome),
+        }),
+      });
   }
   // Not queued (not eligible, playback off, muted, a call, a missing voice, a stale line) or
   // refused at admission: nothing will be heard, so the reply files now.

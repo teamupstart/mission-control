@@ -1909,10 +1909,86 @@ voice, as part of the same line. Only the audio and the spoken line the speech m
 change: the written final answer, its receipt and digest verification, and the dashboard's copy
 of the reply stay exactly as the agent wrote them. Like the rest of the line, the spoken words
 are never logged. They are stored only while [Replies in the inbox](#replies-in-the-inbox-preview)
-is on, and only the takeaway, in `voice_replies` until its retention cap.
+is on, and only the takeaway and any [longer spoken answer](#spoken-answer-length-preview), in
+`voice_replies` until its retention cap.
 
 The choice is made when a line's audio is prepared. Turning the switch on or off applies from the
 next line and never stops a line that is already prepared or playing.
+
+### Spoken answer length (preview)
+
+With the **Spoken answer length** preview (`voice-answer-length`, off by default), Voice
+addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken replies** shows
+**Spoken answer length** under **Direct answers**:
+
+| Length | What is spoken | Budget |
+| --- | --- | --- |
+| **Brief** (default) | The agent's takeaway, as before. | 2 sentences, 25 words |
+| **Detailed** | An answer the agent writes for listening. | 5 sentences, 90 words |
+| **Extended** | A longer answer written for listening, about 60 to 70 seconds aloud. | 10 sentences, 160 words |
+
+The control is disabled, and says so, while **Direct answers** is off. The length is chosen for
+a message when it is queued, from the setting then, and recorded with its delivery
+(`operator_request_deliveries.answer_level`). Changing the setting applies to later messages.
+
+**"In detail" for one message.** Say or type "in detail" as the opening or closing instruction:
+"Finch, in detail: what did you change?", "What failed? In detail." That message gets the
+Detailed answer even when the setting is Brief, and Extended stays Extended. It never shortens an
+answer, and it does not by itself make a message one that is answered aloud: the message must
+already be a direct-answer candidate, as an addressed question or an explicit "answer aloud" is.
+"In detail" inside quotes, a code block or pasted text is ordinary text, as is "Explain it in detail".
+
+**What the agent writes.** At Detailed or Extended the request line asks the agent, beside the
+brief takeaway, for a `spokenAnswer` within that level's sentences and words, written for
+listening: no links, paths or code, numbers said as words, and for work what it did and what is
+blocked, never a success that did not happen. Mission Control adds no outcome words of its own.
+
+**Checks and fallback.** Before the answer is spoken, a few symbols are spelled out:
+
+| Written | Spoken |
+| --- | --- |
+| `#` before digits ("PR #2075") | "PR number 2075" |
+| An em or en dash between words | a pause (a comma) |
+| `%` after a number | "percent" |
+| `…` or `...` | a full stop |
+| `/` between two plain words ("pass/fail") | "or" |
+| `&` between words | "and" |
+
+Paths, links, code, credentials and long digit runs are left as written, so they still fail.
+Sentences are counted so that "e.g.", "i.e.", "etc.", "vs.", a title such as "Dr.", a single
+initial and a dot between digits ("v2.3") do not end one. Each sentence then passes the same
+plain-text checks as a takeaway. An answer over its budget, or one that fails a check, is never
+cropped: the brief takeaway is spoken instead, and if that cannot be said either, the generic cue.
+With the preview off nothing is normalized and the Brief counter is unchanged.
+
+**Work completions.** At Detailed or Extended, with **Direct answers** and **Completion
+acknowledgment** both on, the final of a work request speaks the agent's spoken answer. With
+**Direct answers** off it stays the generic cue, so the completion slot never carries content.
+
+**Sentence by sentence.** A Detailed or Extended answer plays as one job in parts, one sentence
+each: one event key, one at-most-once claim, one handoff and one capture pause. The first part is
+prepared within the usual preparation deadline; each later part is synthesized while the one
+before it plays, within 5 seconds (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`). A part that fails or
+runs late ends the answer after the last good part. The tail "More is in your inbox." is the last
+part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
+
+**Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
+(see [Push-to-talk and spoken replies](#push-to-talk-and-spoken-replies)). Stop, Voice mute, a
+call, the speaker's mute and turning a setting off end the remaining parts. A routing question,
+a voice sample or a focus confirmation admitted mid-answer waits for the part playing now, then
+the answer ends and that line plays: it needs the speaker and the microphone. Every one of these
+leaves the answer not fully spoken, so with Replies in the inbox on, its written reply files. A
+daemon that stops mid-answer recovers the listener's hold and replays nothing.
+
+**Which listener.** Only a listener whose hello advertises `audioParts` plays parts; the
+supervised macOS listener does. Any other listener gets the brief takeaway in place of a long
+answer, as one part. Play on a stored Reply speaks its spoken answer at the level it was written
+for, in parts, while the preview is on and the listener plays parts; otherwise its takeaway.
+
+Spoken answers, like takeaways, live in memory until the final is confirmed and are never logged.
+A final confirmed after a daemon restart speaks the generic cue. With Replies in the inbox on, the
+spoken answer and its level are stored with the Reply (`voice_replies.spoken_answer`,
+`spoken_level`) until its retention cap, so Play can speak it later.
 
 ### Holding spoken replies during a call (preview)
 
@@ -2355,6 +2431,13 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
 
 - `POST /voice/listener/supervised` records a supervisor’s start or confirmed exit.
 - `GET /voice/speech/jobs/:id/audio` and `POST /voice/speech/jobs/:id/events` serve the holder’s WAV and accept its playback reports. These routes, listener hellos and directive polls use the private `x-mission-voice-instance` header. The hello body lists playback capabilities. Only its header identifies a speech target. The capture lease still uses `x-voice-listener-id`.
+- Multi-part jobs ([Spoken answer length](#spoken-answer-length-preview)): a listener that sends
+  `speech.audioParts: true` in its hello can receive an `audio` directive with `part` (1-based) and
+  `last`. It fetches each part with `GET /voice/speech/jobs/:id/audio?part=N`, which serves only the
+  part the directive names now, and posts `{ "type": "part-ended", "part": N }` when a part other
+  than the last ends unstopped. The job stays held, so capture stays paused, and the next directive
+  names the next part. `ended` closes the job and releases the hold; `finished` before the last part
+  counts as stopped. A listener without `audioParts` never receives part fields.
 - `POST /voice/listener/hello { backend, version, devices, modelLoaded, microphone, speech?, reportsSpeechOnset? }`, sent by a
   listener every 10 seconds. `version` is the listener protocol version. A hello with a different
   major version from this daemon's (`4`) is refused with 409 `unsupported_protocol`.
@@ -3581,7 +3664,7 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
-  through the listener's stop handshake. Lines still waiting keep their place. Once the stop is
+  through the listener's stop handshake, including every remaining part of a long spoken answer. Lines still waiting keep their place. Once the stop is
   confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold
   is delivered as usual. The microphone opens only after playback stops, about a third of a second
   after the press on an Apple silicon Mac, so start speaking once the reply goes quiet: words spoken

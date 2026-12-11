@@ -9,9 +9,17 @@
 import { z } from "zod";
 import { VOICE_SPEECH_NEURAL_VOICES } from "./voice-models.ts";
 import { normalizeSpokenName, residentSpokenNameKey, type SpokenName } from "./voice-names.ts";
+import type { SpokenAnswerLevel } from "./voice.ts";
 
 /** The preview flag. Off by default; it also needs `voice` and Speak replies aloud. */
 export const VOICE_SPOKEN_REPLIES_FLAG = "voice-spoken-replies" as const;
+
+/**
+ * Spoken answer length (`voice-answer-length` preview), Phase 3 of
+ * `docs/plans/spoken-replies-inbox-and-answer-length/phased-plan.md`. Off by default; effective
+ * only while `voice` and `voice-spoken-replies` are on. Independent of `voice-inbox-replies`.
+ */
+export const VOICE_ANSWER_LENGTH_FLAG = "voice-answer-length" as const;
 
 /** The ten built-in Supertonic 3 voices a speaker can be assigned, in catalog order. */
 export const SPEAKER_VOICE_IDS = VOICE_SPEECH_NEURAL_VOICES.map(voice => voice.id) as readonly string[];
@@ -88,6 +96,88 @@ export function boundedSpokenLine(text: string): string | null {
   const line = text.replace(/\s+/gu, " ").trim();
   if (!line || spokenWords(line) > SPOKEN_LINE_LIMITS.words || spokenSentences(line) > SPOKEN_LINE_LIMITS.sentences) return null;
   return line;
+}
+
+// ---- spoken answer length (`voice-answer-length`) ----
+
+/**
+ * The budget of each answer length. Brief is today's `SPOKEN_LINE_LIMITS`; Detailed and Extended
+ * are the longer answers an agent writes for listening, spoken in parts, one sentence at a time.
+ */
+export const SPOKEN_LENGTH_BUDGETS: Record<SpokenAnswerLevel, { sentences: number; words: number }> = {
+  brief: SPOKEN_LINE_LIMITS,
+  detailed: { sentences: 5, words: 90 },
+  extended: { sentences: 10, words: 160 },
+};
+
+const SENTENCE_END = /[.!?]+["'”’»)\]}]*(?=\s|$)/gu;
+// Words whose closing full stop never ends a sentence: "e.g. CI" is one sentence, as is "Dr. Lee".
+const ABBREVIATIONS = new Set(["e.g", "i.e", "etc", "vs", "mr", "mrs", "ms", "dr"]);
+// A single initial ("J. Smith") or an initialism written with stops ("the U.S. team").
+const INITIALS = /^(?:\p{Lu}\.)*\p{Lu}$/u;
+
+/**
+ * The sentences of a spoken line, in order, with whitespace collapsed. Abbreviation-aware: a full
+ * stop after "e.g.", "i.e.", "etc.", "vs.", a title such as "Dr.", or a single initial does not end a
+ * sentence, and neither does a dot between digits ("v2.3", "1.5"). Used for every level only while
+ * `voice-answer-length` is on; with it off the Brief counter (`spokenSentences`) is unchanged.
+ */
+export function spokenSentenceList(text: string): string[] {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const sentences: string[] = [];
+  let start = 0;
+  for (const match of line.matchAll(SENTENCE_END)) {
+    if (match[0].startsWith(".") && !match[0].startsWith("..")) {
+      const word = /(?:^|[\s("'“‘])([\p{L}.]+)$/u.exec(line.slice(start, match.index))?.[1];
+      if (word && (ABBREVIATIONS.has(word.toLowerCase()) || INITIALS.test(word))) continue;
+    }
+    const end = match.index + match[0].length;
+    const sentence = line.slice(start, end).trim();
+    if (sentence) sentences.push(sentence);
+    start = end;
+  }
+  const rest = line.slice(start).trim();
+  if (rest) sentences.push(rest);
+  return sentences;
+}
+
+/** The whole line within the level's budget, counted with `spokenSentenceList`, or null. Never cropped. */
+export function boundedSpokenAnswer(text: string, level: SpokenAnswerLevel): string | null {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const budget = SPOKEN_LENGTH_BUDGETS[level];
+  if (!line || spokenWords(line) > budget.words || spokenSentenceList(line).length > budget.sentences) return null;
+  return line;
+}
+
+/**
+ * Plain-speech spellings of the symbols an agent's spoken answer commonly carries, applied while
+ * `voice-answer-length` is on before the sensitive checks run on each sentence: "PR #2075" is said
+ * "PR number 2075", a dash between words is a pause, "40%" is "40 percent", an ellipsis is a full
+ * stop, "pass/fail" is "pass or fail" and "R&D" is "R and D". Paths, links, code, credentials and long
+ * digit runs are left as they are, so they still fail the checks.
+ */
+export function normalizeSpokenSymbols(text: string): string {
+  return text
+    .replace(/#(?=\d)/gu, "number ")
+    .replace(/(?<=[\p{L}\p{N}])\s*[—–]\s*(?=[\p{L}\p{N}])/gu, ", ")
+    .replace(/(?<=\d)\s?%/gu, " percent")
+    .replace(/\s*(?:…|\.{3,})/gu, ".")
+    // A sentence's own closing stop may follow ("pass/fail."); a dot inside the token ("a/b.ts") may not.
+    .replace(/(?<![\p{L}\p{N}_./\\-])(\p{L}+)\/(\p{L}+)(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}_])/gu, "$1 or $2")
+    .replace(/(?<=[\p{L}\p{N}])\s*&\s*(?=[\p{L}\p{N}])/gu, " and ");
+}
+
+/**
+ * An answer the agent wrote for listening, as it may be said at `level`, or null when it may not:
+ * symbols normalized, within the level's budget, and every sentence plain enough to say aloud
+ * (`speechSafeTopic`). A caller falls back to a shorter version on null; nothing is cropped.
+ */
+export function speakableAnswer(text: string | null | undefined, level: SpokenAnswerLevel): string | null {
+  if (!text?.trim()) return null;
+  const line = boundedSpokenAnswer(normalizeSpokenSymbols(text), level);
+  if (!line) return null;
+  const words = SPOKEN_LENGTH_BUDGETS[level].words;
+  return spokenSentenceList(line).every(sentence => speechSafeTopic(sentence, words) !== null) ? line : null;
 }
 
 // A conservative allowlist: plain words and light punctuation. Anything else (code, markup,

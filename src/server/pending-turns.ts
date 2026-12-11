@@ -12,7 +12,7 @@ import {
   followSpokenConversationKey, prepareSpokenTranscript, reserveSpokenHandoff,
   SPOKEN_TRANSCRIPT_CHANGED, SpokenTranscriptChanged, SpokenTranscriptUnavailable, type PreparedSpokenTranscript,
 } from "./delivery-ledgers.ts";
-import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_TURN_PREFIX, openQuestionsNote, spokenMessageText } from "@shared/voice-delivery.ts";
 import { isAgentAsk } from "@shared/async-input.ts";
@@ -529,9 +529,10 @@ export class PendingTurnManager {
     if (!trimmed) {
       return { ok: false, pasted: false, submitVerified: false, error: "message is empty" };
     }
+    const answerPolicy = operatorRequest ? operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) : null;
     const pendingTurn = createPendingTurn({
       ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
-        answerPolicy: operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) } }),
+        answerPolicy, answerLevel: operatorAnswerLevel(text, answerPolicy) } }),
       id: `${idPrefix}${utteranceId ?? this.deps.id()}`,
       ...(utteranceId !== undefined && { spokenWords: text, spokenSessionId: session.id }),
       noteKey: noteKeyFor(session),
@@ -1166,7 +1167,7 @@ export class PendingTurnManager {
       }));
       if (!turn) return;
       if (turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) {
-        turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy) };
+        turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy, turn.answerLevel) };
       }
       this.registry.refreshPendingTurns(key);
       try {

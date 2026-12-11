@@ -260,15 +260,25 @@ function sessionsView(h: Harness) {
   };
 }
 
-function fallbackFor(h: Harness, view: ReturnType<typeof sessionsView>, enabled = true) {
+type FallbackDeps = ConstructorParameters<typeof ResidentFallback>[0];
+
+function fallbackFor(
+  h: Harness,
+  view: ReturnType<typeof sessionsView>,
+  enabled = true,
+  over: { submit?: FallbackDeps["submit"]; resume?: FallbackDeps["resume"] } = {},
+) {
   const submitted: Array<{ sessionId: string; text: string }> = [];
   const completed: Array<{ taskId: string; outcome: string }> = [];
   const fallback = new ResidentFallback({
     registry: view.registry,
     residents: h.residents,
     pause: (runId, reason) => loopStore.pauseResident(runId, reason),
-    resume: (runId) => loopStore.resumeResident(runId, false, null, Date.now()),
-    submit: (sessionId, text) => { submitted.push({ sessionId, text }); },
+    resume: over.resume ?? ((runId) => loopStore.resumeResident(runId, false, null, Date.now())),
+    submit: (sessionId, text) => {
+      submitted.push({ sessionId, text });
+      return over.submit ? over.submit(sessionId, text) : { ok: true };
+    },
     completeTask: async (taskId, outcome) => { completed.push({ taskId, outcome }); },
     availability: availability(h.probe),
     enabled: () => enabled,
@@ -777,4 +787,116 @@ test("a move to the fallback keeps the resident's spend and iteration caps: they
   assert.match(loopStore.residentGuardrail(onFallback, now) ?? "", /^Spend guardrail reached/, "0.6 on the primary and 0.5 on the fallback reach the cap of 1");
   iteration(onFallback.id, 1);
   assert.match(loopStore.residentGuardrail(onFallback, now) ?? "", /^Iteration guardrail reached/, "two iterations on the primary and one on the fallback reach the cap of three");
+});
+
+test("a re-send the new session refuses stays unanswered there, not recorded as sent", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback, submitted } = fallbackFor(h, view, true, { submit: () => ({ ok: false, retryable: false, error: "the session is not accepting messages" }) });
+  const internals = fallback as unknown as { unanswered: Map<string, string>; requeued: Set<string> };
+  const run = await launched(h, profile(h).id, "req-resend-refused");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  view.deliverHuman(sessionId, "triage the backlog");
+  view.endTurn(sessionId, { kind: "exhausted", message: "You've hit your usage limit" });
+  const moved = await until(() => store.residentRunIdentityByRequest(residentFallbackRequestId(run.id)), "the fallback run");
+  const next = await until(() => {
+    const stored = store.getResidentRun(moved.id)?.run;
+    return stored?.launchState === "launched" ? stored : null;
+  }, "the fallback run to launch");
+  const nextSession = h.registry.getTask(next.taskId)!.sessionId!;
+  await until(() => internals.unanswered.get(nextSession), "the refused message held for the new session");
+  assert.equal(submitted.length, 1, "a refusal that cannot clear is not tried again");
+  assert.equal(internals.unanswered.get(nextSession), "triage the backlog");
+  assert.equal(internals.requeued.has(next.id), false, "not recorded as re-sent");
+});
+
+test("a mid-run move to the fallback at the chain's cap is refused before it pauses or ends the run", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback, completed } = fallbackFor(h, view);
+  const run = await launched(h, profile(h, { name: "Capped move", loop: { enabled: true, iterationCap: 1, delaySeconds: 300 } }).id, "req-capped-move");
+  openDb().prepare("UPDATE resident_runs SET next_wake_at = NULL WHERE id = ?").run(run.id);
+  loopStore.claimResidentWake(run.id, "loop", 0, Date.now());
+  const refused = await fallback.relaunchOnFallback(run.id, "Claude Code usage limit", "triage the backlog", Date.now());
+  assert.match("refused" in refused ? refused.refused : "", /^Iteration guardrail reached/);
+  const kept = store.getResidentRun(run.id)!.run;
+  assert.equal(kept.endedAt, null);
+  assert.notEqual(kept.pauseReason, RESIDENT_FALLBACK_PAUSE_REASON);
+  assert.equal(store.residentRunIdentityByRequest(residentFallbackRequestId(run.id)), null, "nothing was reserved");
+  assert.deepEqual(completed, []);
+});
+
+test("a return is refused when the run was paused while its return was checked", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const run = await onFallback(h, { name: "Paused return" });
+  loopStore.pauseResident(run.id, "Paused by the operator.");
+  const outcome = await fallback.relaunchOnPrimary(run.id);
+  assert.equal("refused" in outcome && outcome.refused, "The run was paused while its return was checked.");
+  assert.equal(store.residentRunIdentityByRequest(`resident-return:${run.id}`), null);
+  assert.equal(store.getResidentRun(run.id)!.run.pauseReason, "Paused by the operator.", "the operator's pause stays");
+});
+
+test("a return whose probe finishes after stop began launches nothing", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const run = await onFallback(h, { name: "Stopping return" });
+  let stopping: Promise<void> = Promise.resolve();
+  fallback.primaryAvailableAgain = async () => { stopping = fallback.stop(); return true; };
+  assert.equal(await fallback.returnAtWake(run), false);
+  await fallback.returnCheck(run.id);
+  await stopping;
+  assert.equal(store.residentRunIdentityByRequest(`resident-return:${run.id}`), null, "no return was reserved");
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+});
+
+test("stop waits for a move whose launch answered pending to settle", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "req-stop-drains");
+  let settle: () => void = () => {};
+  const settledLater = new Promise<void>((resolve) => { settle = resolve; });
+  const launch = h.residents.launch.bind(h.residents);
+  h.refuseDispatch.add("codex");
+  h.residents.launch = async (...args: Parameters<typeof launch>) => {
+    const outcome = await launch(...args);
+    return "result" in outcome ? { ok: true, status: 202, result: { state: "pending", run: { ...outcome.result.run, launchState: "pending" }, accepted: true } } : outcome;
+  };
+  const settledLaunch = h.residents.settledLaunch.bind(h.residents);
+  h.residents.settledLaunch = async (id) => { await settledLater; return settledLaunch(id); };
+  await fallback.relaunchOnFallback(run.id, "Claude Code usage limit", "triage the backlog", Date.now());
+  let stopped = false;
+  const stopping = fallback.stop().then(() => { stopped = true; });
+  await delay(30);
+  assert.equal(stopped, false, "stop is still waiting for the settlement");
+  settle();
+  await stopping;
+  assert.equal(store.getResidentRun(run.id)!.run.pauseReason, null, "the settlement resumed the run before stop finished");
+  h.residents.launch = launch;
+});
+
+test("a move that does not launch, on a run whose resume is refused, keeps the refusal's pause instead of the move's", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const refusal = "Iteration guardrail reached. Resume after 2026-12-12T00:00:00.000Z.";
+  const { fallback } = fallbackFor(h, view, true, { resume: () => { throw new Error(refusal); } });
+  const run = await launched(h, profile(h).id, "req-resume-refused");
+  h.refuseDispatch.add("codex");
+  const outcome = await fallback.relaunchOnFallback(run.id, "Claude Code usage limit", "triage the backlog", Date.now());
+  assert.equal("result" in outcome && outcome.result.state, "failed", JSON.stringify(outcome));
+  const kept = await until(() => {
+    const stored = store.getResidentRun(run.id)?.run;
+    return stored?.pauseReason === refusal ? stored : null;
+  }, "the run paused for the refusal");
+  assert.equal(kept.endedAt, null);
+  assert.equal(kept.loopState, "paused");
 });

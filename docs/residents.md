@@ -879,14 +879,17 @@ Two things move a resident to its fallback, and the profile can turn off either:
   revision on the fallback. A prompt that outgrew the model's context window is not a usage
   limit and moves nothing, even when Claude Code closes it as `blocking_limit`. The message you
   sent that the exhausted turn never answered is sent again, once, to the new conversation,
-  including when that turn ended before the message's delivery was recorded.
+  including when that turn ended before the message's delivery was recorded. If the new
+  conversation refuses it, the daemon logs why and keeps it as that conversation's unanswered
+  message rather than marking it sent.
 
 A move ends the run it replaces only once the replacement has launched. The launch path's own
-checks run first, then whether the target's harness is installed and signed in. When either
-refuses, the run stays as it was, still waking, with your message in its conversation, and the
+checks run first, then whether the target's harness is installed and signed in, then the loop's
+iteration and spend caps for a move to the fallback. When any refuses, the run stays as it was, still waking, with your message in its conversation, and the
 daemon logs why. Otherwise the run is paused while its replacement launches. If that launch
 fails, for example because its task cannot be dispatched, the move resumes the run, its task
-stays open, and a return that fails lets the wake go ahead on the fallback. A daemon restart in
+stays open, a run whose resume is refused (by its caps, most often) is paused for that reason
+as a wake would pause it, and a return that fails lets the wake go ahead on the fallback. A daemon restart in
 the middle of a move finishes it at the next start: the paused run ends if its replacement
 launched and resumes if it did not.
 
@@ -917,7 +920,9 @@ turn and never because you sent a message:
   at the used-up window's reset, or hourly when none is stored. The daemon also checks every
   fallback run once when it starts. A check that finds a turn in progress or a queued message
   waits for the run's next idle moment.
-- A run you paused holds its return until you resume it.
+- A run you paused holds its return until you resume it, including a pause that lands while
+  the primary is being checked. A check that finishes after the daemon began stopping launches
+  nothing.
 
 **Guardrails span the move.** A move between the primary and the fallback is the same standing
 task, so the loop's 24-hour iteration cap and spend cap count every run the moves linked: the

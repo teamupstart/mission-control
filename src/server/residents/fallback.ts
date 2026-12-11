@@ -6,6 +6,7 @@
 // profile revision. A conversation cannot move between harnesses, so the new run always starts
 // a new conversation. See `docs/residents.md#model-fallback-preview`.
 
+import { setTimeout as delay } from "node:timers/promises";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type { ExecutableId } from "@shared/executables.ts";
 import { RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -147,8 +148,8 @@ export interface ResidentFallbackDeps {
   pause(runId: string, reason: string): void;
   /** Resume a run whose move did not launch, as the operator's Resume does. May refuse by throwing. */
   resume(runId: string): void;
-  /** Queue a message on a session, as the composer does. */
-  submit(sessionId: string, text: string): void;
+  /** Queue a message on a session, as the composer does. A refusal answers `ok: false`. */
+  submit(sessionId: string, text: string): { ok: boolean; retryable?: boolean; error?: string };
   /** Complete the replaced run's task with an outcome. Best effort. */
   completeTask(taskId: string, outcome: string): Promise<unknown>;
   availability?: ResidentHarnessAvailability;
@@ -164,6 +165,9 @@ type RelaunchOutcome = ResidentLaunchOutcome | { ok: false; refused: string };
  */
 /** How long after an exhausted turn its late-recorded message still counts as that turn's. */
 const RESIDENT_LATE_DELIVERY_MS = 60_000;
+/** How many times, and how far apart, a refused automatic re-send is tried while it may clear. */
+const RESIDENT_RESEND_ATTEMPTS = 3;
+const RESIDENT_RESEND_RETRY_MS = 1_000;
 
 export class ResidentFallback {
   private readonly availability: ResidentHarnessAvailability;
@@ -188,6 +192,8 @@ export class ResidentFallback {
    * answered, supersedes it.
    */
   private readonly turnSeq = new Map<string, number>();
+  /** Settlements of moves whose launch answered pending, drained by `stop`. */
+  private readonly settlements = new Set<Promise<void>>();
   /** Relaunches in flight, by request id, so a second trigger joins the first. */
   private readonly inFlight = new Map<string, Promise<RelaunchOutcome>>();
   /** Fallback runs whose re-sent message this daemon already queued. */
@@ -270,6 +276,7 @@ export class ResidentFallback {
     for (const id of Array.from(this.returnTimers.keys())) this.disarmReturnCheck(id);
     this.returnDue.clear();
     await Promise.allSettled(this.inFlight.values());
+    await Promise.allSettled(this.settlements.values());
   }
 
   // ---- the mid-run trigger ----
@@ -329,6 +336,12 @@ export class ResidentFallback {
       eligible: (run) => run.executionSlot === "primary"
         ? (run.settings.execution.fallback ? null : "This resident's profile names no fallback.")
         : "A run on its fallback does not fall back again.",
+      // The fallback's opening turn counts against the chain's caps, as a return's does.
+      ready: () => {
+        if (this.stopped) return "Mission Control is stopping.";
+        const current = getResidentRun(runId)?.run;
+        return current ? residentGuardrail(current, this.now()) : null;
+      },
       outcome: () => `Moved to its fallback: ${reason}.`,
     });
   }
@@ -350,7 +363,7 @@ export class ResidentFallback {
     }
     if (this.requeued.has(next.id)) return;
     this.requeued.add(next.id);
-    await this.requeue(next.taskId, text);
+    await this.requeue(next.id, next.taskId, text);
   }
 
   /** Count a delivery or turn end on a resident session; the new count. */
@@ -380,6 +393,8 @@ export class ResidentFallback {
       reason: null,
       ready: () => {
         const current = getResidentRun(runId)?.run;
+        if (this.stopped) return "Mission Control is stopping.";
+        if (current?.loopState === "paused") return "The run was paused while its return was checked.";
         const session = current && this.sessionOf(current);
         return stillIdle() && !!session && idle(session) ? null : "The run took a turn while its return was checked.";
       },
@@ -465,9 +480,11 @@ export class ResidentFallback {
     const next = "result" in outcome ? outcome.result.run : null;
     if (next?.launchState === "pending") {
       // Settled in the background, so a wake that asked for a return is not held by it.
-      void this.deps.residents.settledLaunch(next.id)
+      const settlement = this.deps.residents.settledLaunch(next.id)
         .then((settled) => this.settleMove(run, settled, plan))
-        .catch((error: unknown) => console.error(`[residents] could not settle the move of run ${run.id}:`, error));
+        .catch((error: unknown) => console.error(`[residents] could not settle the move of run ${run.id}:`, error))
+        .finally(() => this.settlements.delete(settlement));
+      this.settlements.add(settlement);
     } else {
       await this.settleMove(run, outcome, plan);
     }
@@ -491,15 +508,18 @@ export class ResidentFallback {
       try {
         this.deps.resume(run.id);
       } catch (error) {
-        // The run stays open and paused, where the operator's Resume reaches it.
-        console.error(`[residents] could not resume run ${run.id} after its move did not launch:`, error);
+        // Resume refused it - its caps, most often. The run takes the pause a wake would have
+        // given it for that reason, not the move's, which nothing would ever lift.
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`[residents] could not resume run ${run.id} after its move did not launch: ${reason}`);
+        try { this.deps.pause(run.id, reason); } catch {}
       }
       return;
     }
     this.deps.residents.endRun(run.id);
     if (plan.message && !this.requeued.has(next.id)) {
       this.requeued.add(next.id);
-      void this.requeue(next.taskId, plan.message);
+      void this.requeue(next.id, next.taskId, plan.message);
     }
     // The replaced session is done: its provider refused it, or the primary took over. Its
     // task closes so the board does not keep two cards for one resident.
@@ -512,14 +532,32 @@ export class ResidentFallback {
   }
 
   /** Send the message again once the new run's session exists. */
-  private async requeue(taskId: string, text: string): Promise<void> {
+  private async requeue(runId: string, taskId: string, text: string): Promise<void> {
     const sessionId = await this.sessionFor(taskId);
     if (!sessionId) {
+      this.requeued.delete(runId);
       console.error(`[residents] the fallback run's session never appeared; the unanswered message was not sent again`);
       return;
     }
-    try { this.deps.submit(sessionId, text); }
-    catch (error) { console.error("[residents] could not send the unanswered message again:", error); }
+    let refusal = "";
+    for (let attempt = 0; attempt < RESIDENT_RESEND_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) await delay(RESIDENT_RESEND_RETRY_MS);
+      let retryable = false;
+      try {
+        const sent = this.deps.submit(sessionId, text);
+        if (sent.ok) return;
+        refusal = sent.error ?? "the session refused it";
+        retryable = sent.retryable === true;
+      } catch (error) {
+        refusal = error instanceof Error ? error.message : String(error);
+      }
+      if (!retryable || this.stopped) break;
+    }
+    // Not delivered: not recorded as re-sent, and held as this run's unanswered message, so a
+    // replay or the run's own exhausted turn can send it again.
+    this.requeued.delete(runId);
+    if (this.deps.registry.getSession(sessionId)) this.unanswered.set(sessionId, text);
+    console.error(`[residents] could not send run ${runId}'s unanswered message again: ${refusal}`);
   }
 
   private sessionFor(taskId: string): Promise<string | null> {
@@ -564,7 +602,7 @@ export class ResidentFallback {
    */
   async returnAtWake(run: ResidentRun, stillIdle: () => boolean = () => true): Promise<boolean> {
     if (run.executionSlot !== "fallback" || this.stopped) return false;
-    if (!(await this.primaryAvailableAgain(run))) return false;
+    if (!(await this.primaryAvailableAgain(run)) || this.stopped) return false;
     // The availability probe awaited: a message or turn that arrived meanwhile has priority.
     if (!stillIdle()) return false;
     // Handled only when the return launched or is launching: a failed return resumed this run,
@@ -637,6 +675,8 @@ export class ResidentFallback {
     if (run.loopState === "paused") { this.disarmReturnCheck(runId); return; }
     try {
       if (await this.primaryAvailableAgain(run)) {
+        // The probe awaited: a stop that began meanwhile launches nothing.
+        if (this.stopped) return;
         const session = this.sessionOf(run);
         if (!session || !idle(session)) {
           this.returnDue.add(runId);

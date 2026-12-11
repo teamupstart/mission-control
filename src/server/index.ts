@@ -751,7 +751,7 @@ const residentFallback: ResidentFallback = new ResidentFallback({
   residents,
   pause: (runId, reason) => residentLoop.pause(runId, reason),
   resume: (runId) => residentLoop.resume(runId),
-  submit: (sessionId: string, text: string): void => { pendingTurns.submit(sessionId, text); },
+  submit: (sessionId: string, text: string) => pendingTurns.submit(sessionId, text),
   completeTask: (taskId: string, outcome: string): Promise<unknown> => tasks.complete(taskId, outcome),
 });
 tasks.registerResidentLaunch(

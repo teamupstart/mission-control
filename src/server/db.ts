@@ -1,7 +1,7 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import {
-  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX, distinctIntentAlternatives,
+  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_LEDGER_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX, distinctIntentAlternatives,
   INTENT_MISMATCH_TRIGGERS, INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
   type IntentNoticeStatus, type IntentProposalAlternative, type IntentProposalDetails, type IntentProposalOutcome,
   type IntentProposalSource, type IntentStopAsking, type IntentSurface, type SessionIntentChange,
@@ -446,9 +446,12 @@ let db: DatabaseSync | undefined;
 // 128: spoken answer length (`voice-answer-length`): nullable `pending_turns.answer_level` and
 //      `operator_request_deliveries.answer_level`, the length a direct-answer candidate was given
 //      when queued. No backfill: a row without it reads as Brief.
-// 129: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
+// 129: a voice Reply's answers (`voice-inbox-replies`): the nullable `voice_replies.follow_up_task_id`
+//      a Start a follow-up task records, and `voice_replies.reply_request_id`, the operator request a
+//      sent reply became, whose answer inherits the Reply's scope. No backfill: neither existed.
+// 130: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
 //      new empty tables written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 129;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 130;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6655,6 +6658,20 @@ function migrate(d: DatabaseSync): void {
     try { d.exec("ROLLBACK;"); } catch {}
     throw error;
   }
+  // Schema 129: a Reply's follow-up task and the request its sent reply became (`ReplyManager`).
+  // Nullable, no backfill: a Reply filed before this has neither and offers both answers. One
+  // transaction, so the two columns and their indexes land together.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "voice_replies", "follow_up_task_id", "TEXT");
+    addColumn(d, "voice_replies", "reply_request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
   // Recover the source using the profile revision at post time. A profile rename alone
   // can also make the stored spoken and pinned fallback names differ.
   if (databaseSchemaVersion(d) < 65) {
@@ -6820,7 +6837,7 @@ function rebuildDerivedPartialIndexIfStale(
 }
 
 /**
- * Intent cards and stop-asking grants (schema 129, docs/plans/editable-intent phase 2).
+ * Intent cards and stop-asking grants (schema 130, docs/plans/editable-intent phase 2).
  *
  * `intent_proposals` is one row per intent card, keyed by its review. It holds what the card was
  * filed against (the conversation, the intent version and, for a classifier card, the instruction's
@@ -7846,6 +7863,12 @@ export function transferPendingReviews(sourceId: string, successorId: string, no
   // A snoozed question is as unanswered as a pending one, so it moves with the session too.
   const rows = db.prepare(`UPDATE reviews SET session_id = ?, mcp_wait_detached_at = COALESCE(mcp_wait_detached_at, ?)
     WHERE session_id = ? AND status IN ('pending', 'snoozed') RETURNING *`).all(successorId, now, sourceId) as unknown as ReviewRow[];
+  // An intent card's proposal moves with its review, so the adopted conversation can still answer
+  // it; its conversation key and objective version stay as they are.
+  if (rows.length) {
+    db.prepare(`UPDATE intent_proposals SET session_id = ? WHERE session_id = ? AND review_id IN (${rows.map(() => "?").join(", ")})`)
+      .run(successorId, sourceId, ...rows.map((row) => row.id));
+  }
   return withStandingApprovalEligibility(rows.map(rowToReview));
 }
 
@@ -11445,7 +11468,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     // A task's intent history lives exactly as long as the task (schema 127).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
-    // And so does its stop-asking grant (schema 129).
+    // And so does its stop-asking grant (schema 130).
     d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
@@ -15745,12 +15768,53 @@ export function getSessionIntentChange(id: number): SessionIntentChange | null {
   return r ? rowToIntentChange(r) : null;
 }
 
+/**
+ * The newest change for a task from a conversation other than `exceptNoteKey`, other than a
+ * stop-asking row (which changes no text): the intent a new conversation for the task may carry
+ * over (phase 5). Null when the task has no such row this build can read. Newest by insertion
+ * order, like `loadSessionIntentChanges`: a clock that steps back must not carry a superseded text.
+ */
+export function newestTaskIntentChange(taskId: string, exceptNoteKey: string): SessionIntentChange | null {
+  const rows = openDb().prepare(`SELECT * FROM session_intent_changes
+      WHERE task_id = ? AND note_key <> ? AND origin NOT IN ('stop_asking_granted', 'stop_asking_revoked')
+      ORDER BY id DESC LIMIT 20`)
+    .all(taskId, exceptNoteKey) as unknown as SessionIntentChangeRow[];
+  for (const r of rows) {
+    const change = rowToIntentChange(r);
+    if (change) return change;
+  }
+  return null;
+}
+
+/**
+ * A conversation's first log row by insertion order, or null: a `carry_over` here marks a
+ * carried-over conversation.
+ */
+export function firstSessionIntentChange(noteKey: string): SessionIntentChange | null {
+  const r = openDb().prepare(`SELECT * FROM session_intent_changes WHERE note_key = ?
+      ORDER BY id ASC LIMIT 1`).get(noteKey) as unknown as SessionIntentChangeRow | undefined;
+  return r ? rowToIntentChange(r) : null;
+}
+
+/**
+ * The fleet-wide list's rows (phase 5): changes applied without the operator's click, other than
+ * `opening` seeds, across every conversation, newest first, at most `INTENT_LEDGER_LIMIT`. Ordered
+ * by clock on `idx_session_intent_changes_clicked`, since the order is only shown: Revert reads
+ * each conversation's History through `loadSessionIntentChanges`, which orders by insertion.
+ */
+export function recentUnclickedIntentChanges(limit = INTENT_LEDGER_LIMIT): SessionIntentChange[] {
+  const rows = openDb().prepare(`SELECT * FROM session_intent_changes WHERE clicked = 0 AND origin <> 'opening'
+      ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .all(Math.max(1, Math.min(limit, INTENT_LEDGER_LIMIT))) as unknown as SessionIntentChangeRow[];
+  return rows.flatMap((r) => rowToIntentChange(r) ?? []);
+}
+
 /** Record an intent notice's outcome on its row, once: a later attempt never overwrites it. */
 export function markIntentNotice(id: number, status: IntentNoticeStatus): void {
   openDb().prepare(`UPDATE session_intent_changes SET notice = ? WHERE id = ? AND notice IS NULL`).run(status, id);
 }
 
-// ---- intent cards and stop-asking grants (schema 129) ----
+// ---- intent cards and stop-asking grants (schema 130) ----
 
 /** One intent card's stored proposal (`intent_proposals`), as the daemon reads it. */
 export interface IntentProposalRecord {
@@ -15838,6 +15902,14 @@ export function insertIntentProposal(p: NewIntentProposal): void {
       p.episodeKey, p.mismatchTrigger, p.gaps === null ? null : JSON.stringify(p.gaps),
       p.instruction === null ? null : clampPrompt(p.instruction), clamp(p.proposed),
       JSON.stringify(p.alternatives.slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX)), p.createdAt);
+}
+
+/**
+ * An intent card: the card's decision id AND a stored proposal. A review that only carries the
+ * decision id (one filed before the id was reserved) is an ordinary question everywhere.
+ */
+export function isStoredIntentCard(review: Pick<ReviewItem, "id" | "kind" | "decisions">): boolean {
+  return isIntentProposalReview(review) && loadIntentProposal(review.id) !== null;
 }
 
 export function loadIntentProposal(reviewId: string): IntentProposalRecord | null {

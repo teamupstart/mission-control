@@ -2419,6 +2419,21 @@ The edit is the operator's alone: an agent, a session acting through session con
 Foreman cannot edit or revert an intent. `mctl` reaches the same edit through
 [its own door](headless-mode.md).
 
+**A new conversation for a task carries the intent over.** When a task's next conversation
+starts (a re-dispatch, or `/clear` in its session), its intent starts from the task's last
+applied intent in an earlier conversation, not from its first instruction, unless you edited the
+task's saved prompt more recently, in which case the first instruction seeds it as before.
+Whichever changed most recently wins; a task whose prompt was never edited counts from when it
+was created. The carried intent's History opens on a **Carried over** row tagged **no click**,
+the session is sent an **Intent notice** with the carried text, queued behind its first turn, and
+the opening request below still shows the first instruction verbatim. If that first instruction
+is the task's own dispatched prompt it is recorded as a steering note starting `Carried over:`
+without asking the classifier; any other first message is classified against the carried intent
+like a later instruction. The task's saved prompt is never rewritten. A carried-over row starts
+its conversation, so it cannot be reverted; edit the intent instead. Changes made without your
+click, carry-overs included, are also listed across every session under
+[Settings → Foreman](foreman.md#intent-changes-nobody-clicked-preview).
+
 #### Intent cards (preview)
 
 With the **Editable intent** preview on, a large change to a judged session's intent asks you
@@ -2526,7 +2541,8 @@ What it deliberately isn't:
   deliveries also carry authorship, so Foreman and workflow instructions do not replace your
   Goal.
 - `/clear` starts a new session, so it wipes the goal; `/compact` keeps the same session
-  and leaves it alone.
+  and leaves it alone. With the Editable intent preview on, a cleared session that belongs to a
+  task starts from the task's carried-over intent instead (see above).
 
 **Codex sessions carry a Goal too**, and both tiers reach them. Agent SDK sessions for Claude
 and Codex capture their accepted launch and human follow-up prompts directly at the driver

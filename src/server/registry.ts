@@ -140,7 +140,8 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
 import { taskHasWorktrees, taskRepoPrSummaries, taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
@@ -347,6 +348,8 @@ import {
   upsertSessionGoalWithSteeringNotes,
   inSessionGoalTransaction,
   insertSessionIntentChange,
+  newestTaskIntentChange,
+  firstSessionIntentChange,
   type NewSessionIntentChange,
   readSessionGoalSteering,
   isSessionGoalSteering,
@@ -12045,10 +12048,108 @@ export class Registry extends EventEmitter {
           }
         : {}),
     };
+    if (!firstObjective) return this.mergeGoal(id, patch, now);
+    const carried = this.carriedIntentFor(s, expectedNoteKey);
+    if (carried) {
+      return this.seedCarriedIntent(s, carried, patch, raw, revision,
+        !unclearHead && (prev?.pendingPrompts.length ?? 0) === 0, now);
+    }
     // The seed is the one objective write capture makes, logged as the conversation's opening.
-    return firstObjective
-      ? this.applyIntentChange(id, { patch, origin: "opening", actor: "daemon", instruction: raw }, now)
-      : this.mergeGoal(id, patch, now);
+    return this.applyIntentChange(id, { patch, origin: "opening", actor: "daemon", instruction: raw }, now);
+  }
+
+  /**
+   * The intent a new conversation for a task starts from (docs/plans/editable-intent, phase 5,
+   * plan section 7), or null to seed from its first instruction as before. With the
+   * `editable-intent` preview on and a task behind the session: the task's newest change from
+   * another conversation, other than a stop-asking row, when it is newer than the task's saved
+   * prompt (`intentEditedAt`, or the task's creation when the prompt was never edited). Whichever
+   * changed most recently wins (D21). The task's saved prompt is never rewritten here.
+   */
+  private carriedIntentFor(s: Session, noteKey: string): { change: SessionIntentChange; task: Task } | null {
+    if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return null;
+    const task = this.taskForSession(s.id, s.cwd);
+    if (!task) return null;
+    const change = newestTaskIntentChange(task.id, noteKey);
+    if (!change?.objective.trim()) return null;
+    return change.createdAt > (task.intentEditedAt ?? task.createdAt) ? { change, task } : null;
+  }
+
+  /**
+   * Seed a new conversation's objective from the task's carried intent: logged as `carry_over` by
+   * the daemon, unclicked, and announced with an intent notice that queues behind the first turn.
+   * `openingPrompt` still records the first instruction verbatim.
+   *
+   * The first instruction does not overwrite the carried text. When it is the task's own
+   * dispatched prompt, the timestamps already decided the carried intent is newer, so it is
+   * recorded as steering at once, with no model call. Any other first message stays queued and the
+   * refiner classifies it against the carried intent like a later instruction
+   * (`intentCarriedOver`), rather than forcing `initial`.
+   */
+  private seedCarriedIntent(
+    s: Session,
+    carried: { change: SessionIntentChange; task: Task },
+    patch: GoalPatch,
+    instruction: string,
+    revision: number,
+    queueEmpty: boolean,
+    now: number,
+  ): SessionGoal | null {
+    const objective = carried.change.objective;
+    const dispatched = queueEmpty && this.isTaskDispatchedPrompt(s, carried.task, instruction);
+    const rationale = `${INTENT_CARRIED_OVER_RATIONALE} the task's dispatched prompt is older than the intent carried from an earlier conversation, so it was recorded as steering.`;
+    const steering: WorkflowSteeringNote | undefined = dispatched
+      ? { revision, instruction, relationship: "steer",
+          rationale: rationale.slice(0, WORKFLOW_STEERING_LIMITS.rationale), timestamp: now }
+      : undefined;
+    const prepared = this.prepareIntentChange(s.id, {
+      patch: {
+        ...patch,
+        objective,
+        text: goalLine(objective),
+        // An applied intent, not a raw prompt awaiting refinement.
+        source: "model",
+        ...(dispatched ? { relationship: "steer", rationale, resolvedPromptRevision: revision, pendingPrompts: [] } : {}),
+      },
+      origin: "carry_over",
+      actor: "daemon",
+      instruction: `Carried over from version ${carried.change.objectiveVersion} of an earlier conversation for this task.`,
+      ...(steering ? { steering } : {}),
+    }, now);
+    if (!prepared) return null;
+    const change = prepared.persist();
+    // The seed has committed: a failing subscriber must not stop the session being told, since
+    // the next prompt sees the carried objective and never seeds (or notifies) again.
+    try {
+      prepared.publish();
+    } catch (error) {
+      console.error(`[intent] publishing the carry-over of ${s.id} failed:`, error instanceof Error ? error.message : String(error));
+    }
+    // After the commit: the session is told the intent it now works to. Its first turn is in
+    // progress, so the notice queues behind it (contract C4).
+    sendIntentNotice(s.id, intentChangedNotice(prepared.goal.objectiveVersion, objective), change?.id);
+    return prepared.goal;
+  }
+
+  /**
+   * Whether a conversation's first instruction is its task's own dispatched prompt: the launch
+   * marker's echo fingerprint (a terminal or Pi launch's composed prompt, as its hook reports it),
+   * or the task's saved prompt (what an SDK launch captures as the operator's request).
+   */
+  private isTaskDispatchedPrompt(s: Session, task: Task, prompt: string): boolean {
+    const fingerprint = launchEchoFingerprint(prompt);
+    if (this.launchTurns.get(noteKeyFor(s))?.echoFingerprint === fingerprint) return true;
+    return task.intent.trim() !== "" && launchEchoFingerprint(task.intent) === fingerprint;
+  }
+
+  /**
+   * Whether a conversation was seeded by carrying a task's intent over (phase 5): its first log
+   * row is a `carry_over`. The refiner then classifies its first instruction against that intent
+   * instead of forcing `initial`, which would overwrite the carried text with the message.
+   */
+  intentCarriedOver(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    return !!s && firstSessionIntentChange(noteKeyFor(s))?.origin === "carry_over";
   }
 
   /** The compact goal view denormalized onto a session card. */

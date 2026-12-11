@@ -5,7 +5,7 @@ import { say } from "../fixtures/voice.ts";
 for (const placement of ["pill", "popover"] as const) {
   test(`${placement} renders the selected confirmation design and cancels the pending message`, async ({ daemon, dashboard: page }) => {
     await setupCards(page, daemon);
-    await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } });
     await page.goto(daemon.baseURL + "/#/voice/" + placement);

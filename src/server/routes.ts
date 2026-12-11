@@ -23,6 +23,7 @@ import { INTENT_PROPOSAL_REFUSALS, proposeSessionIntent, sessionIntentView } fro
 import { setIntentStopAsking } from "./intent/stop-asking.ts";
 import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
 import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
+import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
@@ -62,7 +63,7 @@ import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@s
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
-import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, setStackAwaitReplacement } from "./db.ts";
+import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, isStoredIntentCard, setStackAwaitReplacement } from "./db.ts";
 import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStackStanding } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
@@ -76,7 +77,8 @@ import { registerReportRoutes } from "./report-routes.ts";
 import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
 import type { ReplyManager } from "./voice-replies.ts";
 import { getVoiceConfig } from "./voice/config.ts";
-import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, followUpIntent, followUpKind, followUpTitle } from "@shared/reports.ts";
+import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, followUpKind } from "@shared/reports.ts";
+import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
@@ -2424,6 +2426,46 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerSessionControlRoutes(app, registry, authorizeSessionControl, (sessionId) => {
     residents?.sessionControlRevoked(sessionId);
   });
+  // Start a follow-up task, for a report or a voice Reply whose agent is gone: one port over the
+  // Dispatch form's task creation and dispatch, so neither owner writes the `tasks` table.
+  const followUpTasks: FollowUpTaskPort = {
+    create: async (request, record) => {
+      // The agent and model the item's own task ran on, when that task is still known; the
+      // kind too when it is one a follow-up can be filed as. Everything else is the Dispatch
+      // form's default, so a follow-up is reviewed like any other dispatched work.
+      const original = request.originalTaskId ? registry.getTask(request.originalTaskId) ?? getDurableTaskRow(request.originalTaskId) : undefined;
+      const input = DispatchSchema.safeParse({
+        repoRoot: request.repository,
+        intent: request.intent,
+        title: request.title,
+        kind: followUpKind(original?.kind),
+        ...(original ? { agent: original.agent } : {}),
+        ...(original?.model ? { model: original.model } : {}),
+        // Filed to the backlog and dispatched as a second, recorded step, so a dispatch that
+        // fails leaves one task to retry rather than none or two.
+        backlog: true,
+      });
+      if (!input.success) return { ok: false, status: 400, error: input.error.issues[0]?.message ?? "invalid follow-up" };
+      const created = await createTaskFromDispatch(input.data, undefined, (task) => record(task.id));
+      if (!created.ok) return { ok: false, status: created.status, error: String(created.body.error ?? "could not create the follow-up task") };
+      return { ok: true, taskId: created.task.id };
+    },
+    exists: (taskId) => {
+      const task = tasks.get(taskId);
+      return task !== undefined && task.status !== "cancelled";
+    },
+    dispatch: async (taskId) => {
+      // A retry after a launch that failed with no session, as the launch-failure Retry does: a
+      // failure that kept its worktree is re-filed first, which reclaims that tree.
+      const task = tasks.get(taskId);
+      if (task && launchFailureOutcome(task) === "not-started" && task.worktreePath) {
+        const filed = await tasks.reschedule(taskId);
+        if (!filed.ok) return { ok: false, error: filed.error ?? "the follow-up task could not be filed again" };
+      }
+      const result = await tasks.dispatch(taskId, {});
+      return result.ok ? { ok: true } : { ok: false, error: result.error ?? "the follow-up task could not be dispatched" };
+    },
+  };
   // Agent reports: the tool's post, the operator's opened and read, and a
   // session's history.
   registerReportRoutes(app, registry, reports, {
@@ -2435,44 +2477,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return result;
       }
       : undefined,
-    followUpTasks: {
-      create: async (report, words, record) => {
-        // The agent and model the report's own task ran on, when that task is still known; the
-        // kind too when it is one a follow-up can be filed as. Everything else is the Dispatch
-        // form's default, so a follow-up is reviewed like any other dispatched work.
-        const original = report.taskId ? registry.getTask(report.taskId) ?? getDurableTaskRow(report.taskId) : undefined;
-        const input = DispatchSchema.safeParse({
-          repoRoot: report.repository,
-          intent: followUpIntent(report, words),
-          title: followUpTitle(report),
-          kind: followUpKind(original?.kind),
-          ...(original ? { agent: original.agent } : {}),
-          ...(original?.model ? { model: original.model } : {}),
-          // Filed to the backlog and dispatched as a second, recorded step, so a dispatch that
-          // fails leaves one task to retry rather than none or two.
-          backlog: true,
-        });
-        if (!input.success) return { ok: false, status: 400, error: input.error.issues[0]?.message ?? "invalid follow-up" };
-        const created = await createTaskFromDispatch(input.data, undefined, (task) => record(task.id));
-        if (!created.ok) return { ok: false, status: created.status, error: String(created.body.error ?? "could not create the follow-up task") };
-        return { ok: true, taskId: created.task.id };
-      },
-      exists: (taskId) => {
-        const task = tasks.get(taskId);
-        return task !== undefined && task.status !== "cancelled";
-      },
-      dispatch: async (taskId) => {
-        // A retry after a launch that failed with no session, as the launch-failure Retry does: a
-        // failure that kept its worktree is re-filed first, which reclaims that tree.
-        const task = tasks.get(taskId);
-        if (task && launchFailureOutcome(task) === "not-started" && task.worktreePath) {
-          const filed = await tasks.reschedule(taskId);
-          if (!filed.ok) return { ok: false, error: filed.error ?? "the follow-up task could not be filed again" };
-        }
-        const result = await tasks.dispatch(taskId, {});
-        return result.ok ? { ok: true } : { ok: false, error: result.error ?? "the follow-up task could not be dispatched" };
-      },
-    },
+    followUpTasks,
     // Publish as scout: the archive's one operator-initiated capture.
     publisher: archives
       ? { publish: (input) => archives.publishReportPage(input), exists: (key) => archives.archivePresent(key) }
@@ -6783,6 +6788,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand);
     // As the spoken deliverer does: queued speech can convert an open question now, not at its next poll.
     if (result.pendingTurn?.spokenWords !== undefined) reviews.tryFileForQueuedSpeech(sessionId);
+    // A reply sent from a Reply, recalled and sent again, is still that Reply's answer: its new
+    // request inherits the Reply's scope as the recalled one would have.
+    if (result.ok && result.pendingTurn) replies?.replyRequestResent(data.recalledTurnId, result.pendingTurn.id);
     return result;
   }
 
@@ -8378,6 +8386,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const read = readSessionIntent(registry, id);
     return read ? c.json(read) : c.json({ error: "no goal for this session" }, 404);
   });
+
+  // The fleet-wide Intent changes list (docs/plans/editable-intent, phase 5): the newest 100
+  // changes applied without the operator's click, other than opening seeds, across every session,
+  // each with its live session and whether it can be reverted. A dashboard read (contract C9),
+  // behind the `editable-intent` preview; Revert goes through the edit route below.
+  app.get("/api/intent-changes", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => c.json(readIntentChangesLedger(registry)));
 
   // The operator's edit or revert of a session's intent (plan section 2). The operator's alone
   // (contract C9): an agent, a session acting through session control and Foreman are refused,
@@ -10042,11 +10056,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
   // An intent card is answered in a dashboard text box by the operator, never by voice.
-  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isIntentProposalReview(q);
+  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isStoredIntentCard(q);
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
   registerCallHoldRoutes(app);
-  registerVoiceReplyRoutes(app, replies);
+  registerVoiceReplyRoutes(app, replies, {
+    // A reply to a Reply is the operator's request, as the composer's Send is, so the agent's
+    // answer is tracked like any other and can file as a fresh Reply.
+    submit: pendingTurns
+      ? (sessionId, text) => {
+        const result = pendingTurns.submit(sessionId, text, true);
+        if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, { kind: "human", origin: "dashboard", basis: "declared" });
+        return result;
+      }
+      : undefined,
+    followUpTasks,
+  });
   const voiceResumes = new Map<string, {
     active: Set<() => boolean>;
     result: Promise<Awaited<ReturnType<typeof hibernation.resume>> | null>;

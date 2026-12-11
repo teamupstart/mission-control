@@ -9,7 +9,8 @@ import { TrustGrantSummary } from "./TrustPanel.tsx";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { IntentChangesLedger } from "./IntentChangesLedger.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { ForemanEpisode, ForemanEpisodeSummary, NoteDisposition } from "@shared/types.ts";
 import type { ModelChoiceSpec } from "@shared/model-choice.ts";
@@ -413,6 +414,7 @@ export function ForemanSettingsPanel({
   onOpenProfile = () => {},
   jumpAnchor,
   jumpRequestId,
+  onOpenSessionIntent,
 }: {
   state: ForemanState;
   onNavigate: SettingsNavigate;
@@ -421,9 +423,12 @@ export function ForemanSettingsPanel({
   jumpAnchor?: string | null;
   /** Distinguishes repeated requests for the same anchor after the operator changes tabs. */
   jumpRequestId?: number | null;
+  /** Reveal a live session's Intent tab, from the Intent changes list (`editable-intent`). */
+  onOpenSessionIntent?: (sessionId: string) => void;
 }): React.JSX.Element {
   const { config, status, episodes, update, error } = state;
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  const editableIntent = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
   const allowlist = config?.repoAllowlist ?? [];
   // Same rule as the two skip flags below: an absence renders as the schema default the
   // daemon is already enforcing, so a web build newer than its daemon never draws a posture
@@ -880,6 +885,9 @@ export function ForemanSettingsPanel({
               />
             )}
           />
+          {/* The intent changes nobody clicked, across every session (`editable-intent`). A
+              ledger of its own below Decisions, polling its own read. */}
+          {editableIntent && <IntentChangesLedger onOpenSessionIntent={onOpenSessionIntent} />}
         </div>
       </div>
 

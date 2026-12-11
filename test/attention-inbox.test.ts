@@ -542,7 +542,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     reports: [mkReport({ id: "r-1" })],
     voiceReplies: [{
       id: "req-1", sessionId: "s-ask", taskId: null, repository: null, author: { key: "session:s-ask", name: "Asking", residentProfileId: null },
-      voiceId: "supertonic-3/F1", channel: "voice", text: "CI is green.", truncated: false, playable: true, filedAt: 1,
+      voiceId: "supertonic-3/F1", channel: "voice", text: "CI is green.", truncated: false, playable: true, filedAt: 1, followUpTaskId: null,
     }],
     tasks: [failedLaunch("t-failed", 1)],
     launchFailures: true,

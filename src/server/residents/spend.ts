@@ -1,9 +1,10 @@
-import type { ResidentProfileRevision } from "@shared/residents.ts";
+import { residentLoops, type ResidentProfileRevision } from "@shared/residents.ts";
 import { residentModelSpendAvailable } from "@shared/resident-spend.ts";
 import { resolveDispatchModelWithTier } from "../harnesses.ts";
 
 export function residentSpendProblem(settings: ResidentProfileRevision): string | null {
-  if (settings.loop.spendCapUsd === null) return null;
+  // An on-call resident runs no guardrails, so a stored cap it never enforces blocks nothing.
+  if (!residentLoops(settings.loop) || settings.loop.spendCapUsd === null) return null;
   const { agent, model } = settings.execution;
   const resolved = resolveDispatchModelWithTier(agent, model, null, "resident").model;
   return residentModelSpendAvailable(agent, resolved) ? null :

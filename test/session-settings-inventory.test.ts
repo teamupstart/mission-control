@@ -54,6 +54,7 @@ const nonPreferenceControls = {
   "storage-cleanup": "Preview and execute filesystem cleanup.",
   "storage-problems": "Storage health and diagnostics.",
   "foreman-episodes": "Decision history.",
+  "foreman-intent-changes": "Intent change history; Revert goes through the session's intent edit route.",
   "workflow-test-evidence": "Derived proof status.",
   "workflow-health": "Derived delivery and retention health.",
   "conductor-overview": "Commissioning, inventory and runs.",

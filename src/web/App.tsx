@@ -16,7 +16,7 @@ import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicator
 import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
-import type { InboxReplyControls } from "./components/ReplyCard.tsx";
+import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
@@ -230,7 +230,7 @@ import { isBuiltinResidentProfileId } from "@shared/residents.ts";
 import { pinnedResidentSessions, residentMarksBySession, residentMarkTitle, residentReplacementsBySession } from "./residents/marker.ts";
 import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesResidentDrawerFilter, residentDrawerEntries, residentDrawerGroups, residentEntryAmber } from "./residents/ResidentsDrawer.tsx";
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
-import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields } from "./residents/loop-presentation.ts";
+import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
 import { PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
@@ -715,16 +715,24 @@ export function App(): React.JSX.Element {
       },
     };
   }, [openReportId, recordReportOpened, refreshPinned]);
-  // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
-  // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
-  // re-renders the card alone; a send that is accepted clears it here.
   // The Replies section's controls. Which Reply is playing is the daemon's speech job, so every
   // window draws Stop on the same card; Play's disabled reason is asked again as voice state moves.
+  // Reply and follow-up follow the report card's rule, read from the live sessions and resident
+  // runs, and an accepted send clears the card's draft; the daemon removes the row from every window.
   const playingReplyJob = voice?.speech.job?.purpose === "reply" ? voice.speech.job : null;
   const replyControls = useMemo<InboxReplyControls>(() => {
     const result = (outcome: { ok: boolean; error?: string; reason?: string }, fallback: string) =>
       outcome.ok ? null : outcome.reason ?? outcome.error ?? fallback;
+    const sent = (reply: VoiceReplyItem, text: string, refused: string | null) => {
+      if (refused === null) clearReportDraft(replyDraftKey(reply), text);
+      return refused;
+    };
     return {
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      onReply: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
+      onFollowUp: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.followUpVoiceReply(reply.id, text), "Could not start the follow-up task")),
       onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
       onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
         ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
@@ -737,7 +745,10 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
     };
-  }, [playingReplyJob, voice]);
+  }, [playingReplyJob, voice, sessions, residentRuns]);
+  // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
+  // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
+  // re-renders the card alone; a send that is accepted clears it here.
   const reportControls = useMemo<InboxReportControls>(() => ({
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
@@ -2587,6 +2598,15 @@ export function App(): React.JSX.Element {
   );
   // The fleet as filtered at the last render, for a voice focus deciding whether its target shows.
   const voiceFocusFleet = useRef<readonly Session[]>([]);
+  /**
+   * Open a resident from the dock (Open, Talk to it). The dock serves Board placement, where the
+   * detail shows a session only while the fleet filter admits it, so a filter that hides the
+   * resident is cleared first, as a voice focus and an inbox deep link clear it.
+   */
+  const openSessionFromDock = useCallback((sessionId: string): void => {
+    if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
+    openSessionOnFleet(sessionId);
+  }, [openSessionOnFleet]);
   const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
     && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
@@ -3261,6 +3281,7 @@ export function App(): React.JSX.Element {
             residentFields.push(
               RESIDENT_LOOP_CONTROLS_LABEL,
               ...residentLoopActions(mark).map(({ label }) => label),
+              residentMarkOnCall(mark) ? "Talk to it" : null,
               residentLoopFeedback.get(mark.runId)?.error ?? null,
             );
           }
@@ -5586,7 +5607,7 @@ export function App(): React.JSX.Element {
             profiles: residentProfiles,
             sessions,
             openRequest: residentsDockRequest,
-            onOpenSession: openSessionOnFleet,
+            onOpenSession: openSessionFromDock,
             onOpenLaunch: openResidentLaunch,
             onManage: () => navigate({ page: "residents" }),
             launcher: residentLauncher,
@@ -5890,6 +5911,11 @@ export function App(): React.JSX.Element {
               onBrowseTours={() => openTourPicker()}
               onStartTour={(tourId) => {
                 startTour(tourId, captureFocusBookmark(document.activeElement));
+              }}
+              // The Intent changes list's way into a session: the fleet, that session, its Intent tab.
+              onOpenSessionIntent={(sessionId) => {
+                focusSession(sessionId);
+                setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
               onOpenForemanProfile={() => navigate({
                 page: "library",

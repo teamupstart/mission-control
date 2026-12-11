@@ -1,11 +1,10 @@
 import { isGoalAmendmentReview } from "@shared/goal.ts";
-import { isIntentProposalReview } from "@shared/intent.ts";
 import { createHash } from "node:crypto";
 import { managedPlanPreview, PLAN_APPROVAL_DECISION, PLAN_APPROVAL_OPTION } from "@shared/managed-plans.ts";
 import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import type { PlanDecision, ReviewItem, Task } from "@shared/types.ts";
-import { loadIntentProposal, openDb } from "../db.ts";
+import { isStoredIntentCard, openDb } from "../db.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // Owner: P4. What a pending review looks like to a home session (spec 7.7), and the revision hash
@@ -70,7 +69,7 @@ export function reviewShapeOf(review: ReviewItem): ReviewShape {
   }
   // An `input` review: a free-text question, or one with a single set of discrete options.
   // An intent card is answered with text in a box: the dashboard's, or `mctl`'s own path in `answers.ts`.
-  if (isGoalAmendmentReview(review) || isInstructionProposal(review.id) || (isIntentProposalReview(review) && loadIntentProposal(review.id) !== null)) {
+  if (isGoalAmendmentReview(review) || isInstructionProposal(review.id) || isStoredIntentCard(review)) {
     return { type: "dashboard-only", decisions: Math.max(decisions.length, 1) };
   }
   if (decisions.length > 1 || decisions[0]?.multiSelect) {

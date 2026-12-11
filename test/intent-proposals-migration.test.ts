@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
-// Schema 129: intent cards and stop-asking grants on a database schema 128 wrote. Both tables
+// Schema 130: intent cards and stop-asking grants on a database schema 129 wrote. Both tables
 // arrive empty, an existing pending review stays an ordinary question, and reopening is idempotent.
 
 const home = tempDir("mission-intent-proposals-migration-");
@@ -16,24 +16,36 @@ after(() => rmSync(home, { recursive: true, force: true }));
 const tables = (): string[] =>
   (db.openDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
 
-test("a schema 128 database gains the intent card tables and keeps its reviews", () => {
+test("a schema 129 database gains the intent card tables and keeps its reviews", () => {
   const d = db.openDb();
+  // An ordinary pending question written before the upgrade, carrying the card's decision id.
+  const decisions = [{ id: "decide-intent-proposal", question: "Which?", options: [{ id: "accept", label: "Accept" }] }];
+  db.insertReview({
+    id: "review-before-130", sessionId: "sdk:before", kind: "input", title: "A question", body: "body",
+    status: "pending", response: null, snoozable: false, createdAt: 1, resolvedAt: null, decisions,
+  } as never);
   d.exec(`
     DROP TABLE intent_proposals;
     DROP TABLE intent_standing_approvals;
-    PRAGMA user_version = 128;
+    PRAGMA user_version = 129;
   `);
   assert.equal(tables().includes("intent_proposals"), false);
   db.closeDb();
 
   const upgraded = db.openDb();
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 129);
-  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 129);
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 130);
+  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 130);
   assert.ok(tables().includes("intent_proposals"));
   assert.ok(tables().includes("intent_standing_approvals"));
   assert.equal(db.loadOpenIntentProposal("agent:nobody"), null);
   assert.deepEqual(db.loadIntentStopAsking("task-none"), { taskId: "task-none", enabled: false, grantedAt: null });
+  const kept = db.loadPendingReviews().find((review) => review.id === "review-before-130");
+  assert.ok(kept, "the pending review survived the upgrade");
+  assert.equal(kept.status, "pending");
+  assert.deepEqual(kept.decisions?.map((decision) => decision.id), ["decide-intent-proposal"]);
+  assert.equal(kept.intentProposal ?? null, null, "it is still an ordinary question");
+  assert.equal(db.isStoredIntentCard(kept), false);
 
   db.closeDb();
-  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 129);
+  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 130);
 });

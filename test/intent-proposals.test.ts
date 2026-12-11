@@ -627,3 +627,78 @@ test("an open intent card does not read as an agent blocked inside a request_inp
   assert.equal(questionHoldsCompletion(card(registry, s)), true, "the card still holds completion");
   assert.equal(reviews.blockedInRequestInputCall(s.id), false);
 });
+
+test("a card's proposal moves with its review when another runtime adopts the conversation", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "adopted");
+  classifierCard(registry, reviews, s, "write the docs instead");
+  const review = card(registry, s);
+  const before = db.loadIntentProposal(review.id)!;
+  db.inTransaction(() => reviews.persistRuntimeTransfer(s.id, "term:adopted"));
+  const after = db.loadIntentProposal(review.id)!;
+  assert.equal(after.sessionId, "term:adopted");
+  assert.deepEqual([after.noteKey, after.objectiveVersion], [before.noteKey, before.objectiveVersion]);
+});
+
+test("a join whose publication throws still hands back its receipt", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "join-publish-throws");
+  classifierCard(registry, reviews, s, "write the docs instead");
+  const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "review_upsert") throw new Error("subscriber failed");
+  });
+  try {
+    assert.equal(proposals.proposeSessionIntent(registry, reviews, s, "Write the docs and examples", "examples too").kind, "joined");
+  } finally {
+    unsubscribe();
+  }
+  assert.equal(db.loadIntentProposal(card(registry, s).id)?.alternatives.length, 1);
+});
+
+test("an identical ordinary question already pending is not reported as a filed card", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "occupied");
+  classifierCard(registry, reviews, s, "write the docs instead");
+  const review = card(registry, s);
+  // The same question with no stored proposal: an ordinary review, as one from before schema 130.
+  db.openDb().prepare("DELETE FROM intent_proposals WHERE review_id = ?").run(review.id);
+  const filing = proposals.fileIntentProposal(registry, reviews, {
+    sessionId: s.id, source: "classifier", proposed: "Write the docs", instruction: "write the docs instead",
+    objectiveVersion: 1, promptRevision: registry.getGoal(s.id)!.promptRevision, relationship: "replace",
+  });
+  assert.equal(filing.kind, "refused");
+});
+
+test("a grant refresh whose publication throws still tells the session and commits the answer", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "grant-publish-throws");
+  withTask(registry, s);
+  classifierCard(registry, reviews, s, "write the docs instead");
+  const review = card(registry, s);
+  let armed = false;
+  const unsubscribe = registry.subscribe((event) => {
+    if (armed && event.type === "session_upsert") throw new Error("subscriber failed");
+    if (event.type === "review_upsert" && event.review.id === review.id && event.review.status !== "pending") armed = true;
+  });
+  try {
+    const result = proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept", { stopAskingIntent: true }), "human", OPERATOR);
+    assert.equal(result?.kind, "committed");
+  } finally {
+    unsubscribe();
+  }
+  assert.equal(sent.length, 1, "the session was not told");
+});
+
+test("an ordinary question carrying the card's decision id still reads as a blocked call", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "legacy-blocked");
+  reviews.create(s.id, "input", "A question", "body", [{
+    id: INTENT_PROPOSAL_DECISION, question: "Which?", options: [{ id: "accept", label: "Accept" }, { id: "keep", label: "Keep" }],
+  }]);
+  assert.equal(reviews.blockedInRequestInputCall(s.id), true);
+});

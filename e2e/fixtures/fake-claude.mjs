@@ -38,7 +38,7 @@ import { tmpdir } from "node:os";
  * with a permanently empty conversation. Writing that file is half of what this does.
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -88,7 +88,14 @@ function sessionIdForCwd() {
   ].join("-");
 }
 const RESUME_ID = argvValue("--resume");
-const SESSION_ID = process.env.MC_E2E_SESSION_ID ?? RESUME_ID ?? sessionIdForCwd();
+/**
+ * A spec that needs a task's SECOND conversation in a reused worktree writes the record dir's
+ * `fresh-session-ids` marker: each launch then mints its own id, as the real CLI does, instead of
+ * the cwd's stable one, which would hand the new conversation the old one's note and Goal.
+ */
+const FRESH_SESSION_IDS = process.env.MC_E2E_RECORD_DIR !== undefined
+  && existsSync(join(process.env.MC_E2E_RECORD_DIR, "fresh-session-ids"));
+const SESSION_ID = process.env.MC_E2E_SESSION_ID ?? RESUME_ID ?? (FRESH_SESSION_IDS ? randomUUID() : sessionIdForCwd());
 // Put the hard-limit diagnostic beyond the provider error text retained by the daemon.
 const TOKEN_REFUSAL_DIAGNOSTIC = `${"provider detail ".repeat(24)}prompt exceeds model token limit`;
 

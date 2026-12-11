@@ -803,6 +803,28 @@ table - never ride the 4-second poll.
 The rows scroll **inside** the table rather than running down the page, so the count strip
 stays reachable while you read the list it filters.
 
+### Intent changes nobody clicked (preview)
+
+With the **Editable intent** preview flag on, **Settings → Foreman** also carries an **Intent
+changes** list below the decisions ledger: the newest 100 changes to a session's intent that were
+applied without your click, across every session, newest first. It is how you find a change you
+did not make without opening every session's [Intent tab](sessions.md#the-intent-tab-preview)
+one at a time. Opening requests are not listed, and neither is anything you clicked: an edit, a
+revert, or an answer to a card.
+
+The count strip filters it by where a change came from: **classifier** (an amendment, a
+replacement or a handoff line the classifier applied from a message), **auto-approved** (a
+proposal applied without a card because stop asking was on for the task), **carried over** (a
+new conversation that started from its task's earlier intent) and **other**. Each row shows the
+session, the change and its version, who made it, the instruction behind it and when. **Diff**
+shows the lines it removed and added. **Open** lands on that session's Intent tab while a live
+session still holds the conversation. **Revert** is offered on a conversation's newest change
+while its session is live, by the same rule as the Intent tab's History: the change was made
+with no click and had earlier text, so a carried-over row, which starts its conversation, is
+never revertable. A revert is your click, so it notifies the session and is not listed itself.
+The list is a dashboard read and polls on its own; with the flag off it is not shown and
+`GET /api/intent-changes` answers 404.
+
 The panel also states, in words, **whether Foreman is running at all**. A worker holds a
 lease and renews it; when nothing does, Foreman is enabled, set to whatever mode you chose,
 and nothing is executing it - a state that until now looked exactly like a quiet fleet.

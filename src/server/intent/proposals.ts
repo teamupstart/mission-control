@@ -188,6 +188,7 @@ export const INTENT_PROPOSAL_REFUSALS = {
   stale: "The intent changed since this proposal was made. Read it again and propose against the new version.",
   full: `The open intent card already holds ${INTENT_PROPOSAL_ALTERNATIVES_MAX} alternative wordings.`,
   foremanWaits: "An intent card is already open for this conversation.",
+  occupied: "An identical ordinary question is already pending, so no intent card was filed.",
 } as const;
 
 function cardBody(input: IntentProposalInput, current: string): string {
@@ -228,8 +229,7 @@ export function fileIntentProposal(registry: Registry, reviews: ReviewManager, i
       const sessionJoined = open.source === "session" || open.alternatives.some((a) => a.source === "session");
       if (input.source === "session" && !sessionJoined
         && joinIntentProposal(open.reviewId, [...open.alternatives, { source: "session", text: proposed, instruction: reason }], open.instruction)) {
-        const refreshed = loadReview(open.reviewId);
-        if (refreshed) registry.upsertReview(refreshed);
+        publishCommitted(registry, open.reviewId);
       }
       return { kind: "joined", reviewId: open.reviewId };
     }
@@ -238,10 +238,7 @@ export function fileIntentProposal(registry: Registry, reviews: ReviewManager, i
     }
     const instruction = [open.instruction, reason].filter((part): part is string => !!part).join("\n\n");
     const alternatives = [...open.alternatives, { source: input.source, text: proposed, instruction: reason }];
-    if (joinIntentProposal(open.reviewId, alternatives, instruction || null)) {
-      const refreshed = loadReview(open.reviewId);
-      if (refreshed) registry.upsertReview(refreshed);
-    }
+    if (joinIntentProposal(open.reviewId, alternatives, instruction || null)) publishCommitted(registry, open.reviewId);
     return { kind: "joined", reviewId: open.reviewId };
   }
   const review = reviews.create(session.id, "input", intentProposalTitle(input.source), cardBody({ ...input, proposed }, goal.objective), [{
@@ -273,6 +270,9 @@ export function fileIntentProposal(registry: Registry, reviews: ReviewManager, i
       });
     },
   });
+  // `create` hands back an identical outstanding review instead of filing; only a stored proposal
+  // makes it a card the operator can answer.
+  if (!loadIntentProposal(review.id)) return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.occupied };
   return { kind: "filed", reviewId: review.id };
 }
 
@@ -445,14 +445,12 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
   );
   if (!updated) return refused(409, INTENT_ANSWER_ERRORS.settled);
   // Republished with its outcome, so the inbox and any open modal read the settled card.
-  const settled = loadReview(id);
   // The answer is committed: a throwing subscriber must not cost the grant refresh or the notice.
-  try {
-    if (settled) registry.upsertReview(settled);
-  } catch (error) {
-    console.error(`[intent] ${id}: publishing the settled card failed:`, error instanceof Error ? error.message : String(error));
+  const settled = publishCommitted(registry, id);
+  if (grant && p.taskId) {
+    const taskId = p.taskId;
+    afterCommit(id, "publishing the stop-asking grant", () => registry.refreshIntentStopAsking(taskId));
   }
-  if (grant && p.taskId) registry.refreshIntentStopAsking(p.taskId);
   // After the commit, like every daemon turn: the notice reports a decision already made.
   const sessionProposed = p.source === "session" || p.alternatives.some((a) => a.source === "session");
   if (applies) {
@@ -466,6 +464,22 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
     sendIntentNotice(p.sessionId, intentKeptNotice(goal.objectiveVersion));
   }
   return { kind: "committed", review: settled ?? updated };
+}
+
+/** Runs one publication after its write committed; a throwing subscriber is logged, never rethrown. */
+function afterCommit(reviewId: string, what: string, publish: () => void): void {
+  try {
+    publish();
+  } catch (error) {
+    console.error(`[intent] ${reviewId}: ${what} failed:`, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** Republishes a committed card from the database, guarded by `afterCommit`. */
+function publishCommitted(registry: Registry, reviewId: string): ReviewItem | null {
+  const review = loadReview(reviewId);
+  if (review) afterCommit(reviewId, "publishing the card", () => registry.upsertReview(review));
+  return review;
 }
 
 /** What a session's own proposal came to (plan section 4b, first matching row). */

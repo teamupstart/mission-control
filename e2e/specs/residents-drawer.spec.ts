@@ -56,7 +56,7 @@ async function createProfile(
     authority: { controlOtherSessions },
     execution: { model: "claude-fable-5" },
     // A long cadence keeps the resident waiting between steps instead of iterating under the test.
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
 }
 

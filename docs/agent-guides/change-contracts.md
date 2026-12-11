@@ -1243,6 +1243,17 @@ The callers after phase 1 of `docs/plans/editable-intent`:
   `src/server/operator-caller.ts`): an agent, a session acting through session control and
   Foreman are refused. A desktop click armed with `intentClick` labels the change `desktop`;
   otherwise it is `browser`.
+- The carry-over seed (phase 5), in `Registry.captureAcceptedPrompt` through
+  `seedCarriedIntent`: with `editable-intent` on, a conversation with no objective whose session
+  has a task starts from `newestTaskIntentChange` (the task's newest row from another
+  conversation, other than a stop-asking row) when that row is newer than `tasks.intent_edited_at`,
+  or than the task's creation when the prompt was never edited. Origin `carry_over`, actor
+  `daemon`, unclicked, version 1, followed by an intent notice. It never writes `tasks.intent`.
+  When the first instruction is the task's dispatched prompt (the launch marker's echo
+  fingerprint, or `Task.intent`), its revision is resolved as steering in the same write, with
+  the rationale prefix `Carried over:`. Otherwise it stays queued and the refiner classifies it
+  without forcing `initial`, because `Registry.intentCarriedOver` reads the conversation's first
+  row as `carry_over`.
 
 Phase 2 (`src/server/intent/proposals.ts`) adds these:
 

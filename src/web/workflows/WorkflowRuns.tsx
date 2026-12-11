@@ -3081,7 +3081,8 @@ function RunIntentAdoptions({
   const [busy, setBusy] = useState(false);
   // With the preview off a run shows no currency, as before adoptions existed; adoptions already
   // written stay listed, because they stay in force.
-  const currency = useFeatureFlag(EDITABLE_INTENT_FLAG_ID) ? detail.intentCurrency ?? null : null;
+  const editableIntent = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
+  const currency = editableIntent ? detail.intentCurrency ?? null : null;
   const adoptions = detail.intentAdoptions ?? [];
   if (!currency && adoptions.length === 0) return null;
   const apply = async (): Promise<void> => {
@@ -3096,7 +3097,7 @@ function RunIntentAdoptions({
       setBusy(false);
     }
   };
-  const reviewing = currency?.reviewingVersion ?? detail.run.intentAdoption?.objectiveVersion ?? null;
+  const reviewing = editableIntent ? currency?.reviewingVersion ?? detail.run.intentAdoption?.objectiveVersion ?? null : null;
   return (
     <section className="wf-run-intent-adoption" aria-label="Intent versions">
       <p className="wf-run-chiprow">

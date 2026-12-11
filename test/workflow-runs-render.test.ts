@@ -4767,8 +4767,11 @@ test("the Intent pane shows the version each round was judged against and offers
 
   // With the preview off the pane is as it was: no version chip and no Behind state, even when a
   // stale payload carries currency. Adoptions already written stay listed, because they stay in force.
-  const off = renderIntent(false, behind, { onApplyIntent: async () => {} });
-  assert.doesNotMatch(off, /Judged against intent|Behind:|Apply to this run|still reviews the earlier version/);
+  // The run carries its newest adoption, the version the "Reviews intent" chip would fall back to.
+  const adopted = { ...behind, run: { ...behind.run, intentAdoption: { sequence: 2, objectiveVersion: 2, afterRound: 2, createdAt: 20 } } } as WorkflowRunDetail;
+  assert.match(renderIntent(true, { ...adopted, intentCurrency: null }), /Reviews intent v2/);
+  const off = renderIntent(false, adopted, { onApplyIntent: async () => {} });
+  assert.doesNotMatch(off, /Judged against intent|Reviews intent|Behind:|Apply to this run|still reviews the earlier version/);
   assert.match(off, /Intent v2 applied after round 1/);
   const offPlain = renderIntent(false, judged);
   assert.doesNotMatch(offPlain, /Judged against intent|Intent versions/);

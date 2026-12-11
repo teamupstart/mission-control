@@ -105,32 +105,42 @@ interface Box {
   right: number;
 }
 
+/**
+ * Every control's box from ONE layout. Session data such as the effort pill can land in the
+ * header between two round trips and move the whole row, so separate reads disagree.
+ */
+async function boxesOf(page: Page, controls: Array<[string, Locator]>): Promise<Box[]> {
+  for (const [name, locator] of controls) {
+    await expect(locator, `${name} is not on screen`).toBeVisible();
+  }
+  const handles = await Promise.all(controls.map(([, locator]) => locator.elementHandle()));
+  try {
+    const rects = await page.evaluate(
+      (elements) =>
+        elements.map((element) => {
+          const r = element!.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, height: r.height, left: r.left, right: r.right };
+        }),
+      handles,
+    );
+    return rects.map((rect, i) => ({ name: controls[i]![0], ...rect }));
+  } finally {
+    await Promise.all(handles.map((handle) => handle?.dispose()));
+  }
+}
+
 /** The five controls the tab row hosts, left to right, as they are laid out right now. */
 async function toolbar(page: Page, detail: Locator): Promise<Box[]> {
   const tabs = detail.locator(".detail-tabs");
-  const controls: Array<[string, Locator]> = [
+  await settle(page);
+  return await boxesOf(page, [
     ["session control", tabs.getByRole("button", { name: /^Session control/ })],
     ["conversation view", tabs.getByRole("button", { name: /^Conversation view/ })],
     // Exact, because in Terminal view the rendering menu's own name ends in "Terminal" too.
     ["terminal launcher", tabs.getByRole("button", { name: "Terminal", exact: true })],
     ["agent launcher", tabs.getByRole("button", { name: /Claude Code$/ })],
     ["foreman", tabs.getByRole("button", { name: /foreman/i })],
-  ];
-  await settle(page);
-  const boxes: Box[] = [];
-  for (const [name, locator] of controls) {
-    await expect(locator, `${name} is not on screen`).toBeVisible();
-    const box = (await locator.boundingBox())!;
-    boxes.push({
-      name,
-      top: box.y,
-      bottom: box.y + box.height,
-      height: box.height,
-      left: box.x,
-      right: box.x + box.width,
-    });
-  }
-  return boxes;
+  ]);
 }
 
 const HALF_PIXEL = 0.5;
@@ -209,17 +219,19 @@ test("Chat: the toolbar is one even band at every width, and its menu opens unde
   // The chooser hangs off the button it belongs to: the popover is positioned against the
   // launcher's wrapper, so a wrapper that is not the button's own height moves the menu.
   await dashboard.setViewportSize({ width: 1440, height: 900 });
-  const [, , terminal] = await toolbar(dashboard, detail);
+  await toolbar(dashboard, detail);
   await shoot(dashboard, detail.locator(".detail-tabs"), "chat-toolbar");
-  await detail
+  const launcher = detail
     .locator(".detail-tabs")
-    .getByRole("button", { name: "Terminal", exact: true })
-    .click();
+    .getByRole("button", { name: "Terminal", exact: true });
+  await launcher.click();
   const menu = detail.getByRole("menu", { name: /Open a shell in the worktree with/ });
-  await expect(menu).toBeVisible();
-  const menuBox = (await menu.boundingBox())!;
+  const [terminal, menuBox] = await boxesOf(dashboard, [
+    ["terminal launcher", launcher],
+    ["launcher menu", menu],
+  ]);
   expect(
-    Math.abs(menuBox.y - (terminal!.bottom + 6)),
+    Math.abs(menuBox!.top - (terminal!.bottom + 6)),
     "the launcher's menu is not 6px under its button",
   ).toBeLessThanOrEqual(1);
   await dashboard.keyboard.press("Escape");

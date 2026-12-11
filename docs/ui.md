@@ -10,6 +10,13 @@ the shortcut. With focus outside the questions, the first question is next. An i
 question never falls through to a different question's enabled action. Covered dialogs
 cannot act on the shortcut.
 
+A text box can own the shortcut for its own button while it has focus: in the attention inbox an
+open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
+(or does nothing while the box is empty) rather than marking the report read. A box names its
+button with `data-dialog-default-button` set to the button's id; that button is not itself a
+`data-dialog-default`. [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
+the rule for which buttons the shortcut can press, shared by the overlay and the split inbox.
+
 # The Line (the pipeline strip above the fleet)
 
 Unless you switch it off, a strip sits above every fleet layout: **intake → backlog →
@@ -468,6 +475,11 @@ Workflow posture, and MCP tool list. An unknown tour, or an operation a tour did
 is refused before any task is created rather than falling through to general dispatch, and
 cleanup refuses a task whose title, labels, and intent prefix are not the recipe's own.
 
+A **page tour** (`PAGE_TOURS` in `src/web/tour/contracts.ts`) is registered and listed like any
+tour, but it has no stops for the engine to walk. Start opens its page, and the page owns the run
+from there: [voice practice](voice.md#voice-practice) at `#/voice/practice` is the one page tour,
+and its picker row counts steps rather than stops.
+
 Every new dashboard window or reload offers **Explore Mission Control**, a list-and-preview
 picker containing every registered tour. It waits for the daemon's saved preference and for
 other dialogs to close. **Set up this machine** is recommended and initially previewed;
@@ -507,6 +519,13 @@ just before it opens, because preferences do not live-sync between windows and a
 may have announced the tour meanwhile.
 It can only make a tour owed again, never mark one as seen, and a different browser does not
 see it.
+
+A tour whose entry needs a preview is offered only while that preview is on: **Practice voice**
+needs voice (`availableTourEntries` in `src/web/tour/entries.ts`), and the picker, the palette and
+Help & tours all list it from that one rule. Its announcement stays owed while voice is off, so the
+first picker opening with voice on makes it. The automatic opening also waits for the event
+stream's first snapshot, which carries the flags: deciding before it would read such a tour as
+unavailable and settle without announcing it.
 
 **Dismiss**, the close button, Escape, or the backdrop closes the picker for the current
 document. Refocusing, navigating, or reconnecting does not reopen it. **Browse tours** in
@@ -803,14 +822,19 @@ predate it. It advertises the built-in **Agent Shepherd**, shows how a resident 
 then where running residents live. Ten stops, in two halves. The first seven stand on the
 Residents page with Agent Shepherd's read-only profile open:
 
-1. **Agents that stay on the job** is a centered card over that page: what a resident is.
+1. **Agents that stay on the job** is a centered card over that page: what a resident is, and
+   that it either keeps working on a loop or stands by on call until you talk to it.
 2. **Agent Shepherd ships ready to launch** spotlights its row under **Built-in** in the rail,
    with what it does as a definition list, and names Sidekick, the built-in listed beside it.
 3. **A profile is the resident's role** spotlights the editor's head and lists what a profile
-   decides.
+   decides, starting with its **Mode**.
 4. **Make Agent Shepherd your own** spotlights **Duplicate to edit**.
 5. **Or author one from scratch** spotlights the rail's **New**.
-6. **How a resident keeps working** spotlights the profile's **Loop and guardrails** section.
+6. **On a loop or on call** spotlights the profile's **Mode** card, which shows Agent Shepherd
+   on a loop. It explains both [modes](residents.md#on-call-residents): a loop's cadence and caps,
+   and an on-call resident standing by, with **Talk to it** in place of **Pause**, **Resume** and
+   **Run now**, and the **loop** or **on call** chip. It says Agent Shepherd keeps working on a
+   loop and that Sidekick and every new profile start on call.
 7. **Launch it** spotlights **Launch**.
 
 The last three are the drawer:
@@ -820,8 +844,9 @@ The last three are the drawer:
    **Settings > Display > Top bar** can minimize it to its ⌂ but cannot hide it. The stop's
    copy also names Shift+H, the palette and the edge tab, and says that under **Board and
    Console** placement the button and Shift+H open the Residents dock instead.
-9. **Every resident at a glance** opens the drawer and spotlights it. Back puts away a drawer
-   the tour opened.
+9. **Every resident at a glance** opens the drawer and spotlights it. Its copy says what a
+   looping card offers and what an on-call card offers. Back puts away a drawer the tour
+   opened.
 10. **Pin it open** spotlights the drawer's **Pin** and finishes.
 
 **It shows the drawer in either placement.** Under **Board and Console** the tour borrows the
@@ -835,7 +860,7 @@ the top bar's **Residents** button. That button exists in both placements, after
 and in every top-bar layout, minimized or not, so the landing always has a target.
 The tour is read-only: no profile is duplicated or saved, nothing launches, and Pin is the
 operator's to press. Its one write is giving its announcement back when it is dismissed midway,
-so the startup picker shows it again in the next window. Agent Shepherd's row and the Loop section resolve inside the registered
+so the startup picker shows it again in the next window. Agent Shepherd's row and the Mode card resolve inside the registered
 rail and editor; the **Residents** button is registered by App rather than by the dock that draws
 it, because **Settings > Display** draws a preview top bar whose dock would take the
 registration over.
@@ -1577,7 +1602,9 @@ checkout are accepted, including optional line and column suffixes. External lin
 their normal browser behavior, and resolved paths outside the checkout never open. HTML,
 Markdown, and browser image formats (APNG, AVIF, BMP, GIF, ICO, JPEG, PNG, SVG, and WebP) open
 in Preview by default, while other file types open in the editor - so a generated page or image
-a session links to is read as its rendered output, and source is read as source. Raster images are
+a session links to is read as its rendered output, and source is read as source. Inside a
+previewed HTML page, a link relative to the page opens that checkout file, and so does a
+`#checkout:<path>` fragment, the form a managed plan's HTML uses for checkout files. Raster images are
 read only; SVG keeps its source Editor alongside Preview. The
 Preview and Editor buttons publish which of the two is showing as their pressed state, so the
 view a file landed in is legible to a screen reader and not only to the eye. While the integrated
@@ -1606,8 +1633,12 @@ while you watch is linked and previewed in the turn that names it. A turn that i
 reads it once more when one of its recent messages names an HTML page or image the listing does
 not hold yet. That covers an agent that presents mock-ups and then waits on a `request_input`
 question about them: the previews appear while the question is open, not after it is answered.
-The same listing links checkout paths named in a `request_input` question's text, so the review
-card opens each option in Files and leaves the question pending. The listing holds the
+The same listing links checkout paths named in a `request_input` question's text, and in the plan
+body of a `request_plan_decisions` or plan review, so the review card opens each option or mock-up
+in Files and leaves the question pending. A link is claimed only when its whole href names a
+listed file. `docs/mockups/x.html`, `./docs/mockups/x.html`, `docs/mockups/x.html#section` and
+`docs/plan.md:12` (which also opens at line 12) all name the same kind of file. A web link still opens in a new tab, an
+`#anchor` stays an anchor, and a path the listing does not hold stays plain text. The listing holds the
 checkout's tracked and untracked files, leaving out what git ignores, with one exception. HTML
 pages and browser images that git ignores under `docs/mockups/` are listed anyway, because that
 is where the [Mockups skill](skills-and-settings.md#skills-every-session-mixed-reload-behavior)

@@ -52,10 +52,12 @@ export interface VoiceFocusActions {
   overlayOpen(): boolean;
   session(sessionId: string): VoiceFocusBefore["session"];
   /**
-   * Go to the fleet. False when a leave dialog holds the page: the focus has then stayed, whatever
-   * the operator decides in that dialog later, and the phrase is typed back before it renders.
+   * Go to where `sessionId`'s message box is: the fleet, or the page already showing it (voice
+   * practice keeps its own agent's box). False when a leave dialog holds the page: the focus has
+   * then stayed, whatever the operator decides in that dialog later, and the phrase is typed back
+   * before it renders.
    */
-  navigateToFleet(): boolean;
+  navigateToFleet(sessionId: string): boolean;
   open(sessionId: string, resident: boolean): void;
   /** Park a composer focus request for the session and wait for its view's report. */
   focusComposer(sessionId: string): Promise<ComposerFocusOutcome | null>;
@@ -115,7 +117,7 @@ export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusA
   if (phrase) actions.retract(phrase);
   // Only "Bring Mission Control forward" raises the app. Without it nothing is raised.
   if (event.activate) actions.reveal(true);
-  if (!actions.navigateToFleet()) return finish({ result: "stayed" });
+  if (!actions.navigateToFleet(event.sessionId)) return finish({ result: "stayed" });
   actions.open(event.sessionId, event.resident);
   const composer = await actions.focusComposer(event.sessionId);
   const front = event.activate && composer?.result === "focused" ? await actions.frontAfterReveal() : actions.pageInFront();
@@ -171,7 +173,7 @@ export function currentFocusActions(current: () => VoiceFocusAppActions): VoiceF
   return {
     overlayOpen: () => current().overlayOpen(),
     session: sessionId => current().session(sessionId),
-    navigateToFleet: () => current().navigateToFleet(),
+    navigateToFleet: sessionId => current().navigateToFleet(sessionId),
     open: (sessionId, resident) => current().open(sessionId, resident),
     reveal: activate => current().reveal(activate),
   };

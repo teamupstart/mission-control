@@ -30,7 +30,9 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  assert.equal(dispatch.length, 15);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent and its
+  // POST /dispatch/tasks/:taskId/intent-stop-asking.
+  assert.equal(dispatch.length, 18);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -147,12 +149,33 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `outcome-ledger` off.
   // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
   // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // Recurring missions add GET /api/schedules/archived, POST /api/schedules/:id/{unarchive,delete}
+  // and the MCP-token aliases POST /mcp/schedules/:id/{set-enabled,archive}.
+  // Voice practice adds POST /api/tours/voice-practice/start and POST /api/voice/practice/utterance,
+  // which answer 404 with Voice off, and POST /api/tours/voice-practice/stop, which is not gated;
+  // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
+  // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
+  // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
+  // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
+  // /api/tasks/:id/intent-stop-asking, which answer 404 with `editable-intent` off, and the session
+  // tools' POST /mcp/intent/read and POST /mcp/intent/propose, which answer 401 without a token.
+  // Its fleet-wide list adds GET /api/intent-changes, which answers 404 with `editable-intent` off.
+  // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
+  // which answer 404 with Voice off.
+  // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
+  // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
+  // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
+  // GET /api/ui/config's default body adds the `replies` inbox category, on. Answering a Reply adds
+  // POST /api/voice/replies/:id/reply and POST /api/voice/replies/:id/follow-up, which answer 404
+  // with Voice off.
+  // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
+  // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 540);
+  assert.equal(others.length, 569);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "d3447fa0c0afb218ca9e1ff61d6154a6547a2f4de94877284f836dd3ca36a06f");
+    "553985a291a140eb5eb214053f1738678995df5f1f3f9823661a588d4597766d");
 });
 
 function sourceFiles(dir: string): string[] {

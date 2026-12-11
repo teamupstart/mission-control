@@ -90,6 +90,23 @@ async function resolveEnvironment(names: string[]) {
   return { variables, extraEnv, missing, unread };
 }
 
+/**
+ * What a launched agent will be given for `name`, when it is a saved agent environment name:
+ * resolved exactly as a launch resolves it (the daemon's value, else the login shell's), but read
+ * on its own so it neither consults nor replaces the launch cache. `saved: false` when the name
+ * is not part of the selection, `unread` when the login shell could not be read.
+ */
+export async function savedAgentVariable(
+  name: string,
+): Promise<{ saved: false } | { saved: true; value: string | null; unread?: true }> {
+  if (!configuredNames().includes(name)) return { saved: false };
+  const daemonEnv = { ...process.env };
+  const loginShell = daemonEnv[name] ? {} : await readLoginShellVariables(daemonEnv, [name]);
+  if (!loginShell) return { saved: true, value: null, unread: true };
+  const resolved = resolveNamedVariable(name, { daemonEnv, loginShell, daemonToken: readToken() });
+  return { saved: true, value: resolved?.value ?? null };
+}
+
 export async function agentEnvironmentPresence(saved = selection(configuredNames())) {
   const { variables } = await resolveEnvironment(saved.names);
   const current = selection(configuredNames());

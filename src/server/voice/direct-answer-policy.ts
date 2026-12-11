@@ -1,5 +1,9 @@
-import { directAnswerEligible, directAnswerPolicy, withRequestLine, type DirectAnswerPolicy, type SpokenReplyKind } from "@shared/voice-direct-answers.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import {
+  directAnswerEligible, directAnswerPolicy, effectiveAnswerLevel, inDetailCommand, longAnswerLevel, withRequestLine,
+  type DirectAnswerPolicy, type SpokenAnswerLevel, type SpokenReplyKind,
+} from "@shared/voice-direct-answers.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { getVoiceConfig } from "./config.ts";
 
@@ -11,8 +15,29 @@ export function operatorAnswerPolicy(text: string, channel: "typed" | "voice", c
     ? directAnswerPolicy(text, channel, choice, replies.scope, replies.intent) : null;
 }
 
-export function markOperatorRequest(text: string, requestId: string, policy: string | null | undefined): string {
-  return withRequestLine(text, requestId, policy ? { explicit: policy === "explicit" } : null, getVoiceConfig().spokenReplies.workStarted);
+/** Whether Spoken answer length is effective: its flag and the two it builds on. */
+export function answerLengthEnabled(): boolean {
+  return featureEnabled("voice") && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_ANSWER_LENGTH_FLAG);
+}
+
+/**
+ * The answer length a direct-answer candidate is given when it is queued, recorded with its policy:
+ * the setting, raised to Detailed by "in detail" in command position. Null while the preview is off
+ * or the message is not a candidate, so "in detail" never makes a message eligible by itself.
+ */
+export function operatorAnswerLevel(text: string, policy: string | null | undefined): SpokenAnswerLevel | null {
+  if (!policy || !answerLengthEnabled()) return null;
+  return effectiveAnswerLevel(getVoiceConfig().spokenReplies.answerLength, inDetailCommand(text));
+}
+
+export function markOperatorRequest(text: string, requestId: string, policy: string | null | undefined, level?: string | null): string {
+  // While replies are filed in the inbox, a candidate is also asked whether its spoken version
+  // carries the whole reply (decision O1). With the flag off the line is unchanged. While answer
+  // length is on, a Detailed or Extended candidate is also asked for a spoken answer (D9).
+  const covers = featureEnabled(VOICE_INBOX_REPLIES_FLAG) || undefined;
+  const long = answerLengthEnabled() ? longAnswerLevel(level) : null;
+  return withRequestLine(text, requestId, policy ? { explicit: policy === "explicit", ...(covers && { covers }), ...(long && { level: long }) } : null,
+    getVoiceConfig().spokenReplies.workStarted);
 }
 
 /** Staging preserves the send-time answer grant even if the operator pauses direct playback. */

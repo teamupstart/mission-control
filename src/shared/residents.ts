@@ -403,7 +403,18 @@ export function residentCompactionFocus(profileFocus: string): string {
   return [RESIDENT_COMPACTION_FOCUS, profileFocus.trim()].filter(Boolean).join(" ");
 }
 
-export const ResidentLoopSectionSchema = z.object({
+/**
+ * A loop section as a request carries it. `enabled` is optional here, like the MCP mode: a new
+ * profile that omits it starts with the loop off, and an edit that omits it keeps what the
+ * revision it edited had (`ResidentManager.updateProfile`).
+ */
+const ResidentLoopInputSchema = z.object({
+  /**
+   * Whether the daemon wakes the resident on its cadence. Off, the resident runs its opening
+   * turn and then acts only on the operator's messages, answers and reviews: no loop prompt,
+   * no `schedule_next_iteration`, no rolling caps or active hours. Compaction still runs.
+   */
+  enabled: z.boolean().optional(),
   prompt: z.string().trim().min(1).max(8_000).default(RESIDENT_LOOP_PROMPT),
   delaySeconds: z.number().int().min(1).max(604_800).default(300),
   minDelaySeconds: z.number().int().min(1).max(604_800).default(60),
@@ -412,10 +423,57 @@ export const ResidentLoopSectionSchema = z.object({
   spendCapUsd: z.number().positive().max(100_000).nullable().default(20),
   contextThreshold: z.number().min(1).max(95).default(70),
   compactionFocus: z.string().max(2_000).default(""),
-}).refine((value) => value.minDelaySeconds <= value.maxDelaySeconds, {
-  message: "minimum delay must not exceed maximum delay", path: ["minDelaySeconds"],
 });
+const delaysInOrder = (value: { minDelaySeconds: number; maxDelaySeconds: number }) => value.minDelaySeconds <= value.maxDelaySeconds;
+const delayOrderIssue = () => ({ message: "minimum delay must not exceed maximum delay", path: ["minDelaySeconds"] });
+const ResidentLoopRequestSectionSchema = ResidentLoopInputSchema.refine(delaysInOrder, delayOrderIssue());
+
+/**
+ * The loop fields a save would reject. On call the editor hides the loop's own fields, but they
+ * are still validated, so one that is invalid stays shown until it is corrected. Delays out of
+ * order name both bounds.
+ */
+export function residentLoopInvalidFields(loop: unknown): ReadonlySet<string> {
+  const parsed = ResidentLoopRequestSectionSchema.safeParse(loop);
+  const fields = new Set<string>();
+  if (parsed.success) return fields;
+  for (const issue of parsed.error.issues) {
+    const key = issue.path[0];
+    if (typeof key === "string") fields.add(key);
+  }
+  if (fields.has("minDelaySeconds")) fields.add("maxDelaySeconds");
+  return fields;
+}
+/**
+ * A stored loop section. A revision written before the loop could be turned off has no
+ * `enabled`, and reads as on: every profile that existed then keeps looping.
+ */
+export const ResidentLoopSectionSchema = ResidentLoopInputSchema.safeExtend({
+  enabled: z.boolean().default(true),
+}).refine(delaysInOrder, delayOrderIssue());
 export type ResidentLoopSettings = z.infer<typeof ResidentLoopSectionSchema>;
+
+const CADENCE_UNITS = [
+  { seconds: 3600, short: "h", one: "hour", many: "hours" },
+  { seconds: 60, short: "m", one: "minute", many: "minutes" },
+  { seconds: 1, short: "s", one: "second", many: "seconds" },
+] as const;
+
+/**
+ * A cadence in the largest whole unit. Short: "5m", "45m", "2h", "90s". Long, to follow
+ * "every": "5 minutes", "hour", "2 hours", "90 seconds". Both forms choose the same unit.
+ */
+export function residentCadenceLabel(seconds: number, form: "short" | "long" = "short"): string {
+  const unit = CADENCE_UNITS.find((candidate) => seconds % candidate.seconds === 0) ?? CADENCE_UNITS[2];
+  const count = seconds / unit.seconds;
+  if (form === "short") return `${count}${unit.short}`;
+  return count === 1 ? unit.one : `${count} ${unit.many}`;
+}
+
+/** Whether a pinned or draft loop section wakes its resident on a cadence. */
+export function residentLoops(loop: { enabled?: boolean } | null | undefined): boolean {
+  return loop?.enabled !== false;
+}
 
 export const ScheduleNextIterationSchema = z.object({
   delaySeconds: z.number().finite().nonnegative().max(31_536_000),
@@ -523,11 +581,16 @@ function validateResidentRole(settings: Pick<ResidentProfileRevision, "persona" 
 
 /** Requests refuse unknown top-level sections. Only creation supplies a harness-specific MCP default. */
 export const ResidentProfileRevisionRequestSchema = ResidentProfileRevisionSchema.strict()
-  .extend({ mcp: ResidentMcpInputSchema.prefault({}) })
+  .extend({ mcp: ResidentMcpInputSchema.prefault({}), loop: ResidentLoopRequestSectionSchema.prefault({}) })
   .superRefine(validateResidentRole);
 export type ResidentProfileRevisionRequest = z.infer<typeof ResidentProfileRevisionRequestSchema>;
+/** A new profile: the harness's MCP default, and the loop off unless the request turns it on. */
 export const NewResidentProfileSettingsSchema = ResidentProfileRevisionRequestSchema
-  .transform((settings) => ({ ...settings, mcp: newResidentMcpSettings(settings.execution.agent, settings.mcp) }));
+  .transform((settings) => ({
+    ...settings,
+    mcp: newResidentMcpSettings(settings.execution.agent, settings.mcp),
+    loop: { ...settings.loop, enabled: settings.loop.enabled ?? false },
+  }));
 
 /** A profile as the catalog and the browser see it: the identity plus its current revision. */
 export interface ResidentProfile {
@@ -668,6 +731,16 @@ export interface ResidentRunSummary extends ResidentLoopStatus {
 }
 
 /** The launch request id Restart on new profile uses: one replacement per replaced run. */
+/**
+ * A restart's optional body: the profile revision the operator armed it for. When given, the
+ * restart is refused unless that is the revision it would launch, so a save that lands between
+ * the click and the restart never starts a replacement on a revision nobody chose.
+ */
+export const ResidentRestartRequestSchema = z.object({
+  expectedRevision: z.number().int().positive().optional(),
+});
+export type ResidentRestartRequest = z.infer<typeof ResidentRestartRequestSchema>;
+
 export function residentRestartRequestId(runId: string): string {
   return `resident-restart:${runId}`;
 }
@@ -820,6 +893,14 @@ export function launchInputsMatch(stored: unknown, request: ResidentLaunchInput)
 
 /** The opening turn of a Phase 1 resident: its role arrives as standing instructions. */
 export const RESIDENT_OPENING_TURN = "Begin your standing task.";
+/** What a resident whose loop is off is told in its opening turn, and why it may not pace itself. */
+export const RESIDENT_LOOP_OFF_NOTICE = "Your loop is off: after this turn you act only when the operator messages you, answers one of your questions or resolves a review. No loop prompt will wake you.";
+/** The refusal `schedule_next_iteration` and Run now give a resident whose loop is off. */
+export const RESIDENT_LOOP_OFF_REFUSAL = "Your loop is off: you act only when the operator messages you, so there is no next iteration to schedule. Finish this turn with what you have; the operator's next message wakes you.";
+/** The opening turn a launch sends: the loop-off notice rides on it when the loop is off. */
+export function residentOpeningTurn(loop: { enabled?: boolean }): string {
+  return residentLoops(loop) ? RESIDENT_OPENING_TURN : `${RESIDENT_OPENING_TURN} ${RESIDENT_LOOP_OFF_NOTICE}`;
+}
 
 /**
  * What a launch answered. One union for the route, the browser helper and the tests, so a
@@ -870,6 +951,7 @@ export function residentLaunchSummary(
   const parts = [
     settings.persona.personaId === "" ? "no persona" : personaName ? `persona ${personaName}` : "persona missing",
     settings.instructions.markdown.trim() ? "profile instructions" : "no profile instructions",
+    residentLoops(settings.loop) ? `loop every ${residentCadenceLabel(settings.loop.delaySeconds)}` : "on call: acts only when you message it",
     agentLabel,
     settings.execution.model ?? "default model",
     settings.execution.effort ? `${settings.execution.effort} effort` : "default effort",

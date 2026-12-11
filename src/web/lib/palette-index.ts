@@ -21,7 +21,8 @@
 // Pure data and pure functions - no React - for the same reason `settings-search.ts` is: the
 // providers, the component and the tests all read the SAME rows.
 
-import type { FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
 import { ensembleStageWord, type EnsembleStrategyId, type EnsembleSummary } from "@shared/ensemble.ts";
 import { creatableStrategies } from "@shared/ensemble-strategies.ts";
 import type { MissionSchedule } from "@shared/schedules.ts";
@@ -38,7 +39,7 @@ import { personaRoutingLabel } from "../library/library-model.ts";
 import { runTriageRound, runTriageSentence } from "../workflows/run-model.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import type { TourId } from "../tour/contracts.ts";
-import { TOUR_ENTRIES, tourEntry } from "../tour/entries.ts";
+import { availableTourEntries, tourEntry } from "../tour/entries.ts";
 import { visibleSettingsCategories, settingsCategory } from "./settings-registry.ts";
 import { settingsControls, type SettingsBindings } from "./settings-search.ts";
 
@@ -574,7 +575,7 @@ const strategyProvider: PaletteProvider = {
  */
 const commandProvider: PaletteProvider = {
   id: "commands",
-  rows: () => [
+  rows: ({ featureFlags }) => [
     {
       id: "command:browse-tours",
       kind: "command",
@@ -583,7 +584,8 @@ const commandProvider: PaletteProvider = {
       keywords: ["tour", "learn", "help", "onboarding", "startup"],
       target: { kind: "browse-tours" },
     },
-    ...TOUR_ENTRIES.map((tour): PaletteRow => ({
+    // A tour that needs a preview (voice practice needs voice) has a row only while it is on.
+    ...availableTourEntries({ voice: resolveFeatureFlag(VOICE_FLAG, featureFlags) }).map((tour): PaletteRow => ({
       id: tour.palette.rowId,
       kind: "command",
       title: tour.palette.title,
@@ -756,6 +758,7 @@ export function paletteRows(stores: PaletteStores): PaletteRow[] {
 function routeDestination(route: MissionRoute): string {
   switch (route.page) {
     case "voice-card": return "the confirmation card";
+    case "voice-practice": return "Voice practice";
     case "library":
       return "the Library";
     case "runs":

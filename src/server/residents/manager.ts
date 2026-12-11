@@ -1,4 +1,6 @@
 import { ensureResidentState, removeResidentState, residentStateDir } from "./state.ts";
+import { isReservedCallSign, reservedReferenceNameRefusal } from "@shared/voice-practice.ts";
+import { normalizeSpokenName } from "@shared/voice-names.ts";
 import { residentProfileTasks } from "./store.ts";
 import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
@@ -33,7 +35,7 @@ import {
   writeRunMcpSnapshot,
 } from "./mcp-store.ts";
 import {
-  RESIDENT_OPENING_TURN,
+  residentOpeningTurn,
   isResidentAgent,
   launchInputsMatch,
   normalizeRunInstructions,
@@ -252,6 +254,19 @@ function builtinRefusal(profile: ResidentProfile, verb: "edited" | "archived"): 
   return `${profile.name} ships with Mission Control and cannot be ${verb}; duplicate it to make your own`;
 }
 
+/**
+ * Why a profile save cannot give the resident this reference name: a voice practice call sign is
+ * the practice agents' alone. Checked on save, never at launch, and only when the name changes,
+ * so a profile saved with one before the names were reserved still saves and launches; voice
+ * ignores that name (`activeReferenceName`).
+ */
+function reservedReferenceNameProblem(settings: ResidentProfileRevision, previous: string | null): string | null {
+  const next = settings.identity.referenceName?.trim();
+  if (!next || !isReservedCallSign(next)) return null;
+  if (previous && normalizeSpokenName(previous) === normalizeSpokenName(next)) return null;
+  return reservedReferenceNameRefusal(next);
+}
+
 export class ResidentManager {
   private readonly now: () => number;
   private readonly resolveRepoRoot: typeof resolveTaskRepoRoot;
@@ -414,7 +429,7 @@ export class ResidentManager {
   }
 
   createProfile(settings: ResidentProfileRevision): ResidentProfileOutcome {
-    const problem = this.settingsProblem(settings);
+    const problem = this.settingsProblem(settings) ?? reservedReferenceNameProblem(settings, null);
     if (problem) return { ok: false, status: 400, error: problem };
     try {
       const profile = createResidentProfile({ id: randomUUID(), settings, at: this.now() });
@@ -435,11 +450,13 @@ export class ResidentManager {
   ): ResidentProfileOutcome {
     // A client that omits the mode inherits it from the immutable revision it edited.
     // The store rejects a missing or stale base before writing.
-    const nativeSources = request.mcp.nativeSources
-      ?? residentProfileRevision(id, expectedRevision)?.mcp.nativeSources
-      ?? "pinned";
-    const settings = { ...request, mcp: { ...request.mcp, nativeSources } };
-    const problem = this.settingsProblem(settings);
+    const base = residentProfileRevision(id, expectedRevision);
+    const nativeSources = request.mcp.nativeSources ?? base?.mcp.nativeSources ?? "pinned";
+    // The loop switch is inherited the same way; a revision from before it existed loops.
+    const enabled = request.loop.enabled ?? base?.loop.enabled ?? true;
+    const settings = { ...request, mcp: { ...request.mcp, nativeSources }, loop: { ...request.loop, enabled } };
+    const problem = this.settingsProblem(settings)
+      ?? reservedReferenceNameProblem(settings, base?.identity.referenceName ?? null);
     if (problem) return { ok: false, status: 400, error: problem };
     let write;
     try {
@@ -759,7 +776,7 @@ export class ResidentManager {
         {
           repoRoot: run.workspaceDir ?? request.repoRoot!,
           ...(request.additionalRepoRoots.length > 0 ? { extraRepoRoots: request.additionalRepoRoots } : {}),
-          intent: RESIDENT_OPENING_TURN,
+          intent: residentOpeningTurn(run.settings.loop),
           title: run.settings.identity.name,
           kind: "resident",
           agent: execution.agent,

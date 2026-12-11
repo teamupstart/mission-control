@@ -7,6 +7,7 @@
 import { residentMarkerColor, type ResidentMarkerColorId, type ResidentRunSummary } from "./residents.ts";
 import type { Session } from "./types.ts";
 import { quotedReferenceName, taskKindTakesCallSign } from "./voice-names.ts";
+import { activeReferenceName } from "./voice-practice-names.ts";
 
 /**
  * What an agent might be called, highest rank first:
@@ -175,7 +176,7 @@ export function sessionDisplayNameInput(
     callSign: spokenNames ? sessionCallSign(session) : null,
     resident: run
       ? {
-          referenceName: spokenNames ? run.settings.identity.referenceName ?? null : null,
+          referenceName: spokenNames ? activeReferenceName(run.settings.identity.referenceName) : null,
           name: spokenNames ? run.currentProfileName ?? run.settings.identity.name : run.settings.identity.name,
           colorId: residentMarkerColor(run.settings.board.colorId),
         }

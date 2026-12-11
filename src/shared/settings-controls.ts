@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -24,6 +24,7 @@ import { settingsCategoryAvailable, settingsCategoryInBuild, type SettingsCatego
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -77,7 +78,11 @@ export const SHIPPING_LIFECYCLE_CONTROL = {
  * One checkbox per Inbox category (Settings > Inbox), each on its own `inbox/<category>` anchor,
  * derived from the category list so a new category is searchable the moment it exists.
  */
-export const INBOX_CATEGORY_COPY: Record<InboxCategory, { label: string; description: string; keywords: readonly string[] }> = {
+export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
+  label: string; description: string; keywords: readonly string[];
+  /** The preview a category belongs to: off, the category is neither drawn nor searchable. */
+  featureFlag?: FeatureFlagId;
+}> = {
   sessionControl: {
     label: "Session control requests",
     description: "A session asking to control your other sessions.",
@@ -108,6 +113,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, { label: string; descrip
     description: "A session waiting on you that nothing else in the inbox accounts for.",
     keywords: ["waiting", "blocked", "amber", "needs you"],
   },
+  replies: {
+    label: "Replies",
+    description: "Written replies to voice requests that were not fully spoken.",
+    keywords: ["replies", "voice reply", "spoken reply", "to read"],
+    featureFlag: VOICE_INBOX_REPLIES_FLAG,
+  },
   reports: {
     label: "Reports",
     description: "Agent reports, and the to read count.",
@@ -122,6 +133,7 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
   category: "inbox",
   anchor: `inbox/${category}`,
   keywords: ["inbox", "category", ...INBOX_CATEGORY_COPY[category].keywords],
+  ...(INBOX_CATEGORY_COPY[category].featureFlag ? { featureFlag: INBOX_CATEGORY_COPY[category].featureFlag } : {}),
   kind: "toggle",
   backup: backupDomains("ui"),
 }));
@@ -806,12 +818,12 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Turn playback on or off, choose a voice, and hear a sample question.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Hold the lines a call silences to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
       "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice",
-      "call sign", "say call sign", "who is speaking", "agent name"],
+      "call sign", "say call sign", "who is speaking", "agent name", "hold during calls", "held replies", "zoom", "meeting", "play after call"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
@@ -1247,6 +1259,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["episode", "decision", "answered", "escalated", "shadow", "ledger", "history"],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
+  },
+  {
+    id: "foreman-intent-changes",
+    label: "Intent changes",
+    description: "Intent changes applied without your click, across every session, newest first, with Diff and Revert.",
+    category: "foreman",
+    anchor: "foreman/intent-changes",
+    keywords: ["intent", "goal", "objective", "classifier", "carried over", "revert", "no click", "ledger", "history"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+    featureFlag: EDITABLE_INTENT_FLAG_ID,
   },
   {
     id: "workflow-live-delivery",

@@ -405,6 +405,20 @@ test("secondary worktrees reach the driver as additionalDirectories, and only wh
   assert.equal("additionalDirectories" in withoutDirs.options, false);
 });
 
+test("a session skill folder rides additionalDirectories after the worktrees, and nothing changes without one", async () => {
+  const both = fakeDeps();
+  await claudeSdkSpec(both.deps).launch(launchOpts({ extraDirs: ["/wt/one-1"], sessionSkillsDir: "/state/session-skills/sdk-1/claude" }));
+  assert.deepEqual((await both.started).options.additionalDirectories, ["/wt/one-1", "/state/session-skills/sdk-1/claude"]);
+
+  const alone = fakeDeps();
+  await claudeSdkSpec(alone.deps).launch(launchOpts({ sessionSkillsDir: "/state/session-skills/sdk-2/claude" }));
+  assert.deepEqual((await alone.started).options.additionalDirectories, ["/state/session-skills/sdk-2/claude"]);
+
+  const none = fakeDeps();
+  await claudeSdkSpec(none.deps).launch(launchOpts({ sessionSkillsDir: null }));
+  assert.equal("additionalDirectories" in (await none.started).options, false);
+});
+
 test("SDK usage repopulates both Claude plan windows on init and refreshes after a turn", async () => {
   const { deps, started } = fakeDeps();
   const handle = await claudeSdkSpec(deps).launch(launchOpts());

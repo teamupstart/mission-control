@@ -4,7 +4,7 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -46,6 +46,8 @@ const { pipelineCredentialFromDescriptor } = await import("./helpers/pipeline-cr
 const { reportBucket } = await import("../src/shared/session.ts");
 const { stateDisplay } = await import("../src/web/lib/format.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
+const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
+const { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } = await import("../src/shared/voice-practice.ts");
 
 type Handle = import("../src/server/harness/types.ts").LaunchedSdkSession;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
@@ -282,6 +284,92 @@ test("a taskless SDK session persists and replays additional checkout grants", a
   await restored.restore();
   assert.equal(fake.calls[1]?.resume, "additional-checkout-thread");
   assert.deepEqual(fake.calls[1]?.extraDirs, extraDirs);
+});
+
+test("an SDK session's skill folder is keyed by its id at start and rebuilt under the same id on restore", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { readFileSync, realpathSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  const savedSkills = process.env.CLAUDE_SKILLS_DIR;
+  process.env.CLAUDE_SKILLS_DIR = tempDir("sdk-sup-claude-skills-");
+  t.after(() => {
+    setFlag(false);
+    if (savedSkills === undefined) delete process.env.CLAUDE_SKILLS_DIR; else process.env.CLAUDE_SKILLS_DIR = savedSkills;
+  });
+
+  // Flag off: the driver is handed no folder.
+  setFlag(false);
+  const offHandle = fakeHandle();
+  const offFake = withFakeDriver(async () => offHandle);
+  const off = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  try {
+    await off.start({ ...START, taskId: null });
+    assert.equal(offFake.calls[0]?.sessionSkillsDir ?? null, null);
+  } finally { await off.stopAll(); offFake.restore(); }
+
+  setFlag(true);
+  const handles = [fakeHandle(), fakeHandle()];
+  const first = handles[0]!;
+  const fake = withFakeDriver(async () => handles.shift()!);
+  t.after(fake.restore);
+  const original = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => original.stopAll());
+  const session = await original.start({ ...START, taskId: null });
+  first.push({ kind: "bound", agentSessionId: "skills-thread", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  const started = fake.calls[0]?.sessionSkillsDir;
+  assert.ok(started, "the started driver gets a skill folder");
+  assert.equal(started, realpathSync(started));
+  const owner = (dir: string) => JSON.parse(readFileSync(join(dirname(dir), "manifest.json"), "utf8")).owner;
+  assert.deepEqual(owner(started), { kind: "session", sessionId: session.id });
+  await original.stopAll();
+
+  const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => restored.stopAll());
+  await restored.restore();
+  assert.equal(fake.calls[1]?.resume, "skills-thread");
+  assert.equal(fake.calls[1]?.sessionSkillsDir, started, "restore rebuilds the same session's folder");
+  assert.deepEqual(owner(started), { kind: "session", sessionId: session.id });
+});
+
+test("an SDK start that requires a skill its folder could not deliver is refused before the driver starts", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { sessionSkillsRoot } = await import("../src/server/skills/session-bundle.ts");
+  const { mkdirSync: mkdir } = await import("node:fs");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  const savedSkills = process.env.CLAUDE_SKILLS_DIR;
+  // No global links at all, so nothing but the session folder could deliver a skill.
+  process.env.CLAUDE_SKILLS_DIR = tempDir("sdk-sup-no-links-");
+  // A file where the folder root belongs: every session folder fails to materialize.
+  const root = sessionSkillsRoot();
+  rmSync(root, { recursive: true, force: true });
+  mkdir(join(root, ".."), { recursive: true });
+  writeFileSync(root, "not a folder");
+  t.after(() => {
+    rmSync(root, { force: true });
+    setFlag(false);
+    if (savedSkills === undefined) delete process.env.CLAUDE_SKILLS_DIR; else process.env.CLAUDE_SKILLS_DIR = savedSkills;
+  });
+  t.mock.method(console, "error", () => {});
+  setFlag(true);
+  const fake = withFakeDriver(async () => fakeHandle());
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+
+  await assert.rejects(supervisor.start({ ...START, taskId: null, requiredSkills: ["pull-request"] }),
+    /requires the pull-request skill, but its session skill folder could not be delivered .* and no global link provides it/);
+  assert.equal(fake.calls.length, 0, "no driver starts for turn one that names a skill it cannot load");
+
+  // A launch that requires nothing still fails open and starts without a folder.
+  await supervisor.start({ ...START, taskId: null });
+  assert.equal(fake.calls.length, 1);
+  assert.equal(fake.calls[0]?.sessionSkillsDir ?? null, null);
 });
 
 test("restore defers an unreadable persisted SDK checkout grant", async (t) => {
@@ -720,6 +808,43 @@ test("Codex SDK sessions carry their synthetic identity into Mission MCP", async
     secondHandle.end();
     fake.restore();
   }
+});
+
+// A voice practice task runs the scripted player instead of `claude` (docs/voice.md, "The practice
+// agents"), on a fresh start and on a restart's resume alike; every other task launches as before.
+test("start and restore hand a practice task's launch the scripted player, and no other task's", async (t) => {
+  const script = join(home, "voice-practice-agent.mjs");
+  writeFileSync(script, "// fixture: the driver is faked, so this never runs\n");
+  process.env.MISSION_VOICE_PRACTICE_AGENT = script;
+  t.after(() => { delete process.env.MISSION_VOICE_PRACTICE_AGENT; });
+  const fake = withFakeDriver(async () => fakeHandle());
+  t.after(fake.restore);
+  const registry = new Registry();
+  const practice = (id: string, over: Partial<import("../src/shared/types.ts").Task> = {}) => mkTask({
+    id, kind: "chat", title: VOICE_PRACTICE_TITLES.agent, intent: voicePracticeIntent("agent", "Echo"),
+    labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], callSign: "Echo", ...over,
+  });
+  registry.upsertTask(practice("task-practice"));
+  registry.upsertTask(mkTask({ id: "task-ordinary", kind: "chat" }));
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+
+  await supervisor.start({ ...START, taskId: "task-practice" });
+  await supervisor.start({ ...START, cwd: "/wt/two", taskId: "task-ordinary" });
+  assert.equal(fake.calls[0]?.scriptedAgent?.script, script);
+  assert.equal(fake.calls[0]?.scriptedAgent?.runtime.command, process.execPath);
+  assert.equal(fake.calls[1]?.scriptedAgent, undefined);
+
+  registry.upsertTask(practice("task-practice-restored", { status: "running", sessionId: "sdk:practice-restored" }));
+  upsertSdkSession({
+    id: "sdk:practice-restored", agent: "claude", agentSessionId: "practice-conversation",
+    cwd: "/wt/practice-restored", taskId: "task-practice-restored", model: null,
+    effort: null, permissionMode: null, status: "suspended", turnInProgress: false,
+  });
+  await supervisor.restore();
+  const resumed = fake.calls.find((call) => call.resume === "practice-conversation");
+  assert.ok(resumed, "the restart resumed the practice agent");
+  assert.equal(resumed.scriptedAgent?.script, script);
 });
 
 test("start persists a row, registers the card, and records the binding", async () => {

@@ -7,6 +7,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -33,12 +34,15 @@ import type { Registry, SdkSessionRegistration } from "../registry.ts";
 import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
+  intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
 } from "../mission-mcp.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
 import { sleep } from "../util/timers.ts";
@@ -63,6 +67,7 @@ import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
+import { prepareSessionSkills, undeliveredSkillProblem } from "../skills/delivery.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
@@ -523,6 +528,8 @@ export class SdkSupervisor {
     advisorModel?: AdvisorChoice | null;
     permissionMode: PermissionMode | null;
     mcp: MissionMcpDescriptor | null;
+    /** Mission tools allowed without a prompt beyond the operator input tools (`SdkLaunchOptions`). */
+    preapprovedMissionTools?: readonly string[];
     /** A resident run's pinned MCP set; absent for every other launch. */
     residentMcp?: ResidentMcpLaunch | null;
     /**
@@ -531,6 +538,12 @@ export class SdkSupervisor {
      * single-checkout session.
      */
     extraDirs?: readonly string[];
+    /**
+     * Skills turn one tells the agent to run (a plan's skills, Grill me first's). The launch is
+     * refused, before the driver starts, when its session skill folder could not be prepared
+     * and no global link delivers one of them. Omitted: nothing is required.
+     */
+    requiredSkills?: readonly string[];
     /**
      * What the operator's repository standing instructions resolved to for this launch.
      *
@@ -596,8 +609,14 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
+      const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
+      // Keyed by this session's id, minted above before the driver exists.
+      const sessionSkills = prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id });
+      const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
+      if (undeliveredSkills) throw new Error(undeliveredSkills);
       handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
@@ -609,11 +628,13 @@ export class SdkSupervisor {
         advisorModel: input.advisorModel,
         permissionMode: input.permissionMode,
         mcp: missionMcpForSession(input.mcp, id),
+        ...(input.preapprovedMissionTools?.length ? { preapprovedMissionTools: input.preapprovedMissionTools } : {}),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(id) } : {}),
         residentMcp: input.residentMcp ?? null,
         extraDirs,
+        sessionSkillsDir: sessionSkills.directory,
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the
@@ -1660,10 +1681,14 @@ export class SdkSupervisor {
    * lookup would otherwise fall back to the launch task.
    */
   private restoreWorkUnitId(row: SdkSessionRow, ownerTaskId: string | null = null): string | null {
+    return launchWorkUnitId(this.restoreOwnerTask(row, ownerTaskId));
+  }
+
+  /** The task that owns a restored session now, with its launch task only as the fallback. */
+  private restoreOwnerTask(row: SdkSessionRow, ownerTaskId: string | null = null): Task | null {
     const ownerId = ownerTaskId ?? taskIdForSession(row.id) ?? row.taskId;
     // The registry first, then SQLite: the registry may already have dropped a finished task.
-    const owner = ownerId ? (this.registry.getTask(ownerId) ?? getDurableTask(ownerId) ?? null) : null;
-    return launchWorkUnitId(owner);
+    return ownerId ? (this.registry.getTask(ownerId) ?? getDurableTask(ownerId) ?? null) : null;
   }
 
   /**
@@ -1684,6 +1709,9 @@ export class SdkSupervisor {
   ): Promise<void> {
     if (row.extraDirs === null) throw new ResumeDeferred("additional checkout grants could not be read");
     const task = row.taskId ? this.registry.getTask(row.taskId) : null;
+    // The owning task decides, like the work unit: launch provenance does not track reassignment.
+    const owner = this.restoreOwnerTask(row, ownerTaskId) ?? task;
+    const preapprovedMissionTools = owner ? intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)) : [];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);
@@ -1800,8 +1828,10 @@ export class SdkSupervisor {
       const residentStateDir = await residentStateForTask(row.taskId);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
+      const scriptedAgent = voicePracticeLaunch(task);
       const handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         namedEnvironment,
         cwd: row.cwd,
         stateHome,
@@ -1817,6 +1847,8 @@ export class SdkSupervisor {
         advisorModel: row.advisorModel,
         permissionMode: row.permissionMode,
         mcp: missionMcpForSession(mcp, row.id),
+        // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
+        ...(preapprovedMissionTools.length ? { preapprovedMissionTools } : {}),
         ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(row.id) } : {}),
@@ -1824,6 +1856,9 @@ export class SdkSupervisor {
         // so a restart resumes exactly the servers it launched with.
         residentMcp: task ? this.residentMcp?.(task) ?? null : null,
         extraDirs,
+        // Rebuilt for the restored driver under the same session id: a restart may have swept
+        // the old folder, and the catalog or the enabled set may have moved since.
+        sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
         // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
         // ends the process that carried the operator's text, so a resume that omitted it
         // would quietly drop a rule the session had been running under - but re-reading live

@@ -693,14 +693,24 @@ Gemini CLI's embedded runtime is the `gemini` you already installed, started as
 `gemini --acp` and driven over the Agent Client Protocol (JSON-RPC over stdio). It is
 measured against Gemini CLI 0.72.1 and stays behind the `gemini-integration` preview flag.
 
-- **Gemini CLI owns every credential.** Sign in by running `gemini` once in a terminal, or
-  export `GEMINI_API_KEY` (or your Vertex AI environment) before starting Mission Control. A
-  failed sign-in names that remedy; a key never appears in the message.
+- **Gemini CLI owns every credential.** Export `GEMINI_API_KEY` (or your Vertex AI
+  environment) before starting Mission Control. A failed sign-in names that remedy; a key never
+  appears in the message.
+- **Personal Google accounts are refused.** From 2026-06-18 Google no longer serves personal
+  accounts (free, AI Pro, Ultra) in the Gemini CLI, and signing in again cannot change that.
+  When Google refuses the account, the launch says so and points to Antigravity
+  (`agy acp --login`), where Mission Control's Gemini sessions are moving. It never asks you to
+  sign in to the Gemini CLI again. With the flag on, Setup shows whether the Antigravity CLI is
+  installed, its version and whether it is signed in.
+- **A saved Google login choice fails fast.** If Gemini CLI's settings save the "Log in with
+  Google" (`oauth-personal`) method with no stored login, it prints a sign-in prompt instead
+  of starting. The launch stops at that prompt and says why, instead of waiting a minute for a
+  reply that never comes.
 - **Reopening needs a saved sign-in.** Gemini CLI reopens a saved conversation
   (`session/load`) only with a sign-in method saved in its settings: an exported API key starts
   a session but cannot reopen one. A daemon restart, or a resume, of a session that signed in
-  only through the environment says so and asks you to run `gemini` once and choose a sign-in
-  method.
+  only through the environment says so and asks you to run `gemini` once and choose the Gemini
+  API key or Vertex AI as its sign-in method.
 - **Permission prompts arrive in the Attention Inbox** as **Yes**, **Yes, and don't ask
   again** and **No**. "Don't ask again" is Gemini's own "Allow for this session": Mission
   Control never chooses an option that saves a rule for every future session.
@@ -2366,6 +2376,137 @@ nothing. If the request fails, the drawer shows why under the button and the pau
 was, so it can be pressed again. The route behind the control, and what it may and may not write, are specified in
 [Who may change a Goal's objective](agent-guides/change-contracts.md#who-may-change-a-goals-objective).
 
+#### The Intent tab (preview)
+
+With the **Editable intent** preview flag on (Settings > Feature flags), a session detail has an
+**Intent** tab, second after **Conversation**. Press Shift+I with a session selected, or click
+the Goal line under the title, to open it. The Foreman drawer's intent section becomes a short
+summary with an **Open the Intent tab** button. With the flag off, none of this appears and the
+drawer and Goal line work as described above.
+
+The tab shows the intent the session is judged against as a document, with its version and the
+last change. **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
+session is sent an **Intent notice** in its conversation with the new text, and its byline says
+Intent notice rather than you, so the notice is never read back as a new instruction. If the
+session cannot take messages, the tab says the version is saved but the session was not
+notified, and that it keeps working to the previous text until it is told. Any
+instruction still waiting to be reconciled is recorded as steering, superseded by your edit. If
+the text you save drops the line `Automatic handoff: operator only`, the box warns that saving
+lifts the hold. While the intent is reconciling or `unclear`, **Accept intent as is** does what
+the drawer's accept button does. It is hidden while an [intent card](#intent-cards-preview) is
+open for the session, because the card is where that decision is made, and the daemon refuses
+the accept route with 409 until the card is answered.
+
+The box is tied to the text it was opened on. If the intent changes while it is open, even by the
+classifier's first reading of the opening request, which rewrites the text without a new version
+number, the box says so and saving is refused; **Start from version N** reopens it on the new text.
+Saving is also refused while an instruction that restricts handoff is still being reconciled and
+the new text leaves that restriction out: keep it in the text, or wait until it is reconciled. If
+the intent cannot be read at all, the tab says it could not load it and offers **Retry**; it says
+the session has no intent yet only when the daemon answers that way.
+
+**History** lists every change, newest first, with what made it (the opening request, the
+classifier's amendment or replacement, a relayed amendment, your edit, a revert) and a tag:
+**your click** for a change you made, **no click** for one made without you. **Diff** shows the
+lines each change removed and added. The newest change, if it was made with no click and had
+earlier text, offers **Revert**, which restores that text as a new version and notifies the
+session the same way. Revert asks nothing first, so it is not offered, and the daemon refuses it,
+when the restored text would drop `Automatic handoff: operator only`: use **Edit**, which warns
+before lifting the hold. A Goal from before this history was kept has no rows, and History says
+so. The opening request and the steering notes are shown below, read-only.
+
+The edit is the operator's alone: an agent, a session acting through session control and
+Foreman cannot edit or revert an intent. `mctl` reaches the same edit through
+[its own door](headless-mode.md).
+
+**A new conversation for a task carries the intent over.** When a task's next conversation
+starts (a re-dispatch, or `/clear` in its session), its intent starts from the task's last
+applied intent in an earlier conversation, not from its first instruction, unless you edited the
+task's saved prompt more recently, in which case the first instruction seeds it as before.
+Whichever changed most recently wins; a task whose prompt was never edited counts from when it
+was created. The carried intent's History opens on a **Carried over** row tagged **no click**,
+the session is sent an **Intent notice** with the carried text, queued behind its first turn, and
+the opening request below still shows the first instruction verbatim. If that first instruction
+is the task's own dispatched prompt it is recorded as a steering note starting `Carried over:`
+without asking the classifier; any other first message is classified against the carried intent
+like a later instruction. The task's saved prompt is never rewritten. A carried-over row starts
+its conversation, so it cannot be reverted; edit the intent instead. Changes made without your
+click, carry-overs included, are also listed across every session under
+[Settings → Foreman](foreman.md#intent-changes-nobody-clicked-preview).
+
+#### Intent cards (preview)
+
+With the **Editable intent** preview on, a large change to a judged session's intent asks you
+first. A **judged session** is one something decides is done: Foreman is invited, or a workflow
+is bound to its conversation. Other sessions behave as before.
+
+When the classifier reads your message in a judged session, it asks before anything moves:
+
+| The classifier reads it as | What happens |
+|---|---|
+| `steer` | The focus changes and the intent stays, as before |
+| `amend` | The intent is extended on its own, as before, tagged **no click** in History |
+| `replace` | One inbox card, **Change this session's intent?**, with the classifier's text in the box. The intent does not move until you answer |
+| `unclear` | One card whose box holds the current intent, so you can write what you meant |
+
+A message that restricts or releases automatic handoff never files a card. While a card is
+open, its message stays unresolved, so the Goal reads as reconciling and Foreman skips the
+session, and the classifier reads no further messages for that conversation: they wait in order
+and are classified once you answer. The tactical focus still updates at once.
+
+The card shows what caused it, the current intent read-only and the proposed intent in an
+editable box. **Accept** applies whatever is in the box as a new version, tagged **your click**
+in History, and sends the session an intent notice. Accept with the current text unchanged is
+treated as **Keep current intent**, and so is dismissing the card. **Keep current intent** leaves
+the intent as it is and records a classifier card's message as a steering note whose rationale
+starts `Kept by you:`; messages waiting behind it stay queued. Both answers record that you
+confirmed the intent at that version. The box warns when its text drops the line
+`Automatic handoff: operator only`, as the Edit box does.
+
+There is at most one open card per conversation. A proposal that arrives while one is open joins
+it: its wording is listed as an alternative you can load into the box, up to three alternatives,
+and its reason is added to the card. A card goes stale once the intent version it was filed
+against changes, or, for a classifier card, once its message is no longer next in the queue. A
+stale card holds nothing, cannot be accepted, and is closed as superseded the next time it is
+read or answered. Saving an edit in the Intent tab closes an open card the same way. A card stays
+open and answerable if its session later stops being judged.
+
+While a card is open the session keeps working, but completion waits for you, as it does for an
+open question: prompted completion, workflow resumption and automatic evidence preparation hold,
+a manual workflow submission is refused, and Foreman's completion claim is refused (see
+[Foreman](foreman.md)). Foreman never answers the card. The Intent tab's pip shows 1 and a banner
+links to the card, so a waiting card is visible without opening the inbox.
+
+A session can propose a change itself with two Mission Control tools, launched pre-approved
+while the preview is on: `get_intent` returns the intent, its version, whether something judges
+the session and whether a card is open, and `propose_intent_change({ proposedIntent, reason })`
+files a proposal. A session launched with the preview on is told to propose only when its work
+shows the intent cannot or should not be met as written, never to restate your steering. The
+first matching row applies:
+
+| Situation | Result |
+|---|---|
+| A card is already open for the conversation | Joins that card as an alternative wording |
+| Judged session, no stop-asking grant | A card, **The session proposes a new intent**, is filed. The tool returns a receipt and the answer arrives later |
+| Judged session, stop-asking granted | Applied at once, logged as **Proposal approved automatically**, **no click** |
+| Nothing judges the session | Refused: the intent was left unchanged |
+
+On Accept the session receives the intent notice. On Keep it is told you kept the current intent
+and not to propose that change again, and the tool refuses the same text for the same version.
+
+**Stop asking.** A card for a session with a task offers **Stop asking about intent changes for
+this task**, honoured with either answer, and the Intent tab has the same switch. While it is on,
+a `replace` applies as before (tagged **no click**), an `unclear` message is kept as steering on
+its own with a rationale that starts `Kept automatically:`, and a session's proposal applies at
+once. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
+History row. A session with no task shows neither the checkbox nor the switch.
+
+With the preview off, no card is filed and the classifier behaves as before. A card already open
+stays listed for reference but holds nothing and cannot be accepted; dismissing it closes it with
+no change to the intent, and the classifier reads its waiting message as before. If the preview
+is turned on again, a card that is still current holds and can be answered again. `mctl` answers
+cards and turns the switch through [its own doors](headless-mode.md).
+
 What it deliberately isn't:
 
 - **Not** what the session is doing this second. That's the activity ticker, which reads
@@ -2378,7 +2519,8 @@ What it deliberately isn't:
   deliveries also carry authorship, so Foreman and workflow instructions do not replace your
   Goal.
 - `/clear` starts a new session, so it wipes the goal; `/compact` keeps the same session
-  and leaves it alone.
+  and leaves it alone. With the Editable intent preview on, a cleared session that belongs to a
+  task starts from the task's carried-over intent instead (see above).
 
 **Codex sessions carry a Goal too**, and both tiers reach them. Agent SDK sessions for Claude
 and Codex capture their accepted launch and human follow-up prompts directly at the driver
@@ -2865,6 +3007,16 @@ notification or a wait that returns when the command exits. If a running command
 the agent should do independent work first, check near the expected finish, and space out
 subsequent checks within the harness's limits. A command waiting for input or reporting an
 error can need attention sooner.
+
+The same instructions tell the agent to declare every wait on background work with
+`report_awaiting` before it waits, so the card shows the wait and its estimate rather than
+reading as idle or stuck. That covers ending a turn, or pausing inside one, for more than about
+two minutes while a background test run or build, CI checks on a pull request it pushed, a
+monitor, or a sleep or scheduled wakeup it set is still running. The agent gives a realistic
+`expectedBy`, declares again with a new estimate when it wakes and the work is still running,
+and calls `clear_awaiting` when the wait ends inside the same turn or it cancels the work.
+`report_blocker` is for someone other than you, or for something that will not wake the session
+when it is done; see [Sessions awaiting a background process](#sessions-awaiting-a-background-process).
 
 Codex exposes separate controls for the code cell, the subprocess, and the turn.
 

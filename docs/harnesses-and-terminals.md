@@ -543,6 +543,21 @@ dispatch ladder rather than the whole of it: a task kind can name its own harnes
 effort, and those sit one tier above these. See [Which model
 wins](dispatch-and-backlog.md#default-model).
 
+## Session skill delivery
+
+`HARNESS_CAPABILITIES.sessionSkills` says how a harness receives a private per-session skill
+folder behind the `session-scoped-skills` preview flag (see
+[Session-scoped skills](skills-and-settings.md#session-scoped-skills-preview)). It is declared
+only when every runtime the harness has is covered, and launchers read it rather than naming
+an agent.
+
+| Harness | Terminal | Agent SDK | Reads global links of | Measured |
+| --- | --- | --- | --- | --- |
+| Claude | `--add-dir <folder>/claude` on launch and resume, plus a one-time folder-trust record for the folder root | `additionalDirectories` on launch, relaunch and restore | Claude (`~/.claude/skills`) | 2.1.341: skills load under their own names; additions and removals are picked up live and by `/reload-skills` |
+| Pi | `--skill <folder>/pi` on launch and resume; no trust record | `additionalSkillPaths` on launch, relaunch, clear and restore; read at launch (no reload) | Pi (`~/.pi/agent/skills`), Codex (`~/.agents/skills`) | 0.85.1 terminal: a `--skill` folder's skills are listed as `/skill:<name>` (RPC `get_commands`); SDK 1.8.0: `additionalSkillPaths` is merged on every loader load |
+| Gemini CLI | The launch's private `GEMINI_CLI_HOME`, whose `.gemini/skills` links your own skills and the folder's copies; refreshed on every Skills change, re-read by `/skills reload` | The same home on launch, relaunch and restore; read at launch (ACP has no reload) | Gemini CLI (`~/.gemini/skills`), Codex (`~/.agents/skills`) | 0.72.1: `gemini skills list` under the home lists both your skill and the folder's |
+| Codex | `null`: machine-wide links only, for now | | | |
+
 ## Resident skill isolation
 
 `HARNESS_CAPABILITIES.skillSelection` is distinct from the existing `skills` capability for

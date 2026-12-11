@@ -38,6 +38,7 @@ import type {
 import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("workflow-repair-cycle-");
 process.env.MISSION_HOME = home;
@@ -516,7 +517,7 @@ test("an item-less session resumes prompted completion through a new natural wor
     const goal = "Ship the prompted feature";
     // Keyed by SESSION id - `upsertGoal` resolves the note key itself, exactly as the
     // `UserPromptSubmit` hook that normally writes this does.
-    h.registry.upsertGoal(h.sessionId, {
+    seedGoal(h.registry, h.sessionId, {
       prompt: goal,
       text: goal,
       objective: goal,

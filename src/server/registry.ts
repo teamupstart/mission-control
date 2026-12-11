@@ -1,16 +1,17 @@
 import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
-import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
+import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
 import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
+import { answeringCallSign } from "@shared/voice-practice.ts";
 import { voiceStateStore } from "./voice/state.ts";
 import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
 import { computeInboxFigures, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
@@ -18,8 +19,11 @@ import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
+import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
+import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
+import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
 import { daemonShapingView } from "./shaping/revisions.ts";
@@ -136,7 +140,9 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, hasOperatorHandoffHold, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { sendIntentNotice } from "./intent/notice.ts";
+import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
 import { taskHasWorktrees, taskRepoPrSummaries, taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import { isActiveTask, isTerminalTask } from "@shared/task-status.ts";
@@ -340,6 +346,11 @@ import {
   upsertSessionGoal,
   upsertSessionGoalWithSteering,
   upsertSessionGoalWithSteeringNotes,
+  inSessionGoalTransaction,
+  insertSessionIntentChange,
+  newestTaskIntentChange,
+  firstSessionIntentChange,
+  type NewSessionIntentChange,
   readSessionGoalSteering,
   isSessionGoalSteering,
   pruneSessionGoalSteering,
@@ -387,6 +398,8 @@ import {
   workEpisodePromptIdentities,
   getInspectorPr as getInspectorPrRow,
   readCarriedMergeLanding,
+  loadIntentStopAsking,
+  loadIntentStopAskingTaskIds,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -415,6 +428,7 @@ import { pruneDelegatedTurns } from "./delegated-turns.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
 import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
+import { bindSessionBundleSighting } from "./skills/session-bundle.ts";
 import { takeTerminalLaunchWorkUnit, type TerminalLaunchWorkUnit } from "./terminal-launch-work-units.ts";
 import { claimReviewDeliveryEcho, expireReviewDeliveryEchoes, pruneReviewDeliveries } from "./review-deliveries.ts";
 
@@ -589,6 +603,8 @@ export type PrMatch = {
   episodeId: string | null;
   createdAt: number | null;
   mergedAt: number | null;
+  /** The merge commit `gh` reported for a merged pull request; stored beside its merge stamp. */
+  mergeCommitSha?: string | null;
   headSha: string | null;
   worktreeHeadSha: string | null;
 };
@@ -983,6 +999,132 @@ export interface InboxFiguresSources {
   now: () => number;
 }
 
+
+/** Every field a Goal write may carry: the shared patch plus provenance only the daemon sets. */
+type GoalPatch = SetGoal & {
+  openingPrompt?: string;
+  handoffReleasedAt?: number;
+  latestPromptAcceptedAt?: number;
+  contextPolicy?: number | null;
+  contextPending?: true | null;
+  recentPrompts?: GoalRecentPrompt[];
+  recentPromptsSince?: number;
+  operatorConfirmedAt?: number;
+  operatorConfirmedVersion?: number;
+};
+
+/** What a caller of the intent writer names besides the patch (contract C2). */
+export interface IntentChangeInput {
+  patch: GoalPatch;
+  origin: IntentChangeOrigin;
+  actor: IntentActor;
+  /** The surface of a clicked change; ignored on an unclicked one. */
+  surface?: IntentSurface | null;
+  clicked?: boolean;
+  source?: IntentProposalSource | null;
+  instruction?: string | null;
+  reviewId?: string | null;
+  revertedChangeId?: number | null;
+  steering?: WorkflowSteeringNote | WorkflowSteeringNote[];
+  /** When the instruction behind a deliverable change was accepted; defaults to now. */
+  acceptedAt?: number;
+  /** Stamp `operatorConfirmedAt` with now and `operatorConfirmedVersion` with the new version. */
+  operatorConfirmed?: boolean;
+}
+
+/** A Goal write built but not yet written. `persist()` answers the log row it wrote, if any. */
+export interface PreparedIntentChange {
+  goal: SessionGoal;
+  /** The log row `persist()` will write, or null when the objective text is unchanged. */
+  change: NewSessionIntentChange | null;
+  persist(): SessionIntentChange | null;
+  publish(): void;
+}
+
+/**
+ * The origin of a refiner verdict that changes the objective: its `initial` verdict is the
+ * conversation's opening, a change to the handoff restriction line alone is `handoff_update`, and
+ * any other change is the classifier's amend or replace.
+ */
+function refinerIntentOrigin(previous: string | null, patch: GoalPatch): IntentChangeOrigin {
+  if (patch.relationship === "initial") return "opening";
+  const next = patch.objective ?? previous ?? "";
+  if (withoutHandoffRestrictions(next) === withoutHandoffRestrictions(previous ?? "")) return "handoff_update";
+  return patch.relationship === "amend" ? "amend_auto" : "replace_auto";
+}
+
+/** Write one Goal row with the steering notes its verdict carries. Joins an open transaction. */
+function writeGoalRow(goal: SessionGoal, steering?: WorkflowSteeringNote | WorkflowSteeringNote[]): void {
+  if (Array.isArray(steering)) upsertSessionGoalWithSteeringNotes(goal, steering);
+  else if (steering) upsertSessionGoalWithSteering(goal, steering);
+  else upsertSessionGoal(goal);
+}
+
+/**
+ * The next Goal for one write, merged like `upsertNote` so capturing a prompt never clears the
+ * durable objective from an earlier one. `updatedAt` moves only when the effective objective
+ * changes. Opening provenance is private to accepted-prompt capture, not part of SetGoal.
+ */
+function composeGoal(
+  key: string,
+  prev: SessionGoal | null,
+  patch: GoalPatch,
+  now: number,
+  acceptedAt: number,
+): SessionGoal {
+  const text = patch.text !== undefined ? patch.text : prev?.text ?? null;
+  const objective = patch.objective !== undefined ? patch.objective : prev?.objective ?? null;
+  const changed = text !== (prev?.text ?? null) || objective !== (prev?.objective ?? null);
+  const handoffReleasedAt = patch.handoffReleasedAt ?? prev?.handoffReleasedAt;
+  const latestPromptAcceptedAt = patch.latestPromptAcceptedAt
+    ?? (patch.prompt === undefined || patch.prompt === prev?.prompt ? prev?.latestPromptAcceptedAt : undefined);
+  const contextPolicy = patch.contextPolicy !== undefined ? patch.contextPolicy : prev?.contextPolicy;
+  const contextPending = patch.contextPending !== undefined ? patch.contextPending : prev?.contextPending;
+  const recentPrompts = patch.recentPrompts ?? prev?.recentPrompts;
+  const recentPromptsSince = patch.recentPrompts ? patch.recentPromptsSince : prev?.recentPromptsSince;
+  const operatorConfirmedAt = patch.operatorConfirmedAt ?? prev?.operatorConfirmedAt;
+  const operatorConfirmedVersion = patch.operatorConfirmedVersion ?? prev?.operatorConfirmedVersion;
+  const deliverableChanged = objective !== (prev?.objective ?? null)
+    && withoutHandoffRestrictions(objective ?? "") !== withoutHandoffRestrictions(prev?.objective ?? "");
+  const next: SessionGoal = {
+    noteKey: key,
+    text,
+    source: patch.source !== undefined ? patch.source : prev?.source ?? null,
+    objective,
+    openingPrompt: prev?.openingPrompt ?? patch.openingPrompt ?? null,
+    prompt: patch.prompt !== undefined ? patch.prompt : prev?.prompt ?? null,
+    focus: patch.focus !== undefined ? patch.focus : prev?.focus ?? null,
+    relationship:
+      patch.relationship !== undefined ? patch.relationship : prev?.relationship ?? null,
+    rationale: patch.rationale !== undefined ? patch.rationale : prev?.rationale ?? null,
+    objectiveVersion:
+      patch.objectiveVersion !== undefined
+        ? patch.objectiveVersion
+        : prev?.objectiveVersion ?? (objective ? 1 : 0),
+    promptRevision:
+      patch.promptRevision !== undefined ? patch.promptRevision : prev?.promptRevision ?? 0,
+    resolvedPromptRevision:
+      patch.resolvedPromptRevision !== undefined
+        ? patch.resolvedPromptRevision
+        : prev?.resolvedPromptRevision ?? 0,
+    pendingPrompts:
+      patch.pendingPrompts !== undefined
+        ? patch.pendingPrompts
+        : prev?.pendingPrompts ?? [],
+    ...(handoffReleasedAt === undefined ? {} : { handoffReleasedAt }),
+    ...(latestPromptAcceptedAt === undefined ? {} : { latestPromptAcceptedAt }),
+    ...(contextPolicy === undefined || contextPolicy === null ? {} : { contextPolicy }),
+    ...(contextPending ? { contextPending: true as const } : {}),
+    ...(recentPrompts?.length ? { recentPrompts } : {}),
+    ...(recentPromptsSince === undefined ? {} : { recentPromptsSince }),
+    ...(operatorConfirmedAt === undefined || operatorConfirmedVersion === undefined
+      ? {} : { operatorConfirmedAt, operatorConfirmedVersion }),
+    deliverableUpdatedAt: deliverableChanged ? acceptedAt : prev?.deliverableUpdatedAt ?? prev?.updatedAt ?? now,
+    updatedAt: changed ? now : prev?.updatedAt ?? now,
+  };
+  return next;
+}
+
 /**
  * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
  * move the fleet counts. Under the `inbox-title-bar` preview, every other input of the Inbox fold
@@ -1014,6 +1156,9 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "workflow_run_upsert":
     case "workflow_run_remove":
     case "report_upsert":
+    case "voice_reply_upsert":
+    case "voice_reply_remove":
+    case "reply_mutes":
     case "attention_dismissals_changed":
     case "settings_restored":
       return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
@@ -1076,6 +1221,13 @@ export class Registry extends EventEmitter {
   private reports = new Map<string, ReportItem>();
   /** Muted report authors: a cache and a notifier for `ReportManager`, which owns `report_mutes`. */
   private reportMutes: ReportMute[] = [];
+  /**
+   * Filed voice Replies not yet handled, by request id: a cache and a notifier for `ReplyManager`,
+   * which owns `voice_replies`. Bounded by the retention cap. Never touched by eviction.
+   */
+  private voiceReplies = new Map<string, VoiceReplyItem>();
+  /** Muted Reply speakers: a cache and a notifier for `ReplyManager`, which owns `reply_mutes`. */
+  private replyMutes: ReplyMute[] = [];
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1649,6 +1801,8 @@ export class Registry extends EventEmitter {
       pipelineRuns: this.listPipelineRuns(),
       pipelineCommissions: this.listPipelineCommissions(),
       reports: this.reportsToRead(),
+      voiceReplies: this.voiceRepliesNow(),
+      replyMutes: this.listReplyMutes(),
       ...(stalls ? { stalls } : {}),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
@@ -1736,6 +1890,8 @@ export class Registry extends EventEmitter {
     reviews: ReviewItem[];
     reports?: ReportItem[];
     reportMutes?: ReportMute[];
+    voiceReplies?: VoiceReplyItem[];
+    replyMutes?: ReplyMute[];
     tasks: Task[];
     personas: PersonaView[];
     sessionActions: SessionAction[];
@@ -1776,6 +1932,8 @@ export class Registry extends EventEmitter {
       reviews: this.reviewList(),
       reports: this.reportsToRead(),
       reportMutes: this.listReportMutes(),
+      voiceReplies: this.voiceRepliesNow(),
+      replyMutes: this.listReplyMutes(),
       tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
@@ -1913,10 +2071,16 @@ export class Registry extends EventEmitter {
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
+    const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
     this.emitEvent({ type: "feature_flags", config });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
+      for (const id of sessions) this.refreshPendingCount(id);
+    }
+    // An intent card holds only while the preview is on: recount the sessions that have one.
+    if (intentWasOn !== resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, config)) {
+      const sessions = new Set(this.pendingReviews().filter(isIntentProposalReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
     }
     if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
@@ -3011,8 +3175,12 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "schedule_upsert", schedule });
   }
 
+  // Emitted even when the mission was not live: deleting an ARCHIVED mission removes nothing
+  // from this catalog, but every open Missions panel still has to hear it to drop the row
+  // from its Archived list and count. A client drops an unknown id as a no-op.
   removeSchedule(id: string): void {
-    if (this.schedules.delete(id)) this.emitEvent({ type: "schedule_remove", id });
+    this.schedules.delete(id);
+    this.emitEvent({ type: "schedule_remove", id });
   }
 
   // ---- resident profiles (live catalog) ----
@@ -3755,6 +3923,16 @@ export class Registry extends EventEmitter {
     if (!prev && boundBeforeSight && boundBeforeSight !== noteKeyFor(base)
       && !this.noteKeyHeldElsewhere(boundBeforeSight, d.syntheticId, batch)) {
       this.moveLaunchWorkUnitKey(boundBeforeSight, noteKeyFor(base));
+    }
+    // The same launch home names this agent's private skill folder, if its launch made one:
+    // tie them so the required-skill gate can read what this session holds. Repeated on every
+    // daemon's first sight, so the tie needs no persistence; never able to stop the sighting.
+    if (!prev && d.missionLaunchHome) {
+      try {
+        bindSessionBundleSighting(d.missionLaunchHome, d.syntheticId);
+      } catch (err) {
+        console.error("[skills] could not tie a session to its skill folder:", err);
+      }
     }
     if (!prev) {
       takeTerminalLaunchWorkUnit(d.missionLaunchHome, (launched) => {
@@ -5642,6 +5820,7 @@ export class Registry extends EventEmitter {
     > & { prUrl: string },
     mergedAt: number,
     taskIds = new Set<string>(),
+    mergeCommitSha: string | null = null,
   ): boolean {
     const current = sessionWorkEpisodeFor(target.sessionId);
     const isCurrent = Boolean(
@@ -5716,7 +5895,7 @@ export class Registry extends EventEmitter {
       }
     }
 
-    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt);
+    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt, mergeCommitSha);
     const rolloverAt = promptAt ?? latestPromptAt;
     let rolledOver = false;
     if (rolloverAt !== null && current && isCurrent) {
@@ -6550,7 +6729,7 @@ export class Registry extends EventEmitter {
         this.refreshInspections();
       }
       if (match.state === "merged" && match.mergedAt !== null) {
-        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt);
+        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       }
     }
     for (const taskId of touchedTasks) this.refreshTaskRepoPrs(taskId);
@@ -6887,6 +7066,8 @@ export class Registry extends EventEmitter {
           this.reconcileWorkEpisodeMerge(
             { ...acceptedEpisode, prUrl: match.url },
             match.mergedAt,
+            undefined,
+            match.mergeCommitSha ?? null,
           )
         ) {
           match = null;
@@ -7113,7 +7294,7 @@ export class Registry extends EventEmitter {
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);
     if (match.state === "merged" && match.mergedAt !== null) {
       // TaskManager applies the task's full merge quorum before releasing its edges.
-      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt);
+      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       this.emit("pr_merges_recorded");
     }
   }
@@ -7245,7 +7426,11 @@ export class Registry extends EventEmitter {
    * `task_pr_merged` - so running a dependency pass and a task-completion pass separately
    * would put the same episode through it twice in one tick.
    */
-  reconcilePrMerges(mergedUrls: Map<string, number>): void {
+  reconcilePrMerges(
+    mergedUrls: Map<string, number>,
+    /** The merge commit `gh` reported for each merged URL that had one. */
+    mergeCommits: ReadonlyMap<string, string> = new Map(),
+  ): void {
     if (mergedUrls.size === 0) return;
     const bindings = new Map<string, TaskWorkEpisodeBinding | null>();
     const targets = new Map<string, {
@@ -7376,6 +7561,7 @@ export class Registry extends EventEmitter {
         target.episode,
         mergedUrls.get(target.episode.prUrl)!,
         target.taskIds,
+        mergeCommits.get(target.episode.prUrl) ?? null,
       );
       for (const binding of target.historical) {
         // This cleanup ran unconditionally before durable completion. Now the same
@@ -7405,7 +7591,7 @@ export class Registry extends EventEmitter {
         if (repoPr.mergedAt !== null) continue;
         const mergedAt = mergedUrls.get(repoPr.prUrl);
         if (mergedAt === undefined) continue;
-        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt)) {
+        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommits.get(repoPr.prUrl) ?? null)) {
           repoMerges += 1;
           stamped = true;
         }
@@ -8514,7 +8700,8 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)) n++;
+      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)
+        && !isInactiveIntentProposal(this, r)) n++;
     return n;
   }
 
@@ -8537,7 +8724,8 @@ export class Registry extends EventEmitter {
    */
   completionHeldByQuestion(session: Pick<Session, "id" | "task">): boolean {
     if (session.task?.kind === "resident") return false;
-    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review) && !isInactiveGoalAmendment(this, review));
+    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review)
+      && !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review));
   }
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
@@ -8608,6 +8796,41 @@ export class Registry extends EventEmitter {
     return [...this.reportMutes];
   }
 
+  /** Adopt `ReplyManager`'s newly filed Reply and tell every window. Only that owner calls it. */
+  upsertVoiceReply(reply: VoiceReplyItem): void {
+    this.voiceReplies.set(reply.id, reply);
+    this.emitEvent({ type: "voice_reply_upsert", reply });
+  }
+
+  /** A Reply left the inbox (handled or expired): tell every window. Only `ReplyManager` calls it. */
+  removeVoiceReply(id: string): void {
+    this.voiceReplies.delete(id);
+    this.emitEvent({ type: "voice_reply_remove", id });
+  }
+
+  /** The feature turned off: every listed Reply leaves every window, and the mutes with them. */
+  clearVoiceReplies(): void {
+    // Deleting the entry being visited is safe while iterating a Map.
+    for (const id of this.voiceReplies.keys()) this.removeVoiceReply(id);
+    if (this.replyMutes.length) this.setReplyMutes([]);
+  }
+
+  /** Every filed Reply not yet handled, as the snapshot carries them. */
+  voiceRepliesNow(): VoiceReplyItem[] {
+    return [...this.voiceReplies.values()];
+  }
+
+  /** Replace the muted Reply speakers and tell every window. Only `ReplyManager` calls it. */
+  setReplyMutes(mutes: readonly ReplyMute[]): void {
+    this.replyMutes = [...mutes];
+    this.emitEvent({ type: "reply_mutes", mutes: [...mutes] });
+  }
+
+  /** The muted Reply speakers, as the snapshot carries them. */
+  listReplyMutes(): ReplyMute[] {
+    return [...this.replyMutes];
+  }
+
   getReview(id: string): ReviewItem | undefined {
     return this.reviews.get(id);
   }
@@ -8634,7 +8857,9 @@ export class Registry extends EventEmitter {
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
     if (!this.sessions.get(sessionId)?.pendingReviews) return false;
-    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment);
+    // A daemon-filed card (a Goal amendment or an intent card) waits in no call: its session keeps working.
+    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment
+      && !isIntentProposalReview(review));
   }
 
   /**
@@ -9468,6 +9693,7 @@ export class Registry extends EventEmitter {
     // Only the record of the launch this session received: one left by an earlier launch of
     // the task describes a different session and is never carried to this card.
     const shaping = t && t.sessionId === sessionId ? currentShaping(t) : null;
+    const callSign = t ? answeringCallSign(t) : null;
     const primaryPr = t && t.extraRepos.length > 0 ? primaryRepoPrForTask(t.id) : null;
     // Bindings retain merge outcomes; the matching live observation also knows closure.
     if (
@@ -9515,8 +9741,11 @@ export class Registry extends EventEmitter {
           ...(workUnitId ? { workUnitId } : {}),
           // The binding rides with the record, so the card's readers check one against the other.
           ...(shaping ? { shaping, ...(t.shapingDelivery ? { shapingDelivery: t.shapingDelivery } : {}) } : {}),
-          // Present only while the task has one, so every other card's payload is unchanged.
-          ...(t.callSign ? { callSign: t.callSign } : {}),
+          // Present only while the task has one, so every other card's payload is unchanged. A
+          // practice name ordinary work kept from before the reservation is not one it answers to.
+          ...(callSign ? { callSign } : {}),
+          // Present only while the task stopped intent prompts, for the Intent tab to reread.
+          ...(this.intentStopAskingGranted(t.id) ? { intentStopAsking: true as const } : {}),
         }
       : null;
   }
@@ -11791,7 +12020,7 @@ export class Registry extends EventEmitter {
       ? { revision: prev.promptRevision, prompt: prev.prompt,
           ...(prev.latestPromptAcceptedAt === undefined ? {} : { acceptedAt: prev.latestPromptAcceptedAt }) }
       : null;
-    return this.mergeGoal(id, {
+    const patch: GoalPatch = {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
       latestPromptAcceptedAt: now,
       ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
@@ -11818,7 +12047,109 @@ export class Registry extends EventEmitter {
             objectiveVersion: Math.max(1, prev?.objectiveVersion ?? 0),
           }
         : {}),
+    };
+    if (!firstObjective) return this.mergeGoal(id, patch, now);
+    const carried = this.carriedIntentFor(s, expectedNoteKey);
+    if (carried) {
+      return this.seedCarriedIntent(s, carried, patch, raw, revision,
+        !unclearHead && (prev?.pendingPrompts.length ?? 0) === 0, now);
+    }
+    // The seed is the one objective write capture makes, logged as the conversation's opening.
+    return this.applyIntentChange(id, { patch, origin: "opening", actor: "daemon", instruction: raw }, now);
+  }
+
+  /**
+   * The intent a new conversation for a task starts from (docs/plans/editable-intent, phase 5,
+   * plan section 7), or null to seed from its first instruction as before. With the
+   * `editable-intent` preview on and a task behind the session: the task's newest change from
+   * another conversation, other than a stop-asking row, when it is newer than the task's saved
+   * prompt (`intentEditedAt`, or the task's creation when the prompt was never edited). Whichever
+   * changed most recently wins (D21). The task's saved prompt is never rewritten here.
+   */
+  private carriedIntentFor(s: Session, noteKey: string): { change: SessionIntentChange; task: Task } | null {
+    if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return null;
+    const task = this.taskForSession(s.id, s.cwd);
+    if (!task) return null;
+    const change = newestTaskIntentChange(task.id, noteKey);
+    if (!change?.objective.trim()) return null;
+    return change.createdAt > (task.intentEditedAt ?? task.createdAt) ? { change, task } : null;
+  }
+
+  /**
+   * Seed a new conversation's objective from the task's carried intent: logged as `carry_over` by
+   * the daemon, unclicked, and announced with an intent notice that queues behind the first turn.
+   * `openingPrompt` still records the first instruction verbatim.
+   *
+   * The first instruction does not overwrite the carried text. When it is the task's own
+   * dispatched prompt, the timestamps already decided the carried intent is newer, so it is
+   * recorded as steering at once, with no model call. Any other first message stays queued and the
+   * refiner classifies it against the carried intent like a later instruction
+   * (`intentCarriedOver`), rather than forcing `initial`.
+   */
+  private seedCarriedIntent(
+    s: Session,
+    carried: { change: SessionIntentChange; task: Task },
+    patch: GoalPatch,
+    instruction: string,
+    revision: number,
+    queueEmpty: boolean,
+    now: number,
+  ): SessionGoal | null {
+    const objective = carried.change.objective;
+    const dispatched = queueEmpty && this.isTaskDispatchedPrompt(s, carried.task, instruction);
+    const rationale = `${INTENT_CARRIED_OVER_RATIONALE} the task's dispatched prompt is older than the intent carried from an earlier conversation, so it was recorded as steering.`;
+    const steering: WorkflowSteeringNote | undefined = dispatched
+      ? { revision, instruction, relationship: "steer",
+          rationale: rationale.slice(0, WORKFLOW_STEERING_LIMITS.rationale), timestamp: now }
+      : undefined;
+    const prepared = this.prepareIntentChange(s.id, {
+      patch: {
+        ...patch,
+        objective,
+        text: goalLine(objective),
+        // An applied intent, not a raw prompt awaiting refinement.
+        source: "model",
+        ...(dispatched ? { relationship: "steer", rationale, resolvedPromptRevision: revision, pendingPrompts: [] } : {}),
+      },
+      origin: "carry_over",
+      actor: "daemon",
+      instruction: `Carried over from version ${carried.change.objectiveVersion} of an earlier conversation for this task.`,
+      ...(steering ? { steering } : {}),
     }, now);
+    if (!prepared) return null;
+    const change = prepared.persist();
+    // The seed has committed: a failing subscriber must not stop the session being told, since
+    // the next prompt sees the carried objective and never seeds (or notifies) again.
+    try {
+      prepared.publish();
+    } catch (error) {
+      console.error(`[intent] publishing the carry-over of ${s.id} failed:`, error instanceof Error ? error.message : String(error));
+    }
+    // After the commit: the session is told the intent it now works to. Its first turn is in
+    // progress, so the notice queues behind it (contract C4).
+    sendIntentNotice(s.id, intentChangedNotice(prepared.goal.objectiveVersion, objective), change?.id);
+    return prepared.goal;
+  }
+
+  /**
+   * Whether a conversation's first instruction is its task's own dispatched prompt: the launch
+   * marker's echo fingerprint (a terminal or Pi launch's composed prompt, as its hook reports it),
+   * or the task's saved prompt (what an SDK launch captures as the operator's request).
+   */
+  private isTaskDispatchedPrompt(s: Session, task: Task, prompt: string): boolean {
+    const fingerprint = launchEchoFingerprint(prompt);
+    if (this.launchTurns.get(noteKeyFor(s))?.echoFingerprint === fingerprint) return true;
+    return task.intent.trim() !== "" && launchEchoFingerprint(task.intent) === fingerprint;
+  }
+
+  /**
+   * Whether a conversation was seeded by carrying a task's intent over (phase 5): its first log
+   * row is a `carry_over`. The refiner then classifies its first instruction against that intent
+   * instead of forcing `initial`, which would overwrite the carried text with the message.
+   */
+  intentCarriedOver(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    return !!s && firstSessionIntentChange(noteKeyFor(s))?.origin === "carry_over";
   }
 
   /** The compact goal view denormalized onto a session card. */
@@ -11905,7 +12236,14 @@ export class Registry extends EventEmitter {
       : revision !== undefined && revision === goal?.promptRevision ? goal.latestPromptAcceptedAt : undefined;
     // Legacy prompts may lack a capture time. Keep the prior
     // deliverable cutoff rather than treating the later model write as a new instruction.
-    return this.mergeGoal(id, patch, now, steering, acceptedAt ?? goal?.deliverableUpdatedAt ?? goal?.updatedAt);
+    return this.applyIntentChange(id, {
+      patch,
+      origin: refinerIntentOrigin(goal?.objective ?? null, patch),
+      actor: "classifier",
+      instruction,
+      ...(steering ? { steering } : {}),
+      acceptedAt: acceptedAt ?? goal?.deliverableUpdatedAt ?? goal?.updatedAt ?? now,
+    }, now);
   }
 
   /**
@@ -11927,30 +12265,26 @@ export class Registry extends EventEmitter {
   acceptGoalObjective(
     id: string,
     now = Date.now(),
+    /** The caller passed the operator test with `editable-intent` on: stamp the confirmation. */
+    operatorConfirmed = false,
   ): { accepted: true; goal: SessionGoal } | { accepted: false; reason?: "handoff_pending" } | null {
     const goal = this.getGoal(id);
     if (!goal) return null;
     if (!goal.objective?.trim()) return { accepted: false };
-    const pending = goal.pendingPrompts.filter(
-      (p) => p.revision > goal.resolvedPromptRevision && p.revision <= goal.promptRevision,
-    );
-    const settled =
-      goal.resolvedPromptRevision >= goal.promptRevision && goal.relationship !== "unclear";
-    if (goal.promptRevision < 1 || (pending.length === 0 && settled)) {
-      return { accepted: true, goal };
-    }
+    const confirmation = operatorConfirmed
+      ? { operatorConfirmedAt: now, operatorConfirmedVersion: goal.objectiveVersion }
+      : {};
     // An `unclear` verdict already resolved its revision and left nothing pending; the
     // instruction it judged is the one being accepted, at its own revision.
-    const accepted = pending.length > 0
-      ? pending
-      : [{ revision: goal.promptRevision, prompt: goal.prompt }];
-    const held = hasOperatorHandoffHold(goal.objective) || explicitHandoffRestriction(goal.objective);
+    const accepted = waitingInstructions(goal);
+    if (accepted.length === 0) {
+      if (!operatorConfirmed || goal.operatorConfirmedVersion === goal.objectiveVersion) return { accepted: true, goal };
+      const confirmed = this.mergeGoal(id, confirmation, now);
+      return confirmed ? { accepted: true, goal: confirmed } : null;
+    }
     // Acceptance cannot change the contract. Leave authority-changing instructions
     // pending for reconciliation so the previous objective cannot ship in the meantime.
-    if (accepted.some(({ prompt }) => prompt &&
-      (isStandaloneHandoffRelease(prompt) || (!held && explicitHandoffRestriction(prompt))))) {
-      return { accepted: false, reason: "handoff_pending" };
-    }
+    if (waitingHandoffChange(goal, accepted)) return { accepted: false, reason: "handoff_pending" };
     const notes: WorkflowSteeringNote[] = accepted.map((p) => ({
       revision: p.revision,
       instruction: p.prompt?.trim() ? clampPrompt(p.prompt.trim()) : "(not captured)",
@@ -11967,8 +12301,73 @@ export class Registry extends EventEmitter {
       pendingPrompts: [],
       // A lost legacy prompt has nothing to show; the focus it already had stays.
       ...(lastPrompt ? { focus: goalLine(lastPrompt) } : {}),
+      ...confirmation,
     }, now, notes);
     return next ? { accepted: true, goal: next } : null;
+  }
+
+  /**
+   * A Keep on an intent card (docs/plans/editable-intent, plan section 4a): no objective change, so
+   * no change-log row. For a classifier card, its instruction is recorded as one steering note
+   * through the single-note writer the refiner uses for a steer verdict, resolving that revision
+   * and leaving later instructions queued. Every Keep the operator makes stamps the
+   * operator-confirmed fields. Built, not written: the card's answer persists it with its own row.
+   */
+  prepareIntentKeep(
+    id: string,
+    keep: { steering: WorkflowSteeringNote | null; rationale: string; operatorConfirmed: boolean },
+    now = Date.now(),
+  ): PreparedIntentChange | null {
+    const goal = this.getGoal(id);
+    if (!goal) return null;
+    const note = keep.steering;
+    return this.prepareIntentChange(id, {
+      patch: note
+        ? {
+            relationship: "steer",
+            rationale: note.rationale,
+            resolvedPromptRevision: Math.max(goal.resolvedPromptRevision, note.revision),
+            pendingPrompts: goal.pendingPrompts.filter((p) => p.revision !== note.revision),
+            contextPolicy: null,
+            contextPending: null,
+          }
+        : { rationale: keep.rationale },
+      // No objective moves, so none of these reach the log; they name the write for the type.
+      origin: "proposal_accepted",
+      actor: "human",
+      operatorConfirmed: keep.operatorConfirmed,
+      ...(note ? { steering: note } : {}),
+    }, now);
+  }
+
+  /**
+   * Tasks with a stop-asking grant, read from the database on first use and kept in step by
+   * `refreshIntentStopAsking`, so a task summary can carry the flag without a query on every
+   * re-emit of the card.
+   */
+  private intentStopAskingTasks: Set<string> | null = null;
+
+  private intentStopAskingGranted(taskId: string): boolean {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    return this.intentStopAskingTasks.has(taskId);
+  }
+
+  /**
+   * A task's stop-asking grant changed (the Intent tab switch, `mctl`, or a card's checkbox):
+   * re-read it after the commit and republish the task's sessions, so an open Intent tab rereads.
+   */
+  refreshIntentStopAsking(taskId: string): void {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    if (loadIntentStopAsking(taskId).enabled) this.intentStopAskingTasks.add(taskId);
+    else this.intentStopAskingTasks.delete(taskId);
+    for (const s of this.sessions.values()) {
+      if (s.task?.id === taskId) this.resyncSessionTask(s.id);
+    }
+  }
+
+  /** The conversation's active intent card, or null (`openIntentProposal`). */
+  openIntentProposal(noteKey: string): ReturnType<typeof openIntentProposal> {
+    return openIntentProposal(this, noteKey);
   }
 
   getGoalSteering(id: string, resolvedRevision: number): WorkflowSteeringNote[] {
@@ -11981,38 +12380,108 @@ export class Registry extends EventEmitter {
     return !!session && isSessionGoalSteering(noteKeyFor(session), resolvedRevision, clampPrompt(text.trim()));
   }
 
-  /** Persist with the human's answer, then publish the committed Goal to its live sessions. */
-  prepareConfirmedAmendment(id: string, instruction: string, objective: string, sender: string, reviewId: string) {
+  /**
+   * Persist with the human's answer, then publish the committed Goal to its live sessions. The
+   * prepared change is returned whole, so the review that confirmed it can run `persist()` inside
+   * its own transaction and `publish()` after it commits.
+   */
+  prepareConfirmedAmendment(id: string, instruction: string, objective: string, sender: string, reviewId: string): PreparedIntentChange {
     const prev = this.getGoal(id)!;
     const now = Date.now();
     const revision = prev.promptRevision + 1;
-    const goal: SessionGoal = {
-      ...prev, ...recentPromptHistory(prev, { revision, digest: promptDigest(instruction), acceptedAt: now }),
-      text: goalLine(objective), source: "heuristic", objective, prompt: instruction, focus: goalLine(instruction),
-      rationale: `Operator confirmed instruction from ${sender} in review ${reviewId}.`,
-      relationship: "amend", objectiveVersion: prev.objectiveVersion + 1, promptRevision: revision,
-      resolvedPromptRevision: revision, pendingPrompts: [], latestPromptAcceptedAt: now, updatedAt: now, deliverableUpdatedAt: now,
-    };
-    delete goal.contextPending;
-    delete goal.contextPolicy;
+    const prepared = this.prepareIntentChange(id, {
+      patch: {
+        ...recentPromptHistory(prev, { revision, digest: promptDigest(instruction), acceptedAt: now }),
+        text: goalLine(objective), source: "heuristic", objective, prompt: instruction, focus: goalLine(instruction),
+        rationale: `Operator confirmed instruction from ${sender} in review ${reviewId}.`,
+        relationship: "amend", objectiveVersion: prev.objectiveVersion + 1, promptRevision: revision,
+        resolvedPromptRevision: revision, pendingPrompts: [], latestPromptAcceptedAt: now,
+        contextPolicy: null, contextPending: null,
+      },
+      // Confirmed by the operator's desktop click on the card; its instruction already reached the
+      // session, so no intent notice follows.
+      origin: "relayed_amendment", source: "relayed", actor: "human", surface: "desktop", clicked: true,
+      operatorConfirmed: true, instruction, reviewId,
+    }, now);
+    if (!prepared) throw new Error("A relayed amendment needs a live session");
+    return prepared;
+  }
+
+  /**
+   * The one writer of a Goal's objective (contract C2). Builds the next Goal and, when the
+   * objective text changes, its change-log row; writes nothing until `persist()`, which commits
+   * the Goal row, any steering notes and the log row together, joining a transaction that is
+   * already open. `publish()` then updates the in-memory Goal and its sessions' cards.
+   *
+   * A write that leaves the objective equal is still a Goal write, and logs no row. Null without
+   * a live session.
+   */
+  prepareIntentChange(id: string, input: IntentChangeInput, now = Date.now()): PreparedIntentChange | null {
+    const s = this.sessions.get(id);
+    if (!s) return null;
+    const key = noteKeyFor(s);
+    const prev = this.goals.get(key) ?? getSessionGoal(key) ?? null;
+    const goal = composeGoal(key, prev, input.patch, now, input.acceptedAt ?? now);
+    if (input.operatorConfirmed) {
+      goal.operatorConfirmedAt = now;
+      goal.operatorConfirmedVersion = goal.objectiveVersion;
+    }
+    const previousObjective = prev?.objective?.trim() ? prev.objective : null;
+    const change: NewSessionIntentChange | null = goal.objective !== null && goal.objective !== (prev?.objective ?? null)
+      ? {
+          noteKey: key,
+          sessionId: s.id,
+          taskId: this.taskForSession(s.id, s.cwd)?.id ?? null,
+          objectiveVersion: goal.objectiveVersion,
+          previousVersion: prev?.objectiveVersion ?? 0,
+          objective: goal.objective,
+          previousObjective,
+          origin: input.origin,
+          source: input.source ?? null,
+          actor: input.actor,
+          surface: input.clicked ? input.surface ?? null : null,
+          clicked: input.clicked ?? false,
+          instruction: input.instruction?.trim() ? input.instruction.trim() : null,
+          reviewId: input.reviewId ?? null,
+          revertedChangeId: input.revertedChangeId ?? null,
+          createdAt: now,
+        }
+      : null;
     return {
-      persist: () => upsertSessionGoal(goal),
-      publish: () => { this.goals.set(goal.noteKey, goal); this.syncSessionsForGoal(goal.noteKey); },
+      goal,
+      change,
+      persist: () => {
+        let written: SessionIntentChange | null = null;
+        inSessionGoalTransaction(() => {
+          writeGoalRow(goal, input.steering);
+          if (change) written = insertSessionIntentChange(change);
+        });
+        return written;
+      },
+      publish: () => {
+        this.goals.set(key, goal);
+        this.syncSessionsForGoal(key);
+      },
     };
   }
 
-  /** Opening provenance is private to accepted-prompt capture, not part of SetGoal. */
+  /** Prepare, persist and publish one Goal write in a single call (contract C2). */
+  applyIntentChange(id: string, input: IntentChangeInput, now = Date.now()): SessionGoal | null {
+    const prepared = this.prepareIntentChange(id, input, now);
+    if (!prepared) return null;
+    prepared.persist();
+    prepared.publish();
+    return prepared.goal;
+  }
+
+  /**
+   * Every Goal write that leaves the objective alone. An objective change carries change metadata
+   * and goes through `applyIntentChange`, so it is logged; one that reaches here is a bug, and
+   * throws before anything is written.
+   */
   private mergeGoal(
     id: string,
-    patch: SetGoal & {
-      openingPrompt?: string;
-      handoffReleasedAt?: number;
-      latestPromptAcceptedAt?: number;
-      contextPolicy?: number | null;
-      contextPending?: true | null;
-      recentPrompts?: GoalRecentPrompt[];
-      recentPromptsSince?: number;
-    },
+    patch: GoalPatch,
     now: number,
     steering?: WorkflowSteeringNote | WorkflowSteeringNote[],
     acceptedAt = now,
@@ -12020,56 +12489,12 @@ export class Registry extends EventEmitter {
     const s = this.sessions.get(id);
     if (!s) return null;
     const key = noteKeyFor(s);
-    const prev = this.goals.get(key) ?? getSessionGoal(key);
-    const text = patch.text !== undefined ? patch.text : prev?.text ?? null;
-    const objective = patch.objective !== undefined ? patch.objective : prev?.objective ?? null;
-    const changed = text !== (prev?.text ?? null) || objective !== (prev?.objective ?? null);
-    const handoffReleasedAt = patch.handoffReleasedAt ?? prev?.handoffReleasedAt;
-    const latestPromptAcceptedAt = patch.latestPromptAcceptedAt
-      ?? (patch.prompt === undefined || patch.prompt === prev?.prompt ? prev?.latestPromptAcceptedAt : undefined);
-    const contextPolicy = patch.contextPolicy !== undefined ? patch.contextPolicy : prev?.contextPolicy;
-    const contextPending = patch.contextPending !== undefined ? patch.contextPending : prev?.contextPending;
-    const recentPrompts = patch.recentPrompts ?? prev?.recentPrompts;
-    const recentPromptsSince = patch.recentPrompts ? patch.recentPromptsSince : prev?.recentPromptsSince;
-    const deliverableChanged = objective !== (prev?.objective ?? null)
-      && withoutHandoffRestrictions(objective ?? "") !== withoutHandoffRestrictions(prev?.objective ?? "");
-    const next: SessionGoal = {
-      noteKey: key,
-      text,
-      source: patch.source !== undefined ? patch.source : prev?.source ?? null,
-      objective,
-      openingPrompt: prev?.openingPrompt ?? patch.openingPrompt ?? null,
-      prompt: patch.prompt !== undefined ? patch.prompt : prev?.prompt ?? null,
-      focus: patch.focus !== undefined ? patch.focus : prev?.focus ?? null,
-      relationship:
-        patch.relationship !== undefined ? patch.relationship : prev?.relationship ?? null,
-      rationale: patch.rationale !== undefined ? patch.rationale : prev?.rationale ?? null,
-      objectiveVersion:
-        patch.objectiveVersion !== undefined
-          ? patch.objectiveVersion
-          : prev?.objectiveVersion ?? (objective ? 1 : 0),
-      promptRevision:
-        patch.promptRevision !== undefined ? patch.promptRevision : prev?.promptRevision ?? 0,
-      resolvedPromptRevision:
-        patch.resolvedPromptRevision !== undefined
-          ? patch.resolvedPromptRevision
-          : prev?.resolvedPromptRevision ?? 0,
-      pendingPrompts:
-        patch.pendingPrompts !== undefined
-          ? patch.pendingPrompts
-          : prev?.pendingPrompts ?? [],
-      ...(handoffReleasedAt === undefined ? {} : { handoffReleasedAt }),
-      ...(latestPromptAcceptedAt === undefined ? {} : { latestPromptAcceptedAt }),
-      ...(contextPolicy === undefined || contextPolicy === null ? {} : { contextPolicy }),
-      ...(contextPending ? { contextPending: true as const } : {}),
-      ...(recentPrompts?.length ? { recentPrompts } : {}),
-      ...(recentPromptsSince === undefined ? {} : { recentPromptsSince }),
-      deliverableUpdatedAt: deliverableChanged ? acceptedAt : prev?.deliverableUpdatedAt ?? prev?.updatedAt ?? now,
-      updatedAt: changed ? now : prev?.updatedAt ?? now,
-    };
-    if (Array.isArray(steering)) upsertSessionGoalWithSteeringNotes(next, steering);
-    else if (steering) upsertSessionGoalWithSteering(next, steering);
-    else upsertSessionGoal(next);
+    const prev = this.goals.get(key) ?? getSessionGoal(key) ?? null;
+    const next = composeGoal(key, prev, patch, now, acceptedAt);
+    if (next.objective !== (prev?.objective ?? null)) {
+      throw new Error("An objective change must go through Registry.applyIntentChange, which logs it");
+    }
+    writeGoalRow(next, steering);
     this.goals.set(key, next);
     this.syncSessionsForGoal(key);
     return next;

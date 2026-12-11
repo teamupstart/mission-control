@@ -85,6 +85,32 @@ test("the tour is ten stops: the built-in, its profile, then the drawer and its 
   assert.deepEqual([...new Set(used)].sort(), declared.sort());
 });
 
+test("the copy tells the truth about the mode: a loop is optional, and on call is named", () => {
+  const stop = (id: string) => {
+    const found = RESIDENTS_TOUR.steps.find((candidate) => candidate.id === id);
+    assert.ok(found, `no stop ${id}`);
+    return found;
+  };
+  const text = (id: string) => {
+    const { title, description, details = [] } = stop(id);
+    return [title, description, ...details.map((detail) => `${detail.label} ${detail.description}`)].join(" ");
+  };
+  // The opening no longer promises a loop: a resident either loops or stands by on call.
+  assert.match(text("residents"), /own loop or stands by on call until you talk to it/);
+  assert.doesNotMatch(text("residents"), /It wakes on its own loop/);
+  // The profile lists Mode, with both of its choices in the editor's words.
+  assert.match(text("profile"), /Mode Keeps working on a loop, or Wakes only when I talk to it/);
+  // The loop stop explains both modes, what an on-call card offers, and which built-in uses which.
+  const loop = text("loop");
+  assert.equal(stop("loop").title, "On a loop or on call");
+  for (const phrase of [
+    "Mode card", "On call", "stands by", "Talk to it", "loop or on call chip",
+    "Agent Shepherd keeps working on a loop", "Sidekick ships on call",
+  ]) assert.ok(loop.includes(phrase), `loop stop names ${phrase}`);
+  // The drawer stop no longer promises a next wake and Run now on every card.
+  assert.match(text("sidebar"), /on-call one is standing by, with Open and Talk to it/);
+});
+
 test("the tour saves, duplicates, launches and pins nothing: every stop is a move", () => {
   for (const stop of RESIDENTS_TOUR.steps) {
     assert.equal(stop.onNext, undefined, `${stop.id} takes Next over`);
@@ -187,5 +213,6 @@ test("the entry opens on the Residents page and hands the fleet over on exit", (
   assert.equal(entry.palette.title, "Start Meet your residents tour");
   assert.equal(entry.preview.illustration, "residents");
   assert.ok(entry.palette.keywords.includes("agent shepherd"));
-  assert.equal(TOUR_ENTRIES.at(-1)?.id, "residents");
+  // Voice practice, the one page tour, follows it.
+  assert.deepEqual(TOUR_ENTRIES.slice(-2).map((tour) => tour.id), ["residents", "voice-practice"]);
 });

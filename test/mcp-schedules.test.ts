@@ -124,6 +124,29 @@ test("MCP recurring missions use the existing durable scheduler", async (t) => {
     assert.equal(filed[0].intent, definition.template.intent);
     assert.equal(filed[0].scheduleId, saved.id);
   });
+  await t.test("residents can pause and archive a mission, but never delete one", async () => {
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    for (const name of ["set_schedule_enabled", "archive_schedule"]) assert.ok(names.includes(name));
+    // Permanent deletion is an operator action in the dashboard; no MCP tool or alias reaches it.
+    assert.ok(!names.includes("delete_schedule"));
+    for (const action of ["set-enabled", "archive"]) {
+      assert.equal((await app.request(`/mcp/schedules/${saved.id}/${action}`, { method: "POST" })).status, 401);
+    }
+    const paused = await call<MissionSchedule>("set_schedule_enabled", { scheduleId: saved.id, enabled: false });
+    assert.equal(paused.enabled, false);
+    assert.equal(paused.nextRunAt, null);
+    const archived = await call<MissionSchedule>("archive_schedule", { scheduleId: saved.id });
+    assert.notEqual(archived.archivedAt, null);
+    assert.ok(!(await call<MissionSchedule[]>("list_schedules")).some(s => s.id === saved.id));
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/delete`, {
+      method: "POST", body: JSON.stringify({ confirm: true }),
+      headers: { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": ensureToken() },
+    })).status, 404);
+    // The task it filed is untouched and keeps its provenance.
+    const filed = listTasks().filter(task => task.scheduleId === saved.id);
+    assert.equal(filed.length, 1);
+    assert.equal(filed[0]?.status, "backlog");
+  });
   await t.test("an older daemon gets upgrade guidance without a fallback mutation", async () => {
     oldDaemon = true;
     await call("create_schedule", definition, /Update or restart.*no schedule was created/);

@@ -8,7 +8,7 @@ import { z } from "zod";
  */
 
 /** The steps of `mctl setup`, in the order it runs them. */
-export const SETUP_STEP_IDS = ["daemon", "flag", "trust", "mod", "agents", "codex", "doctor"] as const;
+export const SETUP_STEP_IDS = ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"] as const;
 export type SetupStepId = (typeof SETUP_STEP_IDS)[number];
 
 export const HEADLESS_SETUP_ROUTES = {
@@ -123,7 +123,8 @@ const DISPLAY_GROUPS: Record<HeadlessDisplayId, (id: string) => boolean> = {
   mctl: (id) => id === "mctl",
   claude: (id) => id === "claude",
   mods: (id) => id.startsWith("mods-"),
-  mod: (id) => id === "mod-enabled" || id === "mod-calls",
+  // `mod-dev` stands in for the installed-mod checks when the mod is loaded with `--plugin-dir`, so a missing build shows on this row.
+  mod: (id) => id === "mod-enabled" || id === "mod-calls" || id === "mod-dev",
   current: (id) => id === "mod-current",
   foreman: (id) => id === "foreman-launch-agent",
 };

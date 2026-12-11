@@ -1453,6 +1453,12 @@ It then resolves each row in the background. Each release runs Git against the t
 Git fallback tree removes the whole checkout, which takes a while for a large repository; a
 failure is logged and retried by the next maintenance pass.
 
+Git fallback trees of one repository create, read and remove their worktree registrations one
+call at a time. Git does not lock its registration metadata, and `git worktree add` or
+`git worktree list` can fail on a registration another check is removing at that moment, which
+would leave the second check's lease unresolved. Pinning, the dependency claim and the Command
+itself still run concurrently.
+
 #### The dependency claim in a check lease
 
 A check lease runs the pool's [dependency claim](#dependency-claims) under the same rules as a
@@ -1689,9 +1695,229 @@ command exited with. A group that will not go away, or a return that failed, mea
 not been shown to have run against the commit it claims - so it is recorded as an infrastructure
 failure instead, the run blocks and says so, and it clears once the lease is reclaimed. The
 command's own exit code is kept in the reason, so you can still tell "the build failed and then
-cleanup broke" from "the build passed and then cleanup broke".
+cleanup broke" from "the build passed and then cleanup broke". With **Lease-owned slot state** on,
+a native slot's run that was [proved](#proved-check-results) reports its own result instead.
+
+## Lease-owned slot state (preview)
+
+Turn on **Lease-owned slot state** (`lease-owned-slot-state`) under **Settings > Feature flags**.
+While it is on, a native pool slot keeps only its **prepared layer** between leases, and every
+other ignored entry leaves with the lease that made it. It takes precedence over **Sweep ignored
+worktree files** for native slots: their returns and acquisitions run neither the sweep, its
+evidence batches and report-only mode, nor the legacy Go scan. Disposable Git checkouts keep the
+[ignored file sweep](#ignored-file-sweep) either way. Turning the flag off restores the sweep at
+the next acquire or return; the flag is read at the start of each one.
+
+A slot holds two kinds of ignored content:
+
+- **The prepared layer.** What the pool's **Setup argv** and dependency claim produced, recorded
+  by path once both succeed, plus any ignored path that a saved **Preserved dependency paths** glob
+  names, such as `.next/cache` inside an ignored `.next`. It is kept while the claim fingerprint
+  matches and is never walked.
+- **Lease output.** Every other ignored entry, from task, manual and check leases alike: build
+  output such as `dist` and `.next`, caches such as `.yarn`, a dependency install a check command
+  ran itself, and any `.evidence` folder. It is deleted as whole entries, as Git collapses them,
+  when the lease returns, and again before a reused slot is handed to its next lease. Only an entry
+  that holds a layer path is opened, one directory at a time along that path.
+
+Deciding what to delete therefore reads only the entries Git lists, the directories on a layer
+path and the system's mount table, never the files inside a dependency tree, so no observation
+budget can run out on a large install. The deletion itself, `rm -rf` of each whole entry, still
+removes every file it deletes, and that part of a return grows with their number. A volume
+mounted at or below an entry to delete refuses the whole deletion before it starts, and the slot
+is quarantined with nothing deleted. A check whose command runs `yarn install --immutable`
+and recreates a 141,000-file `node_modules` and a `.yarn` cache returns its slot available on
+every attempt. A new dependency package never needs a marker or an allowlist.
+
+Each lease runs these steps in order: the previous lease's output is deleted, the layer is checked,
+the main checkout's env files are copied in, the slot's ignored entries are listed, setup and the
+claim run, and the entries are listed again.
+The new layer is the previous layer that still exists, plus what appeared between the two
+listings, plus the paths matching **Preserved dependency paths**. Anything already in the slot
+before the first listing is never recorded as layer.
+
+The layer repairs itself without a person:
+
+| What happens | What the pool does |
+| --- | --- |
+| A commit changes the lockfile or another fingerprint path | The next lease based on that commit computes a different fingerprint, so its claim reinstalls. |
+| A recorded layer path is missing | Every layer path is removed and the record cleared before the claim runs, so the claim installs from scratch and its output becomes the new layer. |
+| The claim fails | The layer is removed and its record cleared. The lease is granted with the claim warning, and the next lease installs from scratch. A failed claim never quarantines the slot. |
+| The record is unknown, as on every slot the first time after the flag is turned on | Every ignored entry is lease output, setup runs again, the claim runs whatever the fingerprint says, and a fresh layer is recorded. Each slot installs cold once. |
+
+A lease that changes the layer without a committed fingerprint change leaves that change for the
+next lease with the same fingerprint. That includes a lease that edits the lockfile and reinstalls:
+the return resets the lockfile, but the recorded fingerprint still matches it, so the next lease
+skips the claim and inherits the other install. **Rebuild layer** clears it.
+
+Settings > Worktrees lists each slot's layer while the flag is on. **Rebuild layer**, on an
+available slot holding no lease, previews and then removes the layer and clears its record, so
+the slot's next lease runs setup and the claim again. It is needed only for a change made inside
+the layer during a lease, as above. It first proves the slot is its pool's registered worktree at
+its exact physical path, and it refuses, removing nothing, when a layer path holds a file the
+slot's commit tracks or a volume is mounted at or below one.
+
+Before deleting anything, the pool checks each entry with `lstat` and the mount table. An entry on
+another volume, a volume mounted anywhere below an entry, or a symbolic link where a directory
+holding a layer path should be, holds the slot as a `state`
+quarantine with nothing deleted. A deletion that leaves lease output behind is an `observation`
+quarantine, which reconciliation recovers once every check passes. A symbolic link entry is
+removed as a link and its target is never followed. With the flag on, a finished task's
+completion archive covers its tracked and untracked work as before, never its ignored files, and
+exempts no untracked dependency path.
+
+### Self-healing slots
+
+With the flag on, no native slot waits for a person. A slot that holds no active lease and whose
+state cannot be proved is **rebuilt**: removed with its Git registration and its files, then
+replaced in the background. Every quarantine category is rebuilt, `state`, `transition` and a
+legacy uncategorized one included, and so is a slot that `.ignored-evidence` batches were kept
+for. The first maintenance pass after the flag is turned on takes every quarantine already in the
+pool. Evidence batches older than seven days are pruned while the flag is on, as they are while
+the sweep enforces.
+
+- **When.** Maintenance runs the rebuild right after its reconciliation pass, every
+  `MISSION_WORKTREE_SWEEP_MS` (five minutes by default), one slot at a time per pool. Reconcile
+  no longer reports such a slot as needing operator action. An `observation` quarantine keeps its
+  own automatic recovery first and is rebuilt only if it is still quarantined 30 minutes after it
+  entered quarantine.
+- **What it proves first.** The removal runs every check **Destroy** runs, under the slot lock:
+  the pool marker, the exact slot path, the Git registration or a proved orphan, and no domain
+  owner still referencing a lease on the slot. A check lease whose row has settled is stale and
+  is cleared; a manual lease is its operator's and is never cleared. Process occupancy must be
+  known and empty, so a rebuild never runs beside a process and waits for it to leave. Dirty,
+  unmerged and unverifiable files are discarded without observing the remote, as a return would
+  discard them. Removing a slot crosses mount points, so a slot with another volume mounted at
+  or below its path is never rebuilt, and neither is any slot while the mount table cannot be
+  read; such a slot stays quarantined for an operator's **Destroy**. The mount table is read
+  under the slot lock, after the removal's Git checks and just before it commits to removing the
+  slot, so a volume mounted while the rebuild waited still refuses it. A task's slot rebuilt
+  after its archive is captured follows the same rule.
+- **Replacement.** A `warm` lease on a new slot, with the pool's setup and dependency claim,
+  returned straight away through the ordinary return, so the pool regains a warm, available slot.
+  Ordinals are never reused, so the replacement takes the next ordinal. Replacements are made one
+  at a time per pool, and every rebuild is owed one: a rebuild while a replacement is running
+  is replaced after it. What a pool is owed is recorded on the pool before each rebuild
+  removes its slot, and paid back if the slot is not removed, so neither a restart nor a crash
+  during the removal loses a replacement; at worst it leaves one extra owed, which the pool's
+  maximum caps. A replacement that fails before its slot exists, such as a worktree
+  that cannot be created or a repository that cannot be identified, stays owed and is tried
+  again on the next maintenance pass, after a restart included. So does one whose setup
+  command fails: its new slot is quarantined before it ever served the pool, and the next pass
+  removes it without owing another replacement or counting it as a rebuild. One made but not
+  returned is left to reconcile, which returns its interrupted warm lease or quarantines the slot
+  for the next rebuild. No replacement is made while the pool already has its maximum of slots
+  counted toward capacity. Launches never wait
+  on a rebuild or a replacement: they take another available slot or create one.
+- **Capacity.** A quarantined slot uses none of its pool's capacity, so a launch can create a new
+  slot beside it. Right-sizing counts slots the same way.
+- **Task slots and the one hold.** A quarantined slot whose last lease was a task is rebuilt only
+  through the terminal-task cleanup, after its task's completion archive is captured. With the
+  flag on that cleanup runs for a done, failed or cancelled task alike. If the archive cannot be
+  captured, the slot is **held**: its card says why, it uses no capacity, and the cleanup retries
+  on the retention cadence. This is the only hold, and it protects work not saved anywhere else.
+  A slot whose task was deleted has no archive left to capture, so the same cleanup rebuilds it
+  like any lease-free slot, and its card no longer shows the hold.
+- **A check hand-back that quarantines.** When returning a check's slot quarantines it, the check
+  lets its lease go and the slot is rebuilt like any other. The run is never held for it. A
+  proved run keeps its verdict, and its row carries the background-cleanup note described under
+  [Proved check results](#proved-check-results). A run that was not proved has its result
+  withheld, as when any hand-back fails, and the check is retried on another slot.
+- **Record and notice.** Every rebuild is logged with the finding behind it, and the pool keeps a
+  day of them. Three or more in one pool within a day show a notice on the pool in Settings >
+  Worktrees, such as "3 slots rebuilt automatically in the last day". It is a notice to read,
+  never an action to take. Quarantined cards read **Rebuilt automatically in the background**
+  instead of **Needs operator action**, or **Rebuilt once its task ends and its archive is saved**
+  for a task's slot. A slot a manual lease still holds keeps **Needs operator action**: its
+  operator returns the lease first. So does a slot with another volume mounted inside it, or any
+  slot while the mount table cannot be read, because the rebuild refuses it.
+
+**Destroy**, **Recover** and **Return** stay available. A slot whose active lease a domain owner
+still references is never rebuilt, and neither is one an active manual lease holds: only their
+owners release them. A stale active check lease, which no owner references any more, is cleared
+by the rebuild, as described above.
+
+### Proved check results
+
+With the flag on, a check that ran in a native slot reports its command's own result once its run
+is **proved**, even when handing the slot back then fails. After the command exits and before the
+slot is handed back, the runtime proves four things:
+
+1. the process group is empty;
+2. the slot's HEAD is still the pinned commit;
+3. the check lease row is still `held` by this attempt;
+4. the pool still names this attempt's lease at this path.
+
+A proved run whose hand-back fails keeps its lease live for reclamation's ordinary retries, and
+its recorded outcome carries `handBack` with the failure. Its check row in the run reads, for
+example, "Passed. Its worktree could not be handed back when the check finished. The result
+stands; Settings > Worktrees shows the slot until its return or rebuild completes." The note
+records what happened when the check finished, not the slot's current state: a return that keeps
+failing, such as one whose `origin` no longer resolves, leaves the slot in Settings > Worktrees
+for an operator. A proved run with a verdict is not blocked at `check_cleanup_unresolved`, and a
+CodeRabbit review's findings are kept as complete. A review that is incomplete and retried, such
+as one cut short by a connection error, can still wait there for its worktree to be reclaimed
+before the retry starts. A run that cannot be proved, because the HEAD moved, the
+lease was lost or a process outlived the command, keeps the withhold rule above. Disposable Git
+and historical Treehouse checks keep it too.
+
+### Env files
+
+While the flag is on, every native lease starts with the main checkout's current Git-ignored env
+files. Nothing has to be configured. When a lease is granted, the pool asks Git for the ignored
+files in the pool's main checkout (`git ls-files --others --ignored --exclude-standard
+--directory`) and keeps those whose name is `.env` or starts with `.env.`, at any depth. Git
+collapses an ignored directory into one entry, so a `.env` inside `node_modules` or any other
+ignored directory is never copied. Each file is copied to the same relative path in the slot and
+keeps its mode, so `.env`, `.env.local` and `apps/web/.env.test.local` all arrive where a command
+expects them. A missing parent directory is created inside the slot.
+
+A file is skipped when it is a symbolic link or anything other than a regular file, when it is
+over 1 MiB, when the slot already holds that path because the lease's commit tracks it, when the
+lease's commit does not ignore that path, so a copy would leave the slot dirty, when a parent
+directory in the slot is a symbolic link or resolves outside the slot, and when the copy would
+have to create a directory the slot ignores whole. Git would list that new directory as one
+ignored entry before setup and the claim run, so anything they installed inside it could not be
+recorded as prepared layer. A file that cannot be copied
+is logged for the slot by its relative path (`env_provision_failed`) and skipped; it never fails
+a lease or quarantines a slot. The daemon log records an `env_provisioned` event for the slot with
+the copied relative paths. File contents are never logged.
+
+The main checkout is the pool's primary working checkout, even when the operator works in a
+linked worktree of it. A pool whose repository is bare has no working files, so its leases get no
+env files. A main checkout with no env files gives none.
+
+The copies are placed before the slot's `before` listing, so a copy outside the prepared layer is
+always lease output and never layer. The lease's return deletes it with the rest of its output.
+
+The prepared layer is recorded whole, by the paths described above. Env files that setup or the
+claim put inside a layer directory, such as a `.env` a setup command generates or a `.env.example`
+a package ships in `node_modules`, are setup output and stay with the layer, like any other file
+there. Where the main checkout has an env file at the same path, the main checkout's file wins:
+
+- At the grant, the main checkout's file replaces the one the slot holds at that path, including
+  inside a layer directory. If that path is itself a layer path, such as a `.env` setup wrote
+  before the main checkout had one, the copy is not recorded as layer again. Where the lease skips
+  the main checkout's file, setup's file stays.
+- At the return, the pool removes every copy it placed inside a layer directory: exactly the paths
+  the lease's copy wrote, so a file the main checkout lists but the lease skipped, for example one
+  over 1 MiB, never removes setup's file at that path, and a copy still leaves when the main
+  checkout dropped its file during the lease. A file the slot's commit tracks after the return's
+  reset is never removed. The daemon keeps the copied paths in memory; after a restart during a
+  lease, the return uses the main checkout's env files that a lease would copy instead. A copy
+  whose file the main checkout also dropped across that restart is left in the layer; **Rebuild
+  layer** clears it. Each directory on the way must be a real directory inside the slot. Only the
+  named files are removed; nothing else in the layer is touched. A failure is logged as
+  `env_provision_failed` and never holds the return.
+
+So every lease gets the main checkout's env files, with whatever values they hold then. No lease
+inherits another lease's env file or its edits to one, and fixing a wrong value in the main
+checkout fixes every later lease. With the flag off, nothing is copied.
 
 ## Ignored file sweep
+
+The sweep below is how native slots behave while **Lease-owned slot state** is off, and how
+disposable Git checkouts behave either way.
 
 **Sweep ignored worktree files** is on by default. An existing explicit off choice stays off. Turn the sweep off under **Settings > Feature flags > Advanced** to use the legacy Go scan and its package pins. On native lease return and before a reused check slot resets, the sweep uses Git to list ignored entries with `ls-files --others --ignored --exclude-standard --directory -z`.
 

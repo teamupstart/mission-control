@@ -111,15 +111,16 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .voice-card[data-pill] .btn { padding: 1px 7px; font-size: 11px; }
 .vc-pill-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .vc-pill-hint,.voice-card[data-pill] > .spoken-hint { position: absolute; left: 50%; top: calc(100% + 2px); transform: translateX(-50%); color: var(--muted); font: 11.5px var(--sans); }
-/* A delivered receipt is one control: the transparent button spans the whole card body. */
-.voice-card:has(> .vc-dismiss) { position: relative; }
-.vc-dismiss { position: absolute; inset: 0; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
+/* A status notice dismisses on a click anywhere. Its Dismiss button spans the card for the keyboard
+   and lets the pointer through, so the words stay selectable and inner links keep their clicks. */
+.voice-card:has(> .vc-dismiss) { position: relative; cursor: pointer; }
+.vc-dismiss { position: absolute; inset: 0; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; pointer-events: none; }
 .vc-dismiss:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
 .voice-card[data-pill]:is(.vc-sent,.vc-queued) { border-color: color-mix(in oklab,var(--idle) 45%,var(--border)); }
 .vc-ring { flex: none; border: 0; width: 22px; height: 22px; border-radius: 50%; padding: 2.5px; font: 700 10px var(--mono); color: var(--working); cursor: pointer; }
 .vc-ring span { display: grid; place-items: center; height: 100%; border-radius: 50%; background: var(--panel); }
 .vc-time-button { background: transparent; border: 0; cursor: pointer; padding: 0; }
-.voice-card .vc-history-link { width: fit-content; border: 0; background: transparent; text-decoration: underline; color: var(--muted); }
+.voice-card .vc-history-link { width: fit-content; border: 0; padding-inline: 0; background: transparent; text-decoration: underline; color: var(--muted); }
 .rh-pop { background: var(--panel); border: 1px solid var(--border); border-radius: 11px; width: min(318px,calc(100vw - 8px)); overflow: hidden; box-shadow: var(--shadow); }
 .rh-pop header,.rh-pop footer { display: flex; align-items: center; gap: 8px; padding: 9px 12px; }
 .rh-pop header { border-bottom: 1px solid var(--border-soft); font-size: 12.5px; font-weight: 600; }
@@ -140,6 +141,50 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .rh-pop footer { padding: 8px 12px; }
 .rh-pop .rh-privacy { flex: 1; margin: 0; font-size: 11px; }
 .rh-pop-empty { padding: 16px 12px; }
+
+/* Spoken replies held during a call: above Recently heard in the tray popover and in Settings >
+   Voice > Recently heard. Amber while a call holds them, green once it ended with some to play. */
+.held-pop { --held-tone: var(--dim); background: var(--panel); border: 1px solid var(--border); border-radius: 11px;
+  width: min(318px,calc(100vw - 8px)); overflow: hidden; box-shadow: var(--shadow); font-size: 12.5px; }
+.held-pop.is-call { --held-tone: var(--attention); }
+.held-pop.is-ended { --held-tone: var(--idle); }
+.voice-popover .held-pop + .rh-pop { margin-top: 8px; }
+/* In Settings > Voice > Recently heard it spans the tab like the Recently heard list below it. */
+.voice-tabpanel .held-pop { width: auto; margin-top: 24px; border-radius: 12px; box-shadow: none; }
+.held-head { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-bottom: 1px solid var(--border-soft); }
+.held-head strong { display: block; font-weight: 600; }
+.held-head span:not(.held-state) { color: var(--muted); font-size: 11.5px; }
+.held-state { flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--held-tone); }
+.held-banner { display: flex; justify-content: space-between; gap: 8px; margin: 0; padding: 7px 12px; font-size: 11.5px;
+  color: color-mix(in oklab, var(--held-tone) 80%, var(--fg));
+  background: color-mix(in oklab, var(--held-tone) 11%, var(--panel));
+  border-bottom: 1px solid color-mix(in oklab, var(--held-tone) 28%, var(--border)); }
+.held-banner { flex-wrap: wrap; row-gap: 1px; }
+/* The note beside the summary moves under it, still at the right, when the popover is narrow. */
+.held-banner span + span { flex: none; margin-left: auto; }
+.held-note { margin: 0; padding: 6px 12px; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid var(--border-soft); }
+.held-pop ul { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; }
+.held-row { display: grid; grid-template-columns: 8px minmax(0,1fr) auto; gap: 10px; align-items: start; padding: 9px 12px; }
+.held-row + .held-row { border-top: 1px solid var(--border-soft); }
+.held-row.is-read:not(.is-playing) .held-line { opacity: 0.6; }
+.held-speaker { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--resident); }
+.held-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.held-who strong { font-weight: 600; }
+.held-who time, .held-read { color: var(--muted); font-size: 11.5px; }
+.held-chip { padding: 0 6px; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); font-size: 10.5px; line-height: 16px; }
+.held-chip.is-need { border-color: color-mix(in oklab, var(--danger) 45%, var(--border)); color: var(--danger-text); }
+.held-line p { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.held-play { display: grid; place-items: center; width: 28px; height: 28px; padding: 0 0 0 2px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--panel-2); color: inherit; font-size: 10px; cursor: pointer; }
+.held-play:hover:not(:disabled) { border-color: var(--border-strong); background: color-mix(in oklab, var(--panel-2) 80%, var(--fg) 6%); }
+.held-play:disabled { opacity: 0.35; cursor: default; }
+.held-row.is-playing .held-play { opacity: 1; border-color: var(--working); color: var(--working); }
+.held-empty { margin: 0; padding: 14px 12px; color: var(--muted); }
+.held-error { margin: 0; padding: 6px 12px; color: var(--danger-text); font-size: 11.5px; border-top: 1px solid var(--border-soft); }
+.held-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px;
+  background: var(--panel-2); border-top: 1px solid var(--border-soft); }
+.held-foot-note { color: var(--muted); font-size: 11.5px; }
+.held-foot-actions { display: flex; gap: 6px; }
 
 .vc-ask {
   display: flex;

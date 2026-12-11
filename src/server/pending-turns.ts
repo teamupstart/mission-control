@@ -12,7 +12,7 @@ import {
   followSpokenConversationKey, prepareSpokenTranscript, reserveSpokenHandoff,
   SPOKEN_TRANSCRIPT_CHANGED, SpokenTranscriptChanged, SpokenTranscriptUnavailable, type PreparedSpokenTranscript,
 } from "./delivery-ledgers.ts";
-import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_TURN_PREFIX, openQuestionsNote, spokenMessageText } from "@shared/voice-delivery.ts";
 import { isAgentAsk } from "@shared/async-input.ts";
@@ -58,13 +58,14 @@ import {
 } from "./review-deliveries.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
+import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
   confirmHumanEcho,
   expectHumanEcho,
   markHumanEchoCaptured,
   notePersonDelivery,
-  recordInjection,
+  confirmReservedInjection,
   releaseHumanEcho,
   releaseInjection,
   reserveInjection,
@@ -128,6 +129,12 @@ export interface PendingTurnSubmitResult {
 
 interface PendingTurnDeps {
   unseenReports: (session: Session) => string | null;
+  /**
+   * Text the daemon puts ahead of an operator's own words as the turn is claimed: a loop-off
+   * resident's standing task, restated after a compaction (`ResidentLoop.prefaceHumanTurn`).
+   * The operator's words stay `operatorWords`, so goal capture and the journal record only them.
+   */
+  prefaceTurn: (session: Session, turnId: string) => string | null;
   now: () => number;
   id: () => string;
   inject: typeof injectPrompt;
@@ -218,15 +225,16 @@ interface ArmedDrain {
  */
 /**
  * Who WROTE a queued row, when it was not the operator. Every row is the operator's words
- * except three the daemon composes: a snoozed question's "carry on" instruction, the answer
- * to a message-mode question, whoever gave it, and a Stuck row's fixed
- * Nudge, Continue or push message (`inbox`). Those are reserved and recorded
- * as `harness` authorship like any other daemon-typed text, so the agent's prompt hook does not
- * take them for the human's Goal and the scout trail does not archive them as something the
- * operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
+ * except the ones the daemon composes: a snoozed question's "carry on" instruction, the answer
+ * to a message-mode question, whoever gave it, a Stuck row's fixed
+ * Nudge, Continue or push message (`inbox`), and an intent notice. Those are reserved and recorded
+ * as `harness` authorship like any other daemon-typed text, an intent notice as `intent`, so the
+ * agent's prompt hook does not take them for the human's Goal and the scout trail does not archive
+ * them as something the operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
  * interrupts these rows on the same clock as an operator message.
  */
 function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
+  if (turn.id.startsWith(INTENT_NOTICE_TURN_PREFIX)) return "intent";
   return turn.id.startsWith(SNOOZE_INSTRUCTION_TURN_PREFIX)
     || turn.id.startsWith(MESSAGE_ANSWER_TURN_PREFIX)
     || turn.id.startsWith(AFTER_WORK_SKILLS_TURN_PREFIX)
@@ -337,6 +345,7 @@ export class PendingTurnManager {
   ) {
     this.deps = {
       unseenReports: deps.unseenReports ?? (() => null),
+      prefaceTurn: deps.prefaceTurn ?? (() => null),
       now: deps.now ?? Date.now,
       id: deps.id ?? randomUUID,
       inject: deps.inject ?? injectPrompt,
@@ -502,6 +511,27 @@ export class PendingTurnManager {
     return this.queueMessage(sessionId, INBOX_MESSAGES[kind], INBOX_MESSAGE_TURN_PREFIX);
   }
 
+  /**
+   * Queue an intent notice (`src/server/intent/notice.ts`, its one caller). Queued like a composer
+   * message, so a busy session gets it behind its current turn; authored `intent`.
+   */
+  submitIntentNotice(sessionId: string, text: string): PendingTurnSubmitResult {
+    // `onQueued` runs only once the row has committed. A refresh observer that throws after that
+    // has not unqueued the notice, which the drain still delivers, so it is accepted rather than
+    // recorded as skipped. A composer send keeps throwing there: its draft survives to retry.
+    let queued: string | null = null;
+    try {
+      return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX, undefined, (id) => {
+        queued = id;
+      });
+    } catch (error) {
+      if (queued === null) throw error;
+      console.error(`[intent] notice ${queued} queued, but refreshing ${sessionId} failed:`,
+        error instanceof Error ? error.message : String(error));
+      return { ok: true, pasted: false, submitVerified: false, delivery: "pending" };
+    }
+  }
+
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
   private queueMessage(sessionId: string, text: string, idPrefix: string, utteranceId?: string,
     onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
@@ -529,9 +559,10 @@ export class PendingTurnManager {
     if (!trimmed) {
       return { ok: false, pasted: false, submitVerified: false, error: "message is empty" };
     }
+    const answerPolicy = operatorRequest ? operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) : null;
     const pendingTurn = createPendingTurn({
       ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
-        answerPolicy: operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) } }),
+        answerPolicy, answerLevel: operatorAnswerLevel(text, answerPolicy) } }),
       id: `${idPrefix}${utteranceId ?? this.deps.id()}`,
       ...(utteranceId !== undefined && { spokenWords: text, spokenSessionId: session.id }),
       noteKey: noteKeyFor(session),
@@ -1165,13 +1196,18 @@ export class PendingTurnManager {
         unseenReports: this.deps.unseenReports(session),
       }));
       if (!turn) return;
-      if (turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) {
-        turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy) };
+      const operatorRequest = turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG);
+      if (operatorRequest) {
+        turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy, turn.answerLevel) };
       }
+      // A daemon turn or a review answer is never prefaced: a review envelope must stay the turn's
+      // first line. An owed restatement rides on the operator's next message instead.
+      const preface = daemonAuthorOf(turn) || isReviewMessageTurn(turn) ? null : this.deps.prefaceTurn(session, turn.id);
+      if (preface !== null) turn = { ...turn, operatorWords: turn.operatorWords ?? turn.spokenWords ?? turn.text, text: `${preface}\n\n${turn.text}` };
       this.registry.refreshPendingTurns(key);
       try {
         if (next.action === "interrupt") await this.interruptAndWait(session, turn);
-        if (turn.operatorWords !== undefined) {
+        if (operatorRequest) {
           const transcript = this.deps.messagesFor(session);
           const snapshot = transcript?.read.snapshot?.(transcript.path);
           anchorOperatorRequest(turn.id, turn.revision, snapshot?.fileId ?? null, snapshot?.size ?? 0, injectionFingerprint(turn.text));
@@ -2019,8 +2055,10 @@ export class PendingTurnManager {
     // need one had not copied it.
     // A daemon-written row settles its reservation instead, which journals it under its own
     // origin through the injection observer; only the operator's words are journaled as human.
+    // `announceTurn` reserved it before the send, so this confirms that one entry: recording it
+    // again would owe a second echo for one delivery and swallow the operator's next identical turn.
     const author = daemonAuthorOf(turn);
-    if (author) recordInjection(sessionId, turn.text, author);
+    if (author) confirmReservedInjection(sessionId, turn.text, author);
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,

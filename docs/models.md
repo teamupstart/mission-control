@@ -40,7 +40,9 @@ is on. Its app-owned calls have two transports, chosen under **Gemini transport*
 built-in tool, extension and MCP server switched off and bills through the Gemini CLI's own sign-in;
 `sdk` calls `@google/genai` with `GEMINI_API_KEY` or Vertex AI settings from Mission Control's
 environment, and is the one that validates structured replies against their schema and accepts image
-evidence. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
+evidence. A `headless` call refused because the Gemini CLI has no sign-in method (exit 41, "Please set
+an Auth method") or because Google refused a personal account counts as an authentication failure,
+not a retryable one. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
 transport can bound a tool grant, so on Gemini the GitHub Inspector reviews the diff it is handed
 without repository tools, and a repository-reading Persona or the Local Inspector asks for Claude Code or
 Codex instead. Turning the flag off keeps every saved Gemini choice: each one is reported on its row and

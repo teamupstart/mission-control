@@ -29,6 +29,7 @@ import {
   type CheckSupervisorLookup,
 } from "./check-supervisor.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
+import { leaseOwnedSlotState } from "../worktrees/native-lease-return.ts";
 
 // The execution runtime a Check node reaches: the ONE place the worktree lease and the gated
 // process supervisor meet, and the change that makes a configured check gate stop passing
@@ -52,6 +53,10 @@ import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 //     lease a SECOND tree while the first group may still be writing into the first.
 //  4. **Only a proven-empty group authorises the return.** Anything else keeps the row and
 //     the pin and hands the lease to the reclamation pass.
+//  5. **A proved run's result stands** (Lease-owned slot state). Proved, before the hand-back,
+//     means the group is empty, the lease is still this attempt's and the tree is still at the
+//     pinned commit. A hand-back that then fails is the pool's problem: the command's own
+//     result is reported with `handBack` attached, and reclamation keeps the lease as before.
 //
 // It never decides pass or fail. The ladder in `checks.ts` and `checkVerdict` in `engine.ts`
 // own that, and an exit code reaches them exactly as the supervisor reported it.
@@ -394,12 +399,21 @@ export class CheckRuntime {
     // state by the time it is asked.
     let artifacts: WorkflowCommandArtifactDescriptor[];
     let cleanup: CheckCleanup;
+    let proved = false;
     try {
       artifacts = capture?.finalize(
         outcome.result.kind === "exited" || outcome.result.kind === "unavailable",
       ) ?? [];
     } finally {
+      // Rule 5: proved after the command and before the hand-back, which resets the tree.
+      proved = await this.proveRun(attempt.attemptId, headSha, outcome);
       cleanup = await this.settle(attempt.attemptId, outcome.emptiness);
+    }
+    if (cleanup.ok && cleanup.rebuilding !== undefined && !proved) {
+      // The pool took the slot, so the lease is settled, but the hand-back still failed on a run
+      // that was never proved: what the command stood in cannot be established, so the result
+      // is withheld like any other unaccounted cleanup, and the engine retries it on a new slot.
+      cleanup = { ok: false, reason: `the worktree could not be handed back, and the pool took its slot to rebuild it: ${cleanup.rebuilding}` };
     }
     // A cleanup that did not resolve is an INFRASTRUCTURE failure, and it outranks whatever the
     // command said. Two reasons, and the second is the one that makes this load-bearing rather
@@ -417,8 +431,22 @@ export class CheckRuntime {
     //
     // The command's own outcome rides along in the reason rather than being dropped, so the
     // operator can still see what the build said before the lease went wrong.
-    const review = this.retainReview(attempt, request, parser, artifacts, cleanup.ok,
+    const review = this.retainReview(attempt, request, parser, artifacts, cleanup.ok || proved,
       outcome.result.kind === "exited" ? outcome.result.exitCode : 1);
+    if (!cleanup.ok && proved && outcome.result.kind === "exited") {
+      // A proved run: the tree was this attempt's, at the pinned commit, with nothing left
+      // running, so the verdict is about the commit it claims. Only the hand-back failed, and
+      // the lease stays live for reclamation exactly as below.
+      return { ...outcome.result, artifacts, ...(review ? { review } : {}),
+        // Bounded to what the recorded outcome's schema accepts.
+        handBack: { ok: false, reason: cleanup.reason.slice(0, 2_000) } };
+    }
+    if (cleanup.ok && cleanup.rebuilding !== undefined && proved && outcome.result.kind === "exited") {
+      // A proved run whose hand-back failed, and the pool took the slot to rebuild it. The lease
+      // is settled and the verdict stands; the check still says what happened to its tree.
+      return { ...outcome.result, artifacts, ...(review ? { review } : {}),
+        handBack: { ok: false, reason: `the slot is being rebuilt: ${cleanup.rebuilding}`.slice(0, 2_000) } };
+    }
     if (!cleanup.ok) {
       return { kind: "infrastructure", cleanupFailed: true,
         reason: `the ${request.slot} check ran and ${describeResult(outcome.result)}, but its result is withheld because its pooled worktree could not be accounted for: ${cleanup.reason}`,
@@ -427,6 +455,22 @@ export class CheckRuntime {
     return outcome.result.kind === "exited" || outcome.result.kind === "infrastructure"
       ? { ...outcome.result, artifacts, ...(review ? { review } : {}), ...(outcome.result.kind === "infrastructure" ? { started: outcome.supervisor !== null } : {}) }
       : outcome.result;
+  }
+
+  /**
+   * Rule 5's proof, asked only under Lease-owned slot state and only for a Command that exited
+   * with its process group proved empty. Never throws: a proof that cannot be completed is not a
+   * proof, and the run keeps today's withhold path.
+   */
+  private async proveRun(attemptId: string, headSha: string | null, outcome: CheckSpawnOutcome): Promise<boolean> {
+    if (!leaseOwnedSlotState() || outcome.result.kind !== "exited" || outcome.emptiness !== "empty" || !headSha) {
+      return false;
+    }
+    try {
+      return (await this.leases.proveRun(attemptId, headSha)).ok;
+    } catch {
+      return false;
+    }
   }
 
   /** Findings share the raw artifact lifecycle and quota, including partial failures. */
@@ -545,7 +589,9 @@ export class CheckRuntime {
       this.leases.handOffForReclaim(attemptId);
       return { ok: false, reason: `releasing the worktree failed outright: ${message(err)}` };
     }
-    if (released.outcome === "returned") return { ok: true };
+    if (released.outcome === "returned") {
+      return released.rebuilding === undefined ? { ok: true } : { ok: true, rebuilding: released.rebuilding };
+    }
     if (released.outcome === "lost") {
       // The tree was leased to somebody else by the time we tried to give it back, which means
       // it may have been reset under the command while it ran. Nothing can be concluded about
@@ -566,7 +612,7 @@ export class CheckRuntime {
 }
 
 /** Whether a check's pooled worktree ended up accounted for, and why not when it did not. */
-type CheckCleanup = { ok: true } | { ok: false; reason: string };
+type CheckCleanup = { ok: true; rebuilding?: string } | { ok: false; reason: string };
 
 /**
  * What the command did, for a reason line whose whole job is to explain a discarded result.

@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
 } from "@shared/settings-mcp.ts";
-import { McpCreateScheduleSchema, McpSchedulePreviewSchema } from "@shared/protocol.ts";
+import {
+  McpArchiveScheduleSchema,
+  McpCreateScheduleSchema,
+  McpSchedulePreviewSchema,
+  McpSetScheduleEnabledSchema,
+} from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
@@ -65,6 +70,7 @@ import { reportProductIssueWithConfirmation } from "./product-issues.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
+import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX } from "@shared/protocol.ts";
 import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
@@ -863,11 +869,11 @@ const scheduleToolGuidance =
   "A due run files a backlog task, not an immediate agent launch. Foreman's existing gates govern execution. " +
   "Mission Control must be running; missed runs follow missedPolicy on wake or restart. ";
 
-async function scheduleRequest(path: string, method: string, body?: unknown) {
+async function scheduleRequest(path: string, method: string, body?: unknown, unchanged = "no schedule was created") {
   try {
     const res = await http(path, method, body, false, AbortSignal.timeout(30_000));
     if (res.status === 404 && !res.headers.get("content-type")?.includes("application/json")) {
-      return textResult("This daemon does not support recurring missions through MCP. Update or restart Mission Control; no schedule was created.", true);
+      return textResult(`This daemon does not support this recurring-mission operation through MCP. Update or restart Mission Control; ${unchanged}.`, true);
     }
     if (!res.ok) return textResult(`Schedule request failed (${res.status}): ${await res.text()}`, true);
     return textResult(JSON.stringify(await res.json(), null, 2));
@@ -883,7 +889,8 @@ server.registerTool("create_schedule", {
     "Enabled by default; enabled:false saves paused. Defaults: skip active work, coalesce missed runs to the latest, " +
     "manual completion, inherited kind agent and no after-work workflow. Choose auto-on-conclusion for runs " +
     "Foreman may complete without a merged PR. Returns the durable schedule, canonical repository and nextRunAt. " +
-    "Use list_schedules to inspect saved missions and the Missions dashboard to edit, pause or archive them.",
+    "Use list_schedules to inspect saved missions, set_schedule_enabled to pause or resume one, archive_schedule to " +
+    "retire one, and the Missions dashboard to edit, unarchive or permanently delete them.",
   inputSchema: McpCreateScheduleSchema,
 }, async (input) => scheduleRequest("/mcp/schedules", "POST", {
   ...input, template: { ...input.template, repoRoot: resolve(input.template.repoRoot) },
@@ -906,6 +913,27 @@ server.registerTool("list_schedules", {
     "Use this to check whether a mission already exists before creating one or retrying an uncertain create.",
   inputSchema: {},
 }, async () => scheduleRequest("/mcp/schedules", "GET"));
+
+const scheduleIdPath = (id: string, action: string) => `/mcp/schedules/${encodeURIComponent(id)}/${action}`;
+
+server.registerTool("set_schedule_enabled", {
+  title: "Pause or resume a recurring mission",
+  description: "Pause (enabled:false) or resume (enabled:true) one live recurring mission by scheduleId from list_schedules. " +
+    "A paused mission files nothing; resuming starts from now and owes no runs for the pause. Tasks already filed are unaffected. " +
+    "Returns the updated schedule.",
+  inputSchema: McpSetScheduleEnabledSchema,
+}, async ({ scheduleId, enabled }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "set-enabled"), "POST", { enabled }, "the mission was not changed"));
+
+server.registerTool("archive_schedule", {
+  title: "Archive a recurring mission",
+  description: "Archive one recurring mission by scheduleId: its clock stops and it leaves list_schedules, but its run history " +
+    "is kept and the operator can unarchive or delete it from the Missions dashboard. Tasks already filed are unaffected. " +
+    "Permanent deletion is not available through MCP: it is an operator action in the Missions dashboard. " +
+    "Returns the archived schedule.",
+  inputSchema: McpArchiveScheduleSchema,
+}, async ({ scheduleId }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "archive"), "POST", {}, "the mission was not changed"));
 
 /** Saved task facts only: never resolve another session's private state. */
 function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
@@ -1310,7 +1338,7 @@ server.registerTool(
   "spoken_reply",
   {
     title: "Identify the final reply to a delivered operator message",
-    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
+    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
     inputSchema: SpokenReplyInputSchema.shape,
   },
   async (input, call) => {
@@ -1606,6 +1634,61 @@ server.registerTool(
         return textResult(`Mission Control refused this clear (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       }
       return textResult(body.cleared ? "Wait cleared." : "There was no wait to clear.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// The intent this session is judged against (docs/plans/editable-intent, plan section 4b). Both
+// tools answer behind the `editable-intent` preview; with it off the daemon says so.
+server.registerTool(
+  "get_intent",
+  {
+    title: "Read this session's intent",
+    description:
+      "Read the intent Mission Control judges this session's work against: its full text, its version, " +
+      "whether something (Foreman or a bound workflow) judges this session, and whether a proposed change " +
+      "is waiting for the operator. Read it before proposing a change with propose_intent_change.",
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/intent/read", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, false, AbortSignal.timeout(30_000));
+      return textResult(await res.text(), !res.ok);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "propose_intent_change",
+  {
+    title: "Propose a change to this session's intent",
+    description:
+      "Propose a new intent when the work shows the current one cannot or should not be met as written. " +
+      "Send the whole revised intent, not a diff, and a one-line reason. The operator decides in the inbox; " +
+      "keep working meanwhile, and the answer arrives later as a message. Do not use it to restate the " +
+      "operator's own steering, which Mission Control already reconciles. Refused when nothing judges this " +
+      "session, and for a change the operator already kept the current intent over.",
+    inputSchema: {
+      proposedIntent: z.string().trim().min(1).max(INTENT_MAX).describe("The whole revised intent, as Markdown"),
+      reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX).describe("One line: why the intent should change"),
+    },
+  },
+  async ({ proposedIntent, reason }) => {
+    try {
+      const res = await http("/mcp/intent/propose", "POST",
+        { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), proposedIntent, reason }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { kind?: string; objectiveVersion?: number; error?: string };
+      if (!res.ok) return textResult(`Not proposed (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      if (body.kind === "approved") {
+        return textResult(`Approved automatically: the task stopped asking about intent changes, so version ${body.objectiveVersion} is now your intent.`);
+      }
+      return textResult(body.kind === "joined"
+        ? "Added to the intent card already waiting for the operator. Keep working; the answer arrives later as a message."
+        : "Filed for the operator in the inbox. Keep working; the answer arrives later as a message.");
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }
@@ -1990,7 +2073,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("schedule_next_iteration", {
-  description: "Set the next resident wake delay within your pinned profile bounds. During a turn the delay starts at completion. Returns a callId; replay that id after any unknown outcome to read the original receipt safely. A new callId is a new intent.",
+  description: "Set the next resident wake delay within your pinned profile bounds. During a turn the delay starts at completion. Returns a callId; replay that id after any unknown outcome to read the original receipt safely. A new callId is a new intent. Refused when your profile's loop is off: an on-call resident acts only when the operator messages it.",
   inputSchema: ScheduleNextIterationSchema.extend({ callId: z.string().min(1).max(200).optional() }).shape,
 }, async (input) => {
   const result = await scheduleResidentIteration(input, (body, signal) =>

@@ -919,8 +919,20 @@ export interface SdkChildOwner {
   record(pid: number): () => void;
 }
 
+/**
+ * A scripted player started in place of the harness binary: the voice practice agent. The
+ * driver hands `script` to the SDK as the CLI path and starts it on `runtime`, the binary this
+ * daemon runs on, rather than a `node` found on PATH.
+ */
+export interface ScriptedAgentLaunch {
+  script: string;
+  runtime: { command: string; env: Record<string, string | undefined> };
+}
+
 export interface SdkLaunchOptions {
   childOwner?: SdkChildOwner;
+  /** Run this scripted player instead of the harness binary. Only a voice practice task sets it. */
+  scriptedAgent?: ScriptedAgentLaunch;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
@@ -942,6 +954,12 @@ export interface SdkLaunchOptions {
   permissionMode: PermissionMode | null;
   /** Rendered from `mission-mcp.ts`'s single descriptor, or null to register nothing. */
   mcp: MissionMcpDescriptor | null;
+  /**
+   * Mission tools this launch allows without a permission prompt, beyond the operator input
+   * tools every SDK launch allows: the intent tools while `editable-intent` is on
+   * (`intentMissionMcpTools`). Omitted: none.
+   */
+  preapprovedMissionTools?: readonly string[];
   /** Task-backed extension harnesses must retain healthy Mission tools through replacement. */
   missionToolsRequired?: boolean;
   /** Private MCP caller binding for an installed extension running inside the daemon. */
@@ -962,6 +980,12 @@ export interface SdkLaunchOptions {
    * which is why `MultiRepoDispatchSpec.sdk` is a measured flag rather than an assumption.
    */
   extraDirs: readonly string[];
+  /**
+   * This session's private skill folder (`skills/session-bundle.ts`), for a driver whose harness
+   * delivers it through an SDK option (`SessionSkillsSpec.delivery.sdk.kind === "sdk-option"`).
+   * Absent or null delivers none, which is every launch while `session-scoped-skills` is off.
+   */
+  sessionSkillsDir?: string | null;
   /**
    * The operator's REPOSITORY STANDING INSTRUCTIONS, for the harnesses whose embedded
    * driver has a channel for text that is not a conversation turn - Claude's
@@ -1450,11 +1474,12 @@ interface HarnessDaemonSlots {
   resumeTools: (context: import("./resume-tools.ts").ResumeToolsContext) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /**
    * A resume that carries no Mission tools but has a stored out-of-band standing-instructions
-   * snapshot to put back, for a harness whose channel for it is launch-scoped (Gemini CLI's
-   * private home). Absent: such a resume carries nothing, as before.
+   * snapshot to put back, or a session skill folder to carry (`sessionSkillsDir`), for a harness
+   * whose channel for them is launch-scoped (Gemini CLI's private home). Absent: such a resume
+   * carries nothing, as before.
    */
   resumeStandingInstructions?: (
-    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions">,
+    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions" | "sessionSkillsDir">,
   ) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /** Matches this harness's key in `HARNESSES`. */
   id: AgentType;

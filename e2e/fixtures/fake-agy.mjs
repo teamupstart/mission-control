@@ -1,0 +1,567 @@
+#!/usr/bin/env node
+/**
+ * Stand-in for Google's Antigravity CLI (`agy`), so the browser suite spends zero model tokens
+ * and never reaches Google or the operator's real `~/.gemini`.
+ *
+ * Every shape here is copied from the frames recorded against agy 1.5.28 by
+ * `scripts/probe-antigravity.ts` (`test/fixtures/antigravity/acp/probe-1.5.28.jsonl`), and
+ * `test/antigravity-acp-contract.test.ts` drives this file against that recording, so the fake
+ * cannot drift from real agy unnoticed. Where agy was not measured (the stream-json events
+ * between `init` and `result`), the fake answers only with what was measured.
+ *
+ * Accepts:
+ *   - `--version`, `login --status`, `usage --json` and `models`, for Setup, quota and the model
+ *     catalog. `FAKE_AGY_SIGNED_OUT=1` makes `login --status` and `usage --json` fail as a
+ *     signed-out agy does.
+ *   - `-p <prompt>` / `--print=<prompt>` with `--output-format json`: the print-mode JSON
+ *     envelope. The prompt is the flag's value; agy does not read stdin in this form.
+ *   - `--input-format stream-json --output-format stream-json -p=`: one prompt per stdin line,
+ *     `{"event":"user","message":{"content":"..."}}`, answered with `init` and `result` events.
+ *   - `acp [flags]`: a scripted Agent Client Protocol server over stdio.
+ *
+ * In `acp` mode the prompt text picks the script:
+ *   - `AGY_ASK`: asks permission to write NOTES.md, then reports which option was chosen.
+ *   - `SLOWLY`: streams one chunk and holds the turn open until `session/cancel`.
+ *   - `AGY_MCP`: starts the Mission Control MCP server `session/new` passed, asks through its
+ *     real `request_input` tool, writes `AGY_SECONDARY.md` into every `additionalDirectories`
+ *     root, and reports one long-context request (400k input).
+ *   - `AGY_QUOTA`: the measured quota refusal, a warning streamed as the reply with
+ *     `stopReason: end_turn` and no usage.
+ *   - anything else: `agy answered: <prompt>`.
+ * Each turn is appended to the session's transcript under
+ * `<gemini dir>/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl`, in
+ * agy's own line format, where a history reader finds it.
+ *
+ * Records every invocation under `MC_E2E_RECORD_DIR/agy/` and every ACP request under
+ * `MC_E2E_RECORD_DIR/agy-acp/`.
+ */
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, copyFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const VERSION = "1.5.28";
+const argv = process.argv.slice(2);
+const MCP_INIT_TIMEOUT_MS = Number(process.env.FAKE_AGY_MCP_INIT_TIMEOUT_MS) || 15_000;
+const recordDir = process.env.MC_E2E_RECORD_DIR;
+const signedOut = process.env.FAKE_AGY_SIGNED_OUT === "1";
+
+function record(extra) {
+  if (!recordDir) return;
+  const dir = join(recordDir, "agy");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, `invocation-${Date.now()}-${process.pid}-${randomUUID().slice(0, 8)}.json`),
+    JSON.stringify({ argv, cwd: process.cwd(), ...extra }, null, 2),
+  );
+}
+
+const flagValue = (name) => {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === name) return argv[i + 1];
+    if (argv[i].startsWith(`${name}=`)) return argv[i].slice(name.length + 1);
+  }
+  return undefined;
+};
+
+/** The models agy 1.5.28 offered the probe account, cut to one of each family. */
+const MODELS = [
+  { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+  { modelId: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)" },
+  { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" },
+  { modelId: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)" },
+];
+const DEFAULT_MODEL = MODELS[0].modelId;
+
+const TOKENS = { input_tokens: 1200, output_tokens: 40, thinking_tokens: 0, cache_read_tokens: 200, total_tokens: 1440 };
+
+function printEnvelope(response, usage = TOKENS) {
+  return { conversation_id: randomUUID(), status: "SUCCESS", response, duration_seconds: 0.5, num_turns: 1, usage };
+}
+
+/** A canned reply per background job, recognised by the job's own prompt wording. */
+function replyFor(prompt) {
+  if (prompt.includes("You name coding tasks")) return JSON.stringify({ title: "Gemini Named This Task" });
+  return "{}";
+}
+
+function readStdin() {
+  return new Promise((resolve) => {
+    let text = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => { text += chunk; });
+    process.stdin.on("end", () => resolve(text));
+  });
+}
+
+const write = (text) => new Promise((resolve) => process.stdout.write(text, resolve));
+
+if (argv.length === 1 && argv[0] === "--version") {
+  record({});
+  await write(`${VERSION}\n`);
+} else if (argv[0] === "login" && argv.includes("--status")) {
+  record({});
+  if (signedOut) {
+    await write("Not signed in.\n");
+    process.exitCode = 1;
+  } else {
+    await write("Signed in as operator@example.com (Google OAuth).\n");
+  }
+} else if (argv[0] === "usage" && argv.includes("--json")) {
+  record({});
+  if (signedOut) {
+    await write(`${JSON.stringify({ conversation_id: "", status: "ERROR", response: "", error: "Not signed in. Run agy login.", usage: TOKENS })}\n`);
+    process.exitCode = 1;
+  } else {
+    await write(`${JSON.stringify(usageEnvelope())}\n`);
+  }
+} else if (argv[0] === "models") {
+  record({});
+  await write(`Fetching available models...\n${MODELS.map((m) => `${m.modelId}\t${m.name}`).join("\n")}\n`);
+} else if (argv[0] === "acp") {
+  record({});
+  serveAcp();
+} else if (flagValue("--input-format") === "stream-json") {
+  const lines = (await readStdin()).split("\n").filter((l) => l.trim());
+  const conversationId = randomUUID();
+  await write(`${JSON.stringify({ event: "init", conversation_id: conversationId, init: { cwd: process.cwd(), tools: ["run_command", "write_to_file", "call_mcp_tool"], permission_mode: "request-review" } })}\n`);
+  const prompts = [];
+  for (const line of lines) {
+    const message = JSON.parse(line);
+    const content = message?.message?.content;
+    prompts.push(Array.isArray(content) ? content.map((b) => b?.text ?? "").join("") : String(content ?? ""));
+  }
+  record({ prompts, model: flagValue("--model") ?? null });
+  for (const prompt of prompts) {
+    await write(`${JSON.stringify({ event: "result", result: { ...printEnvelope(replyFor(prompt)), conversation_id: conversationId } })}\n`);
+  }
+} else if ((flagValue("-p") !== undefined || flagValue("--print") !== undefined) && argv.includes("--disable-telemetry")) {
+  // Recorded on 1.5.28: print mode does not define the flag, so agy's flag parser exits 2.
+  record({ rejected: "--disable-telemetry" });
+  process.stderr.write("flags provided but not defined: -disable-telemetry\nUsage of agy:\n");
+  process.exitCode = 2;
+} else if ((flagValue("-p") !== undefined || flagValue("--print") !== undefined) && flagValue("--output-format") === "json") {
+  const prompt = flagValue("-p") ?? flagValue("--print");
+  record({ prompt, model: flagValue("--model") ?? null, mode: flagValue("--mode") ?? null, effort: flagValue("--effort") ?? null });
+  await write(JSON.stringify(printEnvelope(replyFor(prompt))));
+} else {
+  record({});
+  process.stderr.write(`fake-agy: refusing unexpected invocation: ${JSON.stringify(argv)}\n`);
+  process.exitCode = 64;
+}
+
+function usageEnvelope() {
+  return {
+    conversation_id: "",
+    status: "SUCCESS",
+    response: "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T20:07:43Z\n",
+    duration_seconds: 0,
+    num_turns: 0,
+    usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+    command: {
+      name: "usage",
+      data: {
+        description: "Within each group, models share a weekly limit and a 5-hour limit.",
+        groups: [
+          {
+            name: "Gemini Models",
+            description: "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen",
+            buckets: [
+              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.8, reset_time: "2026-12-13T20:07:43Z" },
+              { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            description: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+            buckets: [
+              { id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 1 },
+              { id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1 },
+            ],
+          },
+        ],
+      },
+    },
+  };
+}
+
+function serveAcp() {
+  const geminiDir = flagValue("--gemini-dir") ?? join(homedir(), ".gemini");
+  const brain = join(geminiDir, "antigravity-cli", "brain");
+  const MODES = [
+    { id: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
+    { id: "accept-edits", name: "Accept edits", description: "Approve file edits in the workspace without asking." },
+    { id: "auto", name: "Auto", description: "Approve edits and safe commands; ask before irreversible actions." },
+    { id: "plan", name: "Plan", description: "Plan carefully before executing a task." },
+  ];
+  const TIER = { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri: "https://antigravity.google/g1-upgrade" } } };
+  /** sessionId -> { cwd, mode, model, effort, mcpServers, additionalDirectories, append, step, cancel } */
+  const sessions = new Map();
+  const asked = new Map();
+  let nextAsk = 1;
+
+  const send = (frame) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+  const recordAcp = (method, params) => {
+    if (!recordDir) return;
+    const dir = join(recordDir, "agy-acp");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, `${method.replace(/\//g, "_")}-${Date.now()}-${randomUUID().slice(0, 8)}.json`),
+      JSON.stringify({ method, params }, null, 2),
+    );
+  };
+  const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
+  const promptText = (prompt) =>
+    (Array.isArray(prompt) ? prompt : []).filter((b) => b?.type === "text").map((b) => b.text).join("\n");
+  // agy numbers its own requests with STRING ids ("1", "2", ...), measured on 1.5.28.
+  const ask = (params) =>
+    new Promise((resolve) => {
+      const id = String(nextAsk++);
+      asked.set(id, resolve);
+      send({ id, method: "session/request_permission", params });
+    });
+
+  const transcriptPath = (sessionId) => join(brain, sessionId, ".system_generated", "logs", "transcript.jsonl");
+  const transcriptLine = (session, sessionId, entry) => {
+    const path = transcriptPath(sessionId);
+    mkdirSync(join(path, ".."), { recursive: true });
+    appendFileSync(path, `${JSON.stringify({ step_index: session.step++, status: "DONE", created_at: new Date().toISOString(), ...entry })}\n`);
+  };
+  const readTranscript = (sessionId) => {
+    const path = transcriptPath(sessionId);
+    if (!existsSync(path)) return null;
+    return readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  };
+
+  const configOptions = (session) => [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: session.model.replace(/-(low|medium|high|xhigh)$/, ""),
+      options: MODELS.map((m) => ({ value: m.modelId.replace(/-(low|medium|high|xhigh)$/, ""), name: m.name.replace(/ \(.*\)$/, "") })),
+    },
+    {
+      id: "thought_level",
+      name: "Thinking Level",
+      category: "thought_level",
+      type: "select",
+      currentValue: session.effort,
+      options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }],
+    },
+    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: session.mode, options: MODES.map((m) => ({ value: m.id, name: m.name, description: m.description })) },
+  ];
+  const sessionResult = (sessionId, session) => ({
+    sessionId,
+    models: { availableModels: MODELS, currentModelId: session.model },
+    modes: { currentModeId: session.mode, availableModes: MODES },
+    configOptions: configOptions(session),
+    _meta: TIER,
+  });
+  const usage = (input = 1200) => ({
+    inputTokens: input,
+    outputTokens: 40,
+    cachedReadTokens: 200,
+    cachedWriteTokens: 0,
+    thoughtTokens: 0,
+    totalTokens: input + 240,
+  });
+  const openSession = (params, sessionId = randomUUID()) => {
+    const session = {
+      cwd: params.cwd,
+      mode: "default",
+      // agy does not keep a session's model across a restart: load and resume answer with the
+      // account default (measured on 1.5.28).
+      model: DEFAULT_MODEL,
+      effort: "high",
+      mcpServers: params.mcpServers ?? [],
+      additionalDirectories: params.additionalDirectories ?? [],
+      append: params._meta?.antigravity?.systemPrompt?.append ?? null,
+      step: (readTranscript(sessionId) ?? []).length,
+      cancel: null,
+    };
+    sessions.set(sessionId, session);
+    return { sessionId, session };
+  };
+
+  /** Run real Mission Control tools through the server `session/new` passed, without a model call. */
+  async function withMissionMcp(session, work) {
+    const server = session.mcpServers.find((s) => s?.name === "mission-control");
+    if (!server) return "This session has no Mission Control MCP server.";
+    const env = { ...process.env, ...Object.fromEntries((server.env ?? []).map((e) => [e.name, e.value])) };
+    const child = spawn(server.command, server.args ?? [], { cwd: session.cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const pending = new Map();
+    let sequence = 0;
+    const settleAll = (reason) => {
+      for (const settle of pending.values()) settle({ error: { message: reason } });
+    };
+    child.on("error", (error) => settleAll(String(error)));
+    child.on("exit", (code) => settleAll(`MCP server exited with code ${code}`));
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message.id) pending.get(message.id)?.(message);
+    });
+    const request = (method, params) => new Promise((resolveRequest) => {
+      const id = ++sequence;
+      pending.set(id, (message) => { pending.delete(id); resolveRequest(message); });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+    try {
+      // A server that stays up without answering initialize must not hold the turn open forever.
+      // Only the handshake has a deadline: a tool may then legitimately wait on a human answer.
+      let deadline;
+      const initialized = await Promise.race([
+        request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agy", version: "1" } }),
+        new Promise((settle) => {
+          deadline = setTimeout(() => settle({ error: { message: `no initialize reply within ${MCP_INIT_TIMEOUT_MS} ms` } }), MCP_INIT_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(deadline);
+      if (initialized?.error) {
+        child.kill();
+        return `The Mission Control MCP server failed to start: ${initialized.error.message ?? "unknown error"}.`;
+      }
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+      return await work(request);
+    } finally {
+      child.stdin.end();
+    }
+  }
+
+  const reply = (sessionId, session, text, input = 1200) => {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, messageId: `step-${session.step}` });
+    transcriptLine(session, sessionId, {
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      model: session.model,
+      input_tokens: input,
+      cache_read_tokens: 200,
+      output_tokens: 40,
+      content: text,
+    });
+  };
+
+  async function runPrompt(sessionId, text) {
+    const session = sessions.get(sessionId);
+    transcriptLine(session, sessionId, { source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+    update(sessionId, { sessionUpdate: "usage_update", used: 17_000, size: 1_000_000 });
+    if (text.includes("AGY_QUOTA")) {
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 76h55m35s.\n" },
+        messageId: `step-${session.step}`,
+      });
+      return { stopReason: "end_turn" };
+    }
+    if (text.includes("AGY_MCP")) {
+      for (const dir of session.additionalDirectories) writeFileSync(join(dir, "AGY_SECONDARY.md"), "written by the fake agy\n");
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "call_mcp_tool",
+        args: { Arguments: { question: "Which schema should Gemini use?" }, ServerName: "mission-control", ToolName: "request_input" },
+        kind: "execute",
+        title: "MCP Tool request_input",
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      const receipt = await withMissionMcp(session, async (request) => {
+        const called = await request("tools/call", {
+          name: "request_input",
+          arguments: {
+            question: "Which schema should Gemini use?",
+            options: [{ label: "v1", detail: "Keep the current schema" }, { label: "v2", detail: "Migrate to the new schema" }],
+          },
+        });
+        return called.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(called.error ?? called);
+      });
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: receipt,
+        content: [{ type: "content", content: { type: "text", text: receipt } }],
+      });
+      reply(sessionId, session, `request_input answered: ${receipt}\nwrote ${session.additionalDirectories.length} secondary checkout(s)`, 400_000);
+      return { stopReason: "end_turn", usage: usage(400_000) };
+    }
+    if (text.includes("SLOWLY")) {
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working slowly" }, messageId: `step-${session.step}` });
+      await new Promise((resolve) => {
+        session.cancel = resolve;
+      });
+      session.cancel = null;
+      return { stopReason: "cancelled", usage: usage() };
+    }
+    if (text.includes("AGY_ASK")) {
+      const path = join(session.cwd, "NOTES.md");
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "write_file",
+        args: { Content: "notes\n", Path: path },
+        kind: "edit",
+        title: "File NOTES.md",
+        locations: [{ path }],
+        rawInput: { Content: "notes\n", Path: path },
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
+      update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "pending" });
+      const answer = await ask({
+        sessionId,
+        toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", content: [{ type: "diff", path, newText: "notes\n" }] },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+      recordAcp("permission_answer", { outcome });
+      if (outcome === "cancelled") return { stopReason: "cancelled", usage: usage() };
+      const allowed = outcome === "allow";
+      if (allowed) writeFileSync(path, "notes\n");
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: allowed ? "completed" : "failed",
+        ...(allowed
+          ? { rawOutput: {}, content: [{ type: "diff", path, newText: "notes\n" }] }
+          : { rawOutput: `permission check failed for write_file "${path}": user denied permission for write_file(${path})` }),
+      });
+      reply(sessionId, session, allowed ? `agy wrote NOTES.md after ${outcome}.` : "agy left NOTES.md alone.");
+      return { stopReason: "end_turn", usage: usage() };
+    }
+    reply(sessionId, session, `agy answered: ${text}`);
+    return { stopReason: "end_turn", usage: usage() };
+  }
+
+  const replay = (sessionId) => {
+    for (const line of readTranscript(sessionId) ?? []) {
+      if (line.type === "USER_INPUT") {
+        const text = String(line.content ?? "").replace(/^<USER_REQUEST>\n|\n<\/USER_REQUEST>$/g, "");
+        update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+      } else if (line.type === "PLANNER_RESPONSE" && line.content) {
+        update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: line.content } });
+      }
+    }
+  };
+
+  async function handle(frame) {
+    const { id, method, params } = frame;
+    if (method === undefined && id !== undefined) {
+      const resolve = asked.get(String(id));
+      asked.delete(String(id));
+      resolve?.(frame.result);
+      return;
+    }
+    recordAcp(method, params);
+    const ok = (result) => send({ id, result });
+    const fail = (code, message) => send({ id, error: { code, message } });
+    const known = (sessionId) => sessions.get(sessionId) ?? null;
+    switch (method) {
+      case "initialize":
+        return ok({
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { image: true, audio: true, embeddedContext: true },
+            sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {}, fork: {} },
+            mcpCapabilities: { http: true },
+            auth: { logout: {} },
+            _meta: { antigravity: { tier: true, systemPrompt: { append: true }, autoReview: true } },
+          },
+          agentInfo: { name: "Antigravity ACP Server", version: VERSION },
+          authMethods: [
+            { id: "oauth-personal", name: "Log in with Google", description: "Log in with your Google account" },
+            { id: "oauth-business", name: "Log in with Gemini Enterprise", description: "Log in with your Gemini Enterprise account" },
+            { id: "gemini-api-key", name: "Gemini API key", description: "Use an API key with Gemini Developer API" },
+            { id: "agent-platform", name: "Gemini Enterprise Agent Platform", description: "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials" },
+          ],
+        });
+      case "session/new": {
+        if (signedOut) return fail(-32000, "Authentication required");
+        const { sessionId, session } = openSession(params);
+        ok(sessionResult(sessionId, session));
+        update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact the conversation now (summarize history to free up the context window)." }] });
+        update(sessionId, { sessionUpdate: "usage_update", used: 0, size: 1_048_576 });
+        return;
+      }
+      case "session/load":
+      case "session/resume": {
+        if (!readTranscript(params.sessionId)) return fail(-32002, `Session not found: ${params.sessionId}`);
+        const { session } = openSession(params, params.sessionId);
+        // `session/load` replays the history before it answers; `session/resume` does not.
+        if (method === "session/load") replay(params.sessionId);
+        return ok(sessionResult(params.sessionId, session));
+      }
+      case "session/fork": {
+        const source = known(params.sessionId);
+        if (!source) return fail(-32002, `Session not found: ${params.sessionId}`);
+        const { sessionId, session } = openSession(params);
+        session.model = source.model;
+        const from = transcriptPath(params.sessionId);
+        if (existsSync(from)) {
+          mkdirSync(join(transcriptPath(sessionId), ".."), { recursive: true });
+          copyFileSync(from, transcriptPath(sessionId));
+        }
+        // The fork continues the copied history, so its next transcript line follows it.
+        session.step = (readTranscript(sessionId) ?? []).length;
+        return ok(sessionResult(sessionId, session));
+      }
+      case "session/close": {
+        known(params.sessionId)?.cancel?.();
+        sessions.delete(params.sessionId);
+        return ok({});
+      }
+      case "session/list": {
+        const ids = existsSync(brain) ? readdirSync(brain) : [];
+        return ok({ sessions: ids.map((sessionId) => ({ sessionId, cwd: sessions.get(sessionId)?.cwd ?? params?.cwd ?? "", title: "agy session", updatedAt: new Date().toISOString() })) });
+      }
+      case "session/set_mode": {
+        const session = known(params.sessionId);
+        if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        session.mode = params.modeId;
+        ok({});
+        return update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: params.modeId });
+      }
+      case "session/set_model": {
+        const session = known(params.sessionId);
+        if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        session.model = params.modelId;
+        ok({});
+        return update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+      }
+      case "session/set_config_option": {
+        const session = known(params.sessionId);
+        if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        if (params.configId === "thought_level") session.effort = params.value;
+        if (params.configId === "mode") session.mode = params.value;
+        return ok({ configOptions: configOptions(session) });
+      }
+      case "session/prompt": {
+        if (!known(params.sessionId)) return fail(-32002, `Session not found: ${params.sessionId}`);
+        return ok(await runPrompt(params.sessionId, promptText(params.prompt)));
+      }
+      case "session/cancel": {
+        known(params?.sessionId)?.cancel?.();
+        return;
+      }
+      default:
+        if (id !== undefined) fail(-32601, `Method not found: ${method}`);
+    }
+  }
+
+  const lines = createInterface({ input: process.stdin });
+  lines.on("line", (line) => {
+    if (!line.trim()) return;
+    let frame;
+    try {
+      frame = JSON.parse(line);
+    } catch {
+      return;
+    }
+    void handle(frame).catch((err) => process.stderr.write(`fake-agy acp: ${err?.stack ?? err}\n`));
+  });
+  lines.on("close", () => process.exit(0));
+}

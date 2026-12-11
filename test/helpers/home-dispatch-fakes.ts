@@ -17,6 +17,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ZodType } from "zod";
+import { DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
   HOME_DISPATCH_ROUTES,
   HomeDispatchAnswerRequestSchema,
@@ -27,6 +28,9 @@ import {
   HomeDispatchDraftSummarySchema,
   HomeDispatchDraftUpdateSchema,
   HomeDispatchInboxSchema,
+  HomeDispatchIntentEditResultSchema,
+  HomeDispatchIntentReadSchema,
+  HomeDispatchIntentStopAskingResultSchema,
   HomeDispatchLaunchContextSchema,
   HomeDispatchOptionsRequestSchema,
   HomeDispatchOptionsResponseSchema,
@@ -253,6 +257,12 @@ export type FakeRouteOverrides = Partial<Record<FakeAnyRouteKey, FakeRoute>>;
 
 const json = (body: unknown): FakeRoute => () => ({ body });
 
+/** An intent `mctl` reads and edits through `/dispatch/tasks/{taskId}/intent`. */
+const CANNED_INTENT_GOAL = { noteKey: "agent:fake", objective: "Fix logging", objectiveVersion: 2 };
+const CANNED_INTENT_CHANGE = {
+  id: 1, objectiveVersion: 2, objective: "Fix logging", origin: "operator_edit", actor: "mctl", clicked: true, createdAt: 1_700_000_004_000,
+};
+
 /** One canned, schema-valid reply for every `/dispatch/*` route. */
 export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/sessions": json(CANNED_REGISTRATION),
@@ -272,6 +282,12 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/tasks/:taskId/transcript/stream": () => ({ raw: "event: ping\ndata: \n\n", contentType: "text/event-stream" }),
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
+  "GET /dispatch/tasks/:taskId/intent": json({ goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [] }),
+  "POST /dispatch/tasks/:taskId/intent": json({ goal: CANNED_INTENT_GOAL, change: CANNED_INTENT_CHANGE, notice: "sent" }),
+  "POST /dispatch/tasks/:taskId/intent-stop-asking": json({
+    stopAsking: { taskId: "task-1", enabled: true, grantedAt: 1_700_000_005_000 },
+    change: { ...CANNED_INTENT_CHANGE, id: 2, origin: "stop_asking_granted" },
+  }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -291,6 +307,9 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/tasks/:taskId/transcript/stream": null,
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendResultSchema,
+  "GET /dispatch/tasks/:taskId/intent": HomeDispatchIntentReadSchema,
+  "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,
+  "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -303,6 +322,8 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/drafts/:id/confirm": HomeDispatchDraftConfirmSchema,
   "POST /dispatch/residents/:runId/:action": HomeDispatchResidentActionRequestSchema,
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendRequestSchema,
+  "POST /dispatch/tasks/:taskId/intent": IntentEditSchema,
+  "POST /dispatch/tasks/:taskId/intent-stop-asking": DispatchIntentStopAskingSchema,
 };
 
 /**

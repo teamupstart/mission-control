@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
-// Schemas 121 and 122: the outcome ledger's tables on an upgraded database, their keys and CHECKs,
+// Schemas 121 to 123: the outcome ledger's tables on an upgraded database, their keys and CHECKs,
 // and an idempotent reopen. A fresh database takes the same `migrate()` path.
 
 const home = tempDir("mission-outcome-ledger-migration-");
@@ -26,10 +26,10 @@ function columns(table: string): string[] {
   return (openDb().prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
 }
 
-test("an upgraded database gains the four empty ledger tables and schema 122", () => {
+test("an upgraded database gains the four empty ledger tables at the current schema", () => {
   const d = openDb();
-  assert.equal(CURRENT_DATABASE_SCHEMA_VERSION, 122);
-  assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 122);
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 123);
+  assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
   for (const table of LEDGER_TABLES) {
     const row = d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
     assert.ok(row, table);
@@ -146,5 +146,5 @@ test("a fresh database creates the same tables and indexes", () => {
   closeDb();
   for (const suffix of ["", "-wal", "-shm"]) rmSync(join(home, `harness.db${suffix}`), { force: true });
   assert.deepEqual(ledgerSchema(), upgraded);
-  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 122);
+  assert.equal((openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
 });

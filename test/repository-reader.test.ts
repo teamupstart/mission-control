@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import {
   REPOSITORY_HISTORY_POLICY_V1,
   REPOSITORY_DEFAULT_BUDGETS,
+  REPOSITORY_MAX_BLOB_BYTES,
   type RepositoryViewDescriptor,
   type RepositoryQueryAuditMetadata,
 } from "../src/shared/repository-access.ts";
@@ -356,7 +357,7 @@ test("read refuses an allowed blob stored only in an external Git alternate", as
 test("search skips oversized and non-UTF-8 files while diff describes them without handles", async (t) => {
   const f = await fixture(t);
   const paths = ["a-large", "b-latin1", "c-text"];
-  await writeFile(join(f.root, paths[0]!), Buffer.alloc(1048577, 65));
+  await writeFile(join(f.root, paths[0]!), Buffer.alloc(REPOSITORY_MAX_BLOB_BYTES + 1, 65));
   await writeFile(join(f.root, paths[1]!), Buffer.from([0xe9, 0x0a]));
   await writeFile(join(f.root, paths[2]!), "needle\n");
   f.git("add", "--", ...paths);
@@ -910,4 +911,108 @@ test("response and cumulative byte ceilings, timeout, scrubbing and cursor attem
     (await f.make().query("read", { path: "src/a.txt", unit: "byte" })).code,
     "denied_path",
   );
+});
+
+// A 40-line read at line 6525 of the 1.07 MB `src/server/db.ts` failed whole Local Inspector
+// reviews: the window was small, but Git's output buffer was capped at the 1 MiB response size.
+test("a windowed read of a blob over 1 MiB returns the window with exact coordinates", async (t) => {
+  const lines = Array.from({ length: 24_000 }, (_, i) => `line ${i + 1} ${"x".repeat(40)}`);
+  const content = lines.join("\n") + "\n";
+  assert.ok(Buffer.byteLength(content) > 1048576);
+  const f = await fixture(t, content);
+  const reader = f.make({ budgets: REPOSITORY_DEFAULT_BUDGETS });
+
+  const window = await reader.query("read", { path: "src/a.txt", start: 6524, length: 40 });
+  assert.equal(window.status, "ok", String(window.code));
+  assert.equal(window.truncated, false);
+  assert.deepEqual(window.items.map((item) => item.text), lines.slice(6524, 6564));
+  assert.ok(window.bytes <= REPOSITORY_DEFAULT_BUDGETS.callBytes);
+  const handles = f.audit.at(-1)!.handles;
+  assert.equal(handles.length, 40);
+  assert.deepEqual(handles[0]!.range, { kind: "line", startLine: 6525, endLineExclusive: 6526 });
+  assert.deepEqual(handles.at(-1)!.range, { kind: "line", startLine: 6564, endLineExclusive: 6565 });
+
+  const offset = Buffer.byteLength(lines.slice(0, 20_000).join("\n") + "\n");
+  const bytes = await reader.query("read", { path: "src/a.txt", unit: "byte", start: offset, length: 11 });
+  assert.equal(bytes.status, "ok", String(bytes.code));
+  assert.equal(Buffer.from(bytes.items[0]!.text!, "base64").toString(), "line 20001 ");
+  assert.deepEqual(f.audit.at(-1)!.handles[0]!.range, {
+    kind: "byte", startByte: offset, endByteExclusive: offset + 11, encoding: "raw",
+  });
+
+  // A full line read of a large file still stops at the per-call item ceiling with a cursor.
+  const page = await reader.query("read", { path: "src/a.txt", start: 0, length: 24_000 });
+  assert.equal(page.status, "ok");
+  assert.equal(page.limit, "items");
+  assert.ok(page.nextCursor);
+
+  // With the item ceiling raised, a line read of a file over 1 MiB stops at the 1 MiB
+  // per-call response ceiling: the larger blob buffer does not enlarge what a call returns.
+  const long = Array.from({ length: 2_000 }, (_, i) => `${i + 1} ${"y".repeat(1_200)}`);
+  const wide = (await fixture(t, long.join("\n") + "\n")).make({
+    budgets: { ...REPOSITORY_DEFAULT_BUDGETS, callItems: 1000 },
+  });
+  const all = await wide.query("read", { path: "src/a.txt", start: 0, length: 2_000 });
+  assert.equal(all.status, "ok", String(all.code));
+  assert.equal(all.limit, "bytes");
+  assert.ok(all.nextCursor);
+  assert.ok(all.items.length > 0 && all.items.length < 1000);
+  assert.ok(all.bytes <= REPOSITORY_DEFAULT_BUDGETS.callBytes);
+  assert.deepEqual(all.items.map((item) => item.text), long.slice(0, all.items.length));
+
+  // The whole-file scrub still runs before the window is cut: a secret far from the window
+  // keeps every line coordinate, and a byte read that would change the bytes is refused.
+  const secret = await fixture(t, content.replace(`line 100 ${"x".repeat(40)}`, "aws_secret_access_key = fixture-value"));
+  const scrubbed = secret.make({ budgets: REPOSITORY_DEFAULT_BUDGETS });
+  const far = await scrubbed.query("read", { path: "src/a.txt", start: 6524, length: 2 });
+  assert.deepEqual(far.items.map((item) => item.text), lines.slice(6524, 6526));
+  const near = await scrubbed.query("read", { path: "src/a.txt", start: 99, length: 1 });
+  assert.equal(near.items[0]!.text!.includes("fixture-value"), false);
+  assert.equal((await scrubbed.query("read", { path: "src/a.txt", unit: "byte", start: 0, length: 4 })).code, "denied_path");
+});
+
+test("a blob over the snapshot object ceiling fails only its own call as oversized", async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.root, "huge.txt"), Buffer.alloc(REPOSITORY_MAX_BLOB_BYTES + 1, 0x61));
+  f.git("add", "huge.txt");
+  f.view.worktree.push({
+    path: "huge.txt", kind: "file", binary: false, blob: f.git("rev-parse", ":huge.txt"), classifications: ["staged"],
+  });
+  const reader = f.make({ budgets: REPOSITORY_DEFAULT_BUDGETS });
+  const huge = await reader.query("read", { path: "huge.txt", start: 0, length: 1 });
+  assert.equal(huge.status, "failed");
+  assert.equal(huge.code, "oversized");
+  assert.deepEqual(huge.items, []);
+  assert.equal(f.audit.at(-1)!.code, "oversized");
+  assert.deepEqual(f.audit.at(-1)!.handles, []);
+  // The attempt keeps its budget: the next read is admitted and mints evidence.
+  const next = await reader.query("read", { path: "src/a.txt" });
+  assert.equal(next.status, "ok");
+  assert.equal(f.audit.at(-1)!.handles.length, 3);
+});
+
+test("search and diff read a text file between 1 MiB and the blob ceiling as text", async (t) => {
+  const f = await fixture(t);
+  const large = "filler line\n".repeat(100_000) + "needle\n";
+  assert.ok(Buffer.byteLength(large) > 1048576);
+  await writeFile(join(f.root, "large.txt"), large);
+  f.git("add", "large.txt");
+  f.view.worktreeTree = f.git("write-tree", "--missing-ok");
+  f.view.worktree = [{
+    path: "large.txt", kind: "file", binary: false, blob: f.git("rev-parse", ":large.txt"), classifications: ["staged"],
+  }];
+  const reader = f.make({ budgets: REPOSITORY_DEFAULT_BUDGETS });
+  const search = await reader.query("search", { query: "needle", caseSensitive: true });
+  assert.equal(search.status, "ok", String(search.code));
+  assert.deepEqual(search.items.map((item) => [item.path, item.text]), [["large.txt", "needle"]]);
+  assert.deepEqual(f.audit.at(-1)!.handles.map((h) => [h.path, h.range]), [
+    ["large.txt", { kind: "line", startLine: 100_001, endLineExclusive: 100_002 }],
+  ]);
+  const diff = await reader.query("git_diff", { pair: "index_worktree" });
+  assert.equal(diff.status, "ok", String(diff.code));
+  assert.equal(diff.items[0]?.metadata?.kind, undefined, "not reported as oversized metadata");
+  assert.match(diff.items[0]!.text!, /^--- \/dev\/null\n\+\+\+ b\/large\.txt\n@@ -0,0 \+1,32 @@\n\+filler line\n/);
+  assert.ok(diff.items[0]!.evidenceHandleId);
+  assert.equal(diff.limit, "items");
+  assert.ok(diff.nextCursor);
 });

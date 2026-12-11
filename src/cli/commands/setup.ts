@@ -17,14 +17,20 @@ export const command: CommandSpec = {
   owner: "P14",
   implemented: true,
   run: async (args, io) => {
-    if (args.length > 1 || (args.length === 1 && args[0] !== "--off")) {
-      // Only the flag that asks for the Foreman service gets that explanation; a typo does not.
-      const why = args[0] === "--service" ? " (the Foreman service is not available in this build)" : "";
-      io.stderr("mctl setup: unexpected argument " + args[0] + why + "\nusage: " + command.usage + "\n");
-      return 2;
+    // `--off` is the only option: setup always installs the v2 mod and uninstalls a v1 it finds.
+    let off = false;
+    for (const arg of args) {
+      if (arg === "--off" && !off) off = true;
+      else {
+        // Only the flags people used to pass get an explanation; a typo does not.
+        const why = arg === "--service" ? " (the Foreman service is not available in this build)"
+          : arg === "--mod" ? " (setup installs the v2 mod only; v1 is retired)" : "";
+        io.stderr("mctl setup: unexpected argument " + arg + why + "\nusage: " + command.usage + "\n");
+        return 2;
+      }
     }
     // The environment comes from the caller, so the steps see what `mctl` was started with.
-    const options: SetupStepOptions = { live: false, off: args.includes("--off"), cwd: io.cwd, deps: { env: io.env, runCache: {} } };
+    const options: SetupStepOptions = { live: false, off, cwd: io.cwd, deps: { env: io.env, runCache: {} } };
     const { failed } = await runSetup(options, (line) => {
       if (line.status === "unavailable") {
         io.stdout("- " + line.id + ": " + line.message + "\n");

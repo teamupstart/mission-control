@@ -39,6 +39,8 @@ const draftSummary = {
 const launchSection = {
   id: "task-skill", label: "Task skill", token: "bugfix skill", state: "absent", detail: "none", bytes: null, text: null, format: "markdown", note: null,
 };
+const intentGoal = { noteKey: "agent:s1", objective: "Ship the parser", objectiveVersion: 2 };
+const intentChange = { id: 1, objectiveVersion: 2, objective: "Ship the parser", origin: "operator_edit", actor: "mctl", clicked: true, createdAt: 1 };
 const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchCallerSchema", { sessionId: "s1" }, {}],
   ["HomeSessionRegistrationSchema", registration, { ...registration, harness: "codex" }],
@@ -84,6 +86,11 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["CodexReadinessSchema", readiness, { ...readiness, accountVerified: undefined }],
   ["HomeDispatchReadinessQuerySchema", { live: "1" }, { live: "0" }],
   ["HomeDispatchConfigSchema", { launcher: { prompt: true } }, { launcher: {} }],
+  ["HomeDispatchIntentReadSchema", { goal: intentGoal, history: [intentChange], opening: null, steering: [] }, { goal: intentGoal, history: [{ ...intentChange, origin: "guessed" }], opening: null, steering: [] }],
+  ["HomeDispatchIntentEditResultSchema", { goal: intentGoal, change: intentChange, notice: "sent" }, { goal: intentGoal, change: intentChange }],
+  ["HomeDispatchIntentStopAskingResultSchema",
+    { stopAsking: { taskId: "t1", enabled: true, grantedAt: 1 }, change: { ...intentChange, origin: "stop_asking_granted" } },
+    { stopAsking: { taskId: "t1", enabled: "yes", grantedAt: 1 }, change: null }],
 ];
 
 type Parser = { safeParse: (value: unknown) => { success: boolean } };

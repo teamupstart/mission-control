@@ -7,6 +7,7 @@ import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.
 import { configHandler } from "./config.ts";
 import { confirmDraftHandler, createDraftHandler, updateDraftHandler } from "./drafts.ts";
 import { inboxHandler } from "./inbox.ts";
+import { intentEditHandler, intentReadHandler, intentStopAskingHandler } from "./intent.ts";
 import { launchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
@@ -49,4 +50,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/launch-context", launchContextHandler(deps, app));
   app.post("/dispatch/tasks/:taskId/send", sendHandler(deps, app));
+  app.get("/dispatch/tasks/:taskId/intent", intentReadHandler(deps));
+  app.post("/dispatch/tasks/:taskId/intent", intentEditHandler(deps));
+  app.post("/dispatch/tasks/:taskId/intent-stop-asking", intentStopAskingHandler(deps));
 }

@@ -108,7 +108,7 @@ async function startDesktopDaemon(application: Awaited<ReturnType<typeof launchD
 /** A profile with Control other sessions on and a default repository, authored over HTTP. */
 function createControlProfile(daemon: DaemonHandle): Promise<{ id: string; revision: number }> {
   return api(daemon, "/api/residents/profiles", {
-    settings: {
+    settings: { loop: { enabled: true },
       identity: { name: PROFILE },
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },

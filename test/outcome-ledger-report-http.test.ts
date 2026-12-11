@@ -61,12 +61,28 @@ function runningTask(f: Fixture, name: string, over: Partial<Task> = {}): { task
   return { task, repo, agentSessionId: `agent:${name}` };
 }
 
-/** A `request_plan_decisions` review row, resolved however the test needs. */
-function review(id: string, sessionId: string, over: { status?: string; resolvedBy?: string | null; kind?: string } = {}): string {
+/**
+ * A `request_plan_decisions` review row, resolved however the test needs. `approve` names the
+ * memory slugs whose decisions the human answered `add`, as the retro skill files them.
+ */
+function review(
+  id: string,
+  sessionId: string,
+  over: { status?: string; resolvedBy?: string | null; kind?: string; approve?: readonly string[] } = {},
+): string {
+  const slugs = over.approve ?? [];
+  const decisions = slugs.map((slug) => ({
+    id: slug, question: `Commit ${slug}?`, allowOther: true,
+    options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }],
+  }));
+  const selections = slugs.map((slug) => ({ decisionId: slug, selected: ["add"], other: null }));
   openDb()
-    .prepare(`INSERT INTO reviews (id, session_id, kind, title, body, status, resolved_by, created_at, resolved_at)
-      VALUES (?, ?, ?, 'Retro', '# Retro', ?, ?, 1, 2)`)
-    .run(id, sessionId, over.kind ?? "plan-decisions", over.status ?? "answered", over.resolvedBy === undefined ? "human" : over.resolvedBy);
+    .prepare(`INSERT INTO reviews (id, session_id, kind, title, body, status, resolved_by, created_at, resolved_at, decisions, selections)
+      VALUES (?, ?, ?, 'Retro', '# Retro', ?, ?, 1, 2, ?, ?)`)
+    .run(
+      id, sessionId, over.kind ?? "plan-decisions", over.status ?? "answered", over.resolvedBy === undefined ? "human" : over.resolvedBy,
+      slugs.length ? JSON.stringify(decisions) : null, slugs.length ? JSON.stringify(selections) : null,
+    );
   return id;
 }
 
@@ -123,12 +139,12 @@ test("authentication, attribution and the bounded body", async (t) => {
 test("a committed report filed before completion waits, then the completion settles the row and writes its lessons", async (t) => {
   const f = setup(t);
   const caller = runningTask(f, "before");
-  const body = "---\ncategory: tooling-trap\n---\n\n# Before\n";
+  const body = "---\ncategory: tooling-trap\napproval: rv-before\n---\n\n# Before\n";
   const sha = caller.repo.commit("docs(memory): before", {
     [`${MEMORY}/before.md`]: body,
     [`${MEMORY}/MEMORY.md`]: "# Memory index\n",
   });
-  const reviewId = review("rv-before", "sdk:before");
+  const reviewId = review("rv-before", "sdk:before", { approve: ["before"] });
 
   const filed = await report(f, caller, { result: "committed", reviewId, commits: [sha.slice(0, 10)] });
   assert.equal(filed.status, 200);
@@ -155,7 +171,7 @@ test("a committed report filed before completion waits, then the completion sett
     { ...lesson, updatedAt: 0 },
     {
       outcomeId: row.id, taskId: "before", repoRoot: caller.repo.root, path: `${MEMORY}/before.md`, change: "added",
-      contentSha256: sha256(body), commit: sha, reviewId, state: "committed", approval: null, prUrl: null, mergeSha: null,
+      contentSha256: sha256(body), commit: sha, reviewId, state: "committed", approval: reviewId, prUrl: null, mergeSha: null,
       publishedAt: null, publishedSha256: null, receiptProblem: null, approvedAt: reportedAt, committedAt: reportedAt, updatedAt: 0,
     },
   );

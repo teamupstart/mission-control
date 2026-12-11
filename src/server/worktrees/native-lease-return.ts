@@ -1,4 +1,4 @@
-import { POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { retainedArchiveDependencies } from "./ignored-sweep.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { lstat } from "node:fs/promises";
@@ -17,6 +17,17 @@ import {
 // applies the ignored-file policy under the slot lock before and after resetting to the remote default.
 export function ignoredSweepMode(): "off" | "report-only" | "enforce" {
   return featureEnabled(POOLED_SWEEP_FLAG_ID) ? nativeLeaseAutoReturnMode() : "off";
+}
+
+/**
+ * Whether native pool slots keep only their prepared layer between leases. Read once at the
+ * start of each acquire, return and reconcile operation, never cached across operations. While
+ * it is on it takes precedence over `ignoredSweepMode()` for native slots only: the sweep, its
+ * evidence batches, its report-only mode and the Go scan do not run on them. Disposable Git
+ * checkouts still follow `ignoredSweepMode()`.
+ */
+export function leaseOwnedSlotState(): boolean {
+  return featureEnabled(LEASE_OWNED_SLOT_STATE_FLAG_ID);
 }
 
 export type NativeLeaseReturnMode = "report-only" | "enforce";

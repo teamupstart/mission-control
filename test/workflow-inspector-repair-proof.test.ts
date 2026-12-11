@@ -1,6 +1,6 @@
 /**
  * The durable proof a completed run needs before its terminal Inspector-only repair can own the
- * author's next idle. `session-action-runtime.test.ts` drives the accepted shape end to end;
+ * author's next idle. `session-action-runtime-idle-handoff.test.ts` drives the accepted shape end to end;
  * these are the unproven and unclean shapes the runtime cannot reach on purpose, each of which
  * must fail closed into an ordinary review. The last tests pin the Git facts the claim compares
  * against a real checkout.

@@ -156,6 +156,23 @@ test("mctl status fails quietly for a program, and says why for a person", async
   }
 });
 
+test("mctl status tells a person which of its failures happened, so the fix is the right one", async () => {
+  const cases: Array<[string, () => Promise<Response>, RegExp]> = [
+    ["down", async () => { throw new Error("ECONNREFUSED"); }, /did not answer at http:\/\/127\.0\.0\.1:7999 \(is the app running\?\)/],
+    ["flag off", answer({ error: "This feature is disabled.", feature: "headless-mode" }, 404), /headless mode is off \(run `mctl setup`/],
+    ["bad token", answer({ error: "unauthorized" }, 401), /the daemon refused the token \(run `mctl doctor`\)/],
+    ["other status", answer({ error: "boom" }, 500), /the daemon answered HTTP 500/],
+    ["no global block", answer({ items: [] }), /not one this mctl reads/],
+    ["not JSON", async () => new Response("<html>", { status: 200 }), /not one this mctl reads/],
+  ];
+  for (const [name, reply, says] of cases) {
+    const c = capture(reply);
+    assert.equal(await runCli(["status"], c.io), 1, name);
+    assert.deepEqual(c.out, [], name);
+    assert.match(c.err.join(""), says, name);
+  }
+});
+
 test("mctl status gives up within its short timeout instead of hanging a statusline", async () => {
   const hang = capture((_url, init) => new Promise<Response>((_resolve, reject) => {
     init!.signal!.addEventListener("abort", () => reject(new Error("aborted")));

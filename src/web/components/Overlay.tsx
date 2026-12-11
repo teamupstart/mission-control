@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { DIALOG_DEFAULT_SELECTOR, fieldDefaultButton } from "../lib/dialog-default.ts";
 
 /**
  * The shared overlay primitive, and the single source of truth for "is an overlay open".
@@ -92,6 +93,9 @@ export const OVERLAY_IDS = {
   // A resident profile's confirmation before it imports all native MCP sources. Opened over the
   // Residents editor, so the fleet's `k` and `r` must not reach a session behind it.
   residentMcpAllSources: "resident-mcp-all-sources",
+  // A resident profile's confirmation before a save switches it between a loop and on call,
+  // offering to restart its live runs on the new revision. Opened over the Residents editor.
+  residentModeChange: "resident-mode-change",
   // A resident profile's durable state files, read over the Residents editor.
   residentState: "resident-state",
   // Settings > GitHub Inspector's read-only findings for one pull request.
@@ -423,12 +427,19 @@ export function Overlay({
       // otherwise the first visible question is next. Do not skip a disabled default to
       // submit a different question. Native form submit buttons already declare a default;
       // non-form actions opt in with data-dialog-default, independent of their styling.
-      const selector = 'button[data-dialog-default], button[type="submit"]';
+      // Which buttons qualify is `lib/dialog-default.ts`'s rule, shared with the split inbox.
+      const selector = DIALOG_DEFAULT_SELECTOR;
+      // A field can name the button its own Cmd+Enter belongs to (a reply box and its Send
+      // reply), which outranks the dialog's default while the field has focus. Its words would
+      // otherwise go unsent while the default acted on something else. A field whose button is
+      // disabled (an empty reply) does nothing, as a disabled default does.
+      const fieldButton = fieldDefaultButton(document.activeElement);
       const focused = document.activeElement?.closest("[data-dialog-action-scope], form");
       const scope = focused && panel.contains(focused) && focused.querySelector(selector) ? focused : panel;
-      const button = [...scope.querySelectorAll<HTMLButtonElement>(
-        selector,
-      )].find((candidate) =>
+      const candidates = fieldButton && panel.contains(fieldButton)
+        ? [fieldButton]
+        : [...scope.querySelectorAll<HTMLButtonElement>(selector)];
+      const button = candidates.find((candidate) =>
         candidate.closest(".modal-backdrop") === panel.parentElement &&
         !candidate.closest("[inert]") &&
         candidate.getClientRects().length > 0 &&

@@ -1210,12 +1210,82 @@ place the engine's control verbs go; filling it must not restructure the header 
 
 ## Who may change a Goal's objective
 
-A session Goal's `objective`, `text`, `source` and `objectiveVersion` have exactly two writers.
-`Registry.captureAcceptedPrompt` seeds a provisional objective (`source: "heuristic"`, version 1)
-from the first substantive instruction, and only while the Goal has no objective yet. After that,
-only the goal refiner changes them. Adopting a different deliverable requires an `initial`,
-`amend` or `replace` relationship. The refiner can also record an explicit operator handoff
-restriction and advance the objective version while the relationship stays `unclear`.
+Every change to a session Goal's `objective` goes through one writer,
+`Registry.prepareIntentChange` (or `applyIntentChange`, which prepares, persists and publishes in
+one call). `prepareIntentChange` builds the next Goal and, when the objective text changes, its
+row in `session_intent_changes`. `persist()` commits the Goal row, any steering notes and the log
+row together and joins a transaction that is already open. `publish()` then updates the in-memory
+Goal and its sessions' cards. `Registry.upsertGoal` (`mergeGoal`) throws on an objective change,
+so a write that skips the log fails loudly. The log row records `origin` (`INTENT_CHANGE_ORIGINS`
+in `src/shared/intent.ts`, append-only), `actor`, `surface`, `clicked`, the previous and new
+text and versions. A write that leaves the objective equal logs no row.
+
+The callers after phase 1 of `docs/plans/editable-intent`:
+
+- `Registry.captureAcceptedPrompt` seeds a provisional objective (`source: "heuristic"`,
+  version 1) from the first substantive instruction, only while the Goal has no objective yet.
+  Origin `opening`, actor `daemon`.
+- The goal refiner, through `Registry.resolveGoal`: `initial` logs `opening`, `amend` logs
+  `amend_auto`, `replace` logs `replace_auto`, and a change that differs only in the handoff line
+  logs `handoff_update`, all with actor `classifier`. Adopting a different deliverable requires
+  an `initial`, `amend` or `replace` relationship. The refiner can also record an explicit
+  operator handoff restriction and advance the objective version while the relationship stays
+  `unclear`.
+- A relayed amendment the operator confirmed (`Registry.prepareConfirmedAmendment`):
+  `relayed_amendment`, source `relayed`, actor `human`, surface `desktop`, clicked.
+- The operator's edit and revert, `editIntent` in `src/server/intent/edit.ts`, the one edit
+  path for both `PUT /api/sessions/:id/intent` and `mctl`'s `POST /dispatch/tasks/:taskId/intent`:
+  `operator_edit` or `revert`, clicked, relationship `replace`, a new `objectiveVersion` (a
+  revert never rewinds it), the operator-confirmed fields set. Instructions still waiting for
+  the refiner become steering notes with the rationale prefix `Superseded by your edit:`. Only
+  the newest text change, made with no click and with earlier text, can be reverted
+  (`revertableIntentChange`). The `/api` door is the operator's alone (`isIntentOperator` in
+  `src/server/operator-caller.ts`): an agent, a session acting through session control and
+  Foreman are refused. A desktop click armed with `intentClick` labels the change `desktop`;
+  otherwise it is `browser`.
+- The carry-over seed (phase 5), in `Registry.captureAcceptedPrompt` through
+  `seedCarriedIntent`: with `editable-intent` on, a conversation with no objective whose session
+  has a task starts from `newestTaskIntentChange` (the task's newest row from another
+  conversation, other than a stop-asking row) when that row is newer than `tasks.intent_edited_at`,
+  or than the task's creation when the prompt was never edited. Origin `carry_over`, actor
+  `daemon`, unclicked, version 1, followed by an intent notice. It never writes `tasks.intent`.
+  When the first instruction is the task's dispatched prompt (the launch marker's echo
+  fingerprint, or `Task.intent`), its revision is resolved as steering in the same write, with
+  the rationale prefix `Carried over:`. Otherwise it stays queued and the refiner classifies it
+  without forcing `initial`, because `Registry.intentCarriedOver` reads the conversation's first
+  row as `carry_over`.
+
+Phase 2 (`src/server/intent/proposals.ts`) adds these:
+
+- An accepted intent card, `resolveIntentProposal` through `prepareAccept`: `proposal_accepted`,
+  the card's source (`classifier` or `session`), actor `human` or `mctl`, clicked, the
+  operator-confirmed fields set. A classifier card's instruction resolves with it and the
+  instructions queued behind it resume. It is the one answer path for the
+  `decide-intent-proposal` decision, from the dashboard's resolve route and `mctl`'s
+  `/dispatch/answers` alike; an editable-intent operator test (`isIntentOperator`) guards the
+  `/api` door, and any actor but the operator or `mctl` is refused with 403.
+- A session's own proposal under the task's stop-asking grant, `proposeSessionIntent`:
+  `proposal_auto_approved`, source `session`, actor `session:<id>`, unclicked.
+- `editIntent` closes the conversation's open card as superseded in the transaction of its write.
+
+Two writes change no objective and so log no row through the writer: `Registry.prepareIntentKeep`
+(a card's **Keep**, a dismissal, or Accept with the current text; for a classifier card it records
+the instruction as one steering note with the rationale prefix `Kept by you:`, and it sets the
+operator-confirmed fields), and the refiner's `unclear` verdict under a stop-asking grant, which
+resolves as steering with the prefix `Kept automatically:` and no operator-confirmed fields. While
+an intent card is open for a conversation the refiner classifies nothing for it, and for a judged
+session with the preview on a `replace` or `unclear` verdict files a card instead of writing. A
+stop-asking grant or revoke writes its row directly through `insertSessionIntentChange`
+(`stop_asking_granted`, `stop_asking_revoked`, equal versions, clicked), from the card's answer
+or `setIntentStopAsking` in `src/server/intent/stop-asking.ts`. With the preview on, the accept
+route answers 409 while an intent card is open for the conversation.
+
+After an operator's edit or revert the session is sent an intent notice through
+`sendIntentNotice` (`src/server/intent/notice.ts`), the only sender of a turn with origin
+`intent`. The turn is queued through the composer outbox, so the Goal pipeline never captures
+it as an instruction, and the row records the notice as `sent` or `skipped`. Log rows that name
+a task are deleted with the task; a task-less row goes with its conversation's Goal row.
+
 `openingPrompt` is write-once.
 
 `POST /api/sessions/:id/goal/accept` (`Registry.acceptGoalObjective`) is a person's exit from a

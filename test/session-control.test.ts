@@ -11,6 +11,7 @@ import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-session-control-");
 process.env.MISSION_HOME = home;
@@ -1516,7 +1517,7 @@ async function amendmentFixture(t: import("node:test").TestContext) {
   f.registry.setSessionControlEnabled(f.caller.id, true);
   const task = mkTask({ id: `task-${f.target.id}`, kind: "ship", status: "running", sessionId: f.target.id, repoRoot: home });
   f.registry.upsertTask(task);
-  const seed = (objective: string, sessionId = f.target.id) => f.registry.upsertGoal(sessionId, {
+  const seed = (objective: string, sessionId = f.target.id) => seedGoal(f.registry, sessionId, {
     objective, prompt: objective, promptRevision: 1, objectiveVersion: 1, resolvedPromptRevision: 1, relationship: "initial",
   });
   const original = seed("Limit voice to two minutes.")!;
@@ -2068,7 +2069,7 @@ test("relayed Goal delivery with an unverified terminal submission succeeds with
     terminals: [mkMuxHandle({ backend: "cmux", paneId: "fixture-surface" })] }]);
   f.registry.bindLaunchedAgentSession(id, "claude", "fixture-cmux-conversation");
   f.registry.upsertTask({ ...f.task, id: "task-cmux", sessionId: id });
-  const original = f.registry.upsertGoal(id, { objective: "two minutes", prompt: "two minutes", promptRevision: 1,
+  const original = seedGoal(f.registry, id, { objective: "two minutes", prompt: "two minutes", promptRevision: 1,
     resolvedPromptRevision: 1, objectiveVersion: 1, relationship: "initial" })!;
   const text = "Extend the maximum to five minutes.";
   const response = await f.act({ action: "propose_goal_amendment", text, edit: { replaces: "two", replacement: "five" } }, id);

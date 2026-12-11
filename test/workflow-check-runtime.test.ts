@@ -14,7 +14,7 @@
 import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitIn, originAndCloneAt, seedGitRepo } from "./helpers/git-fixture.ts";
 import type { PublishedWorkflowGraph, WorkflowCheckSlot, WorkflowContextSnapshot } from "../src/shared/workflow.ts";
@@ -46,6 +46,8 @@ const { processStartIdentity, checkRuntimeSupport } = await import("../src/serve
 const { run: runCommand, stubRun } = await import("../src/server/util/exec.ts");
 const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+const { LEASE_OWNED_SLOT_STATE_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 // The Git provider's interrupted-removal repair writes through the anchored native addon.
 ensureNativeStateLockAddon();
 
@@ -1847,4 +1849,243 @@ test('an already aborted check acquires no worktree and never reaches platform l
   assert.deepEqual(calls, []);
   assert.deepEqual(f.pool.calls, []);
   assert.deepEqual(liveRows(), []);
+});
+
+// ---- Lease-owned slot state: a proved run's result stands ------------------
+
+
+/**
+ * A native pool over a real clone, whose hand-back can be made to fail: while `failProbe` is
+ * set, the remote-default probe every return asks first answers as a timeout, which leaves the
+ * slot leased and the lease live, exactly as the field's 30-second probe timeout does.
+ */
+function provedRunHarness(prefix: string, command: (leasePath: string) => Promise<void> | void = () => {},
+  emptiness: CheckSpawnOutcome["emptiness"] = "empty", exitCode = 0) {
+  const { clone: repoRoot } = originAndCloneAt(mkdtempSync(join(home, prefix)));
+  const headSha = gitIn(repoRoot, "rev-parse", "HEAD");
+  const failProbe = { value: true };
+  let now = Date.now();
+  const pool = new WorktreeManager(db, {
+    occupancy: async paths => new Map(paths.map(path => [path, { status: "known", occupants: [] }])),
+    git: new NativeWorktreeGit(async (bin, args, options) => {
+      if (failProbe.value && args.slice(2).join(" ") === "ls-remote --symref origin HEAD") {
+        return { ...stubRun({ code: 1, stdout: "", stderr: "" }), outcomeUnknown: true, timedOut: true };
+      }
+      return runCommand(bin, args, options);
+    }),
+  });
+  const leases = new CheckLeaseManager(db, { manager: pool, now: () => now });
+  const runtime = new CheckRuntime(leases, {
+    leaseStore: leaseRows,
+    platform: () => ({ supported: true, note: "" }),
+    supervise: async (request) => {
+      await command(request.leasePath);
+      return { result: { kind: "exited", exitCode, output: exitCode === 0 ? "42 passing\n" : "1 failing\n", truncatedBytes: 0 }, emptiness, supervisor: null };
+    },
+  });
+  /** Let the hand-back succeed and reclaim the lease, so no test ends holding it. */
+  const settle = async () => {
+    failProbe.value = false;
+    now += 3_600_000;
+    await leases.reclaimLeaked(async () => "empty");
+    await pool.settleReplacements();
+    await pool.stop();
+  };
+  return { repoRoot, headSha, pool, leases, runtime, failProbe, settle };
+}
+
+function provedRunRequest(h: { repoRoot: string; headSha: string }) {
+  return { slot: "test" as const, command: PASSES, repoRoot: h.repoRoot, workingSubpath: "", headSha: h.headSha };
+}
+
+test("lease-owned slot state: a proved run whose hand-back fails reports exited 0 with handBack", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const h = provedRunHarness("proved-run-");
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "exited", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "exited" && outcome.exitCode, 0);
+    assert.match(outcome.kind === "exited" ? outcome.handBack?.reason ?? "" : "", /could not be handed back/);
+    // Nothing was given up to report it: the lease stays live for reclamation's retries.
+    assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returning");
+    assert.equal(h.leases.unresolvedLeaseForNode(ref.submissionId, ref.nodeId), true);
+  } finally {
+    await h.settle();
+  }
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
+
+test("lease-owned slot state: a proved run that failed keeps its failing exit when the hand-back fails", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const h = provedRunHarness("proved-failing-run-", () => {}, "empty", 1);
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "exited", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "exited" && outcome.exitCode, 1, "a failing verdict stands too");
+    assert.match(outcome.kind === "exited" ? outcome.output : "", /1 failing/);
+    assert.match(outcome.kind === "exited" ? outcome.handBack?.reason ?? "" : "", /could not be handed back/);
+  } finally {
+    await h.settle();
+  }
+});
+
+test("lease-owned slot state off: the same failed hand-back still withholds the result", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const h = provedRunHarness("proved-run-off-");
+  try {
+    const outcome = await h.runtime.executorFor(attemptRef())(provedRunRequest(h));
+    assert.equal(outcome.kind, "infrastructure");
+    assert.equal(outcome.kind === "infrastructure" && outcome.cleanupFailed, true);
+    assert.match(outcome.kind === "infrastructure" ? outcome.reason : "", /exited 0, but its result is withheld/);
+  } finally {
+    await h.settle();
+  }
+});
+
+for (const [unproved, command, emptiness] of [
+  ["a HEAD the command moved", (path: string) => {
+    gitIn(path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+      "commit", "-q", "--allow-empty", "-m", "moved under the check");
+  }, "empty"],
+  ["a lease the pool no longer names", () => {
+    db.prepare("UPDATE worktree_slots SET active_owner_key = 'another-attempt' WHERE active_owner_kind = 'check'").run();
+  }, "empty"],
+  ["a process that outlived the command", () => {}, "not-empty"],
+] as const) {
+  test(`lease-owned slot state: ${unproved} keeps the withhold path`, async (t) => {
+    overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+    const h = provedRunHarness("unproved-run-", command, emptiness);
+    const ref = attemptRef();
+    try {
+      const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+      assert.equal(outcome.kind, "infrastructure", JSON.stringify(outcome));
+      assert.equal(outcome.kind === "infrastructure" && outcome.cleanupFailed, true);
+    } finally {
+      if (unproved === "a lease the pool no longer names") {
+        // The row cannot be reclaimed through a pool that no longer names it; drop it by hand.
+        db.prepare("UPDATE workflow_check_leases SET cleanup_state = 'lost' WHERE attempt_id = ?").run(ref.attemptId);
+      }
+      await h.settle();
+    }
+  });
+}
+
+/**
+ * A directory a test makes read-only so the return cannot delete what is in it. Root ignores
+ * directory permissions, so these cases are skipped there. `restore` makes it writable again
+ * before the harness settles, whatever an assertion did first.
+ */
+const READ_ONLY_DIRECTORIES_ENFORCED = process.getuid?.() !== 0;
+
+function readOnlyOutput() {
+  const locked: string[] = [];
+  return {
+    make(path: string) {
+      const directory = join(path, "locked", "read-only");
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "file"), "kept");
+      chmodSync(directory, 0o555);
+      locked.push(directory);
+    },
+    restore() {
+      for (const directory of locked) if (existsSync(directory)) chmodSync(directory, 0o755);
+    },
+  };
+}
+
+test("lease-owned slot state: a hand-back that quarantines lets the lease go to the pool's rebuild",
+  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  // The command leaves ignored output that cannot be deleted, so the return quarantines the slot.
+  const output = readOnlyOutput();
+  const h = provedRunHarness("quarantined-hand-back-", (path) => output.make(path));
+  appendFileSync(join(h.repoRoot, ".git", "info", "exclude"), "\nlocked/\n");
+  h.failProbe.value = false;
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "exited", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "exited" && outcome.exitCode, 0, "the verdict stands");
+    // The pool took the slot over, and the check row still says its worktree is being cleaned up.
+    const handBack = outcome.kind === "exited" ? outcome.handBack : undefined;
+    assert.equal(handBack?.ok, false);
+    assert.match(handBack?.reason ?? "", /^the slot is being rebuilt: /);
+    assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+    const [slot] = h.pool.store.slots().filter(row => row.activeOwnerKey === ref.attemptId);
+    assert.equal(slot?.state, "quarantined");
+    // Its lease is stale now: once the files can be removed, maintenance rebuilds the slot.
+    output.restore();
+    assert.equal((await h.pool.rebuildSlot(slot!.id, "fixture")).outcome, "refused",
+      "an observation quarantine first gets its recovery window");
+    db.prepare("UPDATE worktree_slots SET quarantine_category = 'state' WHERE id = ?").run(slot!.id);
+    assert.equal((await h.pool.rebuildSlot(slot!.id, "fixture")).outcome, "removed");
+    assert.equal(existsSync(slot!.path), false);
+  } finally {
+    output.restore();
+    await h.settle();
+  }
+});
+
+test("lease-owned slot state: an unproved run whose hand-back quarantines is still withheld",
+  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  // The command moves HEAD, so the run is not proved, and leaves files the return cannot delete.
+  const output = readOnlyOutput();
+  const h = provedRunHarness("unproved-quarantined-hand-back-", (path) => {
+    gitIn(path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+      "commit", "-q", "--allow-empty", "-m", "moved under the check");
+    output.make(path);
+  });
+  appendFileSync(join(h.repoRoot, ".git", "info", "exclude"), "\nlocked/\n");
+  h.failProbe.value = false;
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "infrastructure", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "infrastructure" && outcome.cleanupFailed, true);
+    assert.match(outcome.kind === "infrastructure" ? outcome.reason : "",
+      /exited 0, but its result is withheld .*the pool took its slot to rebuild it/);
+    const [slot] = h.pool.store.slots().filter(row => row.activeOwnerKey === ref.attemptId);
+    assert.equal(slot?.state, "quarantined", "the pool still rebuilds the slot");
+  } finally {
+    output.restore();
+    await h.settle();
+  }
+});
+
+test("lease-owned slot state: the engine reports a proved run's verdict instead of blocking on cleanup", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const h = provedRunHarness("proved-run-engine-");
+  const id = "proved-run-engine";
+  const store = seedCheckRun(id, h.repoRoot, h.headSha);
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const engine = new WorkflowEngine(store, () => {}, {
+    workflowPolicy: () => ({
+      liveEnabled: false, repoAllowlist: [h.repoRoot], kindWorkflowDefaults: {},
+      retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
+    }),
+    workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1, defaultCommand: PASSES }),
+    checkDeps: attempt => ({ execute: h.runtime.executorFor(attempt) }),
+    unresolvedCheckLease: (submission, node) => h.leases.unresolvedLeaseForNode(submission, node),
+  });
+  engine.start();
+  try {
+    engine.activateSubmission(submissionId);
+    await waitFor(() => store.getRun(runId)?.status === "completed" || store.getRun(runId)?.status === "blocked",
+      "the run never settled", 60_000);
+    assert.equal(store.getRun(runId)?.status, "completed", store.getRun(runId)?.currentPhase);
+    assert.ok(!store.listEvents(runId).some(event => event.kind === "check_cleanup_unresolved"));
+    const attempt = store.latestAttemptForNode(submissionId, "gate")!;
+    const output = attempt.output as { status?: string; handBack?: { ok: boolean; reason: string } };
+    assert.equal(output.status, "passed");
+    assert.equal(output.handBack?.ok, false);
+    assert.match(output.handBack?.reason ?? "", /could not be handed back/);
+  } finally {
+    await engine.stop();
+    await h.settle();
+  }
 });

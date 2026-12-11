@@ -38,7 +38,7 @@ import { tmpdir } from "node:os";
  * with a permanently empty conversation. Writing that file is half of what this does.
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -88,7 +88,14 @@ function sessionIdForCwd() {
   ].join("-");
 }
 const RESUME_ID = argvValue("--resume");
-const SESSION_ID = process.env.MC_E2E_SESSION_ID ?? RESUME_ID ?? sessionIdForCwd();
+/**
+ * A spec that needs a task's SECOND conversation in a reused worktree writes the record dir's
+ * `fresh-session-ids` marker: each launch then mints its own id, as the real CLI does, instead of
+ * the cwd's stable one, which would hand the new conversation the old one's note and Goal.
+ */
+const FRESH_SESSION_IDS = process.env.MC_E2E_RECORD_DIR !== undefined
+  && existsSync(join(process.env.MC_E2E_RECORD_DIR, "fresh-session-ids"));
+const SESSION_ID = process.env.MC_E2E_SESSION_ID ?? RESUME_ID ?? (FRESH_SESSION_IDS ? randomUUID() : sessionIdForCwd());
 // Put the hard-limit diagnostic beyond the provider error text retained by the daemon.
 const TOKEN_REFUSAL_DIAGNOSTIC = `${"provider detail ".repeat(24)}prompt exceeds model token limit`;
 
@@ -907,6 +914,32 @@ function headlessAnswer(prompt) {
         goal: "Ship the steering context feature", focus: objective,
         reason: "The human deferred a step while its harness is broken" });
     }
+    // An amendment that keeps the current objective as its prefix: the classifier's own change
+    // to the intent, with no click, which the Intent tab logs and offers to revert.
+    if (objective.includes("E2E_AMEND_EXTEND")) {
+      const current = prompt.match(/## Current durable objective\n([\s\S]*?)\n\n## /)?.[1]?.trim() || "Complete the e2e task";
+      const amended = `${current} and its changelog`;
+      return JSON.stringify({ relationship: "amend", objective: amended, goal: amended,
+        focus: "Add the changelog", reason: "The human added the changelog to the deliverable" });
+    }
+    // Steering that keeps the current objective. Paired with a handoff restriction such as
+    // "Do not open a PR." in the same turn, the refiner adds the operator's hold to the intent
+    // itself: a change with no click whose revert would lift that hold.
+    if (objective.includes("E2E_STEER_KEEP")) {
+      const current = prompt.match(/## Current durable objective\n([\s\S]*?)\n\n## /)?.[1]?.trim() || "Complete the e2e task";
+      return JSON.stringify({ relationship: "steer", objective: current, goal: current,
+        focus: "Keep going", reason: "The human steered without changing the deliverable" });
+    }
+    // A replacement: the objective is the text after the marker. In a judged session (Foreman
+    // invited, or a workflow bound) with the editable-intent preview on, this opens an intent
+    // card instead of moving the intent; under the task's stop-asking grant it applies with no
+    // click (docs/plans/editable-intent, phase 2).
+    if (objective.includes("E2E_INTENT_REPLACE")) {
+      const replaced = objective.slice(objective.indexOf("E2E_INTENT_REPLACE") + "E2E_INTENT_REPLACE".length).trim()
+        || "Replace the e2e task";
+      return JSON.stringify({ relationship: "replace", objective: replaced, goal: replaced,
+        focus: replaced, reason: "The human replaced the deliverable" });
+    }
     // A pick between offered options, misread as an amendment whose objective does not keep
     // the current one as its prefix: the shape that used to latch a session's goal for good.
     if (objective.includes("E2E_AMEND_SHRINK")) {
@@ -1108,6 +1141,30 @@ function appendQueuedCommand(prompt) {
       attachment: { type: "queued_command", commandMode: "prompt", origin: null, prompt, timestamp },
     })}\n`,
   );
+}
+
+/**
+ * The records Claude Code writes between a request and its final when the model runs two
+ * tools at once and a hook reports back, in the CLI's own shapes: each tool result hangs
+ * off its own `tool_use` record, the later-finishing result is written last, and a
+ * scaffolding attachment continues the parent chain. Returns the record the final follows.
+ */
+function appendParallelChecks(parentUuid) {
+  const tool = (id, command, parent) => appendTurn("assistant",
+    [{ type: "tool_use", id, name: "Bash", input: { command } }], { parentUuid: parent }, { stop_reason: "tool_use" });
+  const result = (id, source) => appendTurn("user", [{ type: "tool_result", tool_use_id: id, content: "ok" }],
+    { parentUuid: source, sourceToolAssistantUUID: source, toolUseResult: { stdout: "ok" } });
+  const lint = tool("toolu_parallel_lint", "npm run lint", parentUuid);
+  const typecheck = tool("toolu_parallel_typecheck", "npm run typecheck", lint);
+  result("toolu_parallel_typecheck", typecheck);
+  const finishedLast = result("toolu_parallel_lint", lint);
+  turn += 1;
+  const attachment = `attachment-${turn}`;
+  appendFileSync(transcriptPath, `${JSON.stringify({
+    type: "attachment", uuid: attachment, parentUuid: finishedLast, isSidechain: false, userType: "external",
+    timestamp: new Date().toISOString(), attachment: { type: "edited_text_file", filename: "README.md", snippet: "" },
+  })}\n`);
+  return attachment;
 }
 
 // --- the control protocol -------------------------------------------------------------
@@ -2317,8 +2374,13 @@ rl.on("line", (line) => {
       return;
     }
     if (prompt.includes("spoken adapter probe")) {
+      const finalRecord = workProbe ? { parentUuid: userId } : {};
+      const parallelChecks = workProbe && prompt.includes("with parallel checks");
       beginHeldTurn(import("./spoken-reply-probe.mjs").then(({ probeFinal, stdioBridge }) =>
-        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))), { stop_reason: "end_turn" }, workProbe ? { parentUuid: userId } : {});
+        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))).then((text) => {
+        if (parallelChecks) finalRecord.parentUuid = appendParallelChecks(userId);
+        return text;
+      }), { stop_reason: "end_turn" }, finalRecord);
       return;
     }
     if (prompt.startsWith("Show the fixture receipt example")) {

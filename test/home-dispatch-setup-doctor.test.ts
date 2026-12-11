@@ -19,23 +19,29 @@ import { refuseCheckoutDestination, stageMod } from "../src/server/mod-stage.ts"
 import { createFakeClaude, createFakeDaemon, type FakeClaude, type FakeDaemon } from "./helpers/home-dispatch-fakes.ts";
 import { tempDir } from "./temp-root.mjs";
 
-const MOD_ID = "mission-control@mission-control";
+/** What setup installs by default: v2. */
+const MOD_ID = "mission-controller@mission-control";
+const V1_ID = "mission-control@mission-control";
 
-/** A mod build with the layout `npm run build:mod` writes, at a chosen version. */
+/** A mod build with the layout `npm run build:mod` writes, at a chosen version: the v2 plugin only. */
+const PLUGINS = ["mission-controller"] as const;
+
 function writeModBuild(root: string, version: string, bundle = 'fetch("/api/health"); fetch("/dispatch/inbox");', record = true): void {
   mkdirSync(join(root, ".claude-plugin"), { recursive: true });
-  mkdirSync(join(root, "mission-control", ".claude-plugin"), { recursive: true });
-  mkdirSync(join(root, "mission-control", "hooks"), { recursive: true });
   writeFileSync(
     join(root, ".claude-plugin", "marketplace.json"),
-    JSON.stringify({ name: "mission-control", owner: { name: "Mission Control" }, plugins: [{ name: "mission-control", source: "./mission-control", version }] }),
+    JSON.stringify({ name: "mission-control", owner: { name: "Mission Control" }, plugins: PLUGINS.map((name) => ({ name, source: "./" + name, version })) }),
   );
-  writeFileSync(join(root, "mission-control", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "mission-control", version }));
-  writeFileSync(join(root, "mission-control", "hooks", "register.js"), bundle);
-  // What `build:mod` records once its source-aware mod-calls check has passed this bundle.
-  if (!record) rmSync(join(root, "mission-control", "hooks", "mod-calls.json"), { force: true });
-  else {
-    writeFileSync(join(root, "mission-control", "hooks", "mod-calls.json"), JSON.stringify({ checked: true, bundleSha256: createHash("sha256").update(bundle).digest("hex") }));
+  for (const name of PLUGINS) {
+    mkdirSync(join(root, name, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(root, name, "hooks"), { recursive: true });
+    writeFileSync(join(root, name, ".claude-plugin", "plugin.json"), JSON.stringify({ name, version }));
+    writeFileSync(join(root, name, "hooks", "register.js"), bundle);
+    // What `build:mod` records once its source-aware mod-calls check has passed this bundle.
+    if (!record) rmSync(join(root, name, "hooks", "mod-calls.json"), { force: true });
+    else {
+      writeFileSync(join(root, name, "hooks", "mod-calls.json"), JSON.stringify({ checked: true, bundleSha256: createHash("sha256").update(bundle).digest("hex") }));
+    }
   }
 }
 
@@ -151,18 +157,18 @@ test("staging publishes by rename: a new inode, no sibling left, and a bad build
     const first = await stageMod({ source, dest });
     assert.equal(first.version, "1.0.0");
     const inodeBefore = statSync(dest).ino;
-    const fileBefore = statSync(join(dest, "mission-control", "hooks", "register.js")).ino;
+    const fileBefore = statSync(join(dest, "mission-controller", "hooks", "register.js")).ino;
 
     writeModBuild(source, "1.1.0", 'fetch("/api/health");');
     const second = await stageMod({ source, dest });
     assert.equal(second.version, "1.1.0");
     assert.notEqual(statSync(dest).ino, inodeBefore, "the published folder is a new inode, never rewritten in place");
-    assert.notEqual(statSync(join(dest, "mission-control", "hooks", "register.js")).ino, fileBefore);
+    assert.notEqual(statSync(join(dest, "mission-controller", "hooks", "register.js")).ino, fileBefore);
     assert.deepEqual(readdirSync(join(dir, "state")), ["mod"], "no staging or old sibling is left behind");
 
-    rmSync(join(source, "mission-control", "hooks", "register.js"));
+    rmSync(join(source, "mission-controller", "hooks", "register.js"));
     await assert.rejects(stageMod({ source, dest }), /not a mod build/);
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.1.0");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.1.0");
     assert.deepEqual(readdirSync(join(dir, "state")), ["mod"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -177,8 +183,8 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.deepEqual(pluginCalls(r.claude).filter((c) => c !== "list" && c !== "validate" && c !== "--help" && c !== "test"), ["marketplace list", "marketplace add", "marketplace list", "install", "marketplace list"]);
     assert.deepEqual(r.claude.state().marketplaces, [join(r.state, "mod")]);
     assert.deepEqual(r.claude.state().plugins.map((p) => [p.id, p.scope, p.enabled, p.version]), [[MOD_ID, "user", true, "2.2.0"]]);
-    assert.ok(existsSync(join(r.state, "mod", "mission-control", ".claude-plugin", "plugin.json")));
-    assert.match(result.out, /ok {4}mod: installed the mod 2\.2\.0 at user scope/);
+    assert.ok(existsSync(join(r.state, "mod", "mission-controller", ".claude-plugin", "plugin.json")));
+    assert.match(result.out, /ok {4}mod: installed the mod mission-controller@mission-control 2\.2\.0 at user scope/);
     assert.match(result.out, /- agents: step not available in this build/);
     assert.match(result.out, /- codex: step not available in this build/);
     assert.match(result.out, /ok {4}doctor: all 16 checks passed/);
@@ -195,7 +201,7 @@ test("a second setup is idempotent: nothing is installed again", async () => {
     const before = pluginCalls(r.claude).length;
     const again = await r.run("setup");
     assert.equal(again.code, 0, again.out + again.err);
-    assert.match(again.out, /the mod 2\.2\.0 is already installed/);
+    assert.match(again.out, /the mod mission-controller@mission-control 2\.2\.0 is already installed/);
     const added = pluginCalls(r.claude).slice(before);
     assert.ok(!added.includes("install") && !added.includes("uninstall") && !added.includes("marketplace add"), added.join(","));
   } finally {
@@ -209,7 +215,7 @@ test("a stale installed build is reinstalled by uninstall and install, never `pl
     r.claude.setInstalledVersion("2.1.0");
     const result = await r.run("setup");
     assert.equal(result.code, 0, result.out + result.err);
-    assert.match(result.out, /replaced 2\.1\.0 with the mod 2\.3\.0/);
+    assert.match(result.out, /replaced 2\.1\.0 with the mod mission-controller@mission-control 2\.3\.0/);
     const calls = pluginCalls(r.claude);
     assert.ok(calls.indexOf("uninstall") < calls.indexOf("install"));
     assert.ok(!calls.includes("update"));
@@ -232,7 +238,7 @@ test("staging refuses inconsistent marketplace and plugin versions", async () =>
     market.plugins[0].version = "2.3.0";
     writeFileSync(manifest, JSON.stringify(market));
     await assert.rejects(stageMod({ source, dest }), /inconsistent marketplace and plugin versions/);
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "2.3.0");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "2.3.0");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -420,7 +426,7 @@ test("doctor names each failing check with its fix and exits 1", async () => {
     // Nothing installed yet: mod-enabled and mod-current cannot pass; the daemon is reachable.
     const fresh = await r.run("doctor");
     assert.equal(fresh.code, 1);
-    assert.match(fresh.out, /FAIL {2}mod-enabled: mission-control@mission-control is not installed\n {8}fix: Run `mctl setup`/);
+    assert.match(fresh.out, /FAIL {2}mod-enabled: mission-controller@mission-control is not installed\n {8}fix: Run `mctl setup`/);
     assert.match(fresh.out, /FAIL {2}mod-calls: no mod bundle/);
 
     assert.equal((await r.run("setup")).code, 0);
@@ -552,7 +558,7 @@ test("the token check says it could not check, and why, when the daemon does not
 
 /** Replaces the staged mod's bundle and its build-time record, as a hand edit or an older build would. */
 function restage(r: Rig, bundle: string, record: boolean | "other"): void {
-  const hooks = join(r.state, "mod", "mission-control", "hooks");
+  const hooks = join(r.state, "mod", "mission-controller", "hooks");
   writeFileSync(join(hooks, "register.js"), bundle);
   const sha = createHash("sha256").update(record === "other" ? "something else" : bundle).digest("hex");
   if (record) writeFileSync(join(hooks, "mod-calls.json"), JSON.stringify({ checked: true, bundleSha256: sha }));
@@ -602,7 +608,7 @@ test("a swap that fails after the old mod is moved aside puts the old mod back a
     };
     await assert.rejects(stageMod({ source, dest, rename: failing }), /disk full/);
     assert.equal(calls >= 3, true, "the old mod was renamed back after the failed publish");
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
     assert.deepEqual(readdirSync(join(dir, "state")), ["mod"], "no staging or old sibling is left behind");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -752,7 +758,7 @@ test("a build whose plugin.json has no usable version is refused before anything
     const dest = join(dir, "state", "mod");
     writeModBuild(source, "1.0.0");
     await stageMod({ source, dest });
-    const pluginJson = join(source, "mission-control", ".claude-plugin", "plugin.json");
+    const pluginJson = join(source, "mission-controller", ".claude-plugin", "plugin.json");
     for (const [contents, reason] of [
       [JSON.stringify({ name: "mission-control" }), /no version/],
       [JSON.stringify({ name: "mission-control", version: "" }), /no version/],
@@ -760,7 +766,7 @@ test("a build whose plugin.json has no usable version is refused before anything
     ] as const) {
       writeFileSync(pluginJson, contents);
       await assert.rejects(stageMod({ source, dest }), reason);
-      assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0", "the working mod is still published");
+      assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0", "the working mod is still published");
       assert.deepEqual(readdirSync(join(dir, "state")), ["mod"], "no staging or old sibling is left behind");
     }
   } finally {
@@ -818,7 +824,7 @@ test("a build that setup's own checks reject never replaces the working mod or i
   const r = await rig();
   try {
     assert.equal((await r.run("setup")).code, 0);
-    const stagedBundle = join(r.state, "mod", "mission-control", "hooks", "register.js");
+    const stagedBundle = join(r.state, "mod", "mission-controller", "hooks", "register.js");
     const working = readFileSync(stagedBundle, "utf8");
     const calls = pluginCalls(r.claude).length;
     const refuse = async (why: string, pattern: RegExp, prepare: () => void) => {
@@ -867,14 +873,14 @@ test("a failed cleanup of the staging copy does not stop the old mod being put b
     const blocked: typeof cp = async (from, to, opts) => {
       await cp(from, to, opts);
       const { chmodSync } = await import("node:fs");
-      chmodSync(join(String(to), "mission-control", "hooks"), 0o500);
+      chmodSync(join(String(to), "mission-controller", "hooks"), 0o500);
     };
     await assert.rejects(stageMod({ source, dest, rename: failing, copy: blocked }), /disk full/);
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0", "the old mod is back");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0", "the old mod is back");
     // The precondition: cleanup really failed, so the staging copy is still there.
     const leftovers = readdirSync(join(dir, "state")).filter((name) => name.includes(".staging-"));
     assert.equal(leftovers.length, 1, "the staging copy could not be removed, so the restore ran despite a failed cleanup");
-    for (const name of leftovers) chmodSync(join(dir, "state", name, "mission-control", "hooks"), 0o700);
+    for (const name of leftovers) chmodSync(join(dir, "state", name, "mission-controller", "hooks"), 0o700);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -891,10 +897,10 @@ test("a build that is invalid once copied is refused before the swap, and the ol
     // The source changed while it was copied: the copy's plugin.json is not what was read before.
     const racing: typeof cp = async (from, to, opts) => {
       await cp(from, to, opts);
-      writeFileSync(join(String(to), "mission-control", ".claude-plugin", "plugin.json"), "{ truncated");
+      writeFileSync(join(String(to), "mission-controller", ".claude-plugin", "plugin.json"), "{ truncated");
     };
     await assert.rejects(stageMod({ source, dest, copy: racing }), /not valid JSON/);
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
     assert.deepEqual(readdirSync(join(dir, "state")), ["mod"], "no staging or old sibling is left behind");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -923,7 +929,7 @@ test("when publishing fails and putting the old mod back fails too, both errors 
       assert.ok(old, "the previous build is kept");
       assert.ok(error.message.includes(join(dir, "state", old)), "its location is named");
       assert.ok(error.message.includes("moved back to " + dest));
-      assert.equal(JSON.parse(readFileSync(join(dir, "state", old, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
+      assert.equal(JSON.parse(readFileSync(join(dir, "state", old, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
       return true;
     });
     assert.equal(existsSync(dest), false);
@@ -1103,7 +1109,7 @@ test("a mod-calls record that is null, an array or a scalar is a failed check, n
   const r = await rig();
   try {
     assert.equal((await r.run("setup")).code, 0);
-    const record = join(r.state, "mod", "mission-control", "hooks", "mod-calls.json");
+    const record = join(r.state, "mod", "mission-controller", "hooks", "mod-calls.json");
     for (const contents of ["null", "[]", "7", '"checked"']) {
       writeFileSync(record, contents);
       const doctor = await r.run("doctor");
@@ -1124,17 +1130,17 @@ test("a backup folder that cannot be removed after a successful publish does not
     await stageMod({ source, dest });
     writeModBuild(source, "1.1.0");
     // The old build cannot be deleted: its hooks folder is read-only.
-    const hooks = join(dest, "mission-control", "hooks");
+    const hooks = join(dest, "mission-controller", "hooks");
     chmodSync(hooks, 0o500);
     try {
       const staged = await stageMod({ source, dest });
       assert.equal(staged.version, "1.1.0", "the publish is reported as the success it was");
       // The precondition: removal really failed, so the backup is still beside the published mod.
       assert.equal(readdirSync(join(dir, "state")).filter((name) => name.startsWith("mod.old-")).length, 1, "the backup could not be removed");
-      assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.1.0");
+      assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.1.0");
     } finally {
       for (const name of readdirSync(join(dir, "state"))) {
-        const old = join(dir, "state", name, "mission-control", "hooks");
+        const old = join(dir, "state", name, "mission-controller", "hooks");
         if (name.startsWith("mod.old-") && existsSync(old)) chmodSync(old, 0o700);
       }
     }
@@ -1227,7 +1233,7 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
   try {
     assert.equal((await r.run("setup")).code, 0);
     const staged = join(r.state, "mod");
-    const pluginJson = join(staged, "mission-control", ".claude-plugin", "plugin.json");
+    const pluginJson = join(staged, "mission-controller", ".claude-plugin", "plugin.json");
 
     // Unreadable: the staged plugin.json is not JSON.
     writeFileSync(pluginJson, "{ not json");
@@ -1270,7 +1276,7 @@ test("a marketplace manifest that is unreadable or does not list the mod is refu
       writeModBuild(source, "1.1.0");
       writeFileSync(manifest, contents);
       await assert.rejects(stageMod({ source, dest }), reason, contents);
-      assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0", "the working mod stays");
+      assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0", "the working mod stays");
       assert.deepEqual(readdirSync(join(dir, "state")), ["mod"]);
     }
   } finally {
@@ -1284,7 +1290,7 @@ test("setup has claude validate the marketplace before the swap, and a refusal l
     r.claude.setInstalledVersion("2.1.0");
     // Refuse only the marketplace root; the plugin folder inside it validates.
     const refuseMarketplace = async (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number }) => {
-      if (args[1] === "validate" && !String(args[2]).endsWith("mission-control")) return { code: 1, stdout: "", stderr: "marketplace.json: unknown field" };
+      if (args[1] === "validate" && !String(args[2]).endsWith("mission-controller")) return { code: 1, stdout: "", stderr: "marketplace.json: unknown field" };
       return realExec(file, args, options);
     };
     const result = await runModStep({ live: false, deps: { env: r.env, exec: refuseMarketplace } });
@@ -1450,7 +1456,7 @@ test("a mod-calls verdict is shared with the closing doctor only after the build
     r.claude.setInstalledVersion("2.1.0");
     // The plugin folder validates, then claude refuses the marketplace: nothing is published.
     const refuseMarketplace = async (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number }) => {
-      if (args[1] === "validate" && !String(args[2]).endsWith("mission-control")) return { code: 1, stdout: "", stderr: "marketplace refused" };
+      if (args[1] === "validate" && !String(args[2]).endsWith("mission-controller")) return { code: 1, stdout: "", stderr: "marketplace refused" };
       return realExec(file, args, options);
     };
     const runCache: NonNullable<Parameters<typeof runModStep>[0]["deps"]>["runCache"] = {};
@@ -1504,7 +1510,7 @@ test("two overlapping stages of the same mod are serialized, so neither removes 
     ]);
     assert.equal(peak, 1, "only one run is staging at a time");
     assert.deepEqual(results.map((r) => r.version).sort(), ["1.0.0", "1.1.0", "1.1.0"]);
-    const published = JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version;
+    const published = JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version;
     assert.ok(["1.0.0", "1.1.0"].includes(published), "a complete build is published");
     assert.deepEqual(readdirSync(join(dir, "state")), ["mod"], "no lock, staging or backup folder is left");
   } finally {
@@ -1530,7 +1536,7 @@ test("a lock left by a dead run is taken over, and one held by a running run is 
     // A run that is still going (this test's parent process stands in for it): wait, then say so, and touch nothing.
     plantLock(process.ppid);
     await assert.rejects(stageMod({ source, dest, lockTimeoutMs: 300 }), new RegExp("another mctl setup \\(process " + process.ppid + "\\) is staging the mod"));
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0");
     assert.ok(existsSync(dest + ".lock"), "the other run's lock is left alone");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1546,7 +1552,7 @@ test("a setup run whose mod is already published and installed stages nothing, a
     const before = r.claude.invocations().length;
     const again = await r.run("setup");
     assert.equal(again.code, 0, again.out + again.err);
-    assert.match(again.out, /the mod 2\.2\.0 is already installed/);
+    assert.match(again.out, /the mod mission-controller@mission-control 2\.2\.0 is already installed/);
     assert.equal(statSync(dest).ino, inode, "the published mod was not swapped");
     // The mod step asked claude to validate nothing; the closing doctor's one validate is all that ran.
     const added = r.claude.invocations().slice(before).map((i) => i.argv.slice(0, 2).join(" "));
@@ -1557,7 +1563,7 @@ test("a setup run whose mod is already published and installed stages nothing, a
     writeModBuild(r.source, "2.2.0", 'fetch("/api/health"); // rebuilt');
     assert.equal((await r.run("setup")).code, 0);
     assert.notEqual(statSync(dest).ino, inode, "a changed build is swapped in");
-    assert.match(readFileSync(join(dest, "mission-control", "hooks", "register.js"), "utf8"), /rebuilt/);
+    assert.match(readFileSync(join(dest, "mission-controller", "hooks", "register.js"), "utf8"), /rebuilt/);
   } finally {
     await r.cleanup();
   }
@@ -1653,7 +1659,197 @@ test("a marketplace registered somewhere else is refused before the mod is stage
     assert.equal(result.code, 1);
     assert.match(result.out, /marketplace points to \/somewhere\/else\/mod/);
     assert.equal(statSync(dest).ino, inode, "the published mod was not touched by the refusal");
-    assert.doesNotMatch(readFileSync(join(dest, "mission-control", "hooks", "register.js"), "utf8"), /a new build/);
+    assert.doesNotMatch(readFileSync(join(dest, "mission-controller", "hooks", "register.js"), "utf8"), /a new build/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("setup installs v2 by default and uninstalls a v1 already installed at user scope", async () => {
+  const r = await rig();
+  try {
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    const result = await r.run("setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.match(result.out, /ok {4}mod: installed the mod mission-controller@mission-control 2\.2\.0 at user scope .*; uninstalled mission-control@mission-control/);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID]);
+    const uninstalls = r.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "uninstall").map((i) => i.argv[2]);
+    assert.deepEqual(uninstalls, [V1_ID]);
+    assert.match(result.out, /ok {4}mod-enabled: mission-controller@mission-control is installed and enabled at user scope/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("an alpha tester on v1 ends with exactly one mod and no v1 files, and a second setup changes nothing", async () => {
+  const r = await rig();
+  try {
+    // What a v1 install left behind: the plugin installed at user scope, and its folder staged in the marketplace.
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    const staged = join(r.state, "mod");
+    mkdirSync(join(staged, "mission-control", "hooks"), { recursive: true });
+    writeFileSync(join(staged, "mission-control", "hooks", "register.js"), "// the v1 mod");
+
+    const first = await r.run("setup");
+    assert.equal(first.code, 0, first.out + first.err);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID], "exactly one mod is installed");
+    assert.equal(existsSync(join(staged, "mission-control")), false, "the v1 files are gone from the staged marketplace");
+    assert.equal(existsSync(join(staged, "mission-controller", "hooks", "register.js")), true);
+    const market = JSON.parse(readFileSync(join(staged, ".claude-plugin", "marketplace.json"), "utf8")) as { plugins: { name: string }[] };
+    assert.deepEqual(market.plugins.map((p) => p.name), ["mission-controller"], "the marketplace offers v2 alone");
+
+    // A re-run is a no-op: it neither installs nor uninstalls anything, and still reports one mod.
+    const before = r.claude.invocations().length;
+    const second = await r.run("setup");
+    assert.equal(second.code, 0, second.out + second.err);
+    assert.match(second.out, /ok {4}mod: the mod mission-controller@mission-control 2\.2\.0 is already installed/);
+    const changes = r.claude.invocations().slice(before).filter((i) => i.argv[0] === "plugin" && (i.argv[1] === "install" || i.argv[1] === "uninstall"));
+    assert.deepEqual(changes, []);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID]);
+    assert.equal((await r.run("doctor")).code, 0);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a v1 uninstall that fails stops setup before v2 is installed, so at most one mod is ever installed", async () => {
+  const r = await rig();
+  try {
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    r.claude.update({ failures: { uninstall: { exitCode: 1, stderr: "cannot uninstall v1", times: 1 } } });
+    const result = await r.run("setup");
+    assert.equal(result.code, 1, result.out + result.err);
+    assert.match(result.out, /FAIL {2}mod: .*cannot uninstall v1/);
+    assert.match(result.out, new RegExp("To finish by hand, run:\\n\\s+\\S+ plugin uninstall " + V1_ID.replace(/[.@]/g, "\\$&") + " --scope user\\n"), "the hand route starts by removing v1");
+    const installs = r.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "install");
+    assert.deepEqual(installs, [], "v2 is not installed while v1 could not be removed");
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [V1_ID]);
+
+    // The retry finishes the migration.
+    const retry = await r.run("setup");
+    assert.equal(retry.code, 0, retry.out + retry.err);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID]);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("when only v1 is left to remove and its uninstall fails, the hand route does not reinstall the correct v2", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    r.claude.update({ failures: { uninstall: { exitCode: 1, stderr: "cannot uninstall v1", times: 1 } } });
+    const result = await r.run("setup");
+    assert.equal(result.code, 1, result.out + result.err);
+    assert.match(result.out, /cannot uninstall v1/);
+    assert.match(result.out, new RegExp("plugin uninstall " + V1_ID.replace(/[.@]/g, "\\$&") + " --scope user"));
+    assert.doesNotMatch(result.out, /plugin install |plugin marketplace add /, "no reinstall of a v2 that is already correct");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a v1 uninstall that exits 0 but leaves v1 listed is a failure, never a reported success", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    // A fake whose v1 uninstall exits 0 and removes nothing: the listing keeps showing v1.
+    const script = readFileSync(r.claude.path, "utf8");
+    const patched = script.replace('fail("uninstall");', 'fail("uninstall"); if (String(argv[2]).startsWith("mission-control@")) process.exit(0);');
+    assert.notEqual(patched, script);
+    writeFileSync(r.claude.path, patched);
+    const result = await r.run("setup");
+    assert.equal(result.code, 1, result.out + result.err);
+    assert.match(result.out, /FAIL {2}mod: .*finished but `claude plugin list` still shows it at user scope/);
+    assert.doesNotMatch(result.out, /ok {4}mod: .*uninstalled mission-control@mission-control/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a v2 that failed to load beside a v1 still has the v1 removed, and setup says the load error", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    const plugins = r.claude.state().plugins.map((p) => (p.id === MOD_ID ? { ...p, errors: ["hooks failed to load"] } : p));
+    r.claude.update({ plugins });
+    const result = await r.run("setup");
+    assert.equal(result.code, 1, result.out + result.err);
+    assert.match(result.out, /failed to load: hooks failed to load/);
+    assert.match(result.out, /retired v1 mod was uninstalled/);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID], "v1 is gone even though v2 is unhealthy");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a correct v2 beside a v1 loses only the v1: v2 is never uninstalled or reinstalled", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    const before = r.claude.invocations().length;
+    const again = await r.run("setup");
+    assert.equal(again.code, 0, again.out + again.err);
+    assert.match(again.out, /ok {4}mod: .*already installed.*; uninstalled mission-control@mission-control/);
+    const changes = r.claude.invocations().slice(before).filter((i) => i.argv[0] === "plugin" && (i.argv[1] === "install" || i.argv[1] === "uninstall")).map((i) => i.argv.slice(1, 3).join(" "));
+    assert.deepEqual(changes, ["uninstall " + V1_ID]);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID]);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a build whose marketplace still lists the retired v1 plugin is refused and the working mod stays", async () => {
+  const dir = tempDir("mission-stage-v1-listed-");
+  try {
+    const source = join(dir, "build");
+    const dest = join(dir, "state", "mod");
+    writeModBuild(source, "1.0.0");
+    await stageMod({ source, dest });
+    writeModBuild(source, "1.1.0");
+    const manifest = join(source, ".claude-plugin", "marketplace.json");
+    const market = JSON.parse(readFileSync(manifest, "utf8")) as { plugins: unknown[] };
+    market.plugins.push({ name: "mission-control", source: "./mission-control", version: "1.1.0" });
+    writeFileSync(manifest, JSON.stringify(market));
+    await assert.rejects(stageMod({ source, dest }), /still lists the retired mission-control plugin; run `npm run build:mod`/);
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "1.0.0", "the working mod stays");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("doctor fails mod-enabled while the retired v1 mod is installed beside v2, and setup removes it", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+
+    const doctor = await r.run("doctor");
+    assert.equal(doctor.code, 1, doctor.out + doctor.err);
+    assert.match(doctor.out, /FAIL {2}mod-enabled: the retired v1 mod mission-control@mission-control is still installed at user scope beside mission-controller@mission-control/);
+
+    const again = await r.run("setup");
+    assert.equal(again.code, 0, again.out + again.err);
+    assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [MOD_ID]);
+    assert.match((await r.run("doctor")).out, /ok {4}mod-enabled: mission-controller@mission-control is installed/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("setup refuses --mod: v2 is the only mod it installs", async () => {
+  const r = await rig();
+  try {
+    for (const choice of ["v1", "v2"]) {
+      const refused = await r.run("setup", "--mod", choice);
+      assert.equal(refused.code, 2);
+      assert.match(refused.err, /unexpected argument --mod \(setup installs the v2 mod only; v1 is retired\)/);
+    }
+    assert.equal(r.claude.state().plugins.length, 0, "a refused run installs nothing");
   } finally {
     await r.cleanup();
   }

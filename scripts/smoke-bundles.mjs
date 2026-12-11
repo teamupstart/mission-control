@@ -594,13 +594,27 @@ function smokeModCalls() {
  * engine would refuse shows up here rather than on a person's machine.
  */
 async function smokeModBuild() {
+  // The app ships the v2 mod only. The retired v1 mod must be neither built into nor listed by the
+  // marketplace, or Claude Code's plugin browser could install it beside v2.
+  await smokeModPlugin("mission-controller");
   const modRoot = resolve("dist/mod");
-  const pluginDir = join(modRoot, "mission-control");
+  const market = JSON.parse(await readFile(join(modRoot, ".claude-plugin", "marketplace.json"), "utf8"));
+  const names = (market.plugins ?? []).map((p) => p.name);
+  if (names.length !== 1 || names[0] !== "mission-controller" || existsSync(join(modRoot, "mission-control"))) {
+    fail(`the built marketplace must carry the v2 mod only, but it lists ${JSON.stringify(names)}${existsSync(join(modRoot, "mission-control")) ? " and dist/mod/mission-control exists" : ""}`);
+    return;
+  }
+  console.log("[smoke] the built marketplace carries the v2 mod only");
+}
+
+async function smokeModPlugin(name) {
+  const modRoot = resolve("dist/mod");
+  const pluginDir = join(modRoot, name);
   const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
   try {
     const pkg = await readJson(resolve("package.json"));
     const plugin = await readJson(join(pluginDir, ".claude-plugin", "plugin.json"));
-    if (plugin.name !== "mission-control") throw new Error(`plugin.json names ${plugin.name}`);
+    if (plugin.name !== name) throw new Error(`plugin.json names ${plugin.name}, not ${name}`);
     if (plugin.version !== pkg.version) throw new Error(`plugin.json version ${plugin.version} is not the app's ${pkg.version}`);
     if (!Number.isInteger(plugin.modApi)) throw new Error("plugin.json has no integer modApi");
     if (!existsSync(join(pluginDir, plugin.types))) throw new Error(`plugin.json names types ${plugin.types}, which does not exist`);
@@ -608,23 +622,23 @@ async function smokeModBuild() {
     if (!Array.isArray(hooks.modules) || hooks.modules.length !== 1) throw new Error("hooks.json must name exactly one module");
     if (!existsSync(join(pluginDir, "hooks", hooks.modules[0]))) throw new Error(`hooks.json names ${hooks.modules[0]}, which does not exist`);
     const market = await readJson(join(modRoot, ".claude-plugin", "marketplace.json"));
-    const entry = market.plugins?.find((p) => p.name === "mission-control");
+    const entry = market.plugins?.find((p) => p.name === name);
     if (!entry || typeof entry.source !== "string" || !entry.source.startsWith("./")) {
-      throw new Error("marketplace.json must list mission-control with a relative source");
+      throw new Error(`marketplace.json must list ${name} with a relative source`);
     }
     if (!existsSync(join(modRoot, entry.source, ".claude-plugin", "plugin.json"))) throw new Error(`marketplace source ${entry.source} does not reach the plugin`);
   } catch (error) {
-    fail(`the built mod is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
+    fail(`the built mod ${name} is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
     return;
   }
-  console.log("[smoke] the mod and its folder marketplace are in the expected shape");
+  console.log(`[smoke] the mod ${name} and its folder marketplace are in the expected shape`);
   if (spawnSync("claude", ["--version"], { stdio: "ignore" }).status !== 0) {
     console.log("[smoke] claude is not installed; skipping claude plugin validate");
     return;
   }
   const validated = spawnSync("claude", ["plugin", "validate", pluginDir], { encoding: "utf8" });
-  if (validated.status !== 0) fail(`claude plugin validate rejected the built mod:\n${validated.stdout}${validated.stderr}`);
-  else console.log("[smoke] claude plugin validate accepts the built mod");
+  if (validated.status !== 0) fail(`claude plugin validate rejected the built mod ${name}:\n${validated.stdout}${validated.stderr}`);
+  else console.log(`[smoke] claude plugin validate accepts the built mod ${name}`);
 }
 
 /**
@@ -909,9 +923,8 @@ async function smokeDetachedUpdateHelper() {
 }
 
 /**
- * Prove `npm run build:modv2` left the v2 mod in the shape Claude Code loads with `--plugin-dir`, and
- * that the folder marketplace setup stages still carries v1 only. v2 is built and packed but not yet
- * installed, so a v2 entry in that marketplace would put it on a machine before it is meant to ship.
+ * Prove `npm run build:modv2` left the standalone v2 copy in the shape Claude Code loads with
+ * `--plugin-dir`. The marketplace setup stages, which carries v2 alone, is checked with the mod build above.
  */
 async function smokeModV2Build() {
   const pluginDir = resolve("dist/modv2/mission-controller");
@@ -932,16 +945,11 @@ async function smokeModV2Build() {
     const checked = await readJson(join(pluginDir, "hooks", "mod-calls.json"));
     const bundleSha256 = createHash("sha256").update(await readFile(join(pluginDir, "hooks", "register.js"))).digest("hex");
     if (checked.checked !== true || checked.bundleSha256 !== bundleSha256) throw new Error("hooks/mod-calls.json does not vouch for this register.js");
-    const market = await readJson(resolve("dist/mod/.claude-plugin/marketplace.json"));
-    const names = (market.plugins ?? []).map((p) => p.name);
-    if (names.length !== 1 || names[0] !== "mission-control" || existsSync(resolve("dist/mod/mission-controller"))) {
-      throw new Error(`the staged marketplace must carry v1 only until v2 ships, but it lists ${JSON.stringify(names)}`);
-    }
   } catch (error) {
     fail(`the built mod v2 is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
     return;
   }
-  console.log("[smoke] the mod v2 is in the expected shape and the staged marketplace still carries v1 only");
+  console.log("[smoke] the standalone mod v2 is in the expected shape");
   if (spawnSync("claude", ["--version"], { stdio: "ignore" }).status !== 0) {
     console.log("[smoke] claude is not installed; skipping claude plugin validate for v2");
     return;

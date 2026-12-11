@@ -55,6 +55,12 @@ async function put(daemon: DaemonHandle, path: string, body: unknown): Promise<v
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
 }
 
+/** The voice mode and the speech job the daemon is playing, if any. */
+async function voiceState(daemon: DaemonHandle): Promise<{ mode: string; speech: { job: { state: string } | null } }> {
+  return (await (await fetch(`${daemon.baseURL}/api/voice/mute`)).json() as { state: { mode: string; speech: { job: { state: string } | null } } }).state;
+}
+const SPEECH_DONE = ["finished", "stopped", "failed", "timed-out"];
+
 /** Echo's delivered requests whose written answer the daemon has settled. */
 const settledAnswers = (daemon: DaemonHandle) => withDaemonDb(daemon, db => (db.prepare(`SELECT COUNT(*) AS n
   FROM operator_request_deliveries WHERE final_record_id IS NOT NULL AND reply_kind = 'information'`).get() as { n: number }).n);
@@ -86,6 +92,12 @@ test("Echo's answer on Hear the answer is spoken in its voice, and with Speak re
       await expect(page.getByLabel("Echo's reply")).toContainText("forty-two", { timeout: 30_000 });
       await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 })
         .toEqual({ voice: expect.stringMatching(/^supertonic-3\//), text: TAKEAWAY });
+      // The player fetches the audio before it reports the job started and ended. Turning playback
+      // off before then stops a job still in flight, which is not what this step is about.
+      await expect.poll(async () => {
+        const { job } = (await voiceState(daemon)).speech;
+        return !job || SPEECH_DONE.includes(job.state);
+      }, { timeout: 30_000 }).toBe(true);
       await evidence(page, "1-answer-spoken");
     });
 
@@ -97,6 +109,7 @@ test("Echo's answer on Hear the answer is spoken in its voice, and with Speak re
       await expect.poll(async () => (await (await fetch(`${daemon.baseURL}/api/voice/config`)).json() as { config: { speech: { playback: boolean } } })
         .config.speech.playback).toBe(false);
       await settings.close();
+      await expect.poll(async () => (await voiceState(daemon)).mode).toBe("listening");
       const played = speaker.audioCount;
       expect((await speaker.say("Echo, how far away is the moon? Answer aloud.")).ok).toBe(true);
       await expect(page.getByLabel("Echo's reply")).toContainText("how far away is the moon", { timeout: 30_000 });

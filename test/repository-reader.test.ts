@@ -940,11 +940,25 @@ test("a windowed read of a blob over 1 MiB returns the window with exact coordin
     kind: "byte", startByte: offset, endByteExclusive: offset + 11, encoding: "raw",
   });
 
-  // A full page of a large file still stops at the per-call response ceiling with a cursor.
+  // A full line read of a large file still stops at the per-call item ceiling with a cursor.
   const page = await reader.query("read", { path: "src/a.txt", start: 0, length: 24_000 });
   assert.equal(page.status, "ok");
   assert.equal(page.limit, "items");
   assert.ok(page.nextCursor);
+
+  // With the item ceiling raised, a line read of a file over 1 MiB stops at the 1 MiB
+  // per-call response ceiling: the larger blob buffer does not enlarge what a call returns.
+  const long = Array.from({ length: 2_000 }, (_, i) => `${i + 1} ${"y".repeat(1_200)}`);
+  const wide = (await fixture(t, long.join("\n") + "\n")).make({
+    budgets: { ...REPOSITORY_DEFAULT_BUDGETS, callItems: 1000 },
+  });
+  const all = await wide.query("read", { path: "src/a.txt", start: 0, length: 2_000 });
+  assert.equal(all.status, "ok", String(all.code));
+  assert.equal(all.limit, "bytes");
+  assert.ok(all.nextCursor);
+  assert.ok(all.items.length > 0 && all.items.length < 1000);
+  assert.ok(all.bytes <= REPOSITORY_DEFAULT_BUDGETS.callBytes);
+  assert.deepEqual(all.items.map((item) => item.text), long.slice(0, all.items.length));
 
   // The whole-file scrub still runs before the window is cut: a secret far from the window
   // keeps every line coordinate, and a byte read that would change the bytes is refused.

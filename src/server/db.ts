@@ -145,7 +145,6 @@ import {
   PROMPTED_DECISION_GAP_PATH_MAX,
   PROMPTED_DECISION_SUMMARY_MAX,
   HtmlBlockPathSchema,
-  INTENT_MAX,
   WorkflowSteeringNoteSchema,
   PromptedRecoveryStateSchema,
   PromptedCompletionDispositionSchema,
@@ -6759,7 +6758,8 @@ function migrateIntentChangeLog(d: DatabaseSync): void {
     // `insertSessionIntentChange`, the one INSERT). One row per change to a Goal's objective, by
     // any path, written in the transaction that writes the Goal row, whether the `editable-intent`
     // flag is on or off. `origin` holds `INTENT_CHANGE_ORIGINS` ids, append-only. A row with a
-    // `task_id` lives as long as its task (`deleteTask`); a task-less row goes with its
+    // `task_id` lives as long as its task (a foreign key, and `deleteTask`; a task already deleted
+    // is stored as no task rather than refused); a task-less row goes with its
     // conversation's Goal row (`pruneSessionGoals`). `notice` is set once, after an intent
     // notice was attempted (`markIntentNotice`). Old Goals have no rows: History says so.
     d.exec(`
@@ -6767,7 +6767,7 @@ function migrateIntentChangeLog(d: DatabaseSync): void {
         id                  INTEGER PRIMARY KEY AUTOINCREMENT,
         note_key            TEXT NOT NULL,
         session_id          TEXT,
-        task_id             TEXT,
+        task_id             TEXT REFERENCES tasks(id) ON DELETE CASCADE,
         objective_version   INTEGER NOT NULL,
         previous_version    INTEGER NOT NULL,
         objective           TEXT NOT NULL,
@@ -15561,25 +15561,26 @@ export type NewSessionIntentChange = Omit<SessionIntentChange, "id" | "notice">;
 
 /**
  * The one INSERT into the intent change log. `Registry.prepareIntentChange` calls it inside the
- * transaction that writes the Goal row; phase 2's stop-asking rows call it directly. Both texts are
- * bounded like the edit route's body (`INTENT_MAX`), and so is the instruction that caused it.
+ * transaction that writes the Goal row; phase 2's stop-asking rows call it directly. Both objective
+ * texts are stored exactly as the Goal held them, never elided: Revert restores `previous_objective`
+ * as the live intent, and the refiner can append a handoff hold past the edit route's `INTENT_MAX`.
+ * Only the instruction that caused the change, which is shown and never restored, is bounded.
  */
 export function insertSessionIntentChange(change: NewSessionIntentChange): SessionIntentChange {
-  const clamp = (text: string): string => clampPrompt(text, INTENT_MAX);
   const row = {
     ...change,
-    objective: clamp(change.objective),
-    previousObjective: change.previousObjective === null ? null : clamp(change.previousObjective),
     instruction: change.instruction === null ? null : clampPrompt(change.instruction),
   };
   const result = openDb().prepare(`INSERT INTO session_intent_changes
       (note_key, session_id, task_id, objective_version, previous_version, objective, previous_objective,
        origin, source, actor, surface, clicked, instruction, review_id, reverted_change_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES (?, ?, (SELECT id FROM tasks WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(row.noteKey, row.sessionId, row.taskId, row.objectiveVersion, row.previousVersion, row.objective,
       row.previousObjective, row.origin, row.source, row.actor, row.surface, row.clicked ? 1 : 0,
       row.instruction, row.reviewId, row.revertedChangeId, row.createdAt);
-  return { ...row, id: Number(result.lastInsertRowid), notice: null };
+  const id = Number(result.lastInsertRowid);
+  // A task deleted while its session ran is stored as no task, so the row is what was written.
+  return getSessionIntentChange(id) ?? { ...row, id, notice: null };
 }
 
 /** A conversation's change log, newest first, at most `limit` rows. */
@@ -15588,6 +15589,15 @@ export function loadSessionIntentChanges(noteKey: string, limit = INTENT_HISTORY
       ORDER BY created_at DESC, id DESC LIMIT ?`)
     .all(noteKey, Math.max(1, Math.min(limit, INTENT_HISTORY_LIMIT))) as unknown as SessionIntentChangeRow[];
   return rows.flatMap((r) => rowToIntentChange(r) ?? []);
+}
+
+/**
+ * The id of a conversation's newest change in its History, or null when it has none: an edit's
+ * stale token. Read through the same list the Intent tab shows, so the token a client sends (the
+ * first History row it read) always matches when nothing has changed since.
+ */
+export function latestSessionIntentChangeId(noteKey: string): number | null {
+  return loadSessionIntentChanges(noteKey)[0]?.id ?? null;
 }
 
 export function getSessionIntentChange(id: number): SessionIntentChange | null {

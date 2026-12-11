@@ -3832,6 +3832,13 @@ export function App(): React.JSX.Element {
       request && request.sessionId !== detailId ? null : request,
     );
   }, [detailId]);
+  // The Intent tab's request is consumed the same way, and also when its preview turns off, so
+  // turning it back on does not replay a request made before.
+  useEffect(() => {
+    setIntentTabRequest((request) =>
+      request && (!editableIntent || request.sessionId !== detailId) ? null : request,
+    );
+  }, [detailId, editableIntent]);
 
   const modalSession = reviewSessionId ? sessions.find((s) => s.id === reviewSessionId) : null;
   const modalReviews = modalSession
@@ -4755,15 +4762,17 @@ export function App(): React.JSX.Element {
         // this a hold could only be ended with a pointer. Tab order inside the reader is
         // therefore body, then the band's controls, then the tab strip; Shift+Tab walks back to
         // the body. Only while a band is drawn, so every other reader tabs exactly as before.
+        // The Intent tab's controls (Edit, Accept intent as is, Diff, Revert) are walked the same
+        // way, so a keyboard reaches them before the strip moves on to the next tab.
         if ((chord === "Tab" || chord === "shift+Tab") && inReader) {
-          const band = target?.closest(".awaiting-band") ?? null;
+          const band = target?.closest(".awaiting-band, .intent-view") ?? null;
           const onBody = Boolean(target?.matches(".detail-body"));
-          const scope = band ?? (onBody && chord === "Tab" ? target?.closest(".cdetail")?.querySelector(".awaiting-band") : null);
+          const scope = band ?? (onBody && chord === "Tab" ? target?.closest(".cdetail")?.querySelector(".awaiting-band, .intent-view") : null);
           // A collapsed Details keeps its Markdown in the DOM, hidden: a link or button in it cannot
           // take focus, and stepping onto one would leave the keyboard stuck on the summary. Only
           // controls a person can see are on the path, so a closed Details offers its summary alone.
           const controls = scope
-            ? [...scope.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), summary")].filter((el) => {
+            ? [...scope.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), summary, textarea:not([disabled])")].filter((el) => {
                 const closed = el.closest("details:not([open])");
                 return !closed || (el.tagName === "SUMMARY" && el.parentElement === closed);
               })

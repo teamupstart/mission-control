@@ -2985,8 +2985,9 @@ export const api = {
    * first, the opening request and the steering notes. Null when the `editable-intent` flag
    * is off, the session has no Goal, or the read failed.
    */
+  /** A definite (4xx) refusal means no intent; anything else is worth retrying. */
   intent: (id: string) =>
-    fetchJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`),
+    readJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
 

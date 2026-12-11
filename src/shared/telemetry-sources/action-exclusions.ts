@@ -27,6 +27,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/intent/propose", "Preview-only (editable-intent) session proposal of an intent change; files an inbox card or, under a stop-asking grant, applies it, and the intent change log records it. Excluded from action counts while it is a preview."],
   ["POST", "/mcp/status", "Presence/status refresh, not intentional feature use."],
   ["POST", "/mcp/spoken-reply", "Stages a responder's proposed answer for an existing operator request. Only a verified final can reach playback."],
+  ["POST", "/api/copilot/restart", "The Copilot console's Restart and Try again: an operator restart of the system resident Copilot's supervisor already keeps running, like the resident run controls, which are not counted as primary actions either."],
   ["POST", "/api/residents/mcp/redeem", "A resident MCP launcher redeeming its single-use ticket at process start; the launch that issued it is the action, and the answer carries secrets that must not reach any record."],
   ["POST", "/api/sessions/:id/composer-activity", "High-frequency typing/liveness signal; explicitly excluded from activity telemetry."],
   ["POST", "/api/sessions/:id/send", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],

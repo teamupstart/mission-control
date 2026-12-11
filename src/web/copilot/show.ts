@@ -6,6 +6,7 @@ import {
   type CopilotShowTour,
 } from "@shared/copilot-show.ts";
 import type { ServerEvent } from "@shared/types.ts";
+import { useEffect, useRef } from "react";
 import { actionFetch } from "../lib/experience.ts";
 import { missionRouteHash, parseMissionRoute } from "../workflows/useWorkflowRoute.ts";
 
@@ -36,6 +37,21 @@ export function copilotRouteResolves(hash: string): boolean {
   const asked = path(hash);
   const canonical = path(missionRouteHash(parseMissionRoute(hash)));
   return canonical === asked || canonical.startsWith(`${asked}/`);
+}
+
+/**
+ * Run `onShow` for each `copilot_show` the stream re-dispatches to this window, while `enabled`.
+ * The handler is read through a ref, so a new one each render never re-subscribes.
+ */
+export function useCopilotShowEvents(enabled: boolean, onShow: (event: CopilotShowEvent) => void): void {
+  const handler = useRef(onShow);
+  handler.current = onShow;
+  useEffect(() => {
+    if (!enabled) return;
+    const listener = (event: Event): void => handler.current((event as CustomEvent<CopilotShowEvent>).detail);
+    window.addEventListener(COPILOT_SHOW_WINDOW_EVENT, listener);
+    return () => window.removeEventListener(COPILOT_SHOW_WINDOW_EVENT, listener);
+  }, [enabled]);
 }
 
 /** How long a target may take to mount after the navigation it needed, before it is not found. */

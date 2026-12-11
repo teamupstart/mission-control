@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Tooltip } from "../components/Tooltip.tsx";
 
 /**
  * The popover Copilot's `copilot_show` points with: a ring on the element and a small card
@@ -114,9 +115,11 @@ export function CopilotHighlight(): React.JSX.Element | null {
     >
       <span className="copilot-highlight-kicker">Copilot</span>
       <span className="copilot-highlight-label">Here is {highlight.label}.</span>
-      <button type="button" className="copilot-highlight-dismiss" onClick={clearCopilotHighlight}>
-        Dismiss
-      </button>
+      <Tooltip label="Stop pointing">
+        <button type="button" className="copilot-highlight-dismiss" onClick={clearCopilotHighlight}>
+          Dismiss
+        </button>
+      </Tooltip>
     </div>
   );
 }

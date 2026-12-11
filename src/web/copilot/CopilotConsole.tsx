@@ -15,6 +15,7 @@ import { RESIDENT_OPENING_TURN, type ResidentRunSummary } from "@shared/resident
 import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { api, fetchTranscriptTail } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
+import { Tooltip } from "../components/Tooltip.tsx";
 import { TranscriptPanel, type TranscriptHandle } from "../components/TranscriptPanel.tsx";
 import { fetchCopilotStatus, restartCopilot } from "../residents/api.ts";
 import {
@@ -353,18 +354,17 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
       <ResizeHandle effective={effective} />
       <header className="copilot-head">
         <h2 id={titleId} className="copilot-title">Copilot</h2>
-        {!effective.sheet && model && <span className="copilot-chip" title="The model Copilot runs on">{model}</span>}
-        {!effective.sheet && spend && <span className="copilot-chip" title="What Copilot has spent this run, of its cap">{spend}</span>}
+        {!effective.sheet && model && <Tooltip label="The model Copilot runs on"><span className="copilot-chip">{model}</span></Tooltip>}
+        {!effective.sheet && spend && (
+          <Tooltip label="What Copilot has spent this run, of its cap"><span className="copilot-chip">{spend}</span></Tooltip>
+        )}
         {effective.size === "peek" && (
           <>
-            <button
-              type="button"
-              className="copilot-peek-line"
-              onClick={() => dispatch({ type: "size", size: "half" })}
-              title="Show the conversation"
-            >
-              {lastReply ?? "Ask Copilot about Mission Control"}
-            </button>
+            <Tooltip label="Show the conversation">
+              <button type="button" className="copilot-peek-line" onClick={() => dispatch({ type: "size", size: "half" })}>
+                {lastReply ?? "Ask Copilot about Mission Control"}
+              </button>
+            </Tooltip>
             <PeekComposer
               boxRef={peekBoxRef}
               disabled={session === null || !canMessage(session)}
@@ -378,13 +378,15 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
           <SizeButtons size={effective.size} sheet={effective.sheet} onSize={(size) => dispatch({ type: "size", size })} />
         )}
         {windowWidth >= COPILOT_LEFT_DOCK_MIN_WIDTH && (
-          <button
-            type="button"
-            className="copilot-icon-btn"
-            onClick={() => dispatch({ type: "dock", dock: layout.dock === "left" ? "bottom" : "left" })}
-          >
-            {layout.dock === "left" ? "Dock bottom" : "Dock left"}
-          </button>
+          <Tooltip label={layout.dock === "left" ? "Dock Copilot along the bottom of the window" : "Dock Copilot on the left of the window"}>
+            <button
+              type="button"
+              className="copilot-icon-btn"
+              onClick={() => dispatch({ type: "dock", dock: layout.dock === "left" ? "bottom" : "left" })}
+            >
+              {layout.dock === "left" ? "Dock bottom" : "Dock left"}
+            </button>
+          </Tooltip>
         )}
         <CopilotMenu
           sheet={effective.sheet}
@@ -398,9 +400,11 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
             });
           } : null}
         />
-        <button type="button" className="copilot-icon-btn copilot-close" aria-label="Close Copilot" onClick={close}>
-          ×
-        </button>
+        <Tooltip label="Close Copilot (Esc). It keeps the conversation.">
+          <button type="button" className="copilot-icon-btn copilot-close" aria-label="Close Copilot" onClick={close}>
+            ×
+          </button>
+        </Tooltip>
       </header>
       {local.notice && (
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events -- A status notice: a click hides it, and its Dismiss button is the keyboard path for that click.
@@ -413,9 +417,11 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
           }}
         >
           {local.notice}
-          <button type="button" className="copilot-notice-dismiss" onClick={() => dispatchCopilotSession({ type: "notice", text: null })}>
-            Dismiss
-          </button>
+          <Tooltip label="Hide this notice">
+            <button type="button" className="copilot-notice-dismiss" onClick={() => dispatchCopilotSession({ type: "notice", text: null })}>
+              Dismiss
+            </button>
+          </Tooltip>
         </p>
       )}
       {effective.size !== "peek" && (
@@ -447,6 +453,7 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
 function CopilotTab({ unread, dock }: { unread: number; dock: CopilotEffectiveLayout["dock"] }): React.JSX.Element {
   const countId = useId();
   return (
+    <Tooltip label="Open Copilot, Mission Control's guide (Shift+C)">
     <button
       type="button"
       className={`copilot-tab copilot-tab-${dock}`}
@@ -464,10 +471,16 @@ function CopilotTab({ unread, dock }: { unread: number; dock: CopilotEffectiveLa
         </span>
       )}
     </button>
+    </Tooltip>
   );
 }
 
 const SIZE_LABEL: Record<CopilotConsoleSize, string> = { peek: "Peek", half: "Half", tall: "Tall" };
+const SIZE_HINT: Record<CopilotConsoleSize, string> = {
+  peek: "Fold Copilot to a one-line bar",
+  half: "Copilot takes 40% of the window's height",
+  tall: "Copilot takes 85% of the window's height",
+};
 
 function SizeButtons({ size, sheet, onSize }: {
   size: CopilotConsoleSize;
@@ -479,15 +492,11 @@ function SizeButtons({ size, sheet, onSize }: {
   return (
     <div className="copilot-sizes" role="group" aria-label="Console size">
       {sizes.map((option) => (
-        <button
-          key={option}
-          type="button"
-          className="copilot-size-btn"
-          aria-pressed={size === option}
-          onClick={() => onSize(option)}
-        >
-          {SIZE_LABEL[option]}
-        </button>
+        <Tooltip key={option} label={SIZE_HINT[option]}>
+          <button type="button" className="copilot-size-btn" aria-pressed={size === option} onClick={() => onSize(option)}>
+            {SIZE_LABEL[option]}
+          </button>
+        </Tooltip>
       ))}
     </div>
   );
@@ -586,23 +595,31 @@ function CopilotMenu({ sheet, model, spend, onOpenSettings, onRestart }: {
         }
       }}
     >
-      <button
-        type="button"
-        className="copilot-icon-btn"
-        aria-label="Copilot menu"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen((value) => !value)}
-      >
-        ⋯
-      </button>
+      <Tooltip label="Copilot's settings and restart">
+        <button
+          type="button"
+          className="copilot-icon-btn"
+          aria-label="Copilot menu"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
+          onClick={() => setOpen((value) => !value)}
+        >
+          ⋯
+        </button>
+      </Tooltip>
       {open && (
         <div id={menuId} className="copilot-menu" role="menu" aria-label="Copilot">
           {sheet && model && <div className="copilot-menu-note" role="presentation">Model: {model}</div>}
           {sheet && spend && <div className="copilot-menu-note" role="presentation">Spent: {spend}</div>}
-          <button type="button" role="menuitem" onClick={choose(onOpenSettings)}>Settings</button>
-          {onRestart && <button type="button" role="menuitem" onClick={choose(onRestart)}>Restart</button>}
+          <Tooltip label="Open Copilot's resident profile">
+            <button type="button" role="menuitem" onClick={choose(onOpenSettings)}>Settings</button>
+          </Tooltip>
+          {onRestart && (
+            <Tooltip label="End Copilot's run and start a fresh one">
+              <button type="button" role="menuitem" onClick={choose(onRestart)}>Restart</button>
+            </Tooltip>
+          )}
         </div>
       )}
     </div>
@@ -616,7 +633,9 @@ function SupervisorState({ status, onTryAgain }: { status: CopilotStatus | null;
       <div className="copilot-state" role="status">
         <p className="copilot-state-title">Copilot stopped</p>
         <p className="copilot-state-detail">{status.stoppedReason}</p>
-        <button type="button" className="btn" onClick={onTryAgain}>Try again</button>
+        <Tooltip label="Start Copilot again">
+          <button type="button" className="btn" onClick={onTryAgain}>Try again</button>
+        </Tooltip>
       </div>
     );
   }
@@ -677,9 +696,11 @@ export function CopilotGreeting({ boxRef, disabled, onSend }: {
       <p className="copilot-privacy">{COPILOT_PRIVACY_NOTE}</p>
       <div className="copilot-starters" role="group" aria-label="Starter questions">
         {COPILOT_STARTERS.map((starter) => (
-          <button key={starter} type="button" className="copilot-starter" disabled={disabled} onClick={() => restoreOnFailure(onSend(starter), starter, setDraft)}>
-            {starter}
-          </button>
+          <Tooltip key={starter} label="Ask Copilot this">
+            <button type="button" className="copilot-starter" disabled={disabled} onClick={() => restoreOnFailure(onSend(starter), starter, setDraft)}>
+              {starter}
+            </button>
+          </Tooltip>
         ))}
       </div>
       <form
@@ -704,7 +725,9 @@ export function CopilotGreeting({ boxRef, disabled, onSend }: {
             }
           }}
         />
-        <button type="submit" className="btn" disabled={disabled || !draft.trim()}>Send</button>
+        <Tooltip label="Send to Copilot (Enter)">
+          <button type="submit" className="btn" disabled={disabled || !draft.trim()}>Send</button>
+        </Tooltip>
       </form>
     </div>
   );

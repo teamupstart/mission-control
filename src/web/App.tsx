@@ -230,7 +230,7 @@ import { ResidentsPage } from "./residents/ResidentsPage.tsx";
 import { isBuiltinResidentProfileId, isSystemResident } from "@shared/residents.ts";
 import { CopilotConsole, copilotAskNotRunning } from "./copilot/CopilotConsole.tsx";
 import { CopilotHighlight, showCopilotHighlight } from "./copilot/CopilotHighlight.tsx";
-import { COPILOT_SHOW_WINDOW_EVENT, reportCopilotShow, runCopilotShow, waitForElement, type CopilotShowEvent } from "./copilot/show.ts";
+import { reportCopilotShow, runCopilotShow, useCopilotShowEvents, waitForElement } from "./copilot/show.ts";
 import { dispatchCopilotLayout, dispatchCopilotSession, openCopilotConsole } from "./copilot/store.ts";
 import { pinnedResidentSessions, residentMarksBySession, residentMarkTitle, residentReplacementsBySession } from "./residents/marker.ts";
 import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesResidentDrawerFilter, residentDrawerEntries, residentDrawerGroups, residentEntryAmber } from "./residents/ResidentsDrawer.tsx";
@@ -2476,27 +2476,21 @@ export function App(): React.JSX.Element {
     openSettingsAnchor: (category: SettingsCategoryId, anchor: string) => void;
     startTour: (tour: TourId) => boolean;
   } | null>(null);
-  useEffect(() => {
-    if (!copilotOn || standalone) return;
-    const onShow = (event: Event): void => {
-      const detail = (event as CustomEvent<CopilotShowEvent>).detail;
-      const deps = copilotShowDepsRef.current;
-      if (!deps) return;
-      void runCopilotShow(detail, {
-        openConsole: () => dispatchCopilotLayout({ type: "open" }),
-        notice: (text) => dispatchCopilotSession({ type: "notice", text }),
-        navigate: deps.navigate,
-        openSettingsAnchor: (category, anchor) => deps.openSettingsAnchor(category as SettingsCategoryId, anchor),
-        startTour: deps.startTour,
-        tourTarget: (id) => tourTargets.get(id as TourTargetId),
-        highlight: showCopilotHighlight,
-        waitFor: waitForElement,
-        report: reportCopilotShow,
-      });
-    };
-    window.addEventListener(COPILOT_SHOW_WINDOW_EVENT, onShow);
-    return () => window.removeEventListener(COPILOT_SHOW_WINDOW_EVENT, onShow);
-  }, [copilotOn, standalone, tourTargets]);
+  useCopilotShowEvents(copilotOn && !standalone, (detail) => {
+    const deps = copilotShowDepsRef.current;
+    if (!deps) return;
+    void runCopilotShow(detail, {
+      openConsole: () => dispatchCopilotLayout({ type: "open" }),
+      notice: (text) => dispatchCopilotSession({ type: "notice", text }),
+      navigate: deps.navigate,
+      openSettingsAnchor: (category, anchor) => deps.openSettingsAnchor(category as SettingsCategoryId, anchor),
+      startTour: deps.startTour,
+      tourTarget: (id) => tourTargets.get(id as TourTargetId),
+      highlight: showCopilotHighlight,
+      waitFor: waitForElement,
+      report: reportCopilotShow,
+    });
+  });
   copilotShowDepsRef.current = {
     navigate: (hash) => navigate(parseMissionRoute(hash)),
     openSettingsAnchor,

@@ -219,7 +219,7 @@ export const COPILOT_MISSION_MCP_TOOLS = [
  * `copilot_wake_cannot_act` whenever `residentTurnOrigin` reads `wake`.
  *
  * A wake turn may call the Read and Loop groups, `copilot_search_docs`, `copilot_read_doc`, and,
- * from Phase 4, `copilot_get_achievements` and `copilot_record_learning`. Every other tool a phase
+ * from Phase 4, the read-only tools that phase adds. Every other tool a phase
  * appends to `COPILOT_MISSION_MCP_TOOLS` is appended here in the same change. Append only.
  */
 export const COPILOT_WAKE_REFUSED_TOOLS = [

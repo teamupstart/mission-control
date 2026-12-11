@@ -1689,6 +1689,8 @@ export function TranscriptPanel({
             that gives the rail its 244px column, and the container query that stacks it
             under the log at narrow widths flips THIS element's direction. Nested inside
             the wrapper the rail would sit above the conversation at every width. */}
+        {/* The Copilot console's compact log has no activity rail; find still gets its rail. */}
+        {(find || !compact) && (<>
         {find ? (
           <ConversationFindRail
             query={find.query}
@@ -1700,7 +1702,7 @@ export function TranscriptPanel({
             loadedOnly={canLoadOlder}
             onLoadOlder={() => void loadOlder()}
           />
-        ) : compact ? null : (
+        ) : (
           <ConversationActivity
             messages={visible}
             open={activityOpen}
@@ -1721,6 +1723,7 @@ export function TranscriptPanel({
             subagents={railAgents}
           />
         )}
+        </>)}
       </div>
 
       {/* Between the split and the composer, as a sibling of both: inside `.find-split` it

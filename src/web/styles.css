@@ -4200,6 +4200,17 @@ body {
    assumption every entry above was added after breaking. It holds View on your track and its
    dismiss button. */
 .is-desktop .unlock-ribbon,
+/* The Copilot console and its pieces. Docked at the bottom or left it never reaches the bar,
+   the assumption every entry above was added after breaking: Tall is 85% of the window, the
+   left dock runs from the top, and the menu and the pointing card float wherever they are
+   needed. Raised above the console, the voice transcript floats over the bar too. */
+.is-desktop .copilot-console,
+.is-desktop .copilot-dock-bottom,
+.is-desktop .copilot-dock-left,
+.is-desktop .copilot-menu,
+.is-desktop .copilot-tab,
+.is-desktop .copilot-highlight,
+.is-desktop .voice-transcript,
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
 }

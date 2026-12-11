@@ -71,6 +71,8 @@ function world(on: On, options: { flag: boolean; launcher?: boolean }) {
   const toasts: string[] = [];
   // Which panes are open, as the engine would answer `$.ui.panes()`.
   const shown = new Set<string>();
+  // Flipped by a test to make the daemon stop answering the registration a shortcut makes first.
+  const daemon = { down: false };
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -94,6 +96,7 @@ function world(on: On, options: { flag: boolean; launcher?: boolean }) {
   });
   on("fs.read", (_, e) => (e.path === KEYBINDINGS_PATH ? { value: KEYBINDINGS } : undefined));
   on("http.fetch", (_, e) => {
+    if (daemon.down && e.url.includes("/dispatch/sessions")) return { value: { status: 503, ok: false, headers: {}, text: JSON.stringify({ error: "daemon is down" }) } };
     const body = e.url.includes("/dispatch/sessions")
       ? registration(options.flag, options.launcher === true)
       : e.url.includes("/dispatch/inbox")
@@ -109,7 +112,7 @@ function world(on: On, options: { flag: boolean; launcher?: boolean }) {
   });
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   // The fake daemon's version is older than the mod's, which toasts once; only the shortcuts' own lines matter here.
-  return { clock, opened, closed, toasts: { lines: () => toasts.filter((text) => !/is newer than Mission Control/.test(text)), all: toasts } };
+  return { clock, daemon, opened, closed, toasts: { lines: () => toasts.filter((text) => !/is newer than Mission Control/.test(text)), all: toasts } };
 }
 
 test("ctrl+x 1 opens the first session by launch full screen, Esc going back to the prompt", async ($, on) => {
@@ -247,4 +250,22 @@ test("ctrl+x d with the launcher flag off says so and draws no menu", async ($, 
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
   await ui.unmount();
+});
+
+test("a chord whose registration the daemon does not answer toasts that and changes nothing", async ($, on) => {
+  const { clock, daemon, opened, closed, toasts } = world(on, { flag: true, launcher: true });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  daemon.down = true;
+  for (const command of ["mission-session-1", "mission-key-inbox", "mission-key-dispatch", "mission-keys", "mission-next"]) {
+    await $.command.run({ command, args: "" });
+    await clock.settle();
+  }
+  expect(opened.length).toBe(0);
+  expect(closed.length).toBe(0);
+  const lines = toasts.lines();
+  expect(lines.length).toBe(5);
+  expect(lines.every((text) => text === lines[0])).toBe(true);
+  expect(lines[0]).not.toMatch(/turned off/);
+  expect(lines[0].length).toBeGreaterThan(0);
 });

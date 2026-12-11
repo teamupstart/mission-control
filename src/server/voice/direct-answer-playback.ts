@@ -1,4 +1,5 @@
 import { DIRECT_ANSWER_FALLBACK } from "@shared/voice-direct-answers.ts";
+import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import type { Registry } from "../registry.ts";
@@ -12,7 +13,8 @@ import { voiceStateStore } from "./state.ts";
 
 function enqueue(registry: Registry, sessionId: string, requestId: string,
   row: { resident_run_id: string | null; caller_identity: string }, at: number,
-  event: "start" | "final", currentLine: (settings: VoiceConfig["spokenReplies"]) => string | null, refreshPolicy?: () => void) {
+  event: "start" | "final", kind: HeldLineKind, currentLine: (settings: VoiceConfig["spokenReplies"]) => string | null,
+  refreshPolicy?: () => void) {
   const speaker = resolveSpeaker(registry, speakerStore, { sessionId });
   const valid = (alreadyDelivered = false) => {
     const config = getVoiceConfig();
@@ -33,7 +35,8 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
       return !!session && workStartHandoffReady(session, row.caller_identity, requestId);
     } : undefined,
     priority: event === "start" ? "background" : "interactive",
-    voice: { engine: "neural", id: speaker.voiceId }, speaker: speaker.sourceKey, refreshPolicy, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
+    voice: { engine: "neural", id: speaker.voiceId }, speaker: speaker.sourceKey, speakerName: speaker.name, kind,
+    refreshPolicy, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
   });
 }
 
@@ -41,7 +44,7 @@ export function admitWorkStart(registry: Registry, sessionId: string, identity: 
   const session = registry.getSession(sessionId);
   const receipt = session && recordWorkStart(session, identity, requestId);
   if (receipt === "pending") return "pending";
-  if (receipt && receipt !== "duplicate") enqueue(registry, sessionId, requestId, receipt, Date.now(), "start",
+  if (receipt && receipt !== "duplicate") enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
     settings => settings.workStarted ? "I’m on it." : null);
   return !!receipt;
 }
@@ -69,7 +72,8 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
     // The written final starts the completion window. The answer keeps its proposal's deadline.
     const verifiedAt = Date.now();
     const answerExpiresAt = row.staged_at + ANNOUNCEMENT_FRESH_MS;
-    enqueue(registry, sessionId, requestId, row, verifiedAt, "final", () => {
+    // Held for a call, the final of a task reads as done; an answer to anything else, as a reply.
+    enqueue(registry, sessionId, requestId, row, verifiedAt, "final", row.reply_kind === "work" ? "done" : "reply", () => {
       if (eligible.directAnswers && Date.now() < answerExpiresAt) return line;
       return eligible.completionAcknowledgment ? DIRECT_ANSWER_FALLBACK : null;
     }, refreshPolicy);

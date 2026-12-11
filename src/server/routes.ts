@@ -32,6 +32,7 @@ import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcom
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
+import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -9997,6 +9998,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1;
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
+  registerCallHoldRoutes(app);
   const voiceResumes = new Map<string, {
     active: Set<() => boolean>;
     result: Promise<Awaited<ReturnType<typeof hibernation.resume>> | null>;

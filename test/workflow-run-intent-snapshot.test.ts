@@ -34,6 +34,7 @@ import { WORKFLOW_DECISION_RECORDING_FLAG } from "../src/shared/feature-flag-reg
 import type { WorkflowEngineOptions } from "../src/server/workflows/engine.ts";
 import type { WorkflowRunIntentInput } from "../src/server/workflows/intent-fingerprint.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-run-intent-");
 process.env.MISSION_HOME = home;
@@ -2416,7 +2417,7 @@ test("steering freezes the durable objective and preserves opening provenance ac
   registry.captureAcceptedPrompt(session.id, HUMAN_ASK, binding.noteKey);
   const amended = `${HUMAN_ASK}. Keep the keyboard shortcut working.`;
   registry.captureAcceptedPrompt(session.id, "Keep the keyboard shortcut working", binding.noteKey);
-  registry.upsertGoal(session.id, {
+  seedGoal(registry, session.id, {
     objective: amended, text: amended, objectiveVersion: 2,
     resolvedPromptRevision: 2, relationship: "amend", pendingPrompts: [],
   });
@@ -2458,7 +2459,7 @@ test("steering freezes the durable objective and preserves opening provenance ac
   const intentSection = sameOpening.split("# Original human intent")[1]!.split("# Published Persona guidance")[0]!;
   assert.ok(!intentSection.includes("Opening request this contract was derived from"));
   registry.captureAcceptedPrompt(session.id, "Replace the spinner with a static link", binding.noteKey);
-  registry.upsertGoal(session.id, {
+  seedGoal(registry, session.id, {
     objective: "Replace the spinner with a static link", text: "Static link",
     objectiveVersion: 3, resolvedPromptRevision: 4, relationship: "replace", pendingPrompts: [],
   });

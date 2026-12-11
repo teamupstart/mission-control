@@ -39391,6 +39391,239 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+/* The drawer's intent section while `editable-intent` is on: a brief and the way to the tab. */
+.fd-intent-brief {
+  display: -webkit-box;
+  margin: 9px 0 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.fd-intent-brief-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.fd-intent > .fd-intent-accept {
+  margin-top: 10px;
+}
+
+/* The header's goal line as the way into the Intent tab. Inherits the line's look. */
+.goal-open {
+  all: unset;
+  display: inline;
+  max-width: 100%;
+  cursor: pointer;
+}
+.goal-open:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--dim);
+}
+.goal-open:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* The session's Intent tab (`IntentView.tsx`). */
+.intent-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 860px;
+}
+.intent-doc {
+  padding: 13px 15px 14px;
+  border: 1px solid color-mix(in oklab, var(--foreman) 32%, var(--border));
+  border-radius: 10px;
+  background:
+    linear-gradient(135deg, color-mix(in oklab, var(--foreman) 8%, transparent), transparent 58%),
+    var(--panel-2);
+}
+.intent-doc-head,
+.intent-change-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.intent-kicker,
+.intent-section-title {
+  margin: 0;
+  color: var(--foreman);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.intent-section-title {
+  color: var(--dim);
+}
+.intent-version {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.intent-last,
+.intent-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.intent-doc-head .intent-edit-open {
+  margin-left: auto;
+}
+.intent-doc-body {
+  margin-top: 10px;
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.intent-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.intent-editor-label {
+  color: var(--dim);
+  font-size: 11px;
+}
+.intent-editor-text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 180px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.intent-editor-text:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+.intent-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+.intent-warning {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in oklab, var(--attention) 45%, var(--border));
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--attention) 10%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+}
+.intent-moved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.intent-reconciling {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: 12px;
+}
+.intent-error {
+  margin: 10px 0 0;
+}
+.intent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.intent-history,
+.intent-steering {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.intent-change,
+.intent-steering li {
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.intent-change-origin {
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 560;
+}
+.intent-tag {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.intent-tag-clicked {
+  border-color: color-mix(in oklab, var(--working) 50%, var(--border));
+  color: var(--working);
+}
+.intent-tag-unclicked {
+  border-color: color-mix(in oklab, var(--attention) 50%, var(--border));
+  color: var(--attention);
+}
+.intent-change-instruction {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+.intent-diff {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  border-radius: 6px;
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.intent-diff-added {
+  color: var(--working);
+}
+.intent-diff-removed {
+  color: var(--danger-soft);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--danger-soft) 50%, transparent);
+}
+.intent-diff-kept {
+  color: var(--muted);
+}
+.intent-quote {
+  margin: 0;
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .fd-history-head {
   margin-top: 4px;
   padding: 0 2px;

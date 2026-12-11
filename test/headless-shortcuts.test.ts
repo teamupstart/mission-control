@@ -8,6 +8,7 @@ import {
   boundChords,
   commandAction,
   keybindingBlocks,
+  keybindingsDir,
   keycap,
   shortcutActions,
   shortcutForCommand,
@@ -89,4 +90,12 @@ test("a keycap draws modifiers as glyphs and keeps the strokes apart", () => {
   assert.equal(keycap("  alt+shift+k "), "⌥⇧k");
   assert.equal(keycap("cmd+1"), "⌘1");
   assert.equal(keycap("hyper+j"), "hyper+j", "a modifier it does not know is spelled out");
+});
+
+test("keybindingsDir is the one rule for where Claude Code keeps its keybindings", () => {
+  assert.equal(keybindingsDir("/cfg", "/home/me"), "/cfg");
+  assert.equal(keybindingsDir("  /cfg  ", "/home/me"), "/cfg");
+  assert.equal(keybindingsDir("   ", "/home/me"), "/home/me/.claude");
+  assert.equal(keybindingsDir(undefined, "/home/me"), "/home/me/.claude");
+  assert.equal(keybindingsDir(undefined, undefined), null);
 });

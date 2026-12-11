@@ -25,6 +25,15 @@ export const SHORTCUT_SLOTS = 9;
  */
 export const SHORTCUT_CONTEXT = "Chat";
 
+/**
+ * The directory Claude Code reads `keybindings.json` from: `$CLAUDE_CONFIG_DIR`, else `~/.claude`, or
+ * null with neither. The one owner of the rule, so `mctl setup` (the writer) and the mod (the reader)
+ * cannot disagree about where the chords live.
+ */
+export function keybindingsDir(configDir: string | undefined | null, home: string | undefined | null): string | null {
+  return configDir?.trim() || (home ? `${home}/.claude` : null);
+}
+
 /** The prefix of a keybinding action that runs a slash command. */
 export const COMMAND_ACTION_PREFIX = "command:";
 

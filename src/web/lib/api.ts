@@ -1,5 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
+import type { IntentNoticeStatus, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -130,6 +131,7 @@ import type {
   SnoozeAttentionItem,
   InspectorFindingsResponse,
   ReportGuidanceView,
+  IntentEdit,
 } from "@shared/protocol.ts";
 import {
   HarnessModelCatalogsSchema,
@@ -297,10 +299,10 @@ export interface CompleteTaskResult extends ActionResult {
  */
 export type JsonRead<T> = { ok: true; value: T } | { ok: false; definite: boolean };
 
-/** GET a JSON endpoint, saying whether a failure is worth retrying. */
-async function readJson<T>(path: string): Promise<JsonRead<T>> {
+/** GET a JSON endpoint, saying whether a failure is worth retrying. A timeout is transient. */
+async function readJson<T>(path: string, init?: RequestInit): Promise<JsonRead<T>> {
   try {
-    const res = await actionFetch(path);
+    const res = await actionFetch(path, init);
     if (!res.ok) return { ok: false, definite: res.status >= 400 && res.status < 500 };
     return { ok: true, value: (await res.json()) as T };
   } catch {
@@ -1177,22 +1179,74 @@ export async function resolveRepo(
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =
   | { ok: true; goal: SessionGoal }
-  | { ok: false; error: string; status?: number };
+  | { ok: false; error: string; status?: number; unknown?: true };
+
+/**
+ * A write that got no answer (a timeout or a dropped connection) may still have committed, so
+ * its outcome is unknown rather than a refusal. Null for any other error.
+ */
+function unansweredWrite(err: unknown): { ok: false; error: string; unknown: true } | null {
+  if (err instanceof DOMException && err.name === "TimeoutError") {
+    return { ok: false, error: "the daemon did not answer in time", unknown: true };
+  }
+  if (err instanceof TypeError) return { ok: false, error: err.message, unknown: true };
+  return null;
+}
 
 /**
  * POST the accept route and hand back the full goal it answers with. Its own fetch rather than
  * `post`, which spreads the body into an `ActionResult` and would mix the record's fields with
  * the transport's. Never throws.
  */
-async function acceptGoal(id: string): Promise<AcceptGoalResult> {
+async function acceptGoal(id: string, timeoutMs?: number): Promise<AcceptGoalResult> {
   try {
     const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/goal/accept`, {
       method: "POST",
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
     const data = (await res.json().catch(() => ({}))) as SessionGoal & { error?: string };
     if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     return { ok: true, goal: data };
   } catch (err) {
+    const unanswered = timeoutMs ? unansweredWrite(err) : null;
+    if (unanswered) return unanswered;
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What an intent edit or revert answered: the new Goal, or the refusal and the Goal it saw. */
+export type EditIntentResult =
+  | { ok: true; goal: SessionGoal; change: SessionIntentChange | null; notice: IntentNoticeStatus }
+  | { ok: false; error: string; status?: number; goal?: SessionGoal; unknown?: true };
+
+/**
+ * How long the Intent tab waits for the daemon before giving up on a read or a write, so an
+ * unanswered request ends in Retry or an error rather than a tab left loading or busy.
+ */
+export const INTENT_REQUEST_TIMEOUT_MS = 15_000;
+
+/** PUT an intent edit or revert (`editable-intent`). Its own fetch for `acceptGoal`'s reason. */
+async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResult> {
+  try {
+    const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/intent`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      goal?: SessionGoal;
+      change?: SessionIntentChange;
+      notice?: IntentNoticeStatus;
+    };
+    if (!res.ok || !data.goal) {
+      return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status, ...(data.goal ? { goal: data.goal } : {}) };
+    }
+    return { ok: true, goal: data.goal, change: data.change ?? null, notice: data.notice ?? "skipped" };
+  } catch (err) {
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return unanswered;
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -2975,7 +3029,19 @@ export const api = {
    * Foreman judge completion against this objective on its next tick. Never changes the
    * objective. 404 without a goal, 409 without an objective, otherwise the full record.
    */
-  acceptGoal: (id: string) => acceptGoal(id),
+  acceptGoal: (id: string, timeoutMs?: number) => acceptGoal(id, timeoutMs),
+  /**
+   * The session's intent as the Intent tab reads it: the Goal, its change history newest
+   * first, the opening request and the steering notes. Null when the `editable-intent` flag
+   * is off, the session has no Goal, or the read failed.
+   */
+  /** A definite (4xx) refusal means no intent; anything else is worth retrying. */
+  intent: (id: string) =>
+    readJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`, {
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    }),
+  /** Replace or revert the session's intent, as the operator. Never throws. */
+  editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
 
   /**
    * The answers this session's human gave, oldest first - the durable half of the

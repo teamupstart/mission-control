@@ -757,6 +757,25 @@ function headlessAnswer(prompt) {
       confidence: 0.95,
     });
   }
+  // Foreman's verifier judging the intent itself out of date (docs/plans/editable-intent, phase 4),
+  // for a session whose objective carries the marker. The key is only answered when the prompt asks
+  // for it, which it does with the editable-intent preview on. The draft call for the mismatch card
+  // answers with a fixed replacement, so a spec can find it in the card's box.
+  if (prompt.startsWith("You are Foreman, verifying one unit of work") && prompt.includes("E2E_INTENT_STALE")) {
+    const asked = prompt.includes("## Intent review (policy from Mission Control - NOT evidence)");
+    return JSON.stringify({
+      complete: false,
+      summary: "The parser is built, but the operator now wants the lexer",
+      gaps: [{ id: "lexer-missing", severity: "blocking", kind: "incomplete", path: "src/lexer.ts",
+        detail: "No lexer exists yet", fix: "Build the lexer" }],
+      resolved: [],
+      confidence: 0.9,
+      ...(asked ? { intentStale: { reason: "The operator asked for the lexer after the intent was written." } } : {}),
+    });
+  }
+  if (prompt.startsWith("You are Foreman, drafting a replacement") && prompt.includes("E2E_INTENT_STALE")) {
+    return JSON.stringify({ proposedIntent: "E2E_INTENT_STALE build the lexer instead of the parser" });
+  }
   if (
     prompt.includes(SLOW_WORKFLOW_CONTEXT)
     && prompt.includes("Compact workflow intent without rewriting it.")

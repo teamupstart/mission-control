@@ -41,7 +41,8 @@ fallback relaunch and the fake exhaustion fixture.
 
 **In scope:**
 - the Act group;
-- the Act group's wake refusal, using Phase 4's turn origin (C10);
+- the wake refusal of the Act group and `update_copilot_settings`, using Phase 3's turn origin
+  (C10);
 - `update_copilot_settings`;
 - connector grants;
 - the Launch Sidekick footer and the Sidekick boundary in the persona;
@@ -57,8 +58,8 @@ fallback relaunch and the fake exhaustion fixture.
 
 ## 4. Repository findings and inherited contracts
 
-- **Turn origin.** Phase 4 added `resident_runs.turn_origin`, `residentTurnOrigin(runId)` and
-  `COPILOT_WAKE_REFUSED_TOOLS`.
+- **Turn origin.** Phase 3 added `resident_runs.turn_origin`, `residentTurnOrigin(runId)` and
+  `COPILOT_WAKE_REFUSED_TOOLS`. Phase 4 appended `spoken_reply`.
 - **Trust.** `mission_settings` set is gated by Settings > Trust (`src/server/session-settings.ts`).
 - **Tool requirement.** `KIND_MISSION_MCP_TOOLS` and the Phase 2 requirement union are in
   `src/server/mission-mcp.ts`.
@@ -79,7 +80,9 @@ fallback relaunch and the fake exhaustion fixture.
      records Copilot as creator.
 2. **`update_copilot_settings`.**
    - Tool and route through `copilotCaller`. Append `update_copilot_settings` to
-     `COPILOT_MISSION_MCP_TOOLS` (C2).
+     `COPILOT_MISSION_MCP_TOOLS` (C2) and, in the same change, to `COPILOT_WAKE_REFUSED_TOOLS`
+     (C10). A wake can therefore never change Copilot's settings or restart it; only a human turn
+     can.
    - Input is `{dailyWake?, tips?, teachingLevel?, activeHours?}`, and any other key is refused.
    - It writes the Phase 4 override keys, which is how Copilot turns its own wake off (R1.2). At the end of the current turn it calls
      `restartSystemResident(profileId, "self-edit")` (C6), and the old conversation completes
@@ -135,14 +138,15 @@ fallback relaunch and the fake exhaustion fixture.
 
 ## 6. Data and compatibility
 
-- **No migration.** The turn origin column is Phase 4's.
+- **No migration.** The turn origin column is Phase 3's.
 - **Overrides and learner record.** No schema version change: the learner record gains an
   optional array.
 
 ## 7. Tests and verification
 
 **Unit:**
-- every Act tool refused on a wake turn and allowed on a human turn;
+- every Act tool and `update_copilot_settings` refused on a wake turn and allowed on a human
+  turn;
 - the Never tools are refused by the gate (`copilot_tool_not_allowed`);
 - `update_copilot_settings` refuses model, cap and instructions, and restarts with auto-completion;
 - a connector grant recorded, listed and forgotten;
@@ -193,3 +197,6 @@ This is the last phase. It leaves the following stable for future work:
   the set contains (option (a) of the finding), and acting and refusals stay with the
   authorization tests. Phase 0 now returns a fallback run whose wake is off, so Copilot with
   Daily wake off still returns to Claude.
+- **Inspector review on PR #2165.** `update_copilot_settings` was missing from the wake-refused
+  set, so a wake could change Copilot's settings and restart it. Step 2 now appends it in the same
+  change that adds the tool. The turn origin is Phase 3's.

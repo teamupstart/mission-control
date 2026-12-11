@@ -3079,4 +3079,308 @@ test("evidence arriving or changing during verification leaves the generation un
   }
 });
 
+
+// ---- Editable intent, phase 4: a verdict that says the intent itself is out of date ----
+
+/**
+ * A fake model that answers the verifier with a held verdict carrying `intentStale` (when it was
+ * asked) and Foreman's draft call with a fixed replacement. Each call logs its kind, and whether a
+ * verify prompt carried the intent review, so a test can count draft calls and check the preview-off
+ * prompt. A verify prompt that carries the operator-confirmed section also logs that section's
+ * version line, as `confirmed: <line>`. With `draftFails`, the draft call answers with text that is
+ * not a draft.
+ */
+function mkIntentStaleClaude(stale = true, draftFails = false, blankGap = false): { bin: string; log: string } {
+  const dir = tmp("fake-claude-intent-stale-");
+  const log = join(dir, "calls.log");
+  const bin = join(dir, "claude");
+  writeFileSync(bin, `#!/usr/bin/env node
+const fs = require("node:fs");
+const chunks = [];
+process.stdin.on("data", (c) => chunks.push(c));
+process.stdin.on("end", () => {
+  const prompt = Buffer.concat(chunks).toString("utf8");
+  if (prompt.startsWith("You are Foreman, drafting a replacement")) {
+    fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, "draft\\n");
+    process.stdout.write(JSON.stringify({ result: ${draftFails}
+      ? "I cannot draft a replacement right now."
+      : JSON.stringify({ proposedIntent: "make the lexer retry on a 500" }) }));
+    return;
+  }
+  const asked = prompt.includes("## Intent review (policy from Mission Control - NOT evidence)");
+  fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, (asked ? "verify-asked" : "verify-plain") + "\\n");
+  if (prompt.includes("## Operator-confirmed intent (policy from Mission Control - NOT evidence)")) {
+    const line = prompt.split("\\n").find((l) => l.startsWith("The operator confirmed version ")) || "(no version line)";
+    fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, "confirmed: " + line + "\\n");
+  }
+  process.stdout.write(JSON.stringify({ result: JSON.stringify({
+    complete: false,
+    summary: "the work retries the uploader, but the operator now wants the lexer",
+    gaps: [{ id: "lexer-missing", severity: "blocking", kind: "incomplete", path: "src/lexer.ts",
+      detail: "no lexer retry exists", fix: "add the lexer retry" }${blankGap ? `,
+      { id: "blank", severity: "blocking", kind: "incomplete", path: "", detail: " ", fix: "" }` : ""}],
+    ...(asked && ${stale} ? { intentStale: { reason: "The operator asked for the lexer after the intent was written." } } : {}),
+  }) }));
+});
+`);
+  chmodSync(bin, 0o755);
+  writeFileSync(log, "");
+  return { bin, log };
+}
+
+/**
+ * One prompted pass over a managed ship session whose verifier says the intent is out of date, with
+ * the daemon reporting `mismatch` for the episode. Recovery is on (`keepShipTasksMoving`), so an
+ * ordinary hold delivers its gaps in the same pass; the stub records every call.
+ */
+async function runIntentStalePass(opts: {
+  preview: boolean;
+  mismatch: "none" | "open" | "kept" | "closed";
+  /** The verifier holds without judging the intent stale. */
+  plainHold?: boolean;
+  /** The episode's three recovery attempts are already spent. */
+  budgetSpent?: boolean;
+  /** Foreman's draft call answers with text that is not a draft. */
+  draftFails?: boolean;
+  /** The verifier adds a blocking gap whose path is empty and whose detail is only a space. */
+  blankGap?: boolean;
+  /** The daemon refuses the card with an error that names no open card. */
+  filingRefused?: boolean;
+  /** The card's POST gets no answer: the connection drops, so the card may or may not be stored. */
+  filingUnanswered?: boolean;
+  /** Fields laid over the session's goal record, such as the operator's confirmation. */
+  goal?: Partial<typeof shipGoalRecord> & { operatorConfirmedAt?: number; operatorConfirmedVersion?: number };
+}) {
+  const repo = tmp("pw-repo-");
+  const fake = mkIntentStaleClaude(!opts.plainHold, opts.draftFails, opts.blankGap);
+  const goal = { ...shipGoalRecord, ...opts.goal };
+  const episodeKey = `intent:${goal.objectiveVersion}:${goal.promptRevision}`;
+  const session = mkSession(repo, { task: mkTaskSummary({ kind: "ship", workflowId: null }) });
+  const stopAt = Date.now() - 120_000;
+  let queue = mkQueue(repo, opts.budgetSpent ? {
+    promptedRecovery: {
+      taskId: "task-1", logicalKey: "agent-1", generation: 1, episodeKey: "intent:1:1", decisionGeneration: 0,
+      decisionOutcome: "held", reason: "held_gaps", attempt: 3, marker: "ship-recovery:spent", claimedAt: Date.now() - 3_600_000,
+      nextEligibleAt: Date.now() - 1_000, lastDelivery: "delivered", payloadSummary: "Address the held gaps.",
+    },
+  } : {});
+  let settledAt = 0;
+  const answeredAt = opts.mismatch === "kept" || opts.mismatch === "closed" ? Date.now() - 600_000 : null;
+  const stub = await startStub((_req, url, raw) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/feature-flags") {
+      return { status: 200, json: { config: { enableAll: false, overrides: { "editable-intent": opts.preview } } } };
+    }
+    if (p === "/api/sessions") return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: stopAt }] };
+    if (p === "/api/reviews" || p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/workflow-runs") return { status: 200, json: { items: [] } };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goal };
+    if (p === "/api/sessions/s1/diff") {
+      return { status: 200, json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" } };
+    }
+    if (p === "/api/sessions/s1/workflow-evidence") {
+      return { status: 200, json: { generation: 0, images: [], artifacts: [], registrationEligible: false } };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/transcript") {
+      return { status: 200, json: { messages: [
+        { role: "user", text: SHIP_GOAL, tools: [] },
+        { role: "user", text: "Actually, make the lexer retry instead.", tools: [] },
+      ], truncated: false } };
+    }
+    if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
+    if (p === "/api/sessions/s1/intent/mismatch") {
+      if (!opts.preview) return { status: 404, json: { error: "This feature is disabled.", feature: "editable-intent" } };
+      if (_req.method === "POST") {
+        if (opts.filingUnanswered) {
+          settledAt = Date.now();
+          return (_r: IncomingMessage, res: ServerResponse) => { res.socket?.destroy(); };
+        }
+        if (opts.filingRefused) {
+          settledAt = Date.now();
+          return { status: 500, json: { error: "the card could not be stored" } };
+        }
+        settledAt = Date.now();
+        return { status: 201, json: { reviewId: "review-mismatch" } };
+      }
+      if (opts.mismatch === "open") settledAt ||= Date.now();
+      return { status: 200, json: { episodeKey, state: opts.mismatch, answeredAt } };
+    }
+    if (p === "/api/sessions/s1/queue/wrapup/prompted") {
+      const body = JSON.parse(raw) as { generation: number; decision?: { outcome: string; summary: string; gaps: { id: string; path: string; detail: string }[] } };
+      queue = {
+        ...queue,
+        promptedConsumedGeneration: body.generation,
+        promptedDecision: body.decision ? {
+          logicalKey: "agent-1", generation: body.generation, episodeKey: "intent:1:1", outcome: body.decision.outcome as "held",
+          summary: body.decision.summary, gaps: body.decision.gaps, decidedAt: Date.now(),
+        } : null,
+        updatedAt: Date.now(),
+      };
+      return { status: 200, json: { ok: true } };
+    }
+    if (p === "/api/sessions/s1/queue/ship-recovery/claim") {
+      const body = JSON.parse(raw) as Record<string, never>;
+      queue = { ...queue, promptedRecovery: { ...(body as object), claimedAt: Date.now(), nextEligibleAt: Date.now() + 40 * 60_000,
+        lastDelivery: "unknown" } as unknown as SessionQueue["promptedRecovery"], updatedAt: Date.now() };
+      return { status: 200, json: queue };
+    }
+    if (p === "/api/sessions/s1/queue/ship-recovery/delivery") {
+      queue = { ...queue, promptedRecovery: { ...queue.promptedRecovery!, lastDelivery: "delivered" }, updatedAt: Date.now() };
+      settledAt = Date.now();
+      return { status: 200, json: queue };
+    }
+    if (p === "/api/sessions/s1/inject" || p === "/api/sessions/s1/queue/wrapup") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 25_000,
+    until: () => settledAt !== 0 && Date.now() - settledAt >= IDLE_SETTLE_MS,
+  });
+  await stub.close();
+  const calls = readFileSync(fake.log, "utf8").split("\n").filter(Boolean);
+  return { stub, out, calls };
+}
+
+for (const mismatch of ["none", "open", "kept", "closed"] as const) {
+  test(`a stale-intent verdict with the episode's mismatch state ${mismatch}`, async () => {
+    const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch });
+    assert.deepEqual(calls.filter((c) => c.startsWith("verify")), ["verify-asked"], `one verification that asked about the intent\n${out}`);
+    const consumes = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
+    assert.equal(consumes.length, 1, out);
+    assert.equal((consumes[0]!.body as { decision?: { outcome: string } }).decision?.outcome, "held", "the cycle is consumed as held, as today");
+    const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+    const injects = stub.to("POST", "/api/sessions/s1/inject");
+    const drafts = calls.filter((c) => c === "draft").length;
+    if (mismatch === "none") {
+      assert.equal(drafts, 1, `one draft call for the card\n${out}`);
+      assert.equal(filings.length, 1, out);
+      const body = filings[0]!.body as { trigger: string; reason: string; gaps: string[]; proposedIntent: string; expectedIntent: { episodeKey: string } };
+      assert.equal(body.trigger, "stale");
+      assert.equal(body.reason, "The operator asked for the lexer after the intent was written.");
+      assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
+      assert.equal(body.proposedIntent, "make the lexer retry on a 500");
+      assert.equal(body.expectedIntent.episodeKey, "intent:1:1");
+      assert.equal(injects.length, 0, `the gaps are not handed to recovery in this pass\n${out}`);
+      assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, out);
+    } else if (mismatch === "open") {
+      assert.equal(drafts, 0, `no draft while a card is open\n${out}`);
+      assert.equal(filings.length, 0, out);
+      assert.equal(injects.length, 0, out);
+    } else {
+      // The operator already answered this episode: an ordinary held verdict, delivered as today.
+      assert.equal(drafts, 0, `no draft for an answered episode\n${out}`);
+      assert.equal(filings.length, 0, out);
+      assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 1, out);
+      assert.equal(injects.length, 1, out);
+      assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+    }
+  });
+}
+
+test("a gap that reads blank is left off the card rather than costing the filing", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", blankGap: true });
+  const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, out);
+  assert.deepEqual((filings[0]!.body as { gaps: string[] }).gaps, ["src/lexer.ts: no lexer retry exists"]);
+});
+
+test("a stale-intent card the daemon will not take falls back to today's hold: the gaps are delivered", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", filingRefused: true });
+  assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 1, out);
+  assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 1, `the hold goes on as the preview off would\n${out}`);
+  const injects = stub.to("POST", "/api/sessions/s1/inject");
+  assert.equal(injects.length, 1, out);
+  assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+});
+
+test("with the preview off a held verdict is today's: no intent review, no mismatch route, gaps delivered", async () => {
+  const { stub, out, calls } = await runIntentStalePass({ preview: false, mismatch: "none" });
+  assert.deepEqual(calls, ["verify-plain"], `the verify prompt carried no intent review, and nothing was drafted\n${out}`);
+  assert.equal(stub.calls.filter((c) => c.path === "/api/sessions/s1/intent/mismatch").length, 0, "the worker never calls the mismatch routes");
+  assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 1, out);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 1, out);
+});
+
+
+test("a spent held-gap budget files one budget_spent card in place of the escalation", async () => {
+  const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", plainHold: true, budgetSpent: true });
+  assert.deepEqual(calls, ["verify-asked", "draft"], out);
+  const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, out);
+  const body = filings[0]!.body as { trigger: string; gaps: string[]; proposedIntent: string };
+  assert.equal(body.trigger, "budget_spent");
+  assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
+  assert.equal(body.proposedIntent, "make the lexer retry on a 500");
+  assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, `nothing escalated or spent\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+});
+
+test("a spent budget whose card the daemon will not take escalates, as the preview off would", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", plainHold: true, budgetSpent: true, filingRefused: true });
+  assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 1, out);
+  const claims = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim");
+  assert.equal(claims.length, 1, `the escalation is not held on the refusal\n${out}`);
+  assert.equal((claims[0]!.body as { attempt: number }).attempt, 4);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+});
+
+for (const budgetSpent of [true, false]) {
+  test(`a card filing the daemon never answered holds the ${budgetSpent ? "escalation" : "stale-intent hold"}: the card may be open`, async () => {
+    const { stub, out } = await runIntentStalePass({
+      preview: true, mismatch: "none", plainHold: budgetSpent, budgetSpent, filingUnanswered: true,
+    });
+    assert.ok(stub.to("POST", "/api/sessions/s1/intent/mismatch").length >= 1, out);
+    assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, `nothing escalated or delivered\n${out}`);
+    assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+    assert.match(out, /intent mismatch card outcome unknown/);
+  });
+}
+
+test("a draft that fails still files the one card, offering the current intent in the box", async () => {
+  const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", draftFails: true });
+  // `runStructured` re-prompts once after a reply it cannot parse, then gives up.
+  assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
+  const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, `the card is filed even though the draft failed\n${out}`);
+  const body = filings[0]!.body as { trigger: string; reason: string; gaps: string[]; proposedIntent: string };
+  assert.equal(body.trigger, "stale");
+  assert.equal(body.reason, "The operator asked for the lexer after the intent was written.");
+  assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
+  assert.equal(body.proposedIntent, SHIP_GOAL, "the box holds the current intent");
+  assert.match(out, /could not draft a replacement intent .*; the card offers the current intent/);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+});
+
+test("a goal the operator confirmed at the current version tells the verifier so", async () => {
+  const confirmedAt = Date.now() - 600_000;
+  const { out, calls } = await runIntentStalePass({
+    preview: true, mismatch: "kept", goal: { operatorConfirmedAt: confirmedAt, operatorConfirmedVersion: 1 },
+  });
+  assert.deepEqual(calls.filter((c) => c.startsWith("verify") || c.startsWith("confirmed")), [
+    "verify-asked",
+    `confirmed: The operator confirmed version 1 of the intent above at ${new Date(confirmedAt).toISOString()}.`,
+  ], out);
+});
+
+test("a confirmation of an older version, or with the preview off, is not given to the verifier", async () => {
+  const confirmedAt = Date.now() - 600_000;
+  const older = await runIntentStalePass({
+    preview: true, mismatch: "none", goal: { objectiveVersion: 2, operatorConfirmedAt: confirmedAt, operatorConfirmedVersion: 1 },
+  });
+  assert.deepEqual(older.calls.filter((c) => c.startsWith("verify") || c.startsWith("confirmed")), ["verify-asked"],
+    `version 2 is current, so the version 1 confirmation stays out of the prompt\n${older.out}`);
+  const filings = older.stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, older.out);
+  assert.equal((filings[0]!.body as { expectedIntent: { episodeKey: string } }).expectedIntent.episodeKey, "intent:2:1");
+
+  const off = await runIntentStalePass({
+    preview: false, mismatch: "none", goal: { operatorConfirmedAt: confirmedAt, operatorConfirmedVersion: 1 },
+  });
+  assert.deepEqual(off.calls, ["verify-plain"], `with the preview off the prompt is today's\n${off.out}`);
+});
+
 });

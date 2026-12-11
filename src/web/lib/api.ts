@@ -1278,6 +1278,34 @@ async function setIntentStopAsking(
   }
 }
 
+/** What **Apply to this run** answered: the adoption's intent version, or the refusal. */
+export type AdoptRunIntentResult =
+  | { ok: true; objectiveVersion: number }
+  | { ok: false; error: string; status?: number };
+
+/** POST **Apply to this run** (`editable-intent`, phase 3). Its own fetch for `editIntent`'s reason. */
+async function adoptRunIntent(
+  runId: string,
+  body: { expectedObjectiveVersion: number; intentClick?: string },
+): Promise<AdoptRunIntentResult> {
+  try {
+    const res = await actionFetch(`/api/workflow-runs/${encodeURIComponent(runId)}/adopt-intent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; adoption?: { objectiveVersion: number } };
+    if (!res.ok || !data.adoption) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, objectiveVersion: data.adoption.objectiveVersion };
+  } catch (err) {
+    // No answer may still have committed: the Intent tab rereads the runs after every attempt.
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return { ok: false, error: `${unanswered.error}, so the intent may or may not have been applied` };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /**
  * The newest repository list this window has received, with when the daemon's scan behind it
  * started. Null before the first list lands, and again after the indexed directories change:
@@ -3090,6 +3118,8 @@ export const api = {
     }),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
+  adoptRunIntent: (runId: string, body: { expectedObjectiveVersion: number; intentClick?: string }) =>
+    adoptRunIntent(runId, body),
   /**
    * Turn a task's stop-asking grant on or off (`editable-intent`), recorded in `sessionId`'s
    * History. `intentClick` is a desktop click armed for that session. Never throws.

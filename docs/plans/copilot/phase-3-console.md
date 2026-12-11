@@ -40,6 +40,7 @@ Phase 2 is merged: Copilot runs as a system resident and is hidden from the othe
 - the first-run greeting;
 - the `#/` link handling;
 - `copilot_show` and the settings anchor route;
+- the per-turn origin and the wake refusal of `copilot_show` (C10);
 - voice focus;
 - the palette row;
 - narrow layouts;
@@ -123,18 +124,40 @@ The tab badge is built here, but only the unread count drives it in this phase.
      target with an `mc-tour`-style popover, or starts the tour.
    - An unknown or unmounted target shows "couldn't find that on this screen", and the tool
      returns that result to Copilot.
-7. **Voice.**
+7. **Turn origin and the wake refusal (C10).**
+   - Add `resident_runs.turn_origin TEXT` (`wake` | `human`) through `addColumn` in a migration,
+     and bump `CURRENT_DATABASE_SCHEMA_VERSION`.
+   - **Per-turn semantics.** The column holds the origin of the turn the run is in now, not of
+     the run: a run is one long conversation in which wake and human turns interleave.
+     `claimResidentWake` sets `wake` when it claims a wake. The loop claims a wake only when the
+     session is idle with no pending turns (`loop.ts`), so a wake never overwrites a human turn
+     in progress. `humanResidentTurn`, called when a human message is delivered
+     (`onTurnDelivered`, and the pending-turn paths in `loop.ts`), sets `human`.
+   - **A human message delivered during a wake turn** sets `human` for the rest of that turn.
+     From then on the operator is present and has spoken, so later tool calls are treated as a
+     human turn. A tool call reads the origin at call time through `residentTurnOrigin(runId)`.
+   - A null origin reads as `human` for other residents and as `wake` for a system resident, so
+     the refusal fails closed.
+   - Add `COPILOT_WAKE_REFUSED_TOOLS = ["copilot_show"]`, in the same change that adds
+     `copilot_show` to C2. The Copilot gate refuses those tools on a wake turn with the typed
+     refusal `copilot_wake_cannot_act` ("record a suggestion with copilot_record_learning"), so
+     a wake can never navigate or highlight the user's dashboard.
+   - **What a wake turn may call** (stated once here, and every later phase keeps it): the Read
+     group, the Loop group, `copilot_search_docs`, `copilot_read_doc`, and, from Phase 4,
+     `copilot_get_achievements` and `copilot_record_learning`. Every other tool a phase adds to C2
+     goes into `COPILOT_WAKE_REFUSED_TOOLS` in the same change.
+8. **Voice.**
    - In `runVoiceFocus`, a focus, switch or swap to a resident whose profile `isSystemResident`
      opens the console instead of the session detail.
    - Voice messages to Copilot already reach it through the roster.
-8. **Palette.** Append a palette kind `copilot-ask` that offers "Ask Copilot: <query>". Choosing
+9. **Palette.** Append a palette kind `copilot-ask` that offers "Ask Copilot: <query>". Choosing
    it opens the console and sends the query.
-9. **Narrow windows and the left dock.**
+10. **Narrow windows and the left dock.**
    - The left dock is resizable from 300 to 600px.
    - Below 900px it falls back to the bottom.
    - Below 760px the console is a full-width sheet with Peek and Tall only, and the chips move into
      the menu.
-10. **Docs.** `docs/copilot.md` (console, shortcut, voice, links), `docs/ui.md` and
+11. **Docs.** `docs/copilot.md` (console, shortcut, voice, links), `docs/ui.md` and
     `docs/voice.md`. Run `npm run copilot-knowledge`, since these docs and `ACTIONS` are
     manifest sources.
 
@@ -144,6 +167,8 @@ The tab badge is built here, but only the unread count drives it in this phase.
 - **Event union.** The new event is handled exhaustively. Older dashboards never receive it,
   because the flag gates the tool.
 - **Palette kinds.** Append only.
+- **Migration.** The new column `resident_runs.turn_origin`, through `addColumn`, with a bump of
+  `CURRENT_DATABASE_SCHEMA_VERSION`. Old rows are null, which fails closed for system residents.
 
 ## 7. Tests and verification
 
@@ -152,6 +177,11 @@ The tab badge is built here, but only the unread count drives it in this phase.
 - the UI config schema default;
 - the hash route for settings anchors;
 - `copilot_show` validation (unknown target refused, wrong caller refused);
+- turn origin from each path, and `copilot_show` refused on a wake turn and allowed on a human
+  turn;
+- interleaving: wake turn, then human turn, then wake turn on one run, each classified correctly;
+  a human message delivered mid-wake switches later calls to `human`; a wake is never claimed
+  while a human turn is pending or running;
 - the voice focus branch;
 - the palette provider row;
 - static markup of the greeting.
@@ -194,6 +224,8 @@ The phase is done when:
 
 Later phases rely on:
 - C9 (Phase 4 adds the `copilot_tip` event and fills `pendingTip`);
+- C10: `turn_origin`, `residentTurnOrigin` and `COPILOT_WAKE_REFUSED_TOOLS`, which later phases
+  only append to;
 - the header slots for the teaching-level chip (Phase 4) and the fallback chip state (Phase 5);
 - the footer slot (Phase 5);
 - the menu, which later phases extend.
@@ -203,5 +235,9 @@ Later phases rely on:
 - **Audit fixes.** Spec names follow the source plan's test plan; the stop control is **Try
   again**. `spoken_reply` moved to Phase 4 so that it is never allowed before the wake refusal
   exists. This phase appends only `copilot_show` to C2.
+- **Inspector review on PR #2165.** A daily wake could call `copilot_show` and navigate the
+  user's dashboard unasked. The turn origin and `COPILOT_WAKE_REFUSED_TOOLS` therefore moved here
+  from Phase 4, so `copilot_show` is refused on wake turns from the change that adds it. Step 7
+  states which tools a wake may call.
 - **Phase 0.** The model chip reads the run's `execution_slot` when present and shows the plain
   model otherwise, so this phase merges whether or not Phase 0 has.

@@ -179,8 +179,8 @@ Phase 5 relies on these and must not rename or reshape them:
 - the chip component;
 - the `exhausted` turn failure kind.
 
-Phase 2 stores execution overrides as the whole `execution` section, so it is unaffected by merge
-order (index, Concurrency).
+Phase 2 stores execution overrides per field, through a partial derived from the execution section
+schema, so `fallback` becomes overridable whichever phase merges first (index, Concurrency).
 
 ## 10. Cross-phase audit
 

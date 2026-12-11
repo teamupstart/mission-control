@@ -527,6 +527,56 @@ completion claim (`POST /api/sessions/:id/workflow-completion`) with 409 and the
 `intent_proposal_open`, naming the card's `reviewId`. Foreman never answers an intent card; it is
 not a question the session is stopped on, so Foreman's pending-question handling skips it.
 
+#### Editable intent mismatch (preview)
+
+With the `editable-intent` preview on, Foreman asks you before it loops on a mismatch between
+the work and the intent. The worker reads the flag from `GET /api/feature-flags` once per pass;
+an unread flag counts as off.
+
+On prompted completion its verifier is asked one more question, above the evidence fence:
+whether the transcript shows you changed the outcome after the stored intent was written. A
+verdict that says so (`intentStale`, with a reason) is never complete. When your confirmed
+version (`SessionGoal.operatorConfirmedVersion`) is the current one, the verifier is also told,
+above the fence, that you confirmed it at that time and that no earlier message may be treated as
+changing it. Each user turn sent at or before your confirmation is marked as such in the
+transcript, and a stale judgment is dropped unless a message of yours (not an automation's, and
+not one whose sender is unknown) came after it. Queued work items are verified as before and never asked. With the preview off,
+the verify prompt and its response schema are exactly what they were.
+
+Foreman learns the episode's mismatch state from `GET /api/sessions/:id/intent/mismatch` and
+files its card through `POST /api/sessions/:id/intent/mismatch`. Both accept only Foreman's own
+client, only for a session Foreman is invited into, and answer the disabled-feature 404 with the
+preview off. The state is `open` while any intent card is open for the conversation, `kept` once
+the episode's Foreman card was answered Keep or dismissed, `closed` when it ended another way, and
+`none` when the episode has no Foreman card. The filing carries the intent Foreman judged; the
+daemon refuses it with 409 once that is no longer the Goal's, or when the state is not `none`. At
+most one Foreman card exists per episode, enforced by a unique index, and the state lives in
+SQLite, so a restart of either process changes nothing.
+
+- **Stale intent.** The cycle is consumed as held, as for any hold. With the state `none`, Foreman
+  drafts a replacement intent with one model call (the review model role, billed as **Foreman
+  intent draft**) and files the card with trigger `stale`; the gaps are not sent to recovery in
+  that pass. With `open` it waits. With `kept` or `closed` the verdict is an ordinary hold, and so
+  is a card the daemon refused; the next verification that finds the intent stale asks again. A
+  filing the daemon never answered holds, since the card may be open.
+- **Budget spent.** Where a pre-PR held-gap recovery would escalate after its three attempts,
+  Foreman reads the state first. With `none` it drafts and files the card with trigger
+  `budget_spent` instead of escalating; a card the daemon refuses escalates as before, and one it
+  never answered (the card may be open) holds for a later pass. With
+  `open` it waits. With `kept` or `closed` it escalates as before. The three-attempt budget itself
+  is unchanged.
+- **Held-gap recovery.** A recovery that would send held gaps waits while the episode's intent
+  card is open.
+- **After your answer.** A held verdict your answer already covered waits out one recovery quiet
+  window from the answer, for both recovery and escalation. A Keep notice that reaches the session
+  starts a new work cycle in that window, which retires the covered verdict, so a Keep is followed
+  by a new verification rather than a repeat of its gaps. A notice that failed starts nothing, and
+  after the window the covered verdict recovers or escalates as before.
+
+A failed draft does not lose the question: the card is filed with the current intent in the box.
+What the operator's answers do is described under
+[Intent cards](sessions.md#intent-cards-preview).
+
 Only one worker drives the sessions at a time. A manually started worker beside the packaged
 app is safe: the second process acquires no **lease** and idles as a standby, taking over automatically if the
 leader dies. That matters because two workers would double-answer a prompt - or, with work

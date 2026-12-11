@@ -2434,6 +2434,13 @@ its conversation, so it cannot be reverted; edit the intent instead. Changes mad
 click, carry-overs included, are also listed across every session under
 [Settings → Foreman](foreman.md#intent-changes-nobody-clicked-preview).
 
+**Workflow runs** lists each live workflow run of the conversation with the intent version it
+reviews. Your edit, your revert and an intent card you accept reach every such run: its next
+round is judged against the new intent and every judge runs again. A change made with no click
+does not, so the run is shown behind the current version, with **Apply to this run** to apply
+it, and **Open run** goes to the run. See
+[a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
+
 #### Intent cards (preview)
 
 With the **Editable intent** preview on, a large change to a judged session's intent asks you
@@ -2500,6 +2507,28 @@ a `replace` applies as before (tagged **no click**), an `unclear` message is kep
 its own with a rationale that starts `Kept automatically:`, and a session's proposal applies at
 once. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
 History row. A session with no task shows neither the checkbox nor the switch.
+
+**Foreman's mismatch card.** Foreman can ask too, when it finds that the work and the intent do
+not match: its verifier judges that the intent itself looks out of date (you changed the outcome
+after it was written), or Foreman has spent its three pre-PR repair attempts for the episode and
+would escalate. Instead of looping, it files one card, **Foreman thinks this session's intent is
+out of date**, showing Foreman's reason, the gaps it found, the current intent and a replacement
+Foreman drafted in the editable box. The stop-asking switch never suppresses it, and the card has
+no stop-asking checkbox.
+
+- **Accept** applies the box as a new version, tagged **your click**, like any card. The new
+  version is a new episode, so Foreman verifies again with a fresh repair budget.
+- **Keep intent and send the gaps to the session** leaves the intent as it is, records that you
+  confirmed it, and sends the session the card's gaps once, in an intent notice. Dismissing the
+  card is the same answer. The gaps come from Mission Control, whether or not **Keep managed
+  tasks moving** is on, and spend none of Foreman's repair attempts.
+
+Foreman files at most one such card per intent episode (the intent version and the latest
+accepted instruction), and none while another intent card is open. After you answer, it does not
+ask again for that episode: a later held verdict is handled as before, and a spent budget
+escalates as before, but only once the work has been verified again after your answer. Its
+verifier is also told that you confirmed this version and when, so no message from before then
+can reopen the question. See [Foreman](foreman.md#editable-intent-mismatch-preview).
 
 With the preview off, no card is filed and the classifier behaves as before. A card already open
 stays listed for reference but holds nothing and cannot be accepted; dismissing it closes it with

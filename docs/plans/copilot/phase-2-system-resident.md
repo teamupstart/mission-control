@@ -95,8 +95,15 @@ Phase 1 is merged: the digest, the docs tools and the flag exist.
    - Migration: create `resident_profile_overrides` in a `migrate*` helper called from `migrate`
      in `src/server/db.ts`, and bump `CURRENT_DATABASE_SCHEMA_VERSION`.
    - `ResidentProfileOverridesSchema` is a partial of identity (name, referenceName, voice),
-     `execution` as a whole section, loop, schedule, `mcp` and `instructions`. Persona is
-     excluded.
+     execution, loop, schedule, `mcp` and `instructions`. Persona is excluded.
+   - **Field-level execution overrides.** The execution override is
+     `ResidentExecutionSectionSchema.partial()`, derived from the section schema rather than
+     copied, so a field added later (Phase 0's `fallback`) becomes overridable without a change
+     here. `applyProfileOverrides(defaults, overrides)` merges field by field. A field the user
+     never overrode keeps following the shipped default, including a new default model, effort or
+     fallback shipped in a later release. The one coupling: `agent` and `model` are stored
+     together when either is overridden, because a model belongs to its harness. An override
+     never stores a field the user did not edit.
    - `applyProfileOverrides(defaults, overrides)`.
    - Reconcile computes `applyProfileOverrides(shipped, stored)` for system residents and appends a
      revision only when the result differs.
@@ -174,6 +181,8 @@ Phase 1 is merged: the digest, the docs tools and the flag exist.
 **Unit:**
 - migration on a fixture database of the previous version;
 - override merge order and upgrade keeping overrides;
+- field-level execution merge: an effort-only override keeps a newly shipped `fallback` and
+  default model; a model override stores `agent` with it; no unedited field is stored;
 - Reset to defaults;
 - non-system built-ins still refuse edits;
 - the single-live-run guard: a second reservation for a system resident is refused while one is
@@ -216,8 +225,9 @@ Later phases rely on:
 
 ## 10. Cross-phase audit
 
-- **Phase 0.** It may merge first or later. Overrides keep `execution` whole, so `fallback` flows
-  through untouched.
+- **Phase 0.** It may merge first or later. Execution overrides are a derived partial of the
+  section schema and merge field by field, so `fallback` becomes overridable once Phase 0 adds it,
+  and a user who overrides only effort still receives Phase 5's shipped fallback default.
 - **Phase 4.** It changes Reset state for system residents through C6, not here.
 - **Audit fixes.** The cadence is clamped here (`minDelaySeconds: 86400`), so Phase 4 adds no
   second clamp. The tool gate was added after the audit found that a requirement alone does not
@@ -226,3 +236,6 @@ Later phases rely on:
   request id collided with later launches, and the relaunch check was not durable. Per-attempt
   request ids and the `system_live_slot` unique index replace both. Wakes run from this phase on,
   but before Phase 4 they can reach only read-only tools, so no wake can act or speak.
+- **Inspector review on PR #2165.** Storing `execution` as a whole section froze shipped defaults
+  for anyone who changed one field: they would never get Phase 5's fallback default or a later
+  default model. Execution overrides are now per field, as step 3 states.

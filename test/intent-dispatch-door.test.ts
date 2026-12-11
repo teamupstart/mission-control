@@ -21,7 +21,7 @@ const { closeDb, openDb, loadSessionIntentChanges } = await import("../src/serve
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts");
-const { HomeDispatchIntentEditResultSchema, HomeDispatchIntentReadSchema } = await import("../src/shared/home-dispatch.ts");
+const { HomeDispatchIntentAdoptResultSchema, HomeDispatchIntentEditResultSchema, HomeDispatchIntentReadSchema } = await import("../src/shared/home-dispatch.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { seedGoal } = await import("./helpers/goal-seed.ts");
 
@@ -77,6 +77,7 @@ test("mctl reads and edits a task's intent, and the change is logged as mctl", a
   assert.equal(read.status, 200, await read.clone().text());
   const body = HomeDispatchIntentReadSchema.parse(await read.json());
   assert.equal(body.goal.objective, "Ship the parser");
+  assert.deepEqual(body.runs, [], "a task with no workflow run lists none");
 
   const edit = await app.request(path("door-ok"), {
     method: "POST", headers: cliHeaders, body: JSON.stringify({ objective: "Ship the parser and docs", expectedObjectiveVersion: 1 }),
@@ -104,6 +105,42 @@ test("a home session is refused, and with either flag off the door is closed", a
   setFlag("editable-intent", true);
   setFlag("headless-mode", false);
   assert.equal((await app.request(path("door-refused"), { headers: cliHeaders })).status, 404);
+});
+
+test("mctl applies the task's intent to its runs as mctl, through the same gate", async () => {
+  // Editable intent, phase 3: the run side is the manager's (`adoptIntentForSession`, covered in
+  // workflow-run-intent-snapshot.test.ts); the door only gates, parses and passes it on.
+  const sessionId = workerTask("door-adopt");
+  const calls: unknown[] = [];
+  const adoption = { sequence: 1, objectiveVersion: 1, changeId: 7, actor: "mctl", surface: "mctl", afterRound: 2, createdAt: 5 };
+  const adoptApp = buildApp({
+    registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry), queues: new QueueManager(registry),
+    workflows: {
+      runs: () => [], localPlanPublication: () => null,
+      adoptIntentForSession: (id: string, version: number, by: unknown) => {
+        calls.push([id, version, by]);
+        return version === 1
+          ? { ok: true, adoptions: [{ runId: "run-1", adoption }] }
+          : { ok: false, status: 409, error: "The intent changed since you opened it. Review the current version and try again." };
+      },
+    } as never,
+  });
+  const adopt = (body: unknown, h: Record<string, string> = cliHeaders) =>
+    adoptApp.request(`/dispatch/tasks/door-adopt/adopt-intent?repo=${encodeURIComponent(repo)}`, {
+      method: "POST", headers: h, body: JSON.stringify(body),
+    });
+
+  const ok = await adopt({ expectedObjectiveVersion: 1 });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.deepEqual(HomeDispatchIntentAdoptResultSchema.parse(await ok.json()), { adoptions: [{ runId: "run-1", adoption }] });
+  assert.deepEqual(calls, [[sessionId, 1, { actor: "mctl", surface: "mctl" }]]);
+  assert.equal((await adopt({ expectedObjectiveVersion: 4 })).status, 409);
+  assert.equal((await adopt({ expectedObjectiveVersion: 1, intentClick: "5c1d7e2a-9b3f-4a61-8d2e-7f0a1b2c3d4e" })).status, 400,
+    "the command line has no desktop click to offer");
+  assert.equal((await adopt({ expectedObjectiveVersion: 1 }, headers)).status, 403, "a home session is refused");
+  setFlag("editable-intent", false);
+  assert.equal((await adopt({ expectedObjectiveVersion: 1 })).status, 404);
+  assert.equal(calls.length, 2);
 });
 
 for (const [kind, origin] of [

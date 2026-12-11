@@ -105,6 +105,12 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
     return failed(`The mission-control marketplace points to ${marketplace.path}, not ${modDir}. Remove it before running setup.`);
   }
 
+  // Read before anything is published: v1 loads from the staged marketplace in place, so a listing that
+  // fails after the swap would leave neither mod loadable. The swap does not change what claude lists.
+  // Whether a v1 is installed is unknown on failure, so no by-hand install route is printed either: it could put v2 beside v1.
+  const before = await readInstalledMod(claude, deps);
+  if ("error" in before) return failed(before.error + "\nWhether the retired v1 mod is installed could not be read, so setup stopped before changing anything. Run `mctl setup` again once `claude plugin list` works; to check by hand, `" + bin + " plugin list` must not show " + otherId + " at user scope before you install " + pluginId + ".");
+
   let staged: string;
   // The verdict on the copy about to be published. It is kept for the closing doctor step only once
   // the publish has succeeded: until then the published mod may still be the old build, or absent.
@@ -136,9 +142,6 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
   }
 
   if (deps.runCache && certified) deps.runCache.modCalls = certified;
-  const before = await readInstalledMod(claude, deps);
-  // Whether a v1 is installed is unknown, so no by-hand install route is printed: it could put v2 beside v1.
-  if ("error" in before) return failed(before.error + "\nWhether the retired v1 mod is installed could not be read, so setup stopped before changing anything. Run `mctl setup` again once `claude plugin list` works; to check by hand, `" + bin + " plugin list` must not show " + otherId + " at user scope before you install " + pluginId + ".");
   const installed = before.mod;
   const other = before.mods[RETIRED_MOD];
   // From here on, a failure leaves a user-scope v1 installed until its uninstall below succeeds.

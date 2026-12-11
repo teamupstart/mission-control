@@ -1796,10 +1796,16 @@ test("when the plugin listing cannot be read, setup prints no by-hand install ro
   const r = await rig();
   try {
     r.claude.setInstalledVersion("2.2.0", V1_ID);
+    // What an installed v1 loads from, in place: it must survive a failed listing.
+    const v1Files = join(r.state, "mod", "mission-control", "hooks");
+    mkdirSync(v1Files, { recursive: true });
+    writeFileSync(join(v1Files, "register.js"), "// the v1 mod");
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "list timed out", times: 5 } } });
     const result = await r.run("setup");
     assert.equal(result.code, 1, result.out + result.err);
     assert.match(result.out, /could not be read, so setup stopped before changing anything/);
+    assert.equal(readFileSync(join(v1Files, "register.js"), "utf8"), "// the v1 mod", "the marketplace v1 loads from was not replaced");
+    assert.equal(existsSync(join(r.state, "mod", "mission-controller")), false, "v2 was not published");
     assert.doesNotMatch(result.out, /To finish by hand|plugin install /);
     assert.equal(r.claude.invocations().filter((i) => i.argv[1] === "install").length, 0);
   } finally {

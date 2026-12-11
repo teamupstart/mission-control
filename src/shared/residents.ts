@@ -756,6 +756,15 @@ export function residentRestartRequestId(runId: string): string {
   return `resident-restart:${runId}`;
 }
 
+/**
+ * The launch request id of the run that replaces one whose session exited unexpectedly and
+ * could not be reopened. Derived from the replaced run, so recovery interrupted at any point
+ * relaunches at most once.
+ */
+export function residentRecoveryRequestId(runId: string): string {
+  return `resident-recover:${runId}`;
+}
+
 /** Project a pinned revision to the sections a run summary carries. */
 export function residentRunSummarySettings(settings: ResidentProfileRevision): ResidentRunSummarySettings {
   const projected = Object.fromEntries(

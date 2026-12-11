@@ -38,6 +38,7 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
+import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
@@ -231,6 +232,8 @@ import {
  * session event log.
  */
 let db: DatabaseSync | undefined;
+/** Checkpoints `db`'s write-ahead log off the event loop. Opened and closed with it. */
+let checkpointer: WalCheckpointer | undefined;
 
 /**
  * The durable marker for the forward migration contract below.
@@ -457,7 +460,10 @@ let db: DatabaseSync | undefined;
 //      new empty tables written only while the `editable-intent` flag is on.
 // 132: run intent adoptions (`workflow_run_intent_adoptions`), a new empty append-only table
 //      written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 132;
+// 133: `sdk_sessions.ended_unexpectedly_at`, when a session's runtime went away without anybody
+//      asking, and its one-time backfill for resident episodes an older build left recoverable
+//      while their task still runs. Added and backfilled in one transaction.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 133;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -527,8 +533,16 @@ export function openDb(): DatabaseSync {
   }
   createdOnOpen = !existingDatabase;
   ranMigrationOnOpen = pendingMigration;
+  // After migrations, which run before any request can be waiting on the event loop.
+  checkpointer = startWalCheckpointer(opened);
   db = opened;
   return opened;
+}
+
+/** Whether the open connection's write-ahead log is checkpointed by the worker or, after a failure, inline. */
+export function walCheckpointMode(): Promise<WalCheckpointMode> {
+  openDb();
+  return checkpointer!.mode;
 }
 
 let createdOnOpen = false;
@@ -626,7 +640,8 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   // utility process rather than in-process. `scripts/db-shell.mjs` opens the file `-readonly`,
   // which in WAL allows the daemon to keep writing. The daemon serializes operations on
   // its cached writer connection. The fleet worker's read-only WAL transaction sees one
-  // snapshot across its queries, even when the writer commits between them.
+  // snapshot across its queries, even when the writer commits between them. The checkpoint
+  // worker (`wal-checkpointer.ts`) copies committed pages from the log and writes no rows.
   //
   // The daemon entry acquires the state-directory ownership lock before reaching this call,
   // so the one-writer contract does not depend on the API port. A second daemon pointed at
@@ -4325,6 +4340,8 @@ function withTopLevelLiteral(text: string, key: string, from: string, to: string
 /** Close the daemon's singleton connection before releasing state-directory ownership. */
 export function closeDb(): void {
   if (!db) return;
+  checkpointer?.close();
+  checkpointer = undefined;
   db.close();
   db = undefined;
   taskTitleLookup = undefined;
@@ -4821,6 +4838,7 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  migrateSdkUnexpectedEnds(d);
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the
   // actual provider/model selected when each Persona attempt starts. Existing Phase 1/2
@@ -7138,6 +7156,35 @@ function hasColumn(d: DatabaseSync, table: string, column: string): boolean {
  * Add `legacy_posted` and run its backfill in one transaction. `addColumn` answers "added" only
  * once, so a column committed without its backfill would leave every legacy row NULL for good.
  */
+/**
+ * Schema 133: when this session's runtime went away without anybody asking
+ * (`markSdkSessionEndedUnexpectedly`), which is what lets resident recovery act on it after any
+ * number of restarts. Older builds recorded no such fact. On the upgrade itself, a resident whose
+ * episode an older build left recoverable while its task still runs is marked. Residents ship
+ * nothing, and that state is exactly the stranded one recovery exists to clear. Nothing else is
+ * backfilled.
+ *
+ * One transaction, so the column never commits without its backfill: the next start skips a
+ * column that already exists, and a backfill lost between the two would never run.
+ */
+function migrateSdkUnexpectedEnds(d: DatabaseSync): void {
+  try {
+    d.exec("BEGIN IMMEDIATE;");
+    if (addColumn(d, "sdk_sessions", "ended_unexpectedly_at", "INTEGER")) {
+      d.prepare(`UPDATE sdk_sessions SET ended_unexpectedly_at = ? WHERE status IN ('exited','failed') AND id IN (
+        SELECT e.session_id FROM managed_episodes e JOIN tasks t ON t.id = e.task_id AND t.session_id = e.session_id
+        WHERE e.state = 'recoverable' AND e.refusal IS NULL AND e.disposition IS NULL AND e.receipt IS NULL
+          AND t.kind = 'resident' AND t.status IN ('dispatching','running'))`).run(Date.now());
+    }
+    d.exec("COMMIT;");
+  } catch (err) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw err;
+  }
+}
+
 function migrateInspectorLegacyPosted(d: DatabaseSync): void {
   try {
     d.exec("BEGIN IMMEDIATE;");

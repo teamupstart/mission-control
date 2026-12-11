@@ -7,7 +7,9 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { SKINS, textContrast } from "../fixtures/text-contrast.ts";
 import { holdToTalk, setupCards } from "../fixtures/voice-cards.ts";
+import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { beListener, enableVoice, sayAccepted, startSpeech } from "../fixtures/voice.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -72,6 +74,15 @@ test("every step passes by voice through the real router, and Practise again sta
       await expect(page.getByRole("list", { name: "What to say" })).toContainText("Echo, hello");
     });
 
+    await test.step("the first step says how voice listens, with the Settings > Voice control to change it", async () => {
+      const listen = page.getByRole("region", { name: "How voice listens" });
+      await expect(listen.getByRole("status")).toContainText("You are in Always-on.");
+      await expect(listen.getByRole("combobox", { name: "Listening mode" })).toHaveValue("always-on");
+      // Always-on has no push-to-talk key to bind; that row appears with the mode.
+      await expect(listen.getByText("Push-to-talk hotkey")).toHaveCount(0);
+      await evidence(page, "step-1-address-always-on");
+    });
+
     await test.step("address Echo by name", async () => {
       await sayAccepted(daemon, "Echo, hello");
       await expect(page.getByLabel("Echo's reply")).toContainText(/I heard: "hello/i, { timeout: 30_000 });
@@ -81,6 +92,11 @@ test("every step passes by voice through the real router, and Practise again sta
     });
 
     await test.step("cancel during the countdown", async () => {
+      // Always-on: one breath, no push-to-talk sequence.
+      await expect(page.getByText(/separate inputs/)).toHaveCount(0);
+      const lines = page.getByRole("list", { name: "What to say" }).getByRole("listitem");
+      await expect(lines).toHaveText([/^Say\s*Echo, test$/, /^Then say\s*cancel$/]);
+      await evidence(page, "step-2-cancel-always-on");
       await sayAccepted(daemon, "Echo, test");
       await sayAccepted(daemon, "cancel");
       await next(page, "Focus, then dictate");
@@ -98,7 +114,11 @@ test("every step passes by voice through the real router, and Practise again sta
       for (const preview of ["Ship", "Ship the fix"]) expect((await (await speech.preview(preview)).json()).accepted).toBe(true);
       expect((await (await speech.finish("Ship the fix.")).json()).accepted).toBe(true);
       await expect(box).toHaveValue(/^Ship the fix\.?$/);
-      await box.press("Enter");
+      // The step says how to send, and has its own Send button beside Enter.
+      await expect(page.getByRole("list", { name: "What to say" })).toContainText("press Enter, or choose Send");
+      await evidence(page, "step-3-focus-send");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(box).toHaveValue("");
       await next(page, "Hear the answer");
     });
 
@@ -119,29 +139,53 @@ test("every step passes by voice through the real router, and Practise again sta
       const heard = page.getByRole("region", { name: "Recently heard" });
       await expect(heard.getByRole("row").filter({ hasText: "Nova, check the build" })).toBeVisible();
       await expect(heard.getByRole("row").filter({ hasText: "send that to Echo" })).toBeVisible();
-      await evidence(page, "2-recently-heard-step");
+      // Each header sits over its column, and the words heard get the widest one.
+      const table = heard.getByRole("table", { name: "Recently heard utterances" });
+      const row = table.getByRole("row").filter({ hasText: "Nova, check the build" });
+      const titles = ["Ago", "Heard", "Matched", "Decided by", "Outcome"];
+      const heads = await Promise.all(titles.map((name) => table.getByRole("columnheader", { name, exact: true }).boundingBox()));
+      const cells = await Promise.all(titles.map((_, at) => row.getByRole("cell").nth(at).boundingBox()));
+      for (const [at, title] of titles.entries()) {
+        expect(Math.abs(heads[at]!.x - cells[at]!.x), `${title} lines up`).toBeLessThan(1);
+        expect(Math.abs(heads[at]!.width - cells[at]!.width), `${title} is as wide as its cells`).toBeLessThan(1);
+      }
+      const tableBox = (await table.boundingBox())!;
+      expect(heads[1]!.width, "Heard is the widest column").toBe(Math.max(...heads.map((head) => head!.width)));
+      expect(heads[1]!.width / tableBox.width).toBeGreaterThan(0.35);
+      await evidence(page, "step-6-recently-heard");
       await page.getByRole("button", { name: "I found it" }).click();
       await expect(heading(page, "Two messages in one breath")).toBeVisible();
     });
 
     await test.step("the separator word splits one capture into two messages", async () => {
       await expect(page.getByRole("list", { name: "What to say" })).toContainText("Echo, one, bagel, Echo, two");
+      // Only Push-to-talk shows the loud note.
+      await expect(page.getByText(/You are in Push-to-talk/)).toHaveCount(0);
       await sayAccepted(daemon, "Echo, one, bagel, Echo, two");
       await next(page, "Answer a question");
     });
 
-    await test.step("answer Echo's question card by voice", async () => {
+    await test.step("Echo's question opens in the inbox, selected, and a bare \"option B\" answers it and moves on", async () => {
+      await expect(page.getByRole("list", { name: "What to say" })).toContainText("option B");
+      await expect(page.getByRole("list", { name: "What to say" })).not.toContainText("Echo, option B");
+      // The card-fill preview stays off here: the practice question takes the option alone anyway.
+      await expect(page.getByRole("list", { name: "What to say" }).getByRole("listitem").nth(1)).toHaveText(/Then say\s*option B$/);
+      // The inbox reports the question as an open card, so unnamed speech answers it.
+      const drawn = page.waitForResponse((response) => response.ok() && response.url().endsWith("/api/voice/open-cards")
+        && (response.request().postDataJSON() as { cards: { kind: string }[] }).cards.some((card) => card.kind === "question"));
       await sayAccepted(daemon, "Echo, ask me a question");
-      await expect(page.getByText("When the question card appears, answer it with the option.")).toBeVisible({ timeout: 30_000 });
-      await expect.poll(async () => {
-        const reviews = await (await fetch(`${daemon.baseURL}/api/reviews`)).json() as { title: string; status: string }[];
-        return reviews.some((review) => review.status === "pending" && /practice button/.test(review.title));
-      }, { timeout: 30_000 }).toBe(true);
-      await sayAccepted(daemon, "Echo, option B");
-      await expect(page.getByLabel("Echo's reply")).toContainText("Thanks, you picked Blue.", { timeout: 30_000 });
-      await expect(done(page)).toBeVisible({ timeout: 30_000 });
-      await evidence(page, "3-question-answered-by-voice");
-      await next(page, "Make it yours");
+      const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+      await expect(inbox).toBeVisible({ timeout: 30_000 });
+      await expect(inbox).toContainText("Which colour should the practice button be?");
+      // The question's own description says what to say.
+      await expect(inbox).toContainText('say "option B"');
+      await expect(inbox.getByRole("radio", { name: /Blue/ })).toBeVisible();
+      await evidence(page, "step-8-question-in-inbox");
+      await drawn;
+      await sayAccepted(daemon, "option B");
+      await expect(heading(page, "Make it yours")).toBeVisible({ timeout: 30_000 });
+      await expect(inbox).toBeHidden();
+      await expect(page.getByRole("listitem", { name: /Answer a question: passed/ })).toBeVisible();
     });
 
     await test.step("Finish closes the practice agents and Practise again starts over", async () => {
@@ -184,18 +228,205 @@ test("with no listener the lines are typed, routed the same way, and progress re
     await evidence(page, "5-typed-fallback-miss");
   });
 
+  await test.step("Next and Back move through every step without passing it, and keep the practice agents", async () => {
+    // Already on the cancel step: Next goes on from there.
+    const titles = ["Cancel before it sends", "Focus, then dictate", "Hear the answer", "Rescue a lost message", "See what voice heard",
+      "Two messages in one breath", "Answer a question", "Make it yours"];
+    for (const title of titles.slice(1)) {
+      await page.getByRole("button", { name: "Next", exact: true }).click();
+      await expect(heading(page, title)).toBeVisible();
+    }
+    await expect(page.getByText("Practice voice · step 9 of 9")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Next", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Finish", exact: true })).toBeVisible();
+    await expect(page.getByRole("listitem", { name: /Answer a question: skipped/ })).toBeVisible();
+    await expect(page.getByRole("listitem", { name: /Say the name first: passed/ })).toBeVisible();
+    for (const title of [...titles].reverse().slice(1)) {
+      await page.getByRole("button", { name: "Back", exact: true }).click();
+      await expect(heading(page, title)).toBeVisible();
+    }
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(heading(page, "Say the name first")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Back", exact: true })).toHaveCount(0);
+    // The first step stays passed after going back to it, and the agents were never closed.
+    await expect(done(page)).toBeVisible();
+    expect((await practiceTasks(daemon)).every((task) => !["done", "cancelled"].includes(task.status))).toBe(true);
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(heading(page, "Cancel before it sends")).toBeVisible();
+  });
+
   await test.step("Exit closes the practice agents, and returning resumes at the saved step", async () => {
     await page.getByRole("button", { name: "Exit practice" }).click();
     await expect.poll(() => page.evaluate(() => location.hash)).toBe("#/fleet");
     await expect.poll(async () => (await practiceTasks(daemon)).every((task) => ["done", "cancelled"].includes(task.status)),
       { timeout: 30_000 }).toBe(true);
     await page.goto(`${daemon.baseURL}/#/voice/practice`);
-    await expect(heading(page, "Cancel before it sends")).toBeVisible();
-    await expect(page.getByText("Practice voice · step 2 of 9")).toBeVisible();
+    // Next skipped every step to the last; resuming opens the first one neither passed nor skipped.
+    await expect(heading(page, "Make it yours")).toBeVisible();
     await practiceReady(page, daemon);
     await page.getByRole("button", { name: "Reset progress" }).click();
     await expect(heading(page, "Say the name first")).toBeVisible();
   });
+
+  await test.step("the first step switches to Push-to-talk with the Settings > Voice control itself", async () => {
+    const listen = page.getByRole("region", { name: "How voice listens" });
+    await listen.getByRole("combobox", { name: "Listening mode" }).selectOption("push-to-talk");
+    await expect(listen.getByRole("status")).toContainText("You are in Push-to-talk.");
+    await expect(listen.getByText("Push-to-talk hotkey")).toBeVisible();
+    await expect.poll(async () => (await (await fetch(`${daemon.baseURL}/api/voice/config`)).json() as { config: { listeningMode: string } }).config.listeningMode)
+      .toBe("push-to-talk");
+    await listen.getByRole("combobox", { name: "Listening mode" }).selectOption("always-on");
+    await expect(listen.getByRole("status")).toContainText("You are in Always-on.");
+  });
+});
+
+/** One heard row far longer than the column, with an unbroken token, for the wrapping checks. */
+function longHeardEntry() {
+  const text = "Echo, " + "please check the deployment pipeline for the staging cluster and tell me whether the migration ran, ".repeat(3)
+    + "then-look-at-this-very-long-unbroken-token-that-has-no-spaces-anywhere-in-it-at-all";
+  const detail = "Nova isn't running. Nothing was sent. " + "This detail goes on long enough to need several lines in the outcome column. ".repeat(2);
+  return { text, detail, entries: [
+    { id: "long-heard-1", time: Date.now() - 5_000, text, outcome: "not-running", rule: "exact", matchedName: "Nova", pauseMs: null, detail },
+    // The longest Decided by label, with the operator-selection suffix: it has to wrap in its own column.
+    { id: "long-rule-1", time: Date.now() - 4_000, text: "check the build", outcome: "sent", rule: "unaddressed-hold",
+      matchedName: "Nova", pauseMs: null, detail: "picked" },
+  ] };
+}
+
+/** The long Decided by label wraps inside its column and stops short of Outcome. */
+async function expectLongRuleWraps(page: Page): Promise<void> {
+  const table = page.getByRole("region", { name: "Recently heard" }).getByRole("table", { name: "Recently heard utterances" });
+  const cells = table.getByRole("row").filter({ hasText: "check the build" }).getByRole("cell");
+  const rule = cells.nth(3);
+  await expect(rule).toHaveText("push-to-talk without a clear recipient · operator selection");
+  const [scroll, client] = await rule.evaluate((cell) => [cell.scrollWidth, cell.clientWidth]);
+  expect(scroll, "Decided by keeps its label inside its column").toBeLessThanOrEqual(client + 1);
+  // The label's own text: how many lines it takes, and where its rightmost glyph ends.
+  const [lines, textRight] = await rule.evaluate((cell) => {
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    const rects = [...range.getClientRects()].filter((rect) => rect.width > 0);
+    return [new Set(rects.map((rect) => Math.round(rect.top))).size, Math.max(...rects.map((rect) => rect.right))];
+  });
+  expect(lines, "the label wraps onto more lines").toBeGreaterThan(1);
+  // No text from Decided by runs into Outcome.
+  expect(textRight).toBeLessThanOrEqual((await cells.nth(4).boundingBox())!.x + 1);
+}
+
+/** Every cell of the long row wraps inside its column: nothing overflows, and every word is there. */
+async function expectLongRowWraps(page: Page, text: string, detail: string): Promise<void> {
+  const heard = page.getByRole("region", { name: "Recently heard" });
+  const table = heard.getByRole("table", { name: "Recently heard utterances" });
+  const row = table.getByRole("row").filter({ hasText: "then-look-at-this-very-long-unbroken-token" });
+  await expect(row).toBeVisible();
+  const cells = row.getByRole("cell");
+  await expect(cells.nth(1)).toHaveText(text);
+  await expect(cells.nth(4)).toContainText(detail.trim());
+  for (let at = 0; at < 5; at += 1) {
+    const [scroll, client] = await cells.nth(at).evaluate((cell) => [cell.scrollWidth, cell.clientWidth]);
+    expect(scroll, `cell ${at} keeps its text inside its column`).toBeLessThanOrEqual(client + 1);
+  }
+  // The words wrap onto several lines rather than running out of the column.
+  const lineHeight = await cells.nth(1).evaluate((cell) => parseFloat(getComputedStyle(cell).lineHeight));
+  expect((await cells.nth(1).boundingBox())!.height).toBeGreaterThan(lineHeight * 3);
+  const headWidth = (await table.getByRole("columnheader", { name: "Heard", exact: true }).boundingBox())!.width;
+  expect(Math.abs((await cells.nth(1).boundingBox())!.width - headWidth), "the long row keeps the column's width").toBeLessThan(1);
+}
+
+test("long words heard and long Decided by labels wrap inside their columns, on the practice page and in Settings > Voice", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  const { text, detail, entries } = longHeardEntry();
+  await page.route("**/api/voice/heard", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ entries }) }));
+  await resumeAt(page, "heard");
+  await openFromPalette(page);
+  await expect(heading(page, "See what voice heard")).toBeVisible();
+  await expectLongRowWraps(page, text, detail);
+  await expectLongRuleWraps(page);
+  await evidence(page, "long-label-practice-heard");
+  await page.getByRole("button", { name: "Exit practice" }).click();
+  await openVoiceTab(page, "Recently heard", daemon.baseURL);
+  await expectLongRowWraps(page, text, detail);
+  await expectLongRuleWraps(page);
+  await evidence(page, "long-label-settings-heard");
+});
+
+/** Ask Echo for its question by voice and wait until the inbox reports it as the open card. */
+async function askForQuestion(page: Page, daemon: DaemonHandle): Promise<void> {
+  const drawn = page.waitForResponse((response) => response.ok() && response.url().endsWith("/api/voice/open-cards")
+    && (response.request().postDataJSON() as { cards: { kind: string }[] }).cards.some((card) => card.kind === "question"));
+  await sayAccepted(daemon, "Echo, ask me a question");
+  await expect(page.getByRole("dialog", { name: "Attention inbox" })).toBeVisible({ timeout: 30_000 });
+  await drawn;
+}
+
+test("regression: a bare \"option B\" that Echo thanks you for passes the question step instead of leaving it stuck", async ({ dashboard: page, daemon }) => {
+  // The operator's report: Echo said "Thanks, you picked Blue." and step 8 never passed. A bare answer
+  // matches no agent in Recently heard, so a pass that waited for one matched to Echo never came.
+  await setupCards(page, daemon, 1);
+  const listener = await beListener(daemon);
+  try {
+    expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: "voice-card-fill", enabled: true } })).ok()).toBe(true);
+    await resumeAt(page, "question");
+    await openFromPalette(page);
+    await expect(heading(page, "Answer a question")).toBeVisible();
+    await practiceReady(page, daemon);
+    await askForQuestion(page, daemon);
+    await sayAccepted(daemon, "option B");
+    // The cause, as the router records it: a delivered voice answer with no agent matched.
+    await expect.poll(async () => {
+      const heard = await (await fetch(`${daemon.baseURL}/api/voice/heard`)).json() as { entries: { text: string; rule: string; outcome: string; matchedName: string | null }[] };
+      const entry = heard.entries.find((candidate) => candidate.text === "option B");
+      return entry && `${entry.rule} ${entry.outcome} ${entry.matchedName}`;
+    }, { timeout: 30_000 }).toBe("voice-answer sent null");
+    await expect(heading(page, "Make it yours")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("listitem", { name: /Answer a question: passed/ })).toBeVisible();
+  } finally {
+    listener.stop();
+  }
+});
+
+test("with Voice card fill without a name off, the default, a bare \"option B\" still answers the practice question", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  const listener = await beListener(daemon);
+  try {
+    await resumeAt(page, "question");
+    await openFromPalette(page);
+    await expect(heading(page, "Answer a question")).toBeVisible();
+    await practiceReady(page, daemon);
+    await expect(page.getByRole("list", { name: "What to say" }).getByRole("listitem").nth(1)).toHaveText(/Then say\s*option B$/);
+    await askForQuestion(page, daemon);
+    // Echo's own message and the inbox's voice hint name the same words, without a call sign.
+    await expect(page.getByLabel("Echo's reply")).toContainText('say "option B"', { timeout: 30_000 });
+    const hint = page.getByRole("dialog", { name: "Attention inbox" }).locator(".vh-foot");
+    await expect(hint).toContainText("or your answer in your own words.");
+    await expect(hint).not.toContainText("Echo");
+    await evidence(page, "step-8-card-fill-off");
+    await sayAccepted(daemon, "option B");
+    await expect(heading(page, "Make it yours")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("dialog", { name: "Attention inbox" })).toBeHidden();
+    await expect(page.getByRole("listitem", { name: /Answer a question: passed/ })).toBeVisible();
+  } finally {
+    listener.stop();
+  }
+});
+
+test("a typed question opens in the inbox, an answer submitted there passes the step, and the page goes on", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  await resumeAt(page, "question");
+  await openFromPalette(page);
+  await expect(heading(page, "Answer a question")).toBeVisible();
+  await practiceReady(page, daemon);
+  const line = page.getByRole("textbox", { name: "Type a line" });
+  await line.fill("Echo, ask me a question");
+  await page.getByRole("button", { name: "Send line" }).click();
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  await expect(inbox).toBeVisible({ timeout: 30_000 });
+  await expect(inbox).toContainText('say "option B"');
+  await inbox.getByRole("radio", { name: /Blue/ }).check();
+  await inbox.getByRole("button", { name: "Submit" }).click();
+  await expect(heading(page, "Make it yours")).toBeVisible({ timeout: 30_000 });
+  await expect(inbox).toBeHidden();
+  await expect(page.getByRole("listitem", { name: /Answer a question: passed/ })).toBeVisible();
 });
 
 test("a resident named Echo never answers to it: practice still takes Echo and Nova, and only the practice agent is Echo on the roster", async ({ dashboard: page, daemon }) => {
@@ -266,20 +497,67 @@ async function resumeAt(page: Page, step: string): Promise<void> {
     JSON.stringify({ passed, skipped: [], finished: false }));
 }
 
-test("a step this voice setup cannot do offers Skip, and a Finish that cannot close the agents says so", async ({ dashboard: page, daemon }) => {
-  // Push-to-talk with a listener and its shortcut: voice can hear, so only the separator step's
-  // mode makes Skip appear.
+test("Push-to-talk shows its mode and key first, splits cancel into two presses, flags the separator step, and a Finish that cannot close the agents says so", async ({ dashboard: page, daemon }) => {
+  // Push-to-talk with a listener and its shortcut: voice can hear.
   const pushToTalk = await holdToTalk(page, daemon);
   try {
-    await test.step("the separator step offers Skip in Push-to-talk, where it cannot be done", async () => {
-      await resumeAt(page, "separator");
+    await test.step("the first step says Push-to-talk is on, with its key and the row that records it", async () => {
       await openFromPalette(page);
+      await expect(heading(page, "Say the name first")).toBeVisible();
+      await practiceReady(page, daemon);
+      const listen = page.getByRole("region", { name: "How voice listens" });
+      await expect(listen.getByRole("status")).toContainText("You are in Push-to-talk. Hold");
+      await expect(listen.getByRole("combobox", { name: "Listening mode" })).toHaveValue("push-to-talk");
+      await expect(listen.getByText("Push-to-talk hotkey")).toBeVisible();
+      await evidence(page, "step-1-address-push-to-talk");
+    });
+
+    await test.step("the cancel step makes the two phrases two separate presses", async () => {
+      await page.getByRole("button", { name: "Next", exact: true }).click();
+      await expect(heading(page, "Cancel before it sends")).toBeVisible();
+      await expect(page.getByRole("note")).toContainText("In Push-to-talk these are separate inputs");
+      const steps = page.getByRole("list", { name: "What to say" }).getByRole("listitem");
+      await expect(steps).toHaveText([/^Hold .+ and say\s*Echo, test$/, /^Release(?! it)\s*\S+$/, /^Press .+ again and say\s*cancel$/, /^Release it\s*before the card sends$/]);
+      // The words to say are quoted and the actions are not: the copy marks each line's kind.
+      await expect(steps.locator("q")).toHaveText(["Echo, test", "cancel"]);
+      // The Always-on lines for this step are not shown in Push-to-talk.
+      await expect(steps).toHaveCount(4);
+      await evidence(page, "step-2-cancel-push-to-talk");
+    });
+
+    await test.step("the separator step says loudly that Push-to-talk is on, and Next skips it", async () => {
+      await resumeAt(page, "separator");
+      await page.reload();
       await expect(heading(page, "Two messages in one breath")).toBeVisible();
       await practiceReady(page, daemon);
-      await expect(page.getByText(/You are in Push-to-talk/)).toBeVisible();
+      const note = page.getByRole("note");
+      await expect(note.locator("strong")).toHaveText("You are in Push-to-talk, where bagel is an ordinary word.");
+      // Bold, and in the skin's attention colour rather than the muted note colour.
+      expect(await note.locator("strong").evaluate((element) => Number(getComputedStyle(element).fontWeight))).toBeGreaterThanOrEqual(700);
+      const [color, attention] = await note.locator("strong").evaluate((element) => {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--attention)";
+        element.append(probe);
+        const read = [getComputedStyle(element).color, getComputedStyle(probe).color];
+        probe.remove();
+        return read;
+      });
+      expect(color).toBe(attention);
       await expect(page.getByText(/cannot hear you right now/)).toBeHidden();
-      await evidence(page, "6-separator-push-to-talk");
-      await page.getByRole("button", { name: "Skip", exact: true }).click();
+      await evidence(page, "step-7-separator-push-to-talk");
+      // Readable in every skin, light and dark: bold 14px text needs 4.5:1 against the note's own fill.
+      for (const skin of SKINS) {
+        expect((await page.request.put(`${daemon.baseURL}/api/ui/config`, { data: { skin } })).ok()).toBe(true);
+        if (skin === "default") await expect(page.locator("html")).not.toHaveAttribute("data-skin", /./);
+        else await expect(page.locator("html")).toHaveAttribute("data-skin", skin);
+        for (const [what, probe] of [["headline", note.locator("strong")], ["rest of the note", note]] as const) {
+          const ratio = await textContrast(probe);
+          expect(ratio, `${what} in ${skin} is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+        }
+        if (skin === "daylight") await evidence(page, "contrast-step-7-daylight");
+      }
+      expect((await page.request.put(`${daemon.baseURL}/api/ui/config`, { data: { skin: "default" } })).ok()).toBe(true);
+      await page.getByRole("button", { name: "Next", exact: true }).click();
       await expect(heading(page, "Answer a question")).toBeVisible();
       await expect(page.getByRole("listitem", { name: /Two messages in one breath: skipped/ })).toBeVisible();
     });

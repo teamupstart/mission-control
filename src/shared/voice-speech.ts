@@ -20,10 +20,12 @@ type Entry = { id: string; name: string; detail: string };
 export interface VoiceSpeechCatalog { neural: Entry[]; system: Entry[] }
 /**
  * What a spoken line is for. `ask` asks a routing question, `audition` plays a sample,
- * `announcement` is a session's or resident's own line, and `confirmation` says who a voice focus
- * opened. All but `announcement` use Mission Control's own voice at interactive priority.
+ * `announcement` is a session's or resident's own line, `confirmation` says who a voice focus
+ * opened, and `reply` replays a stored inbox Reply on the operator's Play. All but `announcement`
+ * and `reply` use Mission Control's own voice at interactive priority; those two speak in the
+ * speaker's own voice. Append-only: a recovered hold names its purpose.
  */
-export const VOICE_SPEECH_PURPOSES = ["ask", "audition", "announcement", "confirmation"] as const;
+export const VOICE_SPEECH_PURPOSES = ["ask", "audition", "announcement", "confirmation", "reply"] as const;
 export type VoiceSpeechPurpose = (typeof VOICE_SPEECH_PURPOSES)[number];
 export interface VoiceSpeechJob {
   id: string; purpose: VoiceSpeechPurpose; text: string; voice: VoiceSpeechVoice | null; cardId: string | null;

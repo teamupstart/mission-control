@@ -101,7 +101,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await reports.uncheck();
     await expect(otherReports).not.toBeChecked();
     const saved = async () => (await api<{ config: { spokenReplies: unknown } }>(daemon, "/api/voice/config")).config.spokenReplies;
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7 });
     await otherReports.check();
     await expect(reports).toBeChecked();
     await other.close();
@@ -179,7 +179,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     await privately.check();
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, holdDuringCalls: true });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7 });
     await postReport(daemon, steve, "Secret launch plan");
     await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 })
       .toEqual({ voice: identity.voiceId, text: "I published a report in your inbox." });

@@ -67,6 +67,31 @@ import { unref } from "./util/timers.ts";
  * afterwards.
  */
 
+/**
+ * Who a session is, as a report records it: a resident by its profile, anything else by itself.
+ * Shared with the Replies owner (`voice-replies.ts`), which copies a Reply's author the same way.
+ */
+export function sessionReportAuthor(
+  registry: Pick<Registry, "listResidentRuns" | "listResidentProfiles">,
+  session: Session,
+): ReportAuthor {
+  const runs = registry.listResidentRuns();
+  const run = session.task ? runs.find((candidate) => candidate.taskId === session.task!.id) : undefined;
+  const names = withCurrentReferenceNames(runs, registry.listResidentProfiles());
+  const fallback = agentDisplayName(sessionDisplayNameInput(session, names)).name;
+  const display = agentDisplayName(sessionDisplayNameInput(session, names, true));
+  const spoken = display.name;
+  const reference = display.source === "reference-name";
+  return {
+    ...(spoken !== fallback || reference ? { labels: { spoken, fallback } } : {}),
+    ...(reference && { referenceNameActive: featureEnabled(VOICE_FLAG) }),
+    key: run ? residentAuthorKey(run.profileId) : sessionAuthorKey(session.id),
+    // A call sign or reference name names the author only while voice is on.
+    name: featureEnabled(VOICE_FLAG) ? spoken : fallback,
+    residentProfileId: run?.profileId ?? null,
+  };
+}
+
 /** A refused post or operator action, with the HTTP status the route answers. */
 export class ReportRefusal extends Error {
   constructor(message: string, readonly status: 400 | 403 | 404 | 409 | 413) {
@@ -322,9 +347,22 @@ const saysNothing = (session: Session): boolean => !session.stateConfirmed && re
 const watchStart = (session: Session): boolean | null =>
   isWorking(session) ? true : saysNothing(session) ? false : null;
 
+/**
+ * How a report stands in for a voice Reply (`voice-inbox-replies`, decision D1), so this owner of
+ * `reports` never writes the Replies tables. Both answer nothing while that feature is off.
+ */
+export interface ReportReplyPort {
+  /** The one open operator request a report posted now by this session answers, or null. */
+  openRequestFor(sessionId: string): string | null;
+  /** A report was bound to that request: a Reply already filed for it leaves the inbox. */
+  reportPosted(requestId: string): void;
+}
+
 export interface ReportManagerOptions {
   /** Told after a report commits; spoken announcements, when wired. None by default. */
   announcements?: InboxAnnouncements;
+  /** Voice Replies a report replaces, when wired. None by default. */
+  replies?: ReportReplyPort;
   /** The state home documents are copied under. Defaults to the daemon's. */
   stateDir?: string;
   now?: () => number;
@@ -343,6 +381,7 @@ export class ReportManager {
   private readonly beforeCompanionOpen?: (path: string) => Promise<void> | void;
   private readonly beforeCompanionCapture?: (root: string) => Promise<void> | void;
   private readonly announcements: InboxAnnouncements;
+  private readonly replies?: ReportReplyPort;
   private readonly now: () => number;
   private readonly timers: ReportTimers;
   private readonly stopFlags: () => void;
@@ -376,6 +415,7 @@ export class ReportManager {
     this.beforeCompanionOpen = options.beforeCompanionOpen;
     this.beforeCompanionCapture = options.beforeCompanionCapture;
     this.announcements = guardedInboxAnnouncements(options.announcements);
+    this.replies = options.replies;
     this.now = options.now ?? Date.now;
     this.timers = options.timers ?? REAL_TIMERS;
     this.stopEvents = registry.subscribe((event) => this.observe(event));
@@ -658,21 +698,7 @@ export class ReportManager {
 
   /** Who a session is, as a report records it: a resident by its profile, anything else by itself. */
   authorFor(session: Session): ReportAuthor {
-    const runs = this.registry.listResidentRuns();
-    const run = session.task ? runs.find((candidate) => candidate.taskId === session.task!.id) : undefined;
-    const names = withCurrentReferenceNames(runs, this.registry.listResidentProfiles());
-    const fallback = agentDisplayName(sessionDisplayNameInput(session, names)).name;
-    const display = agentDisplayName(sessionDisplayNameInput(session, names, true));
-    const spoken = display.name;
-    const reference = display.source === "reference-name";
-    return {
-      ...(spoken !== fallback || reference ? { labels: { spoken, fallback } } : {}),
-      ...(reference && { referenceNameActive: featureEnabled(VOICE_FLAG) }),
-      key: run ? residentAuthorKey(run.profileId) : sessionAuthorKey(session.id),
-      // A call sign or reference name names the author only while voice is on.
-      name: featureEnabled(VOICE_FLAG) ? spoken : fallback,
-      residentProfileId: run?.profileId ?? null,
-    };
+    return sessionReportAuthor(this.registry, session);
   }
 
   /**
@@ -729,6 +755,7 @@ export class ReportManager {
       throw error;
     }
     const { created, superseded } = result;
+    this.bindRequest(created.id, session.id);
     if (superseded) this.registry.upsertReport(superseded);
     this.registry.upsertReport(created);
     // After the commit: a new chain may be announced aloud, and a replacement refreshes a pending line.
@@ -738,6 +765,23 @@ export class ReportManager {
     // session has stopped (confirmed idle, or blocked on you), read the same way a restart reads it.
     this.watch(created.id, session.id, watchStart(live));
     return created;
+  }
+
+  /**
+   * Bind a report to the one open operator request its session had as it posted, so a voice Reply
+   * for that request is never filed beside it (decision D1). Two or more open requests bind
+   * nothing, and both stand. Never refuses the post: the report is already stored.
+   */
+  private bindRequest(reportId: string, sessionId: string): void {
+    if (!this.replies) return;
+    try {
+      const requestId = this.replies.openRequestFor(sessionId);
+      if (!requestId) return;
+      openDb().prepare("UPDATE reports SET request_id = ? WHERE id = ? AND request_id IS NULL").run(requestId, reportId);
+      this.replies.reportPosted(requestId);
+    } catch (err) {
+      console.warn(`[reports] binding ${reportId} to its request failed:`, err instanceof Error ? err.message : String(err));
+    }
   }
 
   /** The report `replaces` names, when this author may replace it. */

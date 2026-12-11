@@ -486,7 +486,7 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
   // R24: Decisions, Questions from agents, Parked on a menu, Pipeline lifecycle, Pipeline halts,
-  // Waiting on you, Stuck, Stuck finalizations, Did not start, Reports.
+  // Waiting on you, Stuck, Stuck finalizations, Did not start, Replies, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",
     "session_reviews",
@@ -498,6 +498,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     "session_stuck",
     "parked_finalization",
     "launch_failure",
+    "voice_replies",
     "agent_reports",
   ]);
   const commission: PipelineCommission = {
@@ -539,6 +540,10 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     pipelineCommissions: [commission],
     pipelineRuns: [halted],
     reports: [mkReport({ id: "r-1" })],
+    voiceReplies: [{
+      id: "req-1", sessionId: "s-ask", taskId: null, repository: null, author: { key: "session:s-ask", name: "Asking", residentProfileId: null },
+      voiceId: "supertonic-3/F1", channel: "voice", text: "CI is green.", truncated: false, playable: true, filedAt: 1,
+    }],
     tasks: [failedLaunch("t-failed", 1)],
     launchFailures: true,
   });
@@ -704,10 +709,12 @@ test("a report claims no session: an amber session with a report is still Waitin
   assert.equal(result.toRead, 1);
 });
 
-test("agent_reports is the final fold kind, directly after Did not start, which follows parked_finalization", () => {
+test("agent_reports is the final fold kind, after Replies and Did not start, which follows parked_finalization", () => {
   const order: readonly string[] = INBOX_SECTION_ORDER;
   assert.equal(order.at(-1), "agent_reports");
-  assert.equal(order[order.indexOf("agent_reports") - 1], "launch_failure");
+  // Replies sit directly before Reports: both are something to read.
+  assert.equal(order[order.indexOf("agent_reports") - 1], "voice_replies");
+  assert.equal(order[order.indexOf("voice_replies") - 1], "launch_failure");
   assert.equal(order[order.indexOf("launch_failure") - 1], "parked_finalization");
   // Whether or not a later phase's `session_stuck` is present, nothing follows Reports in the
   // fold, so the inbox's own Snoozed heading is always the next one.

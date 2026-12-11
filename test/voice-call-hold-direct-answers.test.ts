@@ -79,3 +79,57 @@ test("a call holds a work start as an update, a task's final as done and a quest
   verifyFinal("dropped", "information", "Nothing else is needed.");
   assert.equal(voiceStateStore.callHolds.list().lines.length, 3);
 });
+
+test("with Replies on, a direct answer a call holds is kept for the tray and also filed in the inbox, since none of it was heard", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { openDb, createPendingTurn, claimNextPendingTurn, retireDeliveredPendingTurnKey } = await import("../src/server/db.ts");
+  const { bindWrittenReply, stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { ReplyManager } = await import("../src/server/voice-replies.ts");
+  const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
+  const { VoiceShellReportSchema } = await import("../src/shared/voice.ts");
+
+  for (const id of ["voice", "voice-spoken-replies", "voice-inbox-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const saved = getVoiceConfig();
+  t.after(() => setVoiceConfig({ muted: saved.muted, spokenReplies: saved.spokenReplies }));
+  setVoiceConfig({ muted: false, spokenReplies: { directAnswers: true, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued" } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  t.after(() => voiceStateStore.reset());
+  openDb().exec("DELETE FROM voice_call_holds; DELETE FROM voice_call_hold_state; DELETE FROM voice_replies; DELETE FROM reply_mutes;");
+
+  const registry = new Registry();
+  const sessionId = "sdk:held-and-filed";
+  registry.registerSdkSession({ id: sessionId, name: "Finch", cwd: "/test", agent: "claude", agentSessionId: "held-and-filed" });
+  const identity = registry.operatorReplyIdentity(sessionId)!;
+  const replies = new ReplyManager(registry, { speech: () => voiceStateStore.speech, speakerUnavailable: () => null });
+  t.after(() => replies.stop());
+
+  const requestId = "held-status";
+  createPendingTurn({ noteKey: sessionId, id: requestId, text: "Did CI pass?", now: 1, operatorTarget: { sessionId, answerPolicy: "explicit" } });
+  const turn = claimNextPendingTurn(sessionId, 2)!;
+  retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, sessionId, identity);
+  openDb().prepare("UPDATE operator_request_deliveries SET channel = 'voice' WHERE request_id = ?").run(requestId);
+  voiceStateStore.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true }));
+  assert.equal(voiceStateStore.holdingForCall(), true);
+
+  // A complete takeaway: heard to the end it would file nothing. Held by the call, it was not heard.
+  const takeaway = "CI passed on the branch.";
+  const receipt = stageWrittenReply(sessionId, identity, { requestId, kind: "information", final: true, takeaway, covers: true })?.receipt;
+  assert.ok(receipt);
+  replies.stage(sessionId, requestId, { takeaway, covers: true });
+  const message = toMessage({ type: "assistant", uuid: requestId + "-final", message: { role: "assistant", stop_reason: "end_turn",
+    content: takeaway + "\n\n[mission-control:final receipt=" + receipt + "]" } })!;
+  assert.equal(bindWrittenReply(identity, message), requestId);
+  admitWrittenAnswer(registry, sessionId, requestId, "receipt", { recordId: requestId + "-final", text: takeaway }, replies);
+
+  assert.deepEqual(voiceStateStore.callHolds.list().lines.map(line => [line.kind, line.text]), [["reply", takeaway]],
+    "the held line is the spoken version, without an inbox cue");
+  assert.equal(voiceStateStore.speech.live, null, "nothing plays during the call");
+  assert.deepEqual(replies.list().map(reply => [reply.id, reply.text]), [[requestId, takeaway]], "the written reply is filed");
+});

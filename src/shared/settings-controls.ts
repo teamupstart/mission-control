@@ -24,6 +24,7 @@ import { settingsCategoryAvailable, settingsCategoryInBuild, type SettingsCatego
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -77,7 +78,11 @@ export const SHIPPING_LIFECYCLE_CONTROL = {
  * One checkbox per Inbox category (Settings > Inbox), each on its own `inbox/<category>` anchor,
  * derived from the category list so a new category is searchable the moment it exists.
  */
-export const INBOX_CATEGORY_COPY: Record<InboxCategory, { label: string; description: string; keywords: readonly string[] }> = {
+export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
+  label: string; description: string; keywords: readonly string[];
+  /** The preview a category belongs to: off, the category is neither drawn nor searchable. */
+  featureFlag?: FeatureFlagId;
+}> = {
   sessionControl: {
     label: "Session control requests",
     description: "A session asking to control your other sessions.",
@@ -108,6 +113,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, { label: string; descrip
     description: "A session waiting on you that nothing else in the inbox accounts for.",
     keywords: ["waiting", "blocked", "amber", "needs you"],
   },
+  replies: {
+    label: "Replies",
+    description: "Written replies to voice requests that were not fully spoken.",
+    keywords: ["replies", "voice reply", "spoken reply", "to read"],
+    featureFlag: VOICE_INBOX_REPLIES_FLAG,
+  },
   reports: {
     label: "Reports",
     description: "Agent reports, and the to read count.",
@@ -122,6 +133,7 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
   category: "inbox",
   anchor: `inbox/${category}`,
   keywords: ["inbox", "category", ...INBOX_CATEGORY_COPY[category].keywords],
+  ...(INBOX_CATEGORY_COPY[category].featureFlag ? { featureFlag: INBOX_CATEGORY_COPY[category].featureFlag } : {}),
   kind: "toggle",
   backup: backupDomains("ui"),
 }));

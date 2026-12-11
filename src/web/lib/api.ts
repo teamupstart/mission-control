@@ -2483,6 +2483,14 @@ export const api = {
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
   /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
   markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
+  replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
+  /**
+   * Start a Reply's follow-up task, or dispatch the one an earlier press created. A failure after
+   * the task was created still names it (`taskId`).
+   */
+  followUpVoiceReply: (id: string, text: string) =>
+    post<ActionResult & { taskId?: string | null }>(`/api/voice/replies/${encodeURIComponent(id)}/follow-up`, { text }),
   /** Speak a Reply's stored spoken version in its recorded voice. Never clears it. */
   playVoiceReply: (id: string) => post<ActionResult & { id?: string; reason?: string }>(`/api/voice/replies/${encodeURIComponent(id)}/play`),
   /** Why Play cannot speak this Reply now, or null when it can. */

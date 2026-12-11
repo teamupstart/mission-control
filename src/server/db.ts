@@ -446,9 +446,12 @@ let db: DatabaseSync | undefined;
 // 128: spoken answer length (`voice-answer-length`): nullable `pending_turns.answer_level` and
 //      `operator_request_deliveries.answer_level`, the length a direct-answer candidate was given
 //      when queued. No backfill: a row without it reads as Brief.
-// 129: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
+// 129: a voice Reply's answers (`voice-inbox-replies`): the nullable `voice_replies.follow_up_task_id`
+//      a Start a follow-up task records, and `voice_replies.reply_request_id`, the operator request a
+//      sent reply became, whose answer inherits the Reply's scope. No backfill: neither existed.
+// 130: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
 //      new empty tables written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 129;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 130;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6655,6 +6658,20 @@ function migrate(d: DatabaseSync): void {
     try { d.exec("ROLLBACK;"); } catch {}
     throw error;
   }
+  // Schema 129: a Reply's follow-up task and the request its sent reply became (`ReplyManager`).
+  // Nullable, no backfill: a Reply filed before this has neither and offers both answers. One
+  // transaction, so the two columns and their indexes land together.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "voice_replies", "follow_up_task_id", "TEXT");
+    addColumn(d, "voice_replies", "reply_request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
   // Recover the source using the profile revision at post time. A profile rename alone
   // can also make the stored spoken and pinned fallback names differ.
   if (databaseSchemaVersion(d) < 65) {
@@ -6820,7 +6837,7 @@ function rebuildDerivedPartialIndexIfStale(
 }
 
 /**
- * Intent cards and stop-asking grants (schema 129, docs/plans/editable-intent phase 2).
+ * Intent cards and stop-asking grants (schema 130, docs/plans/editable-intent phase 2).
  *
  * `intent_proposals` is one row per intent card, keyed by its review. It holds what the card was
  * filed against (the conversation, the intent version and, for a classifier card, the instruction's
@@ -11451,7 +11468,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     // A task's intent history lives exactly as long as the task (schema 127).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
-    // And so does its stop-asking grant (schema 129).
+    // And so does its stop-asking grant (schema 130).
     d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
@@ -15797,7 +15814,7 @@ export function markIntentNotice(id: number, status: IntentNoticeStatus): void {
   openDb().prepare(`UPDATE session_intent_changes SET notice = ? WHERE id = ? AND notice IS NULL`).run(status, id);
 }
 
-// ---- intent cards and stop-asking grants (schema 129) ----
+// ---- intent cards and stop-asking grants (schema 130) ----
 
 /** One intent card's stored proposal (`intent_proposals`), as the daemon reads it. */
 export interface IntentProposalRecord {

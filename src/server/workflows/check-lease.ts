@@ -181,8 +181,12 @@ export const refusingGroupRecovery: CheckGroupRecovery = async () => "unknown";
 
 /** What a release attempt actually did, so a caller can tell "clean" from "not yet". */
 export type CheckLeaseRelease =
-  /** The tree is back in the pool, or was already back. Cleanup is complete. */
-  | { outcome: "returned" }
+  /**
+   * The tree is back in the pool, or was already back. Cleanup is complete. `rebuilding` says
+   * the hand-back itself failed and the pool took the slot to rebuild it (Lease-owned slot
+   * state): the lease is settled, and the reason is why the hand-back failed.
+   */
+  | { outcome: "returned"; rebuilding?: string }
   /** Someone else holds this path. No return issued, row kept for audit, pin dropped. */
   | { outcome: "lost"; holder: string | null }
   /** The return failed. Row and pin retained in `returning`; reclamation will retry. */
@@ -1208,6 +1212,13 @@ async function clearInterruptedRemoval(
 export const CHECK_TREE_NEEDS_OPERATOR = "operator action needed: ";
 
 /**
+ * Prefixes a successful hand-back's stderr when the return itself failed and quarantined the
+ * slot, so the pool rebuilds it (Lease-owned slot state). The lease is settled, so cleanup is
+ * complete, but the check still notes that its worktree could not be handed back.
+ */
+export const CHECK_TREE_REBUILDING = "handed to the pool's rebuild: "
+
+/**
  * The budget for the pre-identity diagnostic. It only chooses the wording of an instruction
  * that is already known, so it is kept small: past any of these the comparison is skipped and
  * the instruction is given without it, rather than stalling the daemon on a large checkout.
@@ -1856,6 +1867,14 @@ export class MissionCheckTreeProvider implements CheckTreeProvider {
       this.manager.settleDomainLease(ref.leaseId);
       return stubRun({ stdout: "", stderr: "", code: 0 });
     }
+    // Lease-owned slot state: a hand-back that ended in quarantine is the pool's to rebuild.
+    // The check lets the lease go, so the slot holds no lease anyone references and the next
+    // maintenance pass removes and replaces it. Retrying the hand-back could only hold the slot,
+    // and its disk, until the same failure stopped repeating.
+    if (this.manager.quarantinedLease(found.lease)) {
+      this.manager.settleDomainLease(ref.leaseId);
+      return stubRun({ stdout: "", stderr: `${CHECK_TREE_REBUILDING}${released.outcome}: ${released.reason}`, code: 0 });
+    }
     return stubRun({
       stdout: "",
       stderr: `${released.outcome}: ${released.reason}`,
@@ -2009,6 +2028,39 @@ export class CheckLeaseManager {
   /** What a person must do before that node's unresolved lease can settle, if anything. */
   cleanupAttentionForNode(submissionId: string, nodeId: string): string | null {
     return this.store.attentionForNode(submissionId, nodeId);
+  }
+
+  /**
+   * Prove, after its Command finished and before its tree is handed back, that a check attempt's
+   * run stood where it was pinned the whole time: its lease row is still `held` by this attempt
+   * in this process, the provider still names this attempt's lease and path (for a native slot,
+   * `WorktreeManager.lookupLease`), and the tree's HEAD is still the pinned commit. The caller
+   * has already proved the process group empty.
+   *
+   * Only a native pool slot is proved: the other providers keep today's rule, where any cleanup
+   * failure withholds the result.
+   */
+  async proveRun(attemptId: string, headSha: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const row = this.store.get(attemptId);
+    if (!row || row.cleanupState !== "held" || !this.owned.has(attemptId)) {
+      return { ok: false, reason: "the check lease is no longer held by this attempt" };
+    }
+    if (row.provider !== "mission") return { ok: false, reason: `a ${row.provider} check tree is not proved` };
+    let ownership: CheckTreeOwnership;
+    try {
+      ownership = await this.providerFor(row).ownership(row);
+    } catch (err) {
+      return { ok: false, reason: `the check lease could not be looked up: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (ownership.state !== "held" || ownership.holder !== row.holderToken) {
+      return { ok: false, reason: "the check lease no longer names this attempt's tree" };
+    }
+    try {
+      await verifyHeadIs(row.leasePath, headSha);
+    } catch (err) {
+      return { ok: false, reason: `the check tree is no longer at its pinned commit: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    return { ok: true };
   }
 
   /**
@@ -2345,7 +2397,9 @@ export class CheckLeaseManager {
       return this.failedReturn(current, commandFailureText(returned));
     }
     this.settle(row, "returned");
-    return { outcome: "returned" };
+    return returned.stderr.startsWith(CHECK_TREE_REBUILDING)
+      ? { outcome: "returned", rebuilding: returned.stderr.slice(CHECK_TREE_REBUILDING.length) }
+      : { outcome: "returned" };
   }
 
   /**

@@ -700,7 +700,8 @@ async function refine(
       // automatic handoff keeps today's handling in every session and files no card.
       if (intent && !initial && !requestsRelease && !humanRestriction
         && (relationship === "replace" || relationship === "unclear")) {
-        const decision = intent.decide(s, {
+        // The session as it is now: Foreman may have been invited while the model classified.
+        const decision = intent.decide(registry.getSession(s.id) ?? s, {
           relationship,
           objective: relationship === "replace" ? objective : null,
           rationale,

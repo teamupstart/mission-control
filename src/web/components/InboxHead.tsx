@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { quotedReferenceName } from "@shared/voice-names.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import type { InboxSubject } from "../lib/inbox-subject.ts";
 import { CallSignMark } from "./layouts/CallSignMark.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * The inbox's one naming layout (`docs/attention-and-alerts.md`, "One name for an agent").
@@ -17,13 +18,20 @@ import { CallSignMark } from "./layouts/CallSignMark.tsx";
  * An untitled session (`InboxSubject.untitled`) with a call sign is named by the call sign alone.
  */
 
-/** The session name, in a resident's board colour, with the full name on hover. */
-function SubjectName({ subject, className }: { subject: InboxSubject; className: string }): React.JSX.Element {
+/**
+ * The session name, in a resident's board colour. The rest of its props reach the `<strong>`, so
+ * the shared `Tooltip` wrapping it can attach its hover and focus handlers and its description.
+ */
+function SubjectName({
+  subject,
+  className,
+  ...rest
+}: { subject: InboxSubject; className: string } & Omit<HTMLAttributes<HTMLElement>, "className" | "style">): React.JSX.Element {
   const classes = [className, subject.colorId ? "agent-name-resident" : null, subject.untitled ? "is-untitled" : null]
     .filter(Boolean)
     .join(" ");
   return (
-    <strong className={classes} title={subject.name} style={subject.colorId ? residentAccentStyle(subject.colorId) : undefined}>
+    <strong className={classes} style={subject.colorId ? residentAccentStyle(subject.colorId) : undefined} {...rest}>
       {subject.name}
     </strong>
   );
@@ -43,7 +51,12 @@ export function InboxSubjectName({ subject }: { subject: InboxSubject }): React.
       ) : (
         subject.glyph && <span className="inbox-subject-glyph" aria-hidden>{subject.glyph}</span>
       )}
-      {!callSignOnly(subject) && <SubjectName subject={subject} className="inbox-subject-name" />}
+      {/* Cut short in the row, so the shared tooltip carries the whole name; the pane header wraps it in full. */}
+      {!callSignOnly(subject) && (
+        <Tooltip label={subject.name}>
+          <SubjectName subject={subject} className="inbox-subject-name" />
+        </Tooltip>
+      )}
     </span>
   );
 }

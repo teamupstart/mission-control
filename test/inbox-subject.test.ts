@@ -83,14 +83,14 @@ test("the subject is read as both names, or the call sign alone for an untitled 
 
 test("a list row leads with the call sign chip, then the session name with its full text on hover", () => {
   const row = renderToStaticMarkup(createElement(InboxSubjectName, { subject: { name: LONG, colorId: null, callSign: "Granite" } }));
-  assert.match(row, /^<span class="inbox-subject"><span class="cs-mark cs-chip">[\s\S]*?<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span><strong class="inbox-subject-name" title="Refactor the dispatcher retry budget so held tasks stop starving the queue under heavy load">Refactor/);
+  assert.match(row, /^<span class="inbox-subject"><span class="cs-mark cs-chip">[\s\S]*?<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span><strong class="inbox-subject-name" aria-describedby="[^"]+">Refactor[^<]+<\/strong><span id="[^"]+" class="tt-desc">Refactor the dispatcher retry budget so held tasks stop starving the queue under heavy load<\/span><\/span>$/);
   // An untitled session with a call sign is the chip alone.
   const untitled = renderToStaticMarkup(createElement(InboxSubjectName, { subject: { name: "a session", colorId: null, callSign: "Osprey", untitled: true } }));
   assert.match(untitled, /&quot;Osprey&quot;<\/span><\/span>$/);
   assert.doesNotMatch(untitled, /a session/);
   // A row about no session leads with its kind's glyph.
   const halt = renderToStaticMarkup(createElement(InboxSubjectName, { subject: { name: "inbox-session-name", colorId: null, glyph: "⇶" } }));
-  assert.match(halt, /<span class="inbox-subject-glyph" aria-hidden="true">⇶<\/span><strong class="inbox-subject-name" title="inbox-session-name">/);
+  assert.match(halt, /<span class="inbox-subject-glyph" aria-hidden="true">⇶<\/span><strong class="inbox-subject-name" aria-describedby="[^"]+">inbox-session-name<\/strong>/);
 });
 
 test("the pane head puts the session name on its own line with its actions, and call sign, time and kind below", () => {
@@ -99,7 +99,7 @@ test("the pane head puts the session name on its own line with its actions, and 
     facts: ["20m ago", "Stuck", null, ""],
     actions: createElement("button", { type: "button" }, "Open session"),
   }));
-  assert.match(html, /<div class="inbox-head-line"><strong class="inbox-head-name" title="[^"]+">Refactor[^<]+<\/strong><span class="inbox-head-actions"><button type="button">Open session<\/button><\/span><\/div>/);
+  assert.match(html, /<div class="inbox-head-line"><strong class="inbox-head-name">Refactor[^<]+<\/strong><span class="inbox-head-actions"><button type="button">Open session<\/button><\/span><\/div>/);
   assert.match(html, /<div class="inbox-head-facts"><span class="cs-mark cs-inline">[\s\S]*?&quot;Granite&quot;<\/span><span class="inbox-head-fact">20m ago<\/span><span class="inbox-head-fact">Stuck<\/span><\/div>/);
   // Untitled with a call sign: the call sign names it on the first line, and is not repeated below.
   const untitled = renderToStaticMarkup(createElement(InboxHead, { subject: { name: "a session", colorId: null, callSign: "Osprey", untitled: true }, facts: ["Report"] }));
@@ -111,9 +111,9 @@ test("a session with no name and no call sign reads \"a session\", muted and ita
   // The operator's choice for the last case: nothing names the session and voice draws no call sign.
   const bare = { name: "a session", colorId: null, untitled: true } as const;
   const row = renderToStaticMarkup(createElement(InboxSubjectName, { subject: bare }));
-  assert.equal(row, '<span class="inbox-subject"><strong class="inbox-subject-name is-untitled" title="a session">a session</strong></span>');
+  assert.match(row, /^<span class="inbox-subject"><strong class="inbox-subject-name is-untitled" aria-describedby="[^"]+">a session<\/strong><span id="[^"]+" class="tt-desc">a session<\/span><\/span>$/);
   const head = renderToStaticMarkup(createElement(InboxHead, { subject: bare, facts: ["just now", "Reply"] }));
-  assert.match(head, /<div class="inbox-head-line"><strong class="inbox-head-name is-untitled" title="a session">a session<\/strong><\/div>/);
+  assert.match(head, /<div class="inbox-head-line"><strong class="inbox-head-name is-untitled">a session<\/strong><\/div>/);
   assert.match(head, /<div class="inbox-head-facts"><span class="inbox-head-fact">just now<\/span><span class="inbox-head-fact">Reply<\/span><\/div>/);
   assert.doesNotMatch(head, /cs-mark|inbox-head-callsign/);
   // The class that draws it muted and italic is styled.
@@ -131,7 +131,7 @@ test("a Report card is headed by its session's name with the call sign beside it
   const report = mkReport({ id: "r-1", title: "Flaky e2e traced", author: stored });
   const html = renderToStaticMarkup(withNames(createElement(ReportCard, { report, open: true, ...reportCardProps() }), true));
   assert.match(html, /aria-label="Report: Flaky e2e traced, from Show the session name, call sign Marlin"/);
-  assert.match(html, /<strong class="inbox-head-name" title="Show the session name">Show the session name<\/strong>/);
+  assert.match(html, /<strong class="inbox-head-name">Show the session name<\/strong>/);
   assert.match(html, /<span class="cs-mark cs-inline">[\s\S]*?&quot;Marlin&quot;<\/span><span class="inbox-head-fact">[^<]*<\/span><span class="inbox-head-fact">Report<\/span>/);
   // The composer: Mark read is the primary button while the box is empty.
   assert.match(html, /<div class="agent-report-answer inbox-composer">/);

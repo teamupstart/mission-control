@@ -218,8 +218,16 @@ test("a long session name is cut short in the row with the whole name on hover, 
   const pane = inbox.getByRole("region", { name: "Selected item" });
   const row = list.getByRole("option").filter({ hasText: "Schema snapshot reconciled" });
   const name = row.locator(".inbox-subject-name");
-  await expect(name).toHaveAttribute("title", LONG_NAME);
   expect(await truncated(name)).toBe(true);
+  // Hovering the cut-short name shows the whole of it, in the shared tooltip.
+  await name.hover();
+  const whole = page.locator(".tooltip").filter({ hasText: LONG_NAME });
+  await expect(whole).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(whole).toHaveCount(0);
+  // Only the name gives way on the second line too: the report's kind stays whole after it.
+  await expect(row.locator(".inbox-split-row-kind")).toHaveText(" · Report");
+  expect(await truncated(row.locator(".inbox-split-row-kind"))).toBe(false);
   // The chip stays whole while the name gives way.
   const chip = row.locator(".cs-mark.cs-chip");
   await expect(chip).toHaveText('Call sign "Osprey"');

@@ -1012,7 +1012,7 @@ test("with voice on, a Stuck row drawn by the inbox is headed by the title with 
   const head = stuck.match(/<header class="inbox-head">([\s\S]*?)<\/header>/)![1]!;
   // The header: the title on its own line, then the call sign in quotes on the line below, never
   // the call sign alone.
-  assert.match(head, /<strong class="inbox-head-name" title="Fix the parser">Fix the parser<\/strong>/);
+  assert.match(head, /<strong class="inbox-head-name">Fix the parser<\/strong>/);
   assert.match(head, /<div class="inbox-head-facts"><span class="cs-mark cs-inline">[\s\S]*?<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>/);
   assert.doesNotMatch(head, />Granite<\/strong>/);
   // Accessible names follow the visible title.
@@ -1025,7 +1025,7 @@ test("with voice on, a Stuck row drawn by the inbox is headed by the title with 
 
   // Voice off: the title alone, with no pill.
   const off = draw(false).match(/<section[^>]*class="inbox-item inbox-stuck"[\s\S]*?<\/section>/)![0];
-  assert.match(off, /<header class="inbox-head">[\s\S]*?<strong class="inbox-head-name" title="Fix the parser">Fix the parser<\/strong>/);
+  assert.match(off, /<header class="inbox-head">[\s\S]*?<strong class="inbox-head-name">Fix the parser<\/strong>/);
   assert.doesNotMatch(off, /cs-mark/);
   assert.match(off, /aria-label="Fix the parser is stuck"/);
 });
@@ -1054,9 +1054,9 @@ test("with voice on, an inbox row whose call sign reads the same as its title st
   );
   // The list row leads with the call sign chip, then the title.
   const split = draw({ voice: true });
-  assert.match(split, /<span class="inbox-subject"><span class="cs-mark cs-chip">[\s\S]*?&quot;Granite&quot;<\/span><strong class="inbox-subject-name" title="Granite">Granite<\/strong>/);
+  assert.match(split, /<span class="inbox-subject"><span class="cs-mark cs-chip">[\s\S]*?&quot;Granite&quot;<\/span><strong class="inbox-subject-name" aria-describedby="[^"]+">Granite<\/strong><span id="[^"]+" class="tt-desc">Granite<\/span>/);
   // The pane header: the title on its own line, the call sign on the line below.
-  assert.match(split, /<strong class="inbox-head-name" title="Granite">Granite<\/strong>[\s\S]*?<div class="inbox-head-facts"><span class="cs-mark cs-inline">[\s\S]*?&quot;Granite&quot;<\/span>/);
+  assert.match(split, /<strong class="inbox-head-name">Granite<\/strong>[\s\S]*?<div class="inbox-head-facts"><span class="cs-mark cs-inline">[\s\S]*?&quot;Granite&quot;<\/span>/);
   // Voice off: the title alone.
   assert.doesNotMatch(draw({ voice: false }), /cs-mark/);
 });

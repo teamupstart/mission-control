@@ -408,11 +408,14 @@ function SplitRow({
         {subject}
       </span>
       <span className="inbox-split-row-age">{relativeTime(entry.at)}</span>
+      {/* Only the item is cut short: its kind, position and ↗ always stay whole after it. */}
       <span className="inbox-split-row-title">
-        {entry.title}
-        <span className="dim"> · {INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}</span>
-        {entry.type === "item" && entry.position && <span className="dim"> · {entry.position}</span>}
-        {entry.group === "elsewhere" && <span className="dim"> ↗</span>}
+        <span className="inbox-split-row-item">{entry.title}</span>
+        <span className="inbox-split-row-kind dim">
+          {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
+          {entry.type === "item" && entry.position && ` · ${entry.position}`}
+          {entry.group === "elsewhere" && " ↗"}
+        </span>
       </span>
     </div>
     </Tooltip>

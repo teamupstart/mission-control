@@ -24,6 +24,7 @@ import {
   cleanupAgentSubprocessEnv,
   dropPaneIdentityEnv,
 } from "../agent-subprocess-env.ts";
+import { processLifetime } from "../platform/process-lifetime.ts";
 
 // Process-local, and a function pointer rather than a direct `geminiTransportChoice` call, for
 // the reasons `codex.ts` states beside its own: this module cannot import `./config.ts`
@@ -206,12 +207,7 @@ const killedRuns = new WeakSet<ReturnType<typeof spawn>>();
 
 function killTree(child: ReturnType<typeof spawn>): void {
   killedRuns.add(child);
-  try {
-    if (child.pid) process.kill(-child.pid, "SIGKILL");
-    else child.kill("SIGKILL");
-  } catch {
-    child.kill("SIGKILL");
-  }
+  processLifetime.killTree(child);
 }
 
 function killLiveGeminiRuns(): void {
@@ -391,7 +387,7 @@ async function runHeadless(prompt: string, opts: LlmRunOptions): Promise<string>
     }
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(executable.path, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env, detached: true });
+      child = spawn(executable.path, args, { ...processLifetime.treeRootOptions, cwd, stdio: ["pipe", "pipe", "pipe"], env });
     } catch (error) {
       cleanupAgentSubprocessEnv(env);
       reject(error instanceof Error ? error : new Error(String(error)));

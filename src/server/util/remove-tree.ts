@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { processLifetime } from "../platform/process-lifetime.ts";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, parse, resolve } from "node:path";
 import { FIXED_OS_EXECUTABLES } from "../executables/catalog.ts";
@@ -111,8 +112,8 @@ function runRm(executable: string, exact: string, timeoutMs: number, signal: Abo
     let settled = false;
     const timers: Array<ReturnType<typeof setTimeout>> = [];
     const child = spawn(executable, ["-rf", "--", exact], {
+      ...processLifetime.treeRootOptions,
       cwd: "/",
-      detached: true,
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
       shell: false,
       stdio: ["ignore", "ignore", "pipe"],
@@ -129,7 +130,7 @@ function runRm(executable: string, exact: string, timeoutMs: number, signal: Abo
       if (ending) return;
       ending = why;
       try {
-        if (child.pid) process.kill(-child.pid, "SIGKILL");
+        if (child.pid) processLifetime.signalTree(child.pid, "SIGKILL");
         else child.kill("SIGKILL");
       } catch {
         try { child.kill("SIGKILL"); } catch { /* already gone */ }

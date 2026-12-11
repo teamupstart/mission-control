@@ -9,6 +9,7 @@ import type { WorktreeClaimVariableView } from "@shared/worktrees.ts";
 import { readToken } from "../../shared/harness-runtime.mjs";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { executableLocator, loginShellVariables } from "../executables/locator.ts";
+import { processLifetime } from "../platform/process-lifetime.ts";
 import { run } from "../util/exec.ts";
 import { scrubCheckEnv } from "../workflows/check-env.ts";
 import { TailRing } from "../workflows/check-spawn.ts";
@@ -31,24 +32,6 @@ import type { WorktreeOwner } from "./manager.ts";
 // own filesystem authority. What the environment rule buys is narrower and stated exactly: a
 // credential reaches only the step that names it, and never the setup command or a check by
 // accident.
-
-/**
- * `SIGKILL` the child's process group, falling back to the child alone. Never throws. The
- * child was spawned `detached`, so it leads its own group and a negative pid reaches its
- * descendants too.
- */
-export function killProcessGroup(child: Pick<ChildProcess, "pid" | "kill">): void {
-  try {
-    if (child.pid) process.kill(-child.pid, "SIGKILL");
-    else child.kill("SIGKILL");
-  } catch {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // The child is already gone, which is the state this wanted.
-    }
-  }
-}
 
 /** Grace between SIGTERM and SIGKILL when a step's process group is torn down. */
 const KILL_GRACE_MS = 5_000;
@@ -323,12 +306,12 @@ export async function runClaimStep(
       if (ending || settled) return;
       ending = why;
       try {
-        if (child.pid) process.kill(-child.pid, "SIGTERM");
+        if (child.pid) processLifetime.signalTree(child.pid, "SIGTERM");
       } catch {
         // Already gone; the close below settles it.
       }
       timers.push(setTimeout(() => {
-        killProcessGroup(child);
+        processLifetime.killTree(child);
         timers.push(setTimeout(() => {
           const { text, truncatedBytes } = tail();
           finish({ outcome: why, tail: text, truncatedBytes });
@@ -338,7 +321,7 @@ export async function runClaimStep(
     const onAbort = (): void => terminate("stopped");
     try {
       child = spawn(executable.path, request.argv.slice(1), {
-        detached: true,
+        ...processLifetime.treeRootOptions,
         cwd: request.cwd,
         env: executable.env,
         shell: false,

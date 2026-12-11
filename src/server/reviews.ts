@@ -25,7 +25,6 @@ import {
 } from "@shared/async-input.ts";
 import { isStandingFollowUp } from "./plans/publication.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
-import { isIntentProposalReview } from "@shared/intent.ts";
 import {
   snoozeMeanwhileProblem,
   snoozedContinuationLead,
@@ -52,6 +51,7 @@ import {
   snoozeReviewRow,
   updateReviewStatus,
   wakeReviewRow,
+  isStoredIntentCard,
 } from "./db.ts";
 import { unref } from "./util/timers.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
@@ -1168,7 +1168,7 @@ export class ReviewManager {
     // moment between the ask and its first `/wait`, when no poll is attached yet. The in-memory
     // filter runs first, so the row is read only for a question that could hold the merge.
     return this.registry.outstandingReviews(sessionId).some((review) =>
-      review.status === "pending" && questionHoldsCompletion(review) && !isIntentProposalReview(review)
+      review.status === "pending" && questionHoldsCompletion(review) && !isStoredIntentCard(review)
       && ((this.waiters.get(review.id)?.size ?? 0) > 0 || reviewWaitAttached(review.id)));
   }
 

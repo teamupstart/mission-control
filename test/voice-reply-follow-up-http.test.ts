@@ -19,7 +19,7 @@ import { tempDir } from "./temp-root.mjs";
 // task; the Reply follows its task, back to the inbox when it is cancelled, but only inside its cap.
 
 const home = tempDir("mission-reply-follow-up-");
-process.env.HARNESS_HOME = home;
+process.env.MISSION_HOME = home;
 
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");

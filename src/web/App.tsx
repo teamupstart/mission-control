@@ -5858,6 +5858,7 @@ export function App(): React.JSX.Element {
               voice={voice}
               sessions={sessions}
               residentProfiles={residentProfiles}
+              tasks={tasks}
               category={route.page === "settings" ? route.category : DEFAULT_SETTINGS_CATEGORY}
               onNavigate={(cat) => navigate({ page: "settings", category: cat })}
               // The return leg of the Workflows page's own "Workflow settings →" button:

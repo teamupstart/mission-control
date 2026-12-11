@@ -81,8 +81,8 @@ reliably. The boundaries below are each a working state behind a flag. Each spli
 | 0 | [`phase-0-resident-model-fallback.md`](phase-0-resident-model-fallback.md) | Any resident can fall back to a second harness and model when its primary is unavailable or exhausted, and return later | none | `resident-model-fallback` | L |
 | 1 | [`phase-1-knowledge-pack.md`](phase-1-knowledge-pack.md) | A generated, test-checked knowledge digest and an embedded docs index with two lookup tools | none | `copilot` (declared) | M |
 | 2 | [`phase-2-system-resident.md`](phase-2-system-resident.md) | Copilot runs as an always-on, supervised, editable built-in resident with read-only tools | 1 | `copilot` | L |
-| 3 | [`phase-3-console.md`](phase-3-console.md) | The Copilot console: dock, sizes, Shift+C, conversation, greeting, links, highlights, voice and palette entry | 2 | `copilot` | L |
-| 4 | [`phase-4-memory-and-teaching.md`](phase-4-memory-and-teaching.md) | Learner record and memory view, turn origin, tip engine, daily wake, achievements access, teaching level | 3 | `copilot` | L |
+| 3 | [`phase-3-console.md`](phase-3-console.md) | The Copilot console: dock, sizes, Shift+C, conversation, greeting, links, highlights, voice and palette entry, and the per-turn origin that refuses highlights on wake turns | 2 | `copilot` | L |
+| 4 | [`phase-4-memory-and-teaching.md`](phase-4-memory-and-teaching.md) | Learner record and memory view, tip engine, daily wake, achievements access, teaching level | 3 | `copilot` | L |
 | 5 | [`phase-5-acting-and-fallback.md`](phase-5-acting-and-fallback.md) | Copilot acts when asked, edits its own settings, offers Launch Sidekick, uses the fallback, and the eval gate exists | 0, 4 | `copilot` | L |
 
 ```mermaid
@@ -100,12 +100,13 @@ flowchart LR
   docs and `FEATURE_FLAGS`, which the knowledge generator reads, so whichever merges second runs
   `npm run copilot-knowledge` after rebasing. From Phase 1 on, every phase that edits a manifest
   source (docs, flags, `ACTIONS`) regenerates in the same change, or the freshness test fails.
-- **Schema version:** Phases 0, 2 and 4 each bump `CURRENT_DATABASE_SCHEMA_VERSION`. Phase 0 can
+- **Schema version:** Phases 0, 2 and 3 each bump `CURRENT_DATABASE_SCHEMA_VERSION`. Phase 0 can
   run beside Phase 2 or 4, so whichever merges second renumbers its migration.
 - **Phase 0 against Phases 2 to 4:** Phase 0 can merge before, between or after any of them, because
   they share no contract. Both Phase 0 and Phase 2 edit `src/shared/residents.ts` and the resident
-  editor, so the later of the two rebases. Phase 2 stores execution overrides as the whole
-  `execution` section and never names `fallback`, so either merge order type-checks.
+  editor, so the later of the two rebases. Phase 2 stores execution overrides per field through
+  a partial derived from the execution section schema, and never names `fallback`, so either merge
+  order type-checks and a newly shipped fallback default reaches users who overrode other fields.
 - **Phases 1 to 4** merge in order, then Phase 5 after both Phase 0 and Phase 4.
 
 ## Cross-phase contracts
@@ -164,11 +165,13 @@ These are stated once here. Each phase file refers to them by name.
    `src/web/copilot/store.ts`, holding the open state, size, dock side, unread count and pending
    tip. `useEventStream.ts` handles the event exhaustively. Phase 3 creates both. Phase 4 adds the
    `copilot_tip` event.
-10. **C10. Wake turns cannot act.** Phase 4 adds `resident_runs.turn_origin` (`wake` | `human`),
+10. **C10. Wake turns cannot act.** Phase 3 adds `resident_runs.turn_origin` (`wake` | `human`),
     `residentTurnOrigin(runId)` and the refused set `COPILOT_WAKE_REFUSED_TOOLS`, starting with
-    `spoken_reply`. Phase 5 appends the Act group, including `mission_settings:set`, to that set.
-    Phase 4 creates it and Phase 5 extends it. Before Phase 5 the Phase 2 gate refuses every Act
-    tool.
+    `copilot_show`. Phase 4 appends `spoken_reply`. Phase 5 appends the Act group, including
+    `mission_settings:set`, and `update_copilot_settings`. A wake turn may call only the Read and
+    Loop groups, `copilot_search_docs`, `copilot_read_doc`, `copilot_get_achievements` and
+    `copilot_record_learning`; every other tool goes into the refused set in the change that adds
+    it to C2. Before Phase 5 the Phase 2 gate refuses every Act tool.
 
 ## Requirement ownership
 
@@ -185,8 +188,9 @@ Requirements with parts in several phases:
 - **R1.3:** the fallback mechanism is Phase 0; Copilot's Sonnet 5.5 default is Phase 2; its GPT
   Terra fallback default is Phase 5.
 - **R1.2:** the daily wake is Phase 4; Copilot turning its own wake off is Phase 5.
-- **R2.9:** the `turn_origin` signal and the `spoken_reply` wake refusal are Phase 4; the Act group
-  refusal is Phase 5.
+- **R2.9:** the `turn_origin` signal and the `copilot_show` wake refusal are Phase 3; the
+  `spoken_reply` wake refusal is Phase 4; the Act group and `update_copilot_settings` refusals
+  are Phase 5.
 - **R3.2:** the Residents page section is Phase 2; the console's Settings button is Phase 3.
 
 ## Final verification

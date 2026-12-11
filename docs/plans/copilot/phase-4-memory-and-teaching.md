@@ -16,8 +16,8 @@ Copilot suggests without being asked:
 
 For Copilot, Reset state now works while its run is live.
 
-Requirements: R1.6 to R1.8, R2.7, R2.8, R2.9 (turn origin and the `spoken_reply` refusal),
-R2.13 and R4.1.
+Requirements: R1.6 to R1.8, R2.7, R2.8, R2.9 (the `spoken_reply` wake refusal), R2.13 and
+R4.1.
 
 ## 2. Entry criteria
 
@@ -32,8 +32,7 @@ Phase 3 is merged: the console, the C9 store and the header slots exist.
 - live Reset state for system residents;
 - the tip engine with rules and rate limits;
 - the tip card;
-- the turn origin and the wake refusal (C10);
-- `spoken_reply` for voice answers, with its wake refusal;
+- `spoken_reply` for voice answers, refused on wake turns (C10);
 - the daily wake prompt within active hours;
 - `copilot_get_achievements` and the rewritten invisibility test;
 - the teaching level and its chip;
@@ -71,28 +70,21 @@ Phase 3 is merged: the console, the C9 store and the header slots exist.
      show **Memory needs repair** with Reset.
 2. **`copilot_record_learning`.**
    - Tool and route, gated by `copilotCaller` and the flag, added to C2.
-   - Input is a discriminated union: `lesson` (`taught` / `learned` / `dismissed`, with topic and
-     evidence), `preference` set or clear, and `tip` learned or dismissed.
-   - It never accepts free text that is longer than a short evidence string.
-3. **Turn origin (C10).**
-   - Add `resident_runs.turn_origin TEXT` (`wake` | `human`) through `addColumn` in a migration,
-     and bump `CURRENT_DATABASE_SCHEMA_VERSION`.
-   - **Per-turn semantics.** The column holds the origin of the turn the run is in now, not of
-     the run: a run is one long conversation in which wake and human turns interleave.
-     `claimResidentWake` sets `wake` when it claims a wake. The loop claims a wake only when the
-     session is idle with no pending turns (`loop.ts`), so a wake never overwrites a human turn
-     in progress. `humanResidentTurn`, called when a human message is delivered
-     (`onTurnDelivered`, and the pending-turn paths in `loop.ts`), sets `human`.
-   - **A human message delivered during a wake turn** sets `human` for the rest of that turn.
-     From then on the operator is present and has spoken, so later tool calls are treated as a
-     human turn. A tool call reads the origin at call time through `residentTurnOrigin(runId)`.
-   - A null origin reads as `human` for other residents and as `wake` for a system resident, so
-     the refusal fails closed.
-   - Add `COPILOT_WAKE_REFUSED_TOOLS = ["spoken_reply"]`. The Copilot gate refuses those tools on
-     a wake turn with the typed refusal `copilot_wake_cannot_act` ("record a suggestion with
-     copilot_record_learning").
-   - In the same change, append `spoken_reply` to `COPILOT_MISSION_MCP_TOOLS` (C2), and give the
-     persona one rule: answer aloud through `spoken_reply` only when the turn came from voice.
+   - Input is a discriminated union:
+     - `lesson`: `taught` / `learned` / `dismissed`, with topic and evidence;
+     - `preference`: set or clear;
+     - `tip`: learned or dismissed;
+     - `pendingTip`: `{ruleId, text}`, which replaces the text of the tip that is pending for
+       that rule, with `text` capped at 280 characters. It cannot create a tip: only the tip
+       engine raises tips, so the rate limits still hold. It is refused when no tip is pending
+       for that rule.
+   - Apart from `pendingTip.text`, it never accepts free text longer than a short evidence
+     string (120 characters).
+3. **`spoken_reply` (C2, C10).**
+   - Append `spoken_reply` to `COPILOT_MISSION_MCP_TOOLS` (C2) and, in the same change, to
+     `COPILOT_WAKE_REFUSED_TOOLS` (C10, created in Phase 3), so a wake can never speak.
+   - Give the persona one rule: answer aloud through `spoken_reply` only when the turn came from
+     voice.
 4. **Feature-use counters.** A daemon observer records the first-seen times of feature uses:
    - from records it already writes (task dispatched, queued, workflow bound, scout run, resident
      launched, voice enabled, palette opened, shortcut used);
@@ -120,11 +112,13 @@ Phase 3 is merged: the console, the C9 store and the header slots exist.
    - Each button has a full label.
 7. **Daily wake.**
    - A Copilot loop prompt makes the wake review `copilot_get_achievements`, `featuresUsed` and the
-     learner record, then call `copilot_record_learning` to replace the pending tip text with one
-     personalized suggestion.
+     learner record, then call `copilot_record_learning` with the `pendingTip` variant (step 2) to
+     replace the pending tip's text with one personalized suggestion of up to 280 characters. The
+     tip card shows the rewritten text. When no tip is pending, the wake records nothing.
    - The profile's `minDelaySeconds: 86400` (Phase 2) already limits it to one wake a day. This
      phase moves the wake into active hours and to the `dailyWake.time` override.
-   - The wake sends no spoken reply (refused by step 3), report or notification (Act tools,
+   - The wake sends no spoken reply (refused by step 3), cannot navigate the dashboard
+     (`copilot_show`, refused by Phase 3), and sends no report or notification (Act tools,
      refused by the gate until Phase 5 and by the wake refusal after).
 8. **Overrides keys (C5).** Add `tips: {enabled: boolean, perDay: 1 | 2}`, `dailyWake: {enabled:
    boolean, time: "HH:MM" | null}`, `activeHours: {start, end} | null` and `teachingLevel:
@@ -176,13 +170,12 @@ Phase 3 is merged: the console, the C9 store and the header slots exist.
 
 **Unit:**
 - learner schema and atomic write, malformed-file handling;
+- `pendingTip`: replaces only a pending tip's text, refuses text over 280 characters, refuses
+  when no tip is pending, and never creates a tip;
 - each tip rule's predicate;
 - the rate limits, using a fake clock;
 - the no-repeat and dismissed rules;
-- turn origin from each path, and `spoken_reply` refused on a wake turn only;
-- interleaving: wake turn, then human turn, then wake turn on one run, each classified correctly;
-  a human message delivered mid-wake switches later calls to `human`; a wake is never claimed
-  while a human turn is pending or running;
+- `spoken_reply` refused on a wake turn and allowed on a human turn;
 - the landed rule within and after 14 days;
 - the teaching level derivation over all four levels and its pin;
 - `copilot_get_achievements` caller refusal for any other session;
@@ -229,8 +222,13 @@ Later phases rely on:
 - **Phase 5.** Act tools stay refused by the gate until Phase 5, which appends them to
   `COPILOT_WAKE_REFUSED_TOOLS` in the same change that adds them to C2 (C10).
 - **Audit fixes.** The turn origin moved here from Phase 5 so that the `spoken_reply` refusal
-  exists as soon as the daily wake does. Teaching levels now match the source plan's four.
+  existed as soon as the daily wake did (it later moved again, to Phase 3; see below). Teaching levels now match the source plan's four.
   Override keys cover R3.4's time and frequency.
 - **Repair round 1.** The workflow's feasibility judge asked how a per-run column classifies
   interleaved turns. Step 3 now states the per-turn semantics and the mid-wake human message
   rule, and the unit tests cover interleaving.
+- **Inspector review on PR #2165.** Two findings were fixed. The wake could not rewrite a tip
+  with the tool as specified, so step 2 gains the capped `pendingTip` variant and step 7 uses it.
+  `copilot_show` (Phase 3) was allowed on wake turns, so the turn origin and the refused set
+  moved to Phase 3, which adds `copilot_show`. This phase now only appends `spoken_reply` to both
+  lists, and the per-turn semantics are stated in Phase 3.

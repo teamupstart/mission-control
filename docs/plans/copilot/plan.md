@@ -511,9 +511,11 @@ Every Act tool. If you say "delete the old scout task", it deletes it.
 ### Enforcement: wake turns cannot act (R2.9)
 
 The resident loop starts wake turns through `claimResidentWake` and human turns through
-`humanResidentTurn` (`src/server/residents/loop-store.ts`), but records no per-turn origin. Phase 4
-adds one, `resident_runs.turn_origin`, set by those two paths. The daemon refuses `spoken_reply`
-and every Act tool from Copilot during a wake turn,
+`humanResidentTurn` (`src/server/residents/loop-store.ts`), but records no per-turn origin. Phase 3
+adds one, `resident_runs.turn_origin`, set by those two paths. During a wake turn the daemon
+allows Copilot only the Read and Loop groups, `copilot_search_docs`, `copilot_read_doc`,
+`copilot_get_achievements` and `copilot_record_learning` (to rewrite the pending tip). It refuses
+`copilot_show`, `spoken_reply`, `update_copilot_settings` and every Act tool,
 with a typed refusal that tells it to record a suggestion instead. This holds whatever the prompt
 says.
 
@@ -697,7 +699,9 @@ flowchart LR
   shipped defaults and merges the overrides on top. It appends a profile revision only when the
   result differs.
 - Overridable fields:
-  - execution (agent, model, effort, fallback);
+  - execution, per field (agent with model, effort, fallback): a field the user never overrode
+    keeps following the shipped default, so a later release's new default model or fallback still
+    arrives;
   - spend cap;
   - iteration cap;
   - daily wake;
@@ -831,8 +835,8 @@ flowchart LR
 | **0. Resident model fallback** | Mock-ups for the operator to choose from (two or three layouts of the fallback editor, delivered in `docs/mockups/` and chosen in the inbox before any UI code); `execution.fallback` schema; launch-time harness-unavailable trigger; SDK-session `token_exhausted` detection; relaunch on fallback; return at next wake; editor UI; docs | new preview flag `resident-model-fallback` | none | L | Flag off restores today's behaviour. The schema field is optional and ignored when off | Operator picked a mock-up; unit tests for triggers and return; e2e with fake Claude reporting exhaustion and fake Codex taking over; `docs/residents.md` updated |
 | **1. Knowledge pack** | `copilot/manifest.json`, recipes, `scripts/copilot-knowledge.ts`, generated digest, `dist/copilot/docs-index.json`, `copilot_search_docs` and `copilot_read_doc` tools, staleness, anchor and cap tests | `copilot` (declared here, no UI) | none | M | Revert. No runtime caller exists yet | Generator is deterministic; cap enforced; anchor check fails on a broken citation; tool tests |
 | **2. System resident** | `personas/copilot.md`; `builtin:copilot`; `system` identity field and `isSystemResident`; `resident_profile_overrides` migration and merge; supervisor auto-launch, relaunch and back-off; read-only tool requirement (Copilot-only, Read and Loop groups); hidden from drawer, dock and Board; Copilot section on the Residents page with override editing and Reset to defaults; spend cap $10 | `copilot` | 1 | L | Flag off: supervisor stops and completes the run. Migration is additive | Upgrade test on an existing database; supervisor crash and restart tests; e2e that the Residents page shows the section and the drawer does not |
-| **3. Console** | Bottom and left dock, size states, persistence, Shift+C, tab with badge and unread count, embedded `TranscriptPanel`, first-run greeting, `#/` link handling, `copilot_show` highlight and tours, settings anchor route, voice focus opens console, palette "Ask Copilot", narrow layouts, accessibility | `copilot` | 2 | L | Flag off hides it all | e2e specs (below); Electron geometry for coexistence with the voice status line and drawer; `expectContentClearsBorder` if any modal opens; runtime screenshots attached to the PR |
-| **4. Memory and teaching** | `copilot-learner.json` schema and `copilot_record_learning`; per-turn origin and the wake refusal of `spoken_reply`; What Copilot knows about you; Reset for a live system resident; tip engine and rules with daemon-enforced rate limits; daily wake prompt within active hours; `copilot_get_achievements` with the invisibility test rewritten for its single exception; teaching level derivation | `copilot` | 3 | L | Flag off. Learner file is inert without readers | Rate-limit unit tests; achievements exception test; e2e tip badge to Show me to learned |
+| **3. Console** | Bottom and left dock, size states, persistence, Shift+C, tab with badge and unread count, embedded `TranscriptPanel`, first-run greeting, `#/` link handling, per-turn origin with the wake refusal of `copilot_show`, `copilot_show` highlight and tours, settings anchor route, voice focus opens console, palette "Ask Copilot", narrow layouts, accessibility | `copilot` | 2 | L | Flag off hides it all | e2e specs (below); Electron geometry for coexistence with the voice status line and drawer; `expectContentClearsBorder` if any modal opens; runtime screenshots attached to the PR |
+| **4. Memory and teaching** | `copilot-learner.json` schema and `copilot_record_learning`; the wake refusal of `spoken_reply`; the `pendingTip` rewrite; What Copilot knows about you; Reset for a live system resident; tip engine and rules with daemon-enforced rate limits; daily wake prompt within active hours; `copilot_get_achievements` with the invisibility test rewritten for its single exception; teaching level derivation | `copilot` | 3 | L | Flag off. Learner file is inert without readers | Rate-limit unit tests; achievements exception test; e2e tip badge to Show me to learned |
 | **5. Acting, fallback and eval gate** | Act tool group; wake-turn refusal of Act tools; `update_copilot_settings` with automatic restart and auto-completion of the old conversation; connector first-use grants; Launch Sidekick footer; teaching level self-edit; Copilot's fallback defaults (GPT Terra medium) and the fallback chip and states in the console; the eval set (32 questions plus 4 traps) as a structural fake-agent test, and a by-hand real-model run before default-on is proposed | `copilot` | 0, 4 | L | Flag off, or revert to the read-only requirement and remove the fallback default | Wake-refusal test; self-edit restart test; e2e "schedule a task" through the fake agent; e2e Launch Sidekick; fallback e2e; eval pass rate at or above 90% with every answer citing a doc anchor (before default-on) |
 
 The phases from Phase 2 onward are what the operator meant by "once that ships this can be

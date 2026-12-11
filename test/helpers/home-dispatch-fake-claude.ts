@@ -54,7 +54,7 @@ export interface FakeClaude {
   dir: string;
   state: () => FakeClaudeState;
   update: (patch: Partial<FakeClaudeState>) => void;
-  /** Sets the installed version of `mission-control@mission-control`, installing it when absent. */
+  /** Sets the installed version of a mod (v2's `mission-controller@mission-control` by default), installing it when absent. */
   setInstalledVersion: (version: string, id?: string) => void;
   /** Every invocation, in order, including `--version` and `plugin` calls. */
   invocations: () => FakeClaudeInvocation[];
@@ -186,7 +186,7 @@ export function createFakeClaude(initial: Partial<FakeClaudeState> = {}): FakeCl
     dir,
     state: read,
     update: (patch) => write({ ...read(), ...patch }),
-    setInstalledVersion: (version, id = "mission-control@mission-control") => {
+    setInstalledVersion: (version, id = "mission-controller@mission-control") => {
       const state = read();
       state.plugins = [...state.plugins.filter((p) => p.id !== id), { id, version, scope: "user", enabled: true }];
       write(state);

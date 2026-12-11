@@ -21,9 +21,10 @@ import { editIntent } from "./intent/edit.ts";
 import { readSessionIntent } from "./intent/read.ts";
 import { INTENT_PROPOSAL_REFUSALS, proposeSessionIntent, sessionIntentView } from "./intent/proposals.ts";
 import { setIntentStopAsking } from "./intent/stop-asking.ts";
+import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
 import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
-import { isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -250,8 +251,10 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
+  IntentAdoptSchema,
   IntentEditSchema,
   IntentStopAskingSchema,
+  FileIntentMismatchSchema,
   McpIntentProposeSchema,
   McpIntentReadSchema,
   SnoozeReviewSchema,
@@ -695,6 +698,7 @@ import {
 } from "./repo-index.ts";
 import { repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
 import { publishSettingsStatus } from "./settings-status.ts";
+import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
 import { applySkillsConfig, getSkillsConfig, skillsConfigProblem } from "./skills/config.ts";
@@ -3705,6 +3709,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.recordOperatorDecision(runId, parsed.data);
     return result.ok ? c.json(result.value, result.idempotent ? 200 : 201) : workflowRuntimeFailure(c, result);
   });
+  // **Apply to this run** (docs/plans/editable-intent, plan section 6): adopt the conversation's
+  // current intent into a run in progress that is behind. The operator's alone (contract C9); `mctl`
+  // has its own door under `/dispatch`. A desktop click armed for the run's session labels the
+  // adoption `desktop`; without one it is recorded as `browser` (contract C7).
+  app.post("/api/workflow-runs/:id/adopt-intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can apply an intent to a workflow run." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, IntentAdoptSchema);
+    if (!parsed.ok) return parsed.res;
+    const runId = c.req.param("id");
+    const run = manager.store.getRun(runId);
+    const sessionId = run ? manager.store.getBinding(run.bindingId)?.sessionId ?? null : null;
+    const click = parsed.data.intentClick;
+    const desktop = !!click && !!sessionId && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: click, enabled: true, sessionId, intentClick: true,
+    });
+    const result = manager.adoptIntent(runId, parsed.data.expectedObjectiveVersion,
+      { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ adoption: result.adoption, run: result.run })
+      : c.json({ error: result.error }, result.status);
+  });
   app.post("/api/workflow-runs/:id/resubmit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -5450,6 +5477,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!body) return c.json({ error: "invalid json" }, 400);
     const parsed = HookIngestSchema.safeParse({ ...(body as object), event: c.req.param("event") });
     if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
+    // A Codex session running with its private skills home reports its rollout through that
+    // home's `sessions` link. Spelled as the operator's home spells it, the path is the one
+    // discovery and a session without that home report, so the hook matches its session.
+    parsed.data.transcriptPath = operatorPathFromCodexSessionHome(parsed.data.transcriptPath) ?? null;
     // Asked BEFORE the event is applied, and the ordering is the whole point: a refused prompt
     // must leave no trace of a turn. Applying first would mark the card `working` and open a
     // work cycle for a generation that is about to be refused, which is a lie the board would
@@ -8427,6 +8458,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok
       ? c.json({ stopAsking: result.stopAsking, change: result.change })
       : c.json({ error: result.error }, result.status);
+  });
+
+  // Foreman's mismatch card (docs/plans/editable-intent, plan section 4c). The worker never opens
+  // SQLite, so it reads the current episode's mismatch state and files its card here. Foreman's own
+  // client only (contract C9), and only for a session Foreman is invited into.
+  app.get("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman reads an intent mismatch." }, 403);
+    const result = readIntentMismatch(registry, c.req.param("id"));
+    return result.kind === "ok" ? c.json(result.read) : c.json({ error: result.error }, result.status);
+  });
+  app.post("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman files an intent mismatch." }, 403);
+    const parsed = await parseBody(c, FileIntentMismatchSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = fileIntentMismatch(registry, reviews, c.req.param("id"), parsed.data);
+    return result.kind === "filed"
+      ? c.json({ reviewId: result.reviewId }, 201)
+      : c.json({ error: result.error, ...(result.state ? { state: result.state } : {}) }, result.status);
   });
 
   // Re-attach an orphaned queue onto this live session. Always an explicit click:

@@ -331,7 +331,7 @@ test("fake claude table: state, update, setInstalledVersion, staged version, fai
   fake.setInstalledVersion("1.0.0", "a@b");
   assert.equal(fake.state().plugins.find((p) => p.id === "a@b")!.version, "1.0.0");
   fake.setInstalledVersion("2.0.0");
-  assert.equal(fake.state().plugins.find((p) => p.id === "mission-control@mission-control")!.version, "2.0.0");
+  assert.equal(fake.state().plugins.find((p) => p.id === "mission-controller@mission-control")!.version, "2.0.0");
   fake.update({ version: "4.0.0" });
   assert.equal(run(fake, "--version").stdout, "4.0.0 (Claude Code)\n");
   run(fake, "--dangerously-skip-permissions");

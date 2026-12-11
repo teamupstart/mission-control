@@ -554,9 +554,9 @@ an agent.
 | Harness | Terminal | Agent SDK | Reads global links of | Measured |
 | --- | --- | --- | --- | --- |
 | Claude | `--add-dir <folder>/claude` on launch and resume, plus a one-time folder-trust record for the folder root | `additionalDirectories` on launch, relaunch and restore | Claude (`~/.claude/skills`) | 2.1.341: skills load under their own names; additions and removals are picked up live and by `/reload-skills` |
+| Codex | A private `CODEX_HOME` on launch and resume: the bundle's `codex` folder, linking every entry of the operator's Codex home unchanged, with a real `skills` folder of links to the operator's own skills plus the copies | `skills/extraRoots/set` with `<folder>/codex/skills`, after `initialize` and before `thread/start` or `thread/resume` | Codex (`~/.agents/skills`) | 0.172.0 and 0.174.0: both list the skills under their frontmatter names, and Codex's watcher carries toggles, so neither needs a reload command. The extra root reports additions and removals; the private home's `skills` reports additions, while a removal was not reported within four seconds (a re-scan drops it) |
 | Pi | `--skill <folder>/pi` on launch and resume; no trust record | `additionalSkillPaths` on launch, relaunch, clear and restore; read at launch (no reload) | Pi (`~/.pi/agent/skills`), Codex (`~/.agents/skills`) | 0.85.1 terminal: a `--skill` folder's skills are listed as `/skill:<name>` (RPC `get_commands`); SDK 1.8.0: `additionalSkillPaths` is merged on every loader load |
 | Gemini CLI | The launch's private `GEMINI_CLI_HOME`, whose `.gemini/skills` links your own skills and the folder's copies; refreshed on every Skills change, re-read by `/skills reload` | The same home on launch, relaunch and restore; read at launch (ACP has no reload) | Gemini CLI (`~/.gemini/skills`), Codex (`~/.agents/skills`) | 0.72.1: `gemini skills list` under the home lists both your skill and the folder's |
-| Codex | `null`: machine-wide links only, for now | | | |
 
 ## Resident skill isolation
 

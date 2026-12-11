@@ -178,7 +178,7 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     argv.push(...advisor.args);
     const workUnitId = context.workUnitId ?? null;
     const env = agentSubprocessEnv({}, { stateHome: lease.home, loopbackAccess: true, cwd: session.cwd,
-      extraEnv: { ...advisor.env, ...toolsEnv, ...workUnitEnv(workUnitId) } });
+      extraEnv: { ...advisor.env, ...toolsEnv, ...sessionSkills.env, ...workUnitEnv(workUnitId) } });
     dropPaneIdentityEnv(env);
     delete env.MISSION_SESSION_ID;
     env.MISSION_AGENT_SESSION_ID = session.agentSessionId;

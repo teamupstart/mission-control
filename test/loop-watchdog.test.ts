@@ -13,7 +13,9 @@ import {
   hottestStacks,
   formatFrame,
   profileAttributable,
+  profileClockOffsetUs,
   stallEndBound,
+  CLOCK_OFFSET_MAX_BRACKET_US,
   loopStallProfileName,
   loopStallReportName,
   reportsToPrune,
@@ -24,6 +26,7 @@ import {
 } from "../src/server/loop-watchdog-policy.ts";
 import {
   MainThreadSampler,
+  measureProfileClockOffsetUs,
   pruneLoopStallReports,
   type InspectorSessionLike,
   type LoopStallReport,
@@ -860,7 +863,10 @@ test("the profile summary can be bounded to the stall: samples after the bound a
 
 test("the stall's end is placed on the profile's clock only when the ring still holds the first beat after it", () => {
   const times = new Map<number, bigint>([[1 + Number(11n % 8n), 5_000_000_000n]]);
-  const base = { beatAtStart: 10n, profileStartUs: 4_000_000, startedAtHrUs: 4_000_100, readBeatTimeNs: (slot: number) => times.get(slot) ?? 0n, ringSlots: 8 };
+  const base = {
+    beatAtStart: 10n, profileStartUs: 4_000_000, startedAtHrUs: 4_000_100, clockOffsetUs: 0,
+    readBeatTimeNs: (slot: number) => times.get(slot) ?? 0n, ringSlots: 8,
+  };
   // Still stalled: every sample is the stall's.
   assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 10n }), { untilUs: null, bounded: true });
   // Recovered, and the first beat after the stall (11) is still in the ring.
@@ -868,12 +874,115 @@ test("the stall's end is placed on the profile's clock only when the ring still 
   assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 18n }), { untilUs: 5_000_000, bounded: true });
   // Eight beats on, beat 11's slot has been overwritten: the end can no longer be placed.
   assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 19n }), { untilUs: null, bounded: false });
-  // A profile clock that does not match hrtime cannot be bounded either.
+  // A profile start that the offset does not place near when Profiler.start answered: the offset
+  // no longer holds for this profile, so it cannot be bounded.
   assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 12n, startedAtHrUs: 4_000_000 + 5_000_001 }), { untilUs: null, bounded: false });
+  // An offset that could not be measured cannot bound it either, once the heartbeat has moved.
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 12n, clockOffsetUs: null }), { untilUs: null, bounded: false });
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 10n, clockOffsetUs: null }), { untilUs: null, bounded: true });
   // The heartbeat laps the ring while the slot is being read (18 before, 19 after): the slot may
   // now hold beat 19's time, so the end is not placed.
   const reads = [18n, 19n];
   assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => reads.shift() ?? 19n }), { untilUs: null, bounded: false });
+});
+
+test("on a Mac that has slept, the stall's end is moved onto the profile's clock by the measured offset", () => {
+  // V8's profile clock leaves out sleep and process.hrtime counts it: 1135 s apart on the
+  // machine that reported this, with the profile clock behind.
+  const sleptUs = 1_135_000_000;
+  const hrStartUs = 2_000_000_000;
+  const times = new Map<number, bigint>([[1 + Number(11n % 8n), BigInt(hrStartUs + 3_000_000) * 1000n]]);
+  const bound = stallEndBound({
+    beatAtStart: 10n, readBeatNow: () => 12n, ringSlots: 8,
+    profileStartUs: hrStartUs - sleptUs - 150, startedAtHrUs: hrStartUs, clockOffsetUs: -sleptUs,
+    readBeatTimeNs: (slot: number) => times.get(slot) ?? 0n,
+  });
+  // Three seconds after the profile started, on the profile's own clock.
+  assert.deepEqual(bound, { untilUs: hrStartUs - sleptUs + 3_000_000, bounded: true });
+  // The same profile read as if the clocks agreed - what the watchdog did before - cannot be bounded.
+  assert.deepEqual(stallEndBound({
+    beatAtStart: 10n, readBeatNow: () => 12n, ringSlots: 8,
+    profileStartUs: hrStartUs - sleptUs - 150, startedAtHrUs: hrStartUs, clockOffsetUs: 0,
+    readBeatTimeNs: (slot: number) => times.get(slot) ?? 0n,
+  }), { untilUs: null, bounded: false });
+  // A sleep while the profile ran changes the offset after the start, by more than the start's latency allows.
+  assert.deepEqual(stallEndBound({
+    beatAtStart: 10n, readBeatNow: () => 12n, ringSlots: 8,
+    profileStartUs: hrStartUs - sleptUs, startedAtHrUs: hrStartUs, clockOffsetUs: -sleptUs - 60_000_000,
+    readBeatTimeNs: (slot: number) => times.get(slot) ?? 0n,
+  }), { untilUs: null, bounded: false });
+});
+
+test("the clock offset is the middle of where its hrtime brackets overlap, and loose, broken or contradictory ones give none", () => {
+  const reading = (profileUs: number, hrBeforeUs: number, hrAfterUs: number) => ({ profileUs, hrBeforeUs, hrAfterUs });
+  // One tight bracket: 1135 s of sleep, profile clock behind.
+  assert.equal(profileClockOffsetUs([reading(865_000_100, 2_000_000_000, 2_000_000_200)]), -1_135_000_000);
+  assert.equal(profileClockOffsetUs([reading(5_000, 4_990, 5_010)]), 0);
+  // As measured: a slow start (stamped as it began, 13 ms bracket) and a fast stop (1.6 ms
+  // bracket). The start alone is off by half its bracket; the stop narrows it to under a millisecond.
+  const sleptUs = 1_135_000_000;
+  const start = reading(10_000_020 - sleptUs, 10_000_000, 10_013_000);
+  const stop = reading(10_013_900 - sleptUs, 10_013_000, 10_014_600);
+  const offset = profileClockOffsetUs([start, stop])!;
+  assert.ok(Math.abs(offset + sleptUs) <= 800, `offset ${offset}`);
+  assert.ok(Math.abs(profileClockOffsetUs([start])! + sleptUs) > 6_000, "the start alone is several ms off");
+  // Within the limit only as a whole: two loose brackets whose overlap is tight are usable.
+  assert.notEqual(profileClockOffsetUs([reading(0, 0, 30_000), reading(40_000, 30_000, 45_000)]), null);
+  assert.equal(profileClockOffsetUs([reading(5_000, 0, CLOCK_OFFSET_MAX_BRACKET_US)]), 5_000 - CLOCK_OFFSET_MAX_BRACKET_US / 2);
+  assert.equal(profileClockOffsetUs([reading(5_000, 0, CLOCK_OFFSET_MAX_BRACKET_US + 1)]), null);
+  // Readings that cannot both be true: the clocks moved apart between them.
+  assert.equal(profileClockOffsetUs([reading(1_000, 1_000, 1_010), reading(5_000_000, 2_000, 2_010)]), null);
+  assert.equal(profileClockOffsetUs([reading(5_000, 10, 0)]), null);
+  assert.equal(profileClockOffsetUs([reading(Number.NaN, 0, 10)]), null);
+  assert.equal(profileClockOffsetUs([]), null);
+  assert.equal(profileClockOffsetUs(null), null);
+});
+
+test("the clock offset is measured on this machine, agrees with a profile started on the same clock, and a fault refuses it", async () => {
+  const offset = measureProfileClockOffsetUs();
+  assert.ok(offset !== null && Number.isFinite(offset), `measured ${offset}`);
+  // A profile started now, on its own session, must land within the measured offset of hrtime.
+  const { Session } = await import("node:inspector");
+  const session = new Session();
+  session.connect();
+  try {
+    const post = (method: string) => new Promise<unknown>((resolve, reject) => {
+      session.post(method, (error, result) => (error ? reject(error) : resolve(result)));
+    });
+    await post("Profiler.enable");
+    const before = Number(process.hrtime.bigint() / 1000n);
+    await post("Profiler.start");
+    const after = Number(process.hrtime.bigint() / 1000n);
+    const { profile } = await post("Profiler.stop") as { profile: CpuProfile };
+    const placed = profile.startTime - offset;
+    assert.ok(placed >= before - 50_000 && placed <= after + 50_000, `start ${placed} against [${before}, ${after}]`);
+  } finally {
+    session.disconnect();
+  }
+  assert.equal(measureProfileClockOffsetUs("clock_offset"), null);
+});
+
+test("a clock offset that cannot be measured leaves the profile unbounded, says why, and a profile alone does not capture", async () => {
+  const reportDir = join(tempDir("mission-loop-watchdog-clock-offset-fault-"), "loop-stalls");
+  const stalls: LoopStallRecord[] = [];
+  const watchdog = startLoopWatchdog({
+    thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
+    debuggerAttachableForTest: true, inspectorFaultForTest: "clock_offset",
+  });
+  try {
+    assert.equal(await watchdog.ready, true);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
+    const stall = await nextStall(stalls, 1);
+    const report = JSON.parse(readFileSync(stall.reportPath!, "utf8")) as LoopStallReport;
+    assert.equal(report.snapshot, null, "no pause was requested");
+    assert.equal(report.profile?.boundedToStall, false);
+    assert.match(report.error ?? "", /profile: the profiler clock's offset from process\.hrtime could not be measured/);
+    assert.match(report.error ?? "", /profile: its samples could not be bounded to the stall/);
+    assert.equal(stall.capture, "failed", "an unbounded profile is not the stall's");
+    assert.equal(stall.topFrame, null);
+  } finally {
+    await watchdog.stop();
+  }
 });
 
 test("only a profile that began inside the stall and is bounded to it may stand for the stall", () => {
@@ -891,38 +1000,57 @@ function workAfterTheStallRecovered(ms: number): number {
   return spins;
 }
 
-test("work that runs after the stall's first heartbeat, while the profile is still running, is left out of the stall's summary", async () => {
-  const reportDir = join(tempDir("mission-loop-watchdog-post-stall-work-"), "loop-stalls");
-  const stalls: LoopStallRecord[] = [];
-  const watchdog = startLoopWatchdog({
-    thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
+/** The same spin as `workAfterTheStallRecovered`, under its own name for a second run in this process. */
+function workAfterTheStallRecoveredOnASleptMac(ms: number): number {
+  const until = Date.now() + ms;
+  let spins = 0;
+  while (Date.now() < until) spins += 1;
+  return spins;
+}
+
+/** `process.hrtime` ahead of V8's profile clock by the 1135 s of sleep seen on the reporting Mac. */
+const SLEPT_MAC_HRTIME_AHEAD_US = 1_135_000_000;
+
+// Each run spins in its own function: a second call into an already-optimized spin is credited to
+// its caller (the profile's measured blind spot), so the raw profile would no longer name it.
+for (const [label, hrtimeAheadUs, recoveredWork] of [
+  ["", 0, workAfterTheStallRecovered],
+  [" on a Mac that has slept since boot", SLEPT_MAC_HRTIME_AHEAD_US, workAfterTheStallRecoveredOnASleptMac],
+] as const) {
+  test(`work that runs after the stall's first heartbeat, while the profile is still running, is left out of the stall's summary${label}`, async () => {
+    const reportDir = join(tempDir("mission-loop-watchdog-post-stall-work-"), "loop-stalls");
+    const stalls: LoopStallRecord[] = [];
+    const watchdog = startLoopWatchdog({
+      thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
+      hrtimeAheadUsForTest: hrtimeAheadUs,
+    });
+    try {
+      await settle(600);
+      blockTheMainThreadSynchronously(1_500);
+      // Scheduled as the block ends, so it is due after the overdue heartbeat and runs right after
+      // it: recovered work, which spins long enough for the profile's stop to land inside it. (A
+      // timer that fell due before the heartbeat would run inside the busy period, and count as the
+      // stall's: the watchdog's stall ends at the first heartbeat.)
+      setTimeout(() => recoveredWork(1_000), 0);
+      const stall = await nextStall(stalls, 1);
+      const report = JSON.parse(readFileSync(stall.reportPath!, "utf8")) as LoopStallReport;
+      const profile = report.profile!;
+      assert.equal(profile.boundedToStall, true);
+      const inSummary = profile.hottest.flatMap((s) => s.frames.map((f) => f.functionName));
+      assert.ok(profile.hottest.length > 0, JSON.stringify(profile.hottest));
+      assert.equal(inSummary.includes(recoveredWork.name), false, "recovered work is not the stall's stack");
+      assert.equal((stall.topFrame ?? "").startsWith(`${recoveredWork.name} `), false);
+      // When the raw profile caught the recovered work, the summary counted it as after the stall.
+      const raw = JSON.parse(readFileSync(profile.path!, "utf8")) as CpuProfile;
+      const recoveredNodes = new Set(raw.nodes.filter((n) => n.callFrame.functionName === recoveredWork.name).map((n) => n.id));
+      const recoveredSamples = (raw.samples ?? []).filter((id) => recoveredNodes.has(id)).length;
+      assert.ok(profile.samplesAfterStall >= recoveredSamples, `${profile.samplesAfterStall} after the stall, ${recoveredSamples} of recovered work`);
+      assert.ok(recoveredSamples > 0, "the profile was still running when the recovered work ran");
+    } finally {
+      await watchdog.stop();
+    }
   });
-  try {
-    await settle(600);
-    blockTheMainThreadSynchronously(1_500);
-    // Scheduled as the block ends, so it is due after the overdue heartbeat and runs right after
-    // it: recovered work, which spins long enough for the profile's stop to land inside it. (A
-    // timer that fell due before the heartbeat would run inside the busy period, and count as the
-    // stall's: the watchdog's stall ends at the first heartbeat.)
-    setTimeout(() => workAfterTheStallRecovered(1_000), 0);
-    const stall = await nextStall(stalls, 1);
-    const report = JSON.parse(readFileSync(stall.reportPath!, "utf8")) as LoopStallReport;
-    const profile = report.profile!;
-    assert.equal(profile.boundedToStall, true);
-    const inSummary = profile.hottest.flatMap((s) => s.frames.map((f) => f.functionName));
-    assert.ok(profile.hottest.length > 0, JSON.stringify(profile.hottest));
-    assert.equal(inSummary.includes("workAfterTheStallRecovered"), false, "recovered work is not the stall's stack");
-    assert.doesNotMatch(stall.topFrame ?? "", /^workAfterTheStallRecovered /);
-    // When the raw profile caught the recovered work, the summary counted it as after the stall.
-    const raw = JSON.parse(readFileSync(profile.path!, "utf8")) as CpuProfile;
-    const recoveredNodes = new Set(raw.nodes.filter((n) => n.callFrame.functionName === "workAfterTheStallRecovered").map((n) => n.id));
-    const recoveredSamples = (raw.samples ?? []).filter((id) => recoveredNodes.has(id)).length;
-    assert.ok(profile.samplesAfterStall >= recoveredSamples, `${profile.samplesAfterStall} after the stall, ${recoveredSamples} of recovered work`);
-    assert.ok(recoveredSamples > 0, "the profile was still running when the recovered work ran");
-  } finally {
-    await watchdog.stop();
-  }
-});
+}
 
 test("startup removes the temporary files of writes a killed daemon left behind", async () => {
   const reportDir = join(tempDir("mission-loop-watchdog-orphaned-temps-"), "loop-stalls");
@@ -1209,26 +1337,29 @@ test("an abandoned request is matched only by an explicit pause, never by an exc
   assert.equal(fake.posted.at(-1), "Debugger.resume", "the late explicit pause is, and is resumed");
 });
 
-test("while another debugger can attach, the snapshot is skipped and the profile carries the capture", async () => {
-  const reportDir = join(tempDir("mission-loop-watchdog-debugger-attachable-"), "loop-stalls");
-  const stalls: LoopStallRecord[] = [];
-  const watchdog = startLoopWatchdog({
-    thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
-    debuggerAttachableForTest: true,
+for (const [label, hrtimeAheadUs] of [["", 0], [", on a Mac that has slept since boot", SLEPT_MAC_HRTIME_AHEAD_US]] as const) {
+  test(`while another debugger can attach, the snapshot is skipped and the profile carries the capture${label}`, async () => {
+    const reportDir = join(tempDir("mission-loop-watchdog-debugger-attachable-"), "loop-stalls");
+    const stalls: LoopStallRecord[] = [];
+    const watchdog = startLoopWatchdog({
+      thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
+      debuggerAttachableForTest: true, hrtimeAheadUsForTest: hrtimeAheadUs,
+    });
+    try {
+      assert.equal(await watchdog.ready, true);
+      blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
+      const stall = await nextStall(stalls, 1);
+      const report = JSON.parse(readFileSync(stall.reportPath!, "utf8")) as LoopStallReport;
+      assert.equal(report.snapshot, null, "no pause was requested");
+      assert.match(report.error ?? "", /^snapshot: skipped, because an inspector server is open/);
+      assert.equal(stall.capture, "captured", "the profile carries it");
+      assert.equal(report.profile!.boundedToStall, true);
+      assert.ok(report.profile!.hottest.length > 0);
+    } finally {
+      await watchdog.stop();
+    }
   });
-  try {
-    assert.equal(await watchdog.ready, true);
-    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
-    const stall = await nextStall(stalls, 1);
-    const report = JSON.parse(readFileSync(stall.reportPath!, "utf8")) as LoopStallReport;
-    assert.equal(report.snapshot, null, "no pause was requested");
-    assert.match(report.error ?? "", /^snapshot: skipped, because an inspector server is open/);
-    assert.equal(stall.capture, "captured", "the profile carries it");
-    assert.ok(report.profile!.hottest.length > 0);
-  } finally {
-    await watchdog.stop();
-  }
-});
+}
 
 test("the watchdog alone does not keep a process alive", () => {
   const watchdogModule = fileURLToPath(new URL("../src/server/loop-watchdog.ts", import.meta.url));

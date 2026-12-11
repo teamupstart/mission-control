@@ -2089,6 +2089,71 @@ test("sessionless Inspector-only findings still wait for a new head", async () =
   await seeded.manager.stop();
 });
 
+// Editable intent, phase 3: an intent the operator applies while a run waits for its Inspector-only
+// repair head is new work for every judge. The head it was waiting for opens a full round, so the
+// Personas that reviewed the old intent run again; with no adoption the bypass is unchanged.
+for (const when of ["never", "before", "during"] as const) {
+  const adopted = when !== "never";
+  test(`a new head after Inspector-only findings opens ${adopted ? `a full round when an intent was applied ${when} the gate's Git read` : "an Inspector-only round"}`, async () => {
+    const seeded = await seed({ policy: "inspector_only" });
+    try {
+      updateInspectorPr(seeded.key, {
+        headSha: seeded.head, lastAttemptSha: seeded.head, reviewPosture: "live", round: 1, lastReviewedAt: Date.now(),
+      }, Date.now());
+      upsertInspectorComment({
+        id: `adopted-wait-comment-${serial}-${when}`, prKey: seeded.key, fingerprint: `adopted-wait-${serial}-${when}`,
+        path: "src/file.ts", line: 10, title: "Fix it", body: "Repair this.", severity: "major", round: 1,
+        status: "open", replies: 0, answeredCommentId: null, createdAt: Date.now(), updatedAt: Date.now(),
+      });
+      db.prepare(`UPDATE workflow_bindings SET session_id = NULL WHERE id = ?`).run(seeded.ids.binding);
+      signal(seeded, seeded.head);
+      await waitFor(
+        () => seeded.store.getRun(seeded.ids.run)?.status === "waiting_for_new_head",
+        "the findings did not park on a new head",
+      );
+      const adopt = (): void => {
+        const run = seeded.store.getRun(seeded.ids.run)!;
+        assert.equal(run.intentState, "frozen");
+        const adoption = seeded.store.adoptRunIntent(seeded.ids.run, {
+          intent: { ...run.intent!, rawGoal: "The intent the operator applied", frozenAt: Date.now() },
+          changeId: null, actor: "human", surface: "desktop",
+        });
+        assert.equal(adoption.ok, true);
+      };
+      if (when === "before") adopt();
+      if (when === "during") {
+        // The gate read the run before this await: the adoption lands while it reads Git.
+        const gate = seeded.manager as unknown as { priorInspectorHeads(runId: string, root: string | null): Promise<Set<string>> };
+        const read = gate.priorInspectorHeads.bind(seeded.manager);
+        let applied = false;
+        gate.priorInspectorHeads = async (runId, root) => {
+          const heads = await read(runId, root);
+          if (!applied) { applied = true; adopt(); }
+          return heads;
+        };
+      }
+      signal(seeded, `head-${serial}-adopted-${when}`);
+      await waitFor(
+        () => seeded.store.latestSubmission(seeded.ids.run)?.round === 2,
+        "the new head did not open round 2",
+      );
+      const round2 = seeded.store.latestSubmission(seeded.ids.run)!;
+      const abandoned = seeded.store.listEvents(seeded.ids.run)
+        .filter((event) => event.kind === "inspector_only_abandoned_for_adopted_intent");
+      if (adopted) {
+        assert.notEqual(round2.mode, "inspector_only", "the applied intent was settled by Inspector alone");
+        assert.equal(abandoned.length, 1);
+        assert.equal(round2.triggerKey, `adoption:${seeded.ids.run}:1:restart-full`);
+      } else {
+        assert.equal(round2.mode, "inspector_only");
+        assert.equal(abandoned.length, 0);
+      }
+    } finally {
+      await seeded.manager.stop();
+    }
+  });
+}
+
 // The decision recorded beside `WORKFLOW_RUN_TERMINAL_STATUSES`, asserted rather than
 // only written down. Making `blocked` terminal is the one-line change that would end the
 // permanent veto by turning "the reviewer gave up" into "the reviewer approved it", and

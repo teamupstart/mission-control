@@ -631,8 +631,9 @@ An on-call resident:
   may compact as usual.
 
 Every live surface names the mode with a chip beside the resident's name - **loop** or **on
-call** - on the Residents rail, Dispatch's profile cards, the drawer and dock cards, the dock's
-and drawer's **Profiles** list, and the Console band. Its state reads **standing by** between
+call** - on the Residents rail, Dispatch's profile cards, the drawer and dock cards, and the
+Console band. The dock's and drawer's **Profiles** list leaves it off so each row keeps **Launch**
+beside the name. Its state reads **standing by** between
 turns, **working** while it answers, and **waiting on you** while a review or request it opened
 is pending; there is no iteration count or next wake. Its cards, the Board card menu and the band
 have no **Pause**, **Resume** or **Run now**. **Talk to it** opens the conversation with the reply

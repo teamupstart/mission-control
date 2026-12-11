@@ -1,6 +1,6 @@
 import type { Context, Handler } from "hono";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { DispatchIntentStopAskingSchema, IntentEditSchema } from "@shared/protocol.ts";
+import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "@shared/protocol.ts";
 import { disabledFeatureResponse } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { editIntent } from "../intent/edit.ts";
@@ -16,6 +16,7 @@ import type { HomeDispatchDeps } from "./stub.ts";
 // the dashboard's `PUT /api/sessions/:id/intent` calls, with actor and surface `mctl`. The `/api`
 // door refuses the harness token `mctl` authenticates with, so this is its only way in. A home
 // session is an agent, and is refused. Behind `editable-intent` as well as `headless-mode`.
+// Phase 3 adds `POST /dispatch/tasks/{taskId}/adopt-intent`, `mctl`'s **Apply to this run**.
 
 type Gate =
   | { ok: true; sessionId: string }
@@ -66,4 +67,20 @@ export const intentStopAskingHandler = (deps: HomeDispatchDeps): Handler => asyn
   return result.ok
     ? c.json({ stopAsking: result.stopAsking, change: result.change })
     : c.json({ error: result.error }, result.status);
+};
+
+/**
+ * `POST /dispatch/tasks/{taskId}/adopt-intent`: **Apply to this run** for every run in progress of
+ * the task's conversation that is behind (phase 3), recorded with actor and surface `mctl`. Body:
+ * `{ expectedObjectiveVersion }`, which must still be the conversation's intent version.
+ */
+export const intentAdoptHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
+  const gate = await intentGate(deps, c);
+  if (!gate.ok) return gate.res;
+  const parsed = await parseBody(c, DispatchIntentAdoptSchema);
+  if (!parsed.ok) return parsed.res;
+  if (!deps.workflows) return c.json({ error: "Workflow manager unavailable" }, 503);
+  const result = deps.workflows.adoptIntentForSession(gate.sessionId, parsed.data.expectedObjectiveVersion,
+    { actor: "mctl", surface: "mctl" });
+  return result.ok ? c.json({ adoptions: result.adoptions }) : c.json({ error: result.error }, result.status);
 };

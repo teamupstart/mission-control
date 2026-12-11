@@ -1,5 +1,7 @@
-/** The mod's plugin name and marketplace name (spec 7.10: `mission-control@mission-control`). */
-export const MOD_NAME = "mission-control";
+import { MOD_PLUGIN_NAMES } from "../shared/mod-plugins.ts";
+
+/** The v1 mod's plugin name (spec 7.10: `mission-control@mission-control`), owned by `src/shared/mod-plugins.ts`. */
+export const MOD_NAME = MOD_PLUGIN_NAMES.v1;
 
 /**
  * `modApi` in `plugin.json` (spec 7.10a). It changes whenever a daemon route or registration

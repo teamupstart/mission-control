@@ -241,6 +241,7 @@ export function ConsoleDetail({
   onBack?: () => void;
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("conversation");
+  const actionFeedbackRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // The Intent tab counts as a Foreman visit: the intent is the contract Foreman judges.
     return featureVisit("reader", `${session.id}:${tab}`, tab === "queue" ? "queues" : tab === "workflows" ? "workflow" : tab === "scouts" ? "archives" : tab === "intent" ? "foreman" : tab);
@@ -1098,8 +1099,12 @@ export function ConsoleDetail({
               key={session.id}
               sessionId={session.id}
               // A card opening or closing rereads the tab too: its banner and switch come from the read.
-              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}`}
+              // So does a run starting, moving, finishing or adopting an intent (from any client): the
+              // run banners and their Behind state come from it as well.
+              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}:${
+                (workflowRuns ?? []).map((run) => `${run.id}=${run.status}@${run.round}#${run.intentAdoptionSequence ?? 0}`).join(",")}`}
               onOpenReview={(reviewId) => view.onOpenReviews(session.id, reviewId)}
+              onOpenRun={view.onOpenWorkflowRun ? (runId) => view.onOpenWorkflowRun?.(runId) : undefined}
             />
           </div>
         )}
@@ -1156,6 +1161,7 @@ export function ConsoleDetail({
         )}
       </div>
 
+      {live && <div ref={actionFeedbackRef} />}
       <footer className="detail-foot">
         {/* No ModePicker here: it leads the header cluster now. Keeping a copy in both
             places would be exactly the duplication this band was tightened to remove. */}
@@ -1174,6 +1180,7 @@ export function ConsoleDetail({
         {live && (
           <ActionBar
             session={session}
+            feedbackTarget={actionFeedbackRef}
             hasReply={hasReply || inboxReplyBox}
             onToggleQueue={() => setTab((t) => (t === "queue" ? "conversation" : "queue"))}
             onFocusReply={() => focusReply()}

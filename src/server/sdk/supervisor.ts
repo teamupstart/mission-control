@@ -67,7 +67,7 @@ import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
-import { prepareSessionSkills, undeliveredSkillProblem } from "../skills/delivery.ts";
+import { prepareSessionSkills, refusedSessionSkills, undeliveredSkillProblem } from "../skills/delivery.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
@@ -643,6 +643,12 @@ export class SdkSupervisor {
         residentMcp: input.residentMcp ?? null,
         extraDirs,
         sessionSkillsDir: sessionSkills.directory,
+        // A runtime that refuses the folder leaves its skills undelivered: discard it, and refuse
+        // a launch that required one of them, exactly as if the folder had never been made.
+        sessionSkillsRefused: (reason) => {
+          const undelivered = refusedSessionSkills(input.agent, id, reason, input.requiredSkills ?? []);
+          if (undelivered) throw new Error(undelivered);
+        },
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the
@@ -1806,7 +1812,8 @@ export class SdkSupervisor {
     using reservation = reserveWorktreeUse([row.cwd, ...extraDirs]);
     if (!reservation) throw new ResumeDeferred("automatic cleanup currently owns this checkout");
     if (!row.agent) throw new Error("its harness is not one this build knows");
-    const spec = sdkFor(row.agent);
+    const agent = row.agent;
+    const spec = sdkFor(agent);
     if (!spec) throw new Error(`${row.agent} has no embedded driver in this build`);
     if (!row.agentSessionId) {
       throw new Error("it never reported a session id, so there is nothing to continue");
@@ -1947,6 +1954,8 @@ export class SdkSupervisor {
         // Rebuilt for the restored driver under the same session id: a restart may have swept
         // the old folder, and the catalog or the enabled set may have moved since.
         sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
+        // A restore has no required skills to enforce; a refused folder is only discarded.
+        sessionSkillsRefused: (reason) => void refusedSessionSkills(agent, row.id, reason, []),
         // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
         // ends the process that carried the operator's text, so a resume that omitted it
         // would quietly drop a rule the session had been running under - but re-reading live

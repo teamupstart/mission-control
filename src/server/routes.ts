@@ -698,6 +698,7 @@ import {
 } from "./repo-index.ts";
 import { repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
 import { publishSettingsStatus } from "./settings-status.ts";
+import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
 import { applySkillsConfig, getSkillsConfig, skillsConfigProblem } from "./skills/config.ts";
@@ -5476,6 +5477,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!body) return c.json({ error: "invalid json" }, 400);
     const parsed = HookIngestSchema.safeParse({ ...(body as object), event: c.req.param("event") });
     if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
+    // A Codex session running with its private skills home reports its rollout through that
+    // home's `sessions` link. Spelled as the operator's home spells it, the path is the one
+    // discovery and a session without that home report, so the hook matches its session.
+    parsed.data.transcriptPath = operatorPathFromCodexSessionHome(parsed.data.transcriptPath) ?? null;
     // Asked BEFORE the event is applied, and the ordering is the whole point: a refused prompt
     // must leave no trace of a turn. Applying first would mark the card `working` and open a
     // work cycle for a generation that is about to be refused, which is a lie the board would

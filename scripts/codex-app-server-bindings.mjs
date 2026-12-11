@@ -68,6 +68,9 @@ const ROOTS = [
   "v2/FileChangeRequestApprovalResponse",
   "v2/ToolRequestUserInputParams",
   "v2/ToolRequestUserInputResponse",
+  // A session's private skill folder, added as a skill root before its thread opens.
+  "v2/SkillsExtraRootsSetParams",
+  "v2/SkillsExtraRootsSetResponse",
   // The catalog probe in `harness/codex/model-catalog.ts`. It validates the response
   // structurally, because the row is untrusted input, but it takes the params type and a
   // `Pick` of the row's fields from here - so a renamed field fails the build instead of

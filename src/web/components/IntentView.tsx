@@ -10,7 +10,7 @@ import { lineDiff } from "@shared/line-diff.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
 import type { SessionGoal } from "@shared/types.ts";
 
-import { api } from "../lib/api.ts";
+import { api, INTENT_REQUEST_TIMEOUT_MS } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -155,7 +155,8 @@ function IntentDocument({
   const editing = editBase !== null;
   const [error, setError] = useState<string | null>(null);
   // The version a saved change could not tell the session about, so the operator knows the agent
-  // still works to the previous text. Cleared by the next change.
+  // still works to the previous text. Replaced only by the next change that lands: a refused
+  // save leaves that version current, so its warning stays.
   const [unnotified, setUnnotified] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const latest = history[0] ?? null;
@@ -179,7 +180,6 @@ function IntentDocument({
     const clicked = authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
     setBusy(true);
     setError(null);
-    setUnnotified(null);
     const res = await api.editIntent(sessionId, {
       ...body,
       expectedObjectiveVersion: base.version,
@@ -192,20 +192,27 @@ function IntentDocument({
     if (res.ok) apply(res.goal, res.change);
     reload();
     if (res.ok) {
-      if (res.notice === "skipped") setUnnotified(res.goal.objectiveVersion);
+      setUnnotified(res.notice === "skipped" ? res.goal.objectiveVersion : null);
       return true;
     }
-    setError(`The intent was not changed: ${res.error.replace(/[.\s]+$/, "")}.`);
+    const reason = res.error.replace(/[.\s]+$/, "");
+    setError(res.unknown
+      ? `No answer came back (${reason}), so the change may or may not have been saved. Check the version and History below before saving again.`
+      : `The intent was not changed: ${reason}.`);
     return false;
   }
 
   async function accept(): Promise<void> {
     setBusy(true);
     setError(null);
-    const res = await api.acceptGoal(sessionId);
+    const res = await api.acceptGoal(sessionId, INTENT_REQUEST_TIMEOUT_MS);
     setBusy(false);
     reload();
-    if (!res.ok) setError(`The intent was not accepted: ${res.error.replace(/[.\s]+$/, "")}.`);
+    if (res.ok) return;
+    const reason = res.error.replace(/[.\s]+$/, "");
+    setError(res.unknown
+      ? `No answer came back (${reason}), so the intent may or may not have been accepted. The tab rereads it; accept again if it still asks.`
+      : `The intent was not accepted: ${reason}.`);
   }
 
   if (!goal.objective) {

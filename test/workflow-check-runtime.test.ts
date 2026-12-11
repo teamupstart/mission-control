@@ -1860,7 +1860,7 @@ test('an already aborted check acquires no worktree and never reaches platform l
  * slot leased and the lease live, exactly as the field's 30-second probe timeout does.
  */
 function provedRunHarness(prefix: string, command: (leasePath: string) => Promise<void> | void = () => {},
-  emptiness: CheckSpawnOutcome["emptiness"] = "empty") {
+  emptiness: CheckSpawnOutcome["emptiness"] = "empty", exitCode = 0) {
   const { clone: repoRoot } = originAndCloneAt(mkdtempSync(join(home, prefix)));
   const headSha = gitIn(repoRoot, "rev-parse", "HEAD");
   const failProbe = { value: true };
@@ -1880,7 +1880,7 @@ function provedRunHarness(prefix: string, command: (leasePath: string) => Promis
     platform: () => ({ supported: true, note: "" }),
     supervise: async (request) => {
       await command(request.leasePath);
-      return { result: { kind: "exited", exitCode: 0, output: "42 passing\n", truncatedBytes: 0 }, emptiness, supervisor: null };
+      return { result: { kind: "exited", exitCode, output: exitCode === 0 ? "42 passing\n" : "1 failing\n", truncatedBytes: 0 }, emptiness, supervisor: null };
     },
   });
   /** Let the hand-back succeed and reclaim the lease, so no test ends holding it. */
@@ -1914,6 +1914,21 @@ test("lease-owned slot state: a proved run whose hand-back fails reports exited 
     await h.settle();
   }
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
+
+test("lease-owned slot state: a proved run that failed keeps its failing exit when the hand-back fails", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const h = provedRunHarness("proved-failing-run-", () => {}, "empty", 1);
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "exited", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "exited" && outcome.exitCode, 1, "a failing verdict stands too");
+    assert.match(outcome.kind === "exited" ? outcome.output : "", /1 failing/);
+    assert.match(outcome.kind === "exited" ? outcome.handBack?.reason ?? "" : "", /could not be handed back/);
+  } finally {
+    await h.settle();
+  }
 });
 
 test("lease-owned slot state off: the same failed hand-back still withholds the result", async (t) => {
@@ -1957,14 +1972,35 @@ for (const [unproved, command, emptiness] of [
   });
 }
 
-test("lease-owned slot state: a hand-back that quarantines lets the lease go to the pool's rebuild", async (t) => {
+/**
+ * A directory a test makes read-only so the return cannot delete what is in it. Root ignores
+ * directory permissions, so these cases are skipped there. `restore` makes it writable again
+ * before the harness settles, whatever an assertion did first.
+ */
+const READ_ONLY_DIRECTORIES_ENFORCED = process.getuid?.() !== 0;
+
+function readOnlyOutput() {
+  const locked: string[] = [];
+  return {
+    make(path: string) {
+      const directory = join(path, "locked", "read-only");
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "file"), "kept");
+      chmodSync(directory, 0o555);
+      locked.push(directory);
+    },
+    restore() {
+      for (const directory of locked) if (existsSync(directory)) chmodSync(directory, 0o755);
+    },
+  };
+}
+
+test("lease-owned slot state: a hand-back that quarantines lets the lease go to the pool's rebuild",
+  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async (t) => {
   overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
   // The command leaves ignored output that cannot be deleted, so the return quarantines the slot.
-  const h = provedRunHarness("quarantined-hand-back-", (path) => {
-    mkdirSync(join(path, "locked", "read-only"), { recursive: true });
-    writeFileSync(join(path, "locked", "read-only", "file"), "kept");
-    chmodSync(join(path, "locked", "read-only"), 0o555);
-  });
+  const output = readOnlyOutput();
+  const h = provedRunHarness("quarantined-hand-back-", (path) => output.make(path));
   appendFileSync(join(h.repoRoot, ".git", "info", "exclude"), "\nlocked/\n");
   h.failProbe.value = false;
   const ref = attemptRef();
@@ -1980,26 +2016,27 @@ test("lease-owned slot state: a hand-back that quarantines lets the lease go to 
     const [slot] = h.pool.store.slots().filter(row => row.activeOwnerKey === ref.attemptId);
     assert.equal(slot?.state, "quarantined");
     // Its lease is stale now: once the files can be removed, maintenance rebuilds the slot.
-    chmodSync(join(slot!.path, "locked", "read-only"), 0o755);
+    output.restore();
     assert.equal((await h.pool.rebuildSlot(slot!.id, "fixture")).outcome, "refused",
       "an observation quarantine first gets its recovery window");
     db.prepare("UPDATE worktree_slots SET quarantine_category = 'state' WHERE id = ?").run(slot!.id);
     assert.equal((await h.pool.rebuildSlot(slot!.id, "fixture")).outcome, "removed");
     assert.equal(existsSync(slot!.path), false);
   } finally {
+    output.restore();
     await h.settle();
   }
 });
 
-test("lease-owned slot state: an unproved run whose hand-back quarantines is still withheld", async (t) => {
+test("lease-owned slot state: an unproved run whose hand-back quarantines is still withheld",
+  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async (t) => {
   overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
   // The command moves HEAD, so the run is not proved, and leaves files the return cannot delete.
+  const output = readOnlyOutput();
   const h = provedRunHarness("unproved-quarantined-hand-back-", (path) => {
     gitIn(path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
       "commit", "-q", "--allow-empty", "-m", "moved under the check");
-    mkdirSync(join(path, "locked", "read-only"), { recursive: true });
-    writeFileSync(join(path, "locked", "read-only", "file"), "kept");
-    chmodSync(join(path, "locked", "read-only"), 0o555);
+    output.make(path);
   });
   appendFileSync(join(h.repoRoot, ".git", "info", "exclude"), "\nlocked/\n");
   h.failProbe.value = false;
@@ -2012,8 +2049,8 @@ test("lease-owned slot state: an unproved run whose hand-back quarantines is sti
       /exited 0, but its result is withheld .*the pool took its slot to rebuild it/);
     const [slot] = h.pool.store.slots().filter(row => row.activeOwnerKey === ref.attemptId);
     assert.equal(slot?.state, "quarantined", "the pool still rebuilds the slot");
-    chmodSync(join(slot!.path, "locked", "read-only"), 0o755);
   } finally {
+    output.restore();
     await h.settle();
   }
 });

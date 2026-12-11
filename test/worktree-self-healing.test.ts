@@ -16,7 +16,7 @@ import {
 } from "../src/server/worktrees/manager.ts";
 import { poolRebuildNotice } from "../src/server/worktrees/operations.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
-import { REBUILD_HISTORY_MS, type WorktreeSlotRow } from "../src/server/worktrees/store.ts";
+import { REBUILD_HISTORY_MS, neverProvisioned, rebuildOutlook, type WorktreeSlotRow } from "../src/server/worktrees/store.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 
@@ -101,6 +101,98 @@ test("the rebuildable-slot rule: any quarantine category, never a task's, a manu
   assert.equal(rebuildFinding(slotRow(observation), now), null, "recovery gets its 30 minutes first");
   assert.ok(rebuildFinding(slotRow({ ...observation, quarantinedAt: now - OBSERVATION_REBUILD_AFTER_MS }), now));
   assert.ok(rebuildFinding(slotRow({ quarantineCategory: "observation", quarantinedAt: null }), now));
+});
+
+test("the card's outlook names what ends each quarantine: a rebuild, its task, or its manual lease's operator", () => {
+  assert.equal(rebuildOutlook(slotRow({})), "rebuild");
+  assert.equal(rebuildOutlook(slotRow({ lastReleasedOwnerKind: "task" })), "task");
+  assert.equal(rebuildOutlook(slotRow({ lastReleasedOwnerKind: "task" }), true), "rebuild");
+  assert.equal(rebuildOutlook(slotRow({ activeLeaseId: "x", activeOwnerKind: "manual", activeOwnerKey: "m" })), "operator");
+  assert.equal(rebuildOutlook(slotRow({ activeLeaseId: "x", activeOwnerKind: "check", activeOwnerKey: "c" })), "rebuild");
+  assert.equal(neverProvisioned(slotRow({ lastReleasedLeaseId: null })), true);
+  assert.equal(neverProvisioned(slotRow({})), false);
+  assert.equal(neverProvisioned(slotRow({ lastReleasedLeaseId: null, activeLeaseId: "x", activeOwnerKind: "check" })), false);
+});
+
+test("a replacement whose setup fails stays one request owed: its slot is removed each pass, never rebuilt again", async (t) => {
+  on(t);
+  const repo = repository("self-heal-setup-fails-");
+  const failSetup = { value: false };
+  const setupRuns = { count: 0 };
+  const { manager, clock } = harness(2, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: ["fixture-setup"] }),
+    runSetup: async () => {
+      setupRuns.count += 1;
+      return failSetup.value
+        ? { ok: false, reason: "fixture setup exited 1", outcomeUnknown: false }
+        : { ok: true, reason: null, outcomeUnknown: false };
+    },
+  });
+  const slot = await quarantinedSlot(manager, repo, "state", clock.now);
+  failSetup.value = true;
+
+  await manager.rebuildQuarantined();
+  await manager.settleReplacements();
+  assert.equal(manager.store.slot(slot.id), null, "the slot is rebuilt");
+  const failed = () => manager.store.slots(slot.poolId).filter((row) => row.state === "quarantined");
+  assert.equal(failed().length, 1, "its replacement's setup failed");
+  assert.equal(neverProvisioned(failed()[0]!), true);
+  assert.equal(manager.store.pool(slot.poolId)?.replacementsOwed, 1);
+
+  // Maintenance passes while the setup keeps failing: one try per pass, and the debt never grows.
+  for (let pass = 0; pass < 3; pass += 1) {
+    const runs = setupRuns.count;
+    await manager.rebuildQuarantined();
+    await manager.settleReplacements();
+    assert.deepEqual(failed(), [], "the failed replacement's slot is removed");
+    assert.equal(setupRuns.count, runs, "and removing it starts no new replacement");
+    manager.retryOwedReplacements();
+    await manager.settleReplacements();
+    assert.equal(setupRuns.count, runs + 1, "the retry is the pass's one setup run");
+    assert.equal(manager.store.pool(slot.poolId)?.replacementsOwed, 1, "still the one request");
+    assert.deepEqual(manager.store.pool(slot.poolId)?.recentRebuilds.map(({ ordinal }) => ordinal), [slot.ordinal],
+      "and only the real rebuild is recorded, so no pool notice is raised for it");
+  }
+
+  failSetup.value = false;
+  await manager.rebuildQuarantined();
+  manager.retryOwedReplacements();
+  await manager.settleReplacements();
+  assert.deepEqual(manager.store.slots(slot.poolId).map(({ state }) => state), ["available"]);
+  assert.equal(manager.store.pool(slot.poolId)?.replacementsOwed, 0);
+});
+
+test("a slot with another volume mounted in it is never rebuilt, nor any slot while the mount table is unreadable", async (t) => {
+  on(t);
+  const repo = repository("self-heal-mounted-");
+  const mounts = { value: [] as string[], unreadable: false };
+  const { manager, clock } = harness(1, { mountPoints: async () => {
+    if (mounts.unreadable) throw new Error("mount exited 1");
+    return mounts.value;
+  } });
+  const slot = await quarantinedSlot(manager, repo, "state", clock.now);
+  mounts.value = ["/", join(slot.path, "cache", "volume")];
+
+  await manager.rebuildQuarantined();
+  assert.equal(manager.store.slot(slot.id)?.state, "quarantined", "the slot stays");
+  assert.ok(existsSync(slot.path));
+  assert.equal(manager.store.pool(slot.poolId)?.replacementsOwed, 0, "nothing is owed for a removal that never started");
+  const refused = await manager.rebuildSlot(slot.id, "fixture");
+  assert.equal(refused.outcome, "refused");
+  assert.match(refused.outcome === "refused" ? refused.reason : "", /another volume is mounted at cache\/volume in the slot/);
+
+  mounts.value = [slot.path];
+  const atRoot = await manager.rebuildSlot(slot.id, "fixture");
+  assert.match(atRoot.outcome === "refused" ? atRoot.reason : "", /mounted at \. in the slot/);
+
+  mounts.unreadable = true;
+  const unreadable = await manager.rebuildSlot(slot.id, "fixture");
+  assert.match(unreadable.outcome === "refused" ? unreadable.reason : "", /mount table could not be read.*mount exited 1/);
+
+  mounts.unreadable = false;
+  mounts.value = ["/", `${slot.path}-sibling`];
+  assert.equal((await manager.rebuildSlot(slot.id, "fixture")).outcome, "removed", "a sibling path is not inside the slot");
+  await manager.settleReplacements();
 });
 
 for (const category of ["state", "transition", null] as const) {

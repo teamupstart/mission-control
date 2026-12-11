@@ -60,6 +60,7 @@ import {
   countsTowardCapacity,
   depsCutOff,
   quarantineAutoRecoverable,
+  rebuildOutlook,
   REBUILD_HISTORY_MS,
   REBUILD_NOTICE_THRESHOLD,
   type WorktreePoolRow,
@@ -582,6 +583,7 @@ export class WorktreeOperationsService {
             ...(preparedLayer && { preparedLayer }),
             ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null &&
               { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
+            ...(leaseOwned && entry.slot.state === "quarantined" && { rebuildOutlook: rebuildOutlook(entry.slot) }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),
               slot: entry.slot,

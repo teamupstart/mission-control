@@ -1214,7 +1214,7 @@ export const CHECK_TREE_NEEDS_OPERATOR = "operator action needed: ";
 /**
  * Prefixes a successful hand-back's stderr when the return itself failed and quarantined the
  * slot, so the pool rebuilds it (Lease-owned slot state). The lease is settled, so cleanup is
- * complete, but the check still says its worktree is being cleaned up in the background.
+ * complete, but the check still notes that its worktree could not be handed back.
  */
 export const CHECK_TREE_REBUILDING = "handed to the pool's rebuild: "
 

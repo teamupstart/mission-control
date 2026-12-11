@@ -46,6 +46,7 @@ import {
   deleteLeaseOutput,
   layerIntact,
   listIgnoredTopLevel,
+  mountWithin,
   nextPreparedLayer,
   pendingLeaseOutput,
   removeLayer,
@@ -84,6 +85,8 @@ import {
   isDepsWriteAhead,
   legacyGoQuarantine,
   quarantineRecoverable,
+  neverProvisioned,
+  rebuildOutlook,
   type WorktreePoolRow,
   type WorktreeQuarantineCategory,
   type TerminalTaskHandoff,
@@ -290,6 +293,11 @@ export interface WorktreeManagerDeps {
    * lease's interrupted return. Reconciliation leaves such a slot alone.
    */
   managedReturnPending: (db: DatabaseSync, leaseId: string) => boolean;
+  /**
+   * Every mount point on the system, which an unattended rebuild checks before it removes a
+   * slot. Defaults to the system mount table; a test can model a volume mounted in a slot.
+   */
+  mountPoints?: () => Promise<string[]>;
 }
 
 const DEFAULT_DEPS: WorktreeManagerDeps = {
@@ -442,12 +450,8 @@ export const OBSERVATION_REBUILD_AFTER_MS = 30 * 60_000;
  */
 export function rebuildFinding(slot: WorktreeSlotRow, now: number, taskOwnerGone = false): string | null {
   if (slot.state !== "quarantined") return null;
-  const lastOwnerKind = slot.activeLeaseId !== null ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
-  // A task's slot waits for its archive (`TaskManager.destroyTerminalQuarantines`), unless the
-  // task is gone and there is no archive left to capture.
-  if (lastOwnerKind === "task" && !taskOwnerGone) return null;
-  // A manual lease is its operator's until they return it: never a stale one to clear.
-  if (slot.activeLeaseId !== null && slot.activeOwnerKind === "manual") return null;
+  // A task's slot waits for its archive, and a manual lease for its operator (`rebuildOutlook`).
+  if (rebuildOutlook(slot, taskOwnerGone) !== "rebuild") return null;
   if (slot.quarantineCategory === "observation" && slot.quarantinedAt !== null &&
       now - slot.quarantinedAt < OBSERVATION_REBUILD_AFTER_MS) return null;
   const kind = slot.quarantineCategory === null ? "an uncategorized legacy" : `a ${bounded(slot.quarantineCategory)}`;
@@ -3567,10 +3571,33 @@ export class WorktreeManager {
     if (rebuildFinding(slot, this.deps.now(), options.taskOwnerGone === true) === null) {
       return { outcome: "refused", reason: "slot is not one maintenance rebuilds" };
     }
-    const removed = await this.owingReplacement(slot.poolId, () => this.removeSlotWithPolicy({
+    // Removing a slot crosses mount points, and no operator is there to see what a volume
+    // mounted inside it would lose. A slot that holds one waits for an operator's Destroy.
+    let mounted: string | null;
+    try {
+      mounted = await mountWithin(slot.path, this.deps.mountPoints);
+    } catch (error) {
+      return { outcome: "refused", reason: bounded(`the mount table could not be read, so nothing was removed: ${error instanceof Error ? error.message : String(error)}`) };
+    }
+    if (mounted !== null) {
+      return { outcome: "refused", reason: bounded(`another volume is mounted at ${mounted} in the slot, so nothing was removed`) };
+    }
+    const remove = () => this.removeSlotWithPolicy({
       slotId, expectedVersion: slot.version, allowDirty: true, allowUnmerged: true,
       allowUnverifiable: true, allowStaleLease: true, skipMergeProof: true,
-    }));
+    });
+    if (neverProvisioned(slot)) {
+      // It never served the pool, so the pool is owed nothing for it, and its removal is no
+      // rebuild. A replacement whose setup fails therefore leaves its one request owed, retried
+      // each pass, instead of adding another and a rebuild record on every pass.
+      const removed = await remove();
+      if (removed.outcome === "removed") {
+        this.logSlot(slot, "never_provisioned_removed", finding);
+        this.publish();
+      }
+      return removed;
+    }
+    const removed = await this.owingReplacement(slot.poolId, remove);
     if (removed.outcome === "removed") this.recordRebuilt(slot, finding);
     return removed;
   }

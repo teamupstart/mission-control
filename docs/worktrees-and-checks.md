@@ -1786,7 +1786,9 @@ the sweep enforces.
   is cleared; a manual lease is its operator's and is never cleared. Process occupancy must be
   known and empty, so a rebuild never runs beside a process and waits for it to leave. Dirty,
   unmerged and unverifiable files are discarded without observing the remote, as a return would
-  discard them.
+  discard them. Removing a slot crosses mount points, so a slot with another volume mounted at
+  or below its path is never rebuilt, and neither is any slot while the mount table cannot be
+  read; such a slot stays quarantined for an operator's **Destroy**.
 - **Replacement.** A `warm` lease on a new slot, with the pool's setup and dependency claim,
   returned straight away through the ordinary return, so the pool regains a warm, available slot.
   Ordinals are never reused, so the replacement takes the next ordinal. Replacements are made one
@@ -1796,7 +1798,9 @@ the sweep enforces.
   during the removal loses a replacement; at worst it leaves one extra owed, which the pool's
   maximum caps. A replacement that fails before its slot exists, such as a worktree
   that cannot be created or a repository that cannot be identified, stays owed and is tried
-  again on the next maintenance pass, after a restart included. One made but not
+  again on the next maintenance pass, after a restart included. So does one whose setup
+  command fails: its new slot is quarantined before it ever served the pool, and the next pass
+  removes it without owing another replacement or counting it as a rebuild. One made but not
   returned is left to reconcile, which returns its interrupted warm lease or quarantines the slot
   for the next rebuild. No replacement is made while the pool already has its maximum of slots
   counted toward capacity. Launches never wait
@@ -1819,7 +1823,9 @@ the sweep enforces.
   day of them. Three or more in one pool within a day show a notice on the pool in Settings >
   Worktrees, such as "3 slots rebuilt automatically in the last day". It is a notice to read,
   never an action to take. Quarantined cards read **Rebuilt automatically in the background**
-  instead of **Needs operator action**.
+  instead of **Needs operator action**, or **Rebuilt once its task ends and its archive is saved**
+  for a task's slot. A slot a manual lease still holds keeps **Needs operator action**: its
+  operator returns the lease first.
 
 **Destroy**, **Recover** and **Return** stay available. A slot holding an active lease is never
 rebuilt; only its owner releases it.
@@ -1837,9 +1843,14 @@ slot is handed back, the runtime proves four things:
 
 A proved run whose hand-back fails keeps its lease live for reclamation's ordinary retries, and
 its recorded outcome carries `handBack` with the failure. Its check row in the run reads, for
-example, "Passed. Its worktree could not be handed back and is being cleaned up in the background.
-Nothing needs doing." The run is not blocked at `check_cleanup_unresolved`, and a CodeRabbit
-review's findings are kept as complete. A run that cannot be proved, because the HEAD moved, the
+example, "Passed. Its worktree could not be handed back when the check finished. The result
+stands; Settings > Worktrees shows the slot until its return or rebuild completes." The note
+records what happened when the check finished, not the slot's current state: a return that keeps
+failing, such as one whose `origin` no longer resolves, leaves the slot in Settings > Worktrees
+for an operator. A proved run with a verdict is not blocked at `check_cleanup_unresolved`, and a
+CodeRabbit review's findings are kept as complete. A review that is incomplete and retried, such
+as one cut short by a connection error, can still wait there for its worktree to be reclaimed
+before the retry starts. A run that cannot be proved, because the HEAD moved, the
 lease was lost or a process outlived the command, keeps the withhold rule above. Disposable Git
 and historical Treehouse checks keep it too.
 

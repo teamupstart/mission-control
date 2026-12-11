@@ -111,6 +111,30 @@ export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
     slot.activeLeaseId === null && slot.activeOwnerKind === null && slot.activeOwnerKey === null;
 }
 
+/**
+ * Lease-owned slot state: what ends a quarantine reconciliation cannot. `rebuild` when
+ * maintenance rebuilds the slot in the background; `task` when it waits for its task to end and
+ * its archive to be saved (`TaskManager.destroyTerminalQuarantines`), unless the task is gone and
+ * there is no archive left to capture; `operator` while a manual lease holds it, because a manual
+ * lease is its operator's until they return it.
+ */
+export function rebuildOutlook(slot: Pick<WorktreeSlotRow,
+  "activeLeaseId" | "activeOwnerKind" | "lastReleasedOwnerKind">, taskOwnerGone = false): "rebuild" | "task" | "operator" {
+  if (slot.activeLeaseId !== null && slot.activeOwnerKind === "manual") return "operator";
+  const lastOwnerKind = slot.activeLeaseId !== null ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
+  if (lastOwnerKind === "task" && !taskOwnerGone) return "task";
+  return "rebuild";
+}
+
+/**
+ * A quarantined slot that never finished provisioning: no lease holds it and none was ever
+ * returned from it, so its first reservation failed (a setup command that failed, say). It never
+ * served the pool, so removing it owes the pool nothing and is no rebuild.
+ */
+export function neverProvisioned(slot: Pick<WorktreeSlotRow, "activeLeaseId" | "lastReleasedLeaseId">): boolean {
+  return slot.activeLeaseId === null && slot.lastReleasedLeaseId === null;
+}
+
 export interface TerminalTaskHandoff {
   current(): boolean;
   /** Apply inside the prune transaction. Return any publication due after commit. */

@@ -527,8 +527,8 @@ function CheckCard({
       {outcome.diagnosticError && <p role="alert" className="wf-error">Error: {outcome.diagnosticError}</p>}
       {outcome.handBack && (
         <p className="wf-run-meta" role="status">
-          {checkHandBackNote(outcome.status)} Its worktree could not be handed back and is being cleaned up in the
-          background. Nothing needs doing.
+          {checkHandBackNote(outcome.status)} Its worktree could not be handed back when the check finished. The result
+          stands; Settings &gt; Worktrees shows the slot until its return or rebuild completes.
         </p>
       )}
       {outcome.review && <CodeRabbitReview summary={outcome.review} />}

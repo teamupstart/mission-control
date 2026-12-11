@@ -218,8 +218,9 @@ function CapacityLegend({ geometry }: { geometry: CapacityGeometry }): React.JSX
  * is the moment of the transition, never of a later observation, so an operator can tell a
  * quarantine from this morning's process-listing outage apart from one that is days old.
  *
- * Under Lease-owned slot state no quarantine waits for a person: the slot is rebuilt in the
- * background, or, when its task's archive could not be captured, held with the reason why.
+ * Under Lease-owned slot state a lease-free quarantine never waits for a person: the slot is
+ * rebuilt in the background, or waits for its task's archive. A manual lease is the exception:
+ * its operator returns it before anything is rebuilt.
  */
 function QuarantineDetail({ slot, reason, leaseOwned }: {
   slot: NativeWorktreeSlotView;
@@ -231,7 +232,9 @@ function QuarantineDetail({ slot, reason, leaseOwned }: {
     ? null
     : slot.quarantineRecoverable
       ? "Reconcile returns it once re-proven"
-      : leaseOwned ? "Rebuilt automatically in the background" : "Needs operator action";
+      : leaseOwned && slot.rebuildOutlook === "rebuild" ? "Rebuilt automatically in the background"
+        : leaseOwned && slot.rebuildOutlook === "task" ? "Rebuilt once its task ends and its archive is saved"
+          : "Needs operator action";
   return (
     <div className="wt-quarantine">
       <p className="wt-diagnostic">{reason}</p>

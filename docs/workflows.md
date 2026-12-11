@@ -2914,10 +2914,12 @@ It is refused while that check's worktree lease is still live, because a new rou
 a second tree beside the first: the refusal says the cleanup is still pending, or repeats what
 **Worktree cleanup needs you** asks for, and opens no round.
 
-With **Lease-owned slot state** on, a check that ran in a native pool slot and whose run was
-proved never reaches `check_cleanup_unresolved`: it reports its command's own result, and a
-failed hand-back shows as a note on its check row while the worktree is cleaned up in the
-background. See [proved check results](worktrees-and-checks.md#proved-check-results).
+With **Lease-owned slot state** on, a check that ran in a native pool slot, whose run was
+proved and that reached a verdict never reaches `check_cleanup_unresolved`: it reports its
+command's own result, and a failed hand-back shows as a note on its check row. A check that is
+retried instead, such as a CodeRabbit review left incomplete by a recoverable connection error,
+can still wait at `check_cleanup_unresolved` until reclamation returns its worktree. See
+[proved check results](worktrees-and-checks.md#proved-check-results).
 
 **`blocked` is deliberately not a terminal status**, and the reason is written down beside
 `WORKFLOW_RUN_TERMINAL_STATUSES` in `src/shared/workflow.ts` because it looks like an

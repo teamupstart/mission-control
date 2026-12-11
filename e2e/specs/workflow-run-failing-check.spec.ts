@@ -378,8 +378,9 @@ test("an infrastructure-failed command keeps its retained output accessible", as
  * worktree back fails. The Command itself breaks the hand-back, for real: it points the
  * repository's shared `origin` somewhere that does not exist, so the return cannot ask the remote
  * for its default branch. The run was proved before that, so the check is recorded `passed`, the
- * run is never blocked at `check_cleanup_unresolved`, and its card says the worktree is being
- * cleaned up in the background.
+ * run is never blocked at `check_cleanup_unresolved`, and its card says the hand-back failed when
+ * the check finished and points to Settings > Worktrees, never that nothing needs doing: a return
+ * against an `origin` that does not resolve keeps failing.
  */
 test("a proved check run whose worktree hand-back fails keeps its verdict and says so", async ({
   dashboard,
@@ -410,8 +411,9 @@ test("a proved check run whose worktree hand-back fails keeps its verdict and sa
   const card = worklist.locator("article.wf-run-check");
   await expect(card.locator(".workflow-chip")).toHaveText("Passed");
   await expect(card.getByRole("status")).toHaveText(
-    "Passed. Its worktree could not be handed back and is being cleaned up in the background. Nothing needs doing.",
+    "Passed. Its worktree could not be handed back when the check finished. The result stands; Settings > Worktrees shows the slot until its return or rebuild completes.",
   );
+  await expect(card).not.toContainText("Nothing needs doing");
   await expect(card.locator("pre.wf-run-check-output")).toContainText("E2E PROVED RUN");
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });

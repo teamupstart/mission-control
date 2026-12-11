@@ -3918,8 +3918,9 @@ export type WorkflowCheckStatus = (typeof WORKFLOW_CHECK_STATUSES)[number];
 
 /**
  * A proved check run whose pooled worktree could not be handed back (Lease-owned slot state).
- * The run's result stands; the worktree is cleaned up in the background and nothing waits on
- * it. `reason` is the hand-back failure, for the record.
+ * The run's result stands and nothing waits on the worktree. It records what happened when the
+ * check finished, not the slot's current state: reclamation or the pool's rebuild takes the
+ * slot from there. `reason` is the hand-back failure, for the record.
  */
 export interface WorkflowCheckHandBack {
   ok: false;

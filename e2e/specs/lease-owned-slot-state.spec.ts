@@ -180,6 +180,24 @@ test.describe("self-healing slots", () => {
     await shoot(dashboard, "slot-archive-held");
   });
 
+  test("a quarantined slot a manual lease still holds asks for its operator, not a rebuild", async ({ dashboard, daemon }) => {
+    await setFlag(dashboard, daemon.baseURL, true);
+    await configureSetup(dashboard, daemon.baseURL, daemon.repo);
+    const acquire = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
+      data: { repositoryPath: daemon.repo, label: "held by hand" },
+    });
+    expect(acquire.status()).toBe(201);
+    // The manual lease stays active: quarantine leaves it in place, and no rebuild clears it.
+    quarantineSlot(daemon, 1, { category: "state", reason: "its HEAD could not be proved" });
+
+    const pool = await openPool(dashboard, daemon.baseURL);
+    const card = pool.getByRole("article", { name: "Slot 1" });
+    await expect(card).toContainText("Needs operator action");
+    await expect(card).not.toContainText("Rebuilt automatically");
+    await card.scrollIntoViewIfNeeded();
+    await shoot(dashboard, "slot-manual-lease-quarantined");
+  });
+
   test("with the flag off, a quarantined slot still needs operator action and stays", async ({ dashboard, daemon }) => {
     await setFlag(dashboard, daemon.baseURL, false);
     await configureSetup(dashboard, daemon.baseURL, daemon.repo);

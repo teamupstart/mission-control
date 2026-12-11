@@ -23882,6 +23882,64 @@ button.wf-carried.is-link:focus-visible {
   color: var(--attention);
   font-size: 11px;
 }
+/* Settings > Voice > Names & routing > Custom words (`voice-custom-words`): the list reuses the
+   roster table, with an inline editor, the import and export text and the Try a word box below. */
+.voice-custom-words-table td:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+.voice-custom-words-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+.voice-custom-words-actions .btn + .btn {
+  margin-left: 6px;
+}
+.voice-custom-words-warnings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.voice-custom-words-editor,
+.voice-custom-words-transfer {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
+.voice-custom-words-field {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.voice-custom-words-field .field-input,
+.voice-custom-words-field .settings-select {
+  max-width: 420px;
+}
+.voice-custom-words-transfer textarea.field-input {
+  max-width: none;
+  font: 12px var(--mono);
+  resize: vertical;
+}
+.voice-custom-words-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.voice-custom-words-try {
+  margin-top: 12px;
+}
+.voice-custom-words-result output {
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.rh-fix-word {
+  margin-left: 8px;
+}
 /* Setup > Voice > Voice speech model: the download's bar, its figures and Cancel. The bar is the
    updater's own rail, at the row's width. */
 .voice-model-progress .app-banner-progress {

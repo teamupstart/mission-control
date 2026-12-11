@@ -1,5 +1,5 @@
 import { ConsoleSwitch } from "./settings-console.tsx";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChordCapture } from "../lib/useChordCapture.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
@@ -60,6 +60,9 @@ import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
 import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { VoiceCustomWords, type CustomWordDraft } from "./VoiceCustomWords.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 
 /**
  * The heard log's switch and Clear log, above Recently heard. On by default: the operator asked
@@ -634,6 +637,20 @@ export function VoiceSettingsPanel({
     if (jumpRequestId === null || jumpRequestId === selection.seen) return;
     setSelection((current) => ({ tab: jumpTab ?? current.tab, seen: jumpRequestId }));
   }, [jumpRequestId, jumpTab, selection.seen]);
+  const customWords = useFeatureFlag(VOICE_CUSTOM_WORDS_FLAG);
+  // Fix a word in Recently heard opens a new custom word, prefilled, on Names & routing.
+  // The group clears the draft once it has opened it, so returning to the tab does not open it
+  // again; the request count lives here because the group remounts with its tab.
+  const [wordDraft, setWordDraft] = useState<CustomWordDraft | null>(null);
+  const wordRequests = useRef(0);
+  const fixWord = (heardAs: string): void => {
+    wordRequests.current += 1;
+    setWordDraft({ heardAs, request: wordRequests.current });
+    setSelection((current) => ({ ...current, tab: "routing" }));
+  };
+  const draftOpened = useCallback((request: number): void => {
+    setWordDraft((current) => (current?.request === request ? null : current));
+  }, []);
   const tabRefs = useRef(new Map<VoiceSettingsTabId, HTMLButtonElement>());
   const choose = (next: VoiceSettingsTabId, focus = false): void => {
     setSelection((current) => ({ ...current, tab: next }));
@@ -801,6 +818,7 @@ export function VoiceSettingsPanel({
       </div>
     </FasterRoutingGroup>
     <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} tasks={tasks} />
+    {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} onDraftOpened={draftOpened} />}
   </>;
 
   const replies = <>
@@ -891,7 +909,7 @@ export function VoiceSettingsPanel({
     heard: <>
       <HeardLogSetting state={state} />
       <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
-      <RecentlyHeard roster={voice?.roster ?? []} />
+      <RecentlyHeard roster={voice?.roster ?? []} onFixWord={customWords ? fixWord : undefined} />
     </>,
   };
 

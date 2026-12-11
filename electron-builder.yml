@@ -46,6 +46,9 @@ afterPack: ./scripts/packaged-mod-files.mjs
 # satellites: a symlink into an archive resolves to nothing.
 files:
   - dist/**/*
+  # The standalone v2 copy is a dev build for `claude --plugin-dir`; the app carries the one in `dist/mod`,
+  # whose declaration file `afterPack` restores. A second copy here would be unloadable without it.
+  - "!dist/modv2/**/*"
   - skills/**/*
   - build/trayTemplate.png
   - build/trayTemplate@2x.png

@@ -1,4 +1,6 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { MOD_PLUGIN_NAMES } from "@shared/mod-plugins.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
 import { publishedIsCurrent, stageMod } from "../server/mod-stage.ts";
@@ -6,7 +8,7 @@ import { publishedIsCurrent, stageMod } from "../server/mod-stage.ts";
 /**
  * Phase 16 (spec 7.10a): at app start, with the `headless-mode` flag on, publish the bundled mod
  * to `{stateDir}/mod/` through the same `stageMod` that `mctl setup` uses (a rename, never a copy
- * onto the published path). Staging never installs. When the installed version differs from the
+ * onto the published path). Staging never installs, and never replaces a published v1 marketplace (setup does that, as part of the migration). When the installed version differs from the
  * staged one, doctor's `mod-current` reports it and `mctl setup` brings it current.
  *
  * The flag lives in the daemon's database, which the shell never opens, so it is read from the daemon's own
@@ -41,11 +43,18 @@ async function readFlagWithRetry(ports: StageAtStartPorts): Promise<boolean> {
   }
 }
 
-export type StageAtStartOutcome = "flag-off" | "current" | "staged" | "failed";
+export type StageAtStartOutcome = "flag-off" | "current" | "staged" | "deferred" | "failed";
 
 export async function stageModAtStart(ports: StageAtStartPorts): Promise<StageAtStartOutcome> {
   try {
     if (!(await readFlagWithRetry(ports))) return "flag-off";
+    // A marketplace that still carries the retired v1 plugin is what an installed v1 loads from, in place.
+    // Replacing it here would take v1 away before `mctl setup` has installed v2 (and from any project or
+    // local scope install), so the swap waits for setup, which migrates in one run.
+    if (existsSync(join(ports.dest, MOD_PLUGIN_NAMES.v1))) {
+      ports.log("left the staged v1 mod in place; run `mctl setup` to move to the v2 mod");
+      return "deferred";
+    }
     if (await (ports.isCurrent ?? publishedIsCurrent)(ports.source, ports.dest)) return "current";
     const staged = await (ports.stage ?? stageMod)({ source: ports.source, dest: ports.dest });
     ports.log(`staged the headless-mode mod ${staged.version} at ${staged.dest}`);

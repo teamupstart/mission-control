@@ -137,7 +137,8 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
 
   if (deps.runCache && certified) deps.runCache.modCalls = certified;
   const before = await readInstalledMod(claude, deps);
-  if ("error" in before) return fail(before.error);
+  // Whether a v1 is installed is unknown, so no by-hand install route is printed: it could put v2 beside v1.
+  if ("error" in before) return failed(before.error + "\nWhether the retired v1 mod is installed could not be read, so setup stopped before changing anything. Run `mctl setup` again once `claude plugin list` works; to check by hand, `" + bin + " plugin list` must not show " + otherId + " at user scope before you install " + pluginId + ".");
   const installed = before.mod;
   const other = before.mods[RETIRED_MOD];
   // From here on, a failure leaves a user-scope v1 installed until its uninstall below succeeds.

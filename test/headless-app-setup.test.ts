@@ -215,6 +215,22 @@ test("app-start staging is skipped with the flag off, and with it on publishes b
   } finally { claude.cleanup(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test("app-start staging leaves a published v1 marketplace for mctl setup to migrate", async () => {
+  const root = tempDir("mission-stage-v1-");
+  try {
+    const source = join(root, "app", "dist", "mod");
+    writeModBuild(source, "2.3.0");
+    const dest = join(root, "state", "mod");
+    mkdirSync(join(dest, "mission-control", ".claude-plugin"), { recursive: true });
+    writeFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "mission-control", version: "2.2.0" }));
+    const log: string[] = [];
+    assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest, log: (l) => log.push(l) }), "deferred");
+    assert.equal(existsSync(join(dest, "mission-control", ".claude-plugin", "plugin.json")), true, "v1 stays loadable");
+    assert.equal(existsSync(join(dest, "mission-controller")), false, "v2 is not published over it");
+    assert.match(log.join("\n"), /run `mctl setup`/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("app-start staging never throws: a missing build or an unreadable flag is logged", async () => {
   const root = tempDir("mission-stage-fail-");
   try {

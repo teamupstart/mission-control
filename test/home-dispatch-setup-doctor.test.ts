@@ -711,14 +711,14 @@ test("doctor fails mod-calls, with the fix, when `claude plugin validate` refuse
   }
 });
 
-test("a plugin listing that fails is reported by setup (with recovery commands) and by doctor, both exit 1", async () => {
+test("a plugin listing that fails is reported by setup (with no install commands) and by doctor, both exit 1", async () => {
   const r = await rig();
   try {
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "settings.json is unreadable", times: 20 } } });
     const setup = await r.run("setup");
     assert.equal(setup.code, 1);
     assert.match(setup.out, /FAIL {2}mod: `claude plugin list` failed: settings\.json is unreadable/);
-    assert.ok(setup.out.includes(bin(r) + " plugin install " + MOD_ID + " --scope user"));
+    assert.ok(!setup.out.includes(" plugin install "), "no by-hand install route while v1 may be installed");
     assert.ok(!pluginCalls(r.claude).includes("install"), "nothing is installed on an unreadable listing");
     const doctor = await r.run("doctor");
     assert.equal(doctor.code, 1);
@@ -739,7 +739,7 @@ test("a plugin listing that is not JSON is reported by setup and by doctor", asy
     const setup = await runModStep({ live: false, deps });
     assert.equal(setup.status, "failed");
     assert.match(setup.message, /`claude plugin list --json` printed something that is not JSON/);
-    assert.ok(setup.message.includes(bin(r) + " plugin marketplace add " + join(r.state, "mod")));
+    assert.ok(!setup.message.includes(" plugin install "), "no by-hand install route while v1 may be installed");
     const doctor = await runDoctorStep({ live: false, deps });
     assert.equal(doctor.status, "failed");
     const check = doctor.checks!.find((c) => c.name === "mod-enabled")!;
@@ -1745,6 +1745,21 @@ test("when only v1 is left to remove and its uninstall fails, the hand route doe
     assert.match(result.out, /cannot uninstall v1/);
     assert.match(result.out, new RegExp("plugin uninstall " + V1_ID.replace(/[.@]/g, "\\$&") + " --scope user"));
     assert.doesNotMatch(result.out, /plugin install |plugin marketplace add /, "no reinstall of a v2 that is already correct");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("when the plugin listing cannot be read, setup prints no by-hand install route that could land v2 beside v1", async () => {
+  const r = await rig();
+  try {
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    r.claude.update({ failures: { list: { exitCode: 1, stderr: "list timed out", times: 5 } } });
+    const result = await r.run("setup");
+    assert.equal(result.code, 1, result.out + result.err);
+    assert.match(result.out, /could not be read, so setup stopped before changing anything/);
+    assert.doesNotMatch(result.out, /To finish by hand|plugin install /);
+    assert.equal(r.claude.invocations().filter((i) => i.argv[1] === "install").length, 0);
   } finally {
     await r.cleanup();
   }

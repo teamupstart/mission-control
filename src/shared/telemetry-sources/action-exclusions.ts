@@ -21,6 +21,7 @@ export const ACTION_EXCLUSIONS = [
   ["DELETE", "/api/attention/snoozes/:itemId", "Preview-only (inbox-title-bar) Show now; clears a Stuck snooze through the sweep's path and resolves nothing. Excluded from action counts while it is a preview."],
   ["PUT", "/api/sessions/:id/intent", "Preview-only (editable-intent) operator edit or revert of a session's intent; the intent change log records who made it. Excluded from action counts while it is a preview."],
   ["PUT", "/api/tasks/:id/intent-stop-asking", "Preview-only (editable-intent) stop-asking switch for a task's intent cards; the intent change log records who turned it. Excluded from action counts while it is a preview."],
+  ["POST", "/api/sessions/:id/intent/mismatch", "Foreman-only (editable-intent preview): the Foreman worker files its intent mismatch card; automation, not an operator action, and the card itself is the record."],
   ["POST", "/mcp/intent/read", "Read-only: the calling session's own intent (get_intent), behind the editable-intent preview."],
   ["POST", "/mcp/intent/propose", "Preview-only (editable-intent) session proposal of an intent change; files an inbox card or, under a stop-asking grant, applies it, and the intent change log records it. Excluded from action counts while it is a preview."],
   ["POST", "/mcp/status", "Presence/status refresh, not intentional feature use."],

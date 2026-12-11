@@ -196,6 +196,10 @@ export interface IntentProposalDetails {
   /** The card offers "Stop asking about intent changes for this task". */
   canStopAsking: boolean;
   outcome: IntentProposalOutcome | null;
+  /** A Foreman card's blocking gaps (phase 4), shown above the two intents. Null on other cards. */
+  gaps: string[] | null;
+  /** What made Foreman file it (phase 4). Null on other cards. */
+  mismatchTrigger: IntentMismatchTrigger | null;
 }
 
 /** The open card a session's Intent tab links to (contract C6). */
@@ -241,6 +245,7 @@ export function intentKeptNotice(objectiveVersion: number): string {
 
 /** The card's title, so the inbox reads it as an intent card. */
 export function intentProposalTitle(source: IntentProposalSource): string {
+  if (source === "foreman") return "Foreman thinks this session's intent is out of date";
   return source === "session" ? "The session proposes a new intent" : "Change this session's intent?";
 }
 
@@ -251,3 +256,57 @@ export function intentProposalTitle(source: IntentProposalSource): string {
 export const INTENT_PROPOSAL_GUIDANCE = `## Proposing a change to your intent
 
 Mission Control judges this session's work against its intent. Read it with \`get_intent\`. If the work shows the intent cannot or should not be met as written, call \`propose_intent_change\` with the whole revised intent and a one-line reason; the operator decides. Do not use it to restate the operator's own steering, which Mission Control already reconciles. Keep working while a proposal waits.`;
+
+// ---- Foreman's mismatch card (phase 4: docs/plans/editable-intent/phase-4-foreman-mismatch.md) ----
+
+/**
+ * Why Foreman filed a mismatch card: its verifier judged the intent itself out of date (`stale`), or
+ * its pre-PR repair attempts for the episode ran out and it would escalate (`budget_spent`).
+ * Persisted in `intent_proposals.mismatch_trigger`; append-only.
+ */
+export const INTENT_MISMATCH_TRIGGERS = ["stale", "budget_spent"] as const;
+export type IntentMismatchTrigger = (typeof INTENT_MISMATCH_TRIGGERS)[number];
+
+/**
+ * An intent episode's mismatch state, as `GET /api/sessions/:id/intent/mismatch` answers it.
+ * `open`: an intent card of any source is open for the conversation. Otherwise `kept` when the
+ * episode's Foreman card was answered Keep (or dismissed), `closed` when it ended another way, and
+ * `none` when the episode has no Foreman card.
+ */
+export const INTENT_MISMATCH_STATES = ["none", "open", "kept", "closed"] as const;
+export type IntentMismatchState = (typeof INTENT_MISMATCH_STATES)[number];
+
+/** `GET /api/sessions/:id/intent/mismatch`: the Goal's current episode and its mismatch state. */
+export interface IntentMismatchRead {
+  episodeKey: string;
+  state: IntentMismatchState;
+  /** When the episode's Foreman card was answered or closed; null while `none` or `open`. */
+  answeredAt: number | null;
+}
+
+/** The most Foreman's reason may hold. */
+export const INTENT_MISMATCH_REASON_MAX = 2000;
+/** The most gaps one mismatch card carries, and the most each may hold. */
+export const INTENT_MISMATCH_GAPS_MAX = 10;
+export const INTENT_MISMATCH_GAP_MAX = 1200;
+
+/** The card's second button on a Foreman card. */
+export const INTENT_MISMATCH_KEEP_LABEL = "Keep intent and send the gaps to the session";
+
+/**
+ * The notice a session is sent when the operator keeps the current intent on Foreman's mismatch
+ * card (contract C4): the fixed lead, the version kept, and the gaps Foreman found, once. When a
+ * session's own wording had joined the card, it is also told not to propose that change again, so
+ * this is the one notice for the answer.
+ */
+export function intentKeptWithGapsNotice(objectiveVersion: number, gaps: readonly string[], sessionProposed: boolean): string {
+  const list = gaps.length > 0
+    ? gaps.map((gap, i) => `${i + 1}. ${gap}`).join("\n")
+    : "Foreman reported no specific gaps. Re-read the intent and finish what it asks.";
+  return [
+    `${INTENT_NOTICE_LEAD} Foreman asked whether this session's intent was out of date, and the operator kept the current intent (version ${objectiveVersion}). Keep working to it.`
+      + (sessionProposed ? " Do not propose the change you suggested again." : ""),
+    `Foreman found these gaps between the work and the intent:\n${list}`,
+    "Address them, then report completion and end the turn.",
+  ].join("\n\n");
+}

@@ -50,6 +50,7 @@ import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
 import { LLM_JOB_IDS } from "./llm-jobs.ts";
+import { INTENT_MISMATCH_GAP_MAX, INTENT_MISMATCH_GAPS_MAX, INTENT_MISMATCH_REASON_MAX, INTENT_MISMATCH_TRIGGERS } from "./intent.ts";
 import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
@@ -6297,6 +6298,20 @@ const SessionIntentGuardSchema = z.object({
   (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
   { message: "Intent episode key does not match its revisions" },
 );
+
+/**
+ * `POST /api/sessions/:id/intent/mismatch` (docs/plans/editable-intent, phase 4): Foreman files its
+ * mismatch card. `expectedIntent` is the intent it judged; the daemon refuses the filing once that is
+ * no longer the Goal's. Only Foreman's own client may send it.
+ */
+export const FileIntentMismatchSchema = z.strictObject({
+  expectedIntent: SessionIntentGuardSchema,
+  trigger: z.enum(INTENT_MISMATCH_TRIGGERS),
+  reason: z.string().trim().min(1).max(INTENT_MISMATCH_REASON_MAX),
+  gaps: z.array(z.string().trim().min(1).max(INTENT_MISMATCH_GAP_MAX)).max(INTENT_MISMATCH_GAPS_MAX),
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+});
+export type FileIntentMismatch = z.infer<typeof FileIntentMismatchSchema>;
 
 /**
  * Stamp the wrap-up ask.

@@ -365,6 +365,35 @@ function escalationSummary(cause: RecoveryCause): string {
   }
 }
 
+/**
+ * What happens to a pre-PR held-gap escalation while the editable-intent preview is on
+ * (docs/plans/editable-intent, plan section 4c). Foreman asks the operator about the intent once per
+ * episode before it escalates: with no Foreman card for the episode it files one in place of the
+ * escalation; while any intent card is open it waits; after the operator's answer it escalates as
+ * today, but only for a held verdict decided after that answer, so a Keep is followed by at least one
+ * new verification first. Every other decision, and the preview off, proceeds unchanged. The attempt
+ * limit is not consulted here: `decideShipShepherd` alone spends the budget.
+ */
+export type IntentMismatchEscalation = "proceed" | "file" | "wait";
+
+export function intentMismatchEscalation(
+  decision: Exclude<ShipShepherdDecision, { kind: "skip" }>,
+  /** The daemon's answer: `disabled` is the preview off, null an unread state. */
+  read: { episodeKey: string; state: "none" | "open" | "kept" | "closed"; answeredAt: number | null } | "disabled" | null,
+  previewOn: boolean,
+): IntentMismatchEscalation {
+  if (!previewOn || decision.kind !== "escalate" || decision.reason !== "held_gaps" || read === "disabled") return "proceed";
+  // Unread, or the daemon already sees another episode: decide nothing this pass.
+  if (read === null || read.episodeKey !== decision.episodeKey) return "wait";
+  switch (read.state) {
+    case "none": return "file";
+    case "open": return "wait";
+    case "kept":
+    case "closed":
+      return read.answeredAt === null || (decision.decision?.decidedAt ?? 0) > read.answeredAt ? "proceed" : "wait";
+  }
+}
+
 function skip(why: string): ShipShepherdDecision {
   return { kind: "skip", why };
 }

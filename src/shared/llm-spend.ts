@@ -46,6 +46,7 @@ export const LLM_SPEND_ROLES = [
   "pipeline:ai-conductor",
   "foreman:ship-recovery",
   "workflow:persona",
+  "foreman:intent-draft",
 ] as const;
 
 export type LlmSpendRole = (typeof LLM_SPEND_ROLES)[number];
@@ -72,6 +73,7 @@ export const LLM_SPEND_ROLE_LABELS: Record<LlmSpendRole, string> = {
   "pipeline:ai-conductor": "ai-conductor pipelines",
   "foreman:ship-recovery": "Foreman ship recovery",
   "workflow:persona": "Workflow Persona review",
+  "foreman:intent-draft": "Foreman intent draft",
 };
 
 /**

@@ -639,6 +639,13 @@ export interface QueueVerdict {
   }>;
   resolved: string[];
   confidence: number;
+  /**
+   * The verifier's judgment that the intent itself is out of date: the operator changed the outcome
+   * after it was written (docs/plans/editable-intent, phase 4). Asked for only on prompted completion
+   * with the editable-intent preview on (`VerifyInput.intentReview`); a verdict carrying it is never
+   * complete. Queued work items never ask, and ignore it.
+   */
+  intentStale?: { reason: string };
 }
 
 /**

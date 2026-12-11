@@ -12,6 +12,7 @@ import {
   INTENT_PROPOSAL_KEEP,
   intentChangedNotice,
   intentKeptNotice,
+  intentKeptWithGapsNotice,
   intentProposalTitle,
   isIntentProposalReview,
   type IntentActor,
@@ -168,7 +169,7 @@ export interface IntentProposalInput {
   /** A classifier card's instruction revision, and the verdict that filed it. */
   promptRevision?: number | null;
   relationship?: string | null;
-  /** Foreman's (phase 4). Stored, unused here. */
+  /** Foreman's (phase 4): the episode it judged, why it asked, and the blocking gaps it found. */
   episodeKey?: string | null;
   mismatchTrigger?: string | null;
   gaps?: string[] | null;
@@ -189,9 +190,13 @@ export const INTENT_PROPOSAL_REFUSALS = {
 } as const;
 
 function cardBody(input: IntentProposalInput, current: string): string {
-  const trigger = input.source === "session" ? "The session's reason" : "Your message";
+  const trigger = input.source === "session" ? "The session's reason" : input.source === "foreman" ? "Foreman's reason" : "Your message";
+  const gaps = input.source === "foreman" && input.gaps?.length
+    ? `Gaps Foreman found\n${input.gaps.map((gap, i) => `${i + 1}. ${gap}`).join("\n")}`
+    : null;
   return [
     input.instruction ? `${trigger}\n${input.instruction}` : null,
+    gaps,
     `Current intent\n${current}`,
     `Proposed intent\n${input.proposed}`,
   ].filter((part): part is string => part !== null).join("\n\n");
@@ -423,9 +428,15 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
   const settled = loadReview(id);
   if (settled) registry.upsertReview(settled);
   // After the commit, like every daemon turn: the notice reports a decision already made.
+  const sessionProposed = p.source === "session" || p.alternatives.some((a) => a.source === "session");
   if (applies) {
     sendIntentNotice(p.sessionId, intentChangedNotice(prepared.goal.objectiveVersion, text), written.change?.id);
-  } else if (p.source === "session" || p.alternatives.some((a) => a.source === "session")) {
+  } else if (p.source === "foreman") {
+    // Keep on Foreman's card: the gaps go to the session once, from the daemon, whatever the
+    // keep-ship-tasks-moving setting says and without spending Foreman's recovery budget. The same
+    // notice tells a session whose wording joined the card not to propose it again.
+    sendIntentNotice(p.sessionId, intentKeptWithGapsNotice(goal.objectiveVersion, p.gaps ?? [], sessionProposed));
+  } else if (sessionProposed) {
     sendIntentNotice(p.sessionId, intentKeptNotice(goal.objectiveVersion));
   }
   return { kind: "committed", review: settled ?? updated };

@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   decideImmediateHeldGapDelivery,
   decideShipShepherd,
+  intentMismatchEscalation,
+  SHIP_RECOVERY_ATTEMPT_LIMIT,
   SHIP_RECOVERY_LATER_DELAYS_MS,
   shipRecoveryBrief,
 } from "../src/server/foreman/ship-shepherd.ts";
@@ -918,4 +920,66 @@ test("an already-held continuation uses ordinary gap recovery with its earlier r
     assert.match(after.payload!, /Evidence was registered before the continuation/);
     assert.match(after.payload!, /55 full-suite failures remain/);
   }
+});
+
+// ---- Editable intent, phase 4: Foreman asks before it escalates a spent held-gap budget ----
+
+/** A held-gap escalation with the budget spent, decided at `decidedAt`. */
+function spentHeldEscalation(decidedAt = NOW - 25 * 60_000) {
+  const held = { ...decision("held", 3), decidedAt };
+  const spent = { ...recovery("held_gaps", SHIP_RECOVERY_ATTEMPT_LIMIT, "delivered", NOW, held), generation: 3, decisionGeneration: 3 };
+  const out = decideImmediateHeldGapDelivery(input({
+    session: session({ workCycle: { logicalKey: NOTE_KEY, generation: 3, active: false, completedAt: NOW - 1, updatedAt: NOW - 1 } }),
+    queue: queue({ promptedConsumedGeneration: 3, promptedDecision: held, promptedRecovery: spent }),
+  }));
+  assert.equal(out.kind, "escalate");
+  return out as Exclude<typeof out, { kind: "skip" }>;
+}
+const mismatch = (state: "none" | "open" | "kept" | "closed", answeredAt: number | null = null, episodeKey = "intent:1:1") =>
+  ({ episodeKey, state, answeredAt });
+
+test("the recovery budget is unchanged: the fourth held attempt still escalates, whatever the preview", () => {
+  assert.equal(SHIP_RECOVERY_ATTEMPT_LIMIT, 3);
+  const escalation = spentHeldEscalation();
+  assert.equal(escalation.kind === "escalate" && escalation.attempt, 4);
+  assert.equal(escalation.reason, "held_gaps");
+});
+
+test("with the preview on, a spent held-gap budget files a card for an episode with none, instead of escalating", () => {
+  assert.equal(intentMismatchEscalation(spentHeldEscalation(), mismatch("none"), true), "file");
+});
+
+test("while any intent card is open, the escalation waits for the operator", () => {
+  assert.equal(intentMismatchEscalation(spentHeldEscalation(), mismatch("open"), true), "wait");
+});
+
+test("after the operator answers, a held verdict decided later escalates as today", () => {
+  const answeredAt = NOW - 10 * 60_000;
+  for (const state of ["kept", "closed"] as const) {
+    assert.equal(intentMismatchEscalation(spentHeldEscalation(NOW - 1_000), mismatch(state, answeredAt), true), "proceed", state);
+  }
+});
+
+test("no escalation between a Keep and the next held verdict: the verdict the card answered waits", () => {
+  const answeredAt = NOW - 10 * 60_000;
+  assert.equal(intentMismatchEscalation(spentHeldEscalation(answeredAt - 1), mismatch("kept", answeredAt), true), "wait");
+  assert.equal(intentMismatchEscalation(spentHeldEscalation(answeredAt), mismatch("kept", answeredAt), true), "wait");
+});
+
+test("preview off, an unreadable state, or another episode never files; only the preview off escalates at once", () => {
+  const escalation = spentHeldEscalation();
+  assert.equal(intentMismatchEscalation(escalation, mismatch("none"), false), "proceed", "the preview off is today's escalation");
+  assert.equal(intentMismatchEscalation(escalation, "disabled", true), "proceed", "the daemon's preview-off 404");
+  assert.equal(intentMismatchEscalation(escalation, null, true), "wait", "an unread state decides nothing");
+  assert.equal(intentMismatchEscalation(escalation, mismatch("none", null, "intent:2:1"), true), "wait", "the daemon already sees a new episode");
+});
+
+test("the gate touches only held-gap escalations: recoveries and other escalations pass through", () => {
+  const held = decision("held", 1);
+  const recover = decideImmediateHeldGapDelivery(input({ queue: queue({ promptedDecision: held }) }));
+  assert.ok(recover.kind === "recover");
+  assert.equal(intentMismatchEscalation(recover, mismatch("none"), true), "proceed");
+  const failed = decideShipShepherd(input({ queue: queue({ promptedDecision: decision("verification_failed") }) }));
+  assert.ok(failed.kind === "escalate");
+  assert.equal(intentMismatchEscalation(failed, mismatch("none"), true), "proceed");
 });

@@ -39681,6 +39681,18 @@ body.foreman-sidecar-open .modal-backdrop {
   align-items: center;
   gap: 6px;
 }
+/* Foreman's mismatch card: the gaps it found, above the two intents. */
+.intent-card-gaps {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.intent-card-gaps li + li {
+  margin-top: 4px;
+}
 /* The checkbox leads the row here: it qualifies both answers, not only the last button. */
 .intent-card-actions .decisions-standing-approval {
   margin-left: 0;

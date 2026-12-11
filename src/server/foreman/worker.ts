@@ -33,6 +33,7 @@ import type {
   SessionDiff,
   SessionQueue,
   TrackedGap,
+  TranscriptMessage,
   WorkItem,
 } from "@shared/types.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
@@ -150,9 +151,14 @@ import { automaticWrapupBlock, diffChangedPaths as changedPaths, diffReviewPaths
 import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
+import { draftProposedIntent } from "./intent-draft.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import type { IntentMismatchTrigger } from "@shared/intent.ts";
 import {
   decideImmediateHeldGapDelivery,
   decideShipShepherd,
+  intentMismatchEscalation,
   shipRecoveryBrief,
 } from "./ship-shepherd.ts";
 import type {
@@ -545,6 +551,14 @@ async function main(): Promise<void> {
       continue;
     }
 
+    // Once per pass, over HTTP like every other read: the worker never opens SQLite. An unread
+    // flag is off, which is today's behaviour.
+    const previews: PassPreviews = {
+      editableIntent: await client.featureFlags()
+        .then((flags) => flags !== null && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, flags))
+        .catch(() => false),
+    };
+
     let targets: Session[] = [];
     let reviews: ReviewItem[] = [];
     try {
@@ -619,7 +633,7 @@ async function main(): Promise<void> {
     // ownership/current-state check immediately before delivery and remains unknown on a
     // lost response, so a worker restart cannot turn uncertainty into a double-send.
     try {
-      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () => runShipShepherd(client, cfg, nudgedThisPass));
+      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () => runShipShepherd(client, cfg, nudgedThisPass, previews));
       for (const id of recovered) nudgedThisPass.add(id);
       if (recovered.size > 0) advanced = true;
     } catch (err) {
@@ -645,7 +659,7 @@ async function main(): Promise<void> {
       if (!cfg.enabled || !isLeader) break;
 
       try {
-        if (await workerHealth.observe({ operation: "session", session }, () => processTarget(client, cfg, session, reviews, nudgedThisPass))) advanced = true;
+        if (await workerHealth.observe({ operation: "session", session }, () => processTarget(client, cfg, session, reviews, nudgedThisPass, previews))) advanced = true;
       } catch (err) {
         log(`error processing ${session.name} (${session.id}): ${String(err)}`);
       }
@@ -1358,6 +1372,93 @@ async function readReviewFindings(
 }
 
 /**
+ * The previews a pass read once from the daemon, over HTTP, and hands down explicitly to each
+ * decision that depends on them. `editableIntent` is the `editable-intent` preview
+ * (docs/plans/editable-intent, phase 4); a failed read is off, which is today's behaviour.
+ */
+export interface PassPreviews {
+  editableIntent: boolean;
+}
+
+/** Every preview off: today's behaviour, for a caller that read no flags. */
+export const PREVIEWS_OFF: PassPreviews = Object.freeze({ editableIntent: false });
+
+/** One gap as a card line: its path, when it names one, and what is missing. */
+function intentGapLine(gap: { path?: string | null; detail: string }): string {
+  return oneLine(`${gap.path ? `${gap.path}: ` : ""}${gap.detail}`, 1_000);
+}
+
+/**
+ * Draft a replacement intent and file Foreman's mismatch card for the episode `intent` names. A
+ * failed draft files the card with the current intent in the box rather than losing the question.
+ * Returns what the daemon answered; a refusal changes nothing and the next pass reads the state again.
+ */
+async function fileIntentMismatchCard(
+  client: ForemanClient,
+  cfg: ForemanConfig,
+  session: Session,
+  intent: SessionIntentGuard,
+  trigger: IntentMismatchTrigger,
+  reason: string,
+  gaps: string[],
+  transcript: TranscriptMessage[],
+): Promise<"filed" | "refused"> {
+  const drafted = await observeModel("review", cfg, session, () => draftProposedIntent({
+    currentIntent: intent.objective,
+    reason,
+    gaps,
+    transcript,
+  }, ...roleModelOptions(cfg, "review")));
+  if (drafted.kind === "failed") {
+    log(`${session.name}: could not draft a replacement intent (${drafted.reason}); the card offers the current intent`);
+  }
+  const filing = await client.fileIntentMismatch(session.id, {
+    expectedIntent: intent,
+    trigger,
+    reason: oneLine(reason, 2_000),
+    gaps: gaps.slice(0, 10),
+    proposedIntent: drafted.kind === "draft" ? drafted.proposedIntent : intent.objective,
+  });
+  if (filing.kind === "filed") {
+    log(`${session.name}: asked the operator whether the intent is out of date (${trigger}, review ${filing.reviewId})`);
+    return "filed";
+  }
+  log(`${session.name}: intent mismatch card not filed (${filing.kind === "disabled" ? "the preview is off" : filing.error})`);
+  return "refused";
+}
+
+/**
+ * The mismatch gate in front of a pre-PR held-gap escalation (plan section 4c, budget spent). With
+ * the preview on, Foreman asks the operator about the intent once per episode before it escalates:
+ * `none` drafts and files the card in place of the escalation, `open` waits for the answer, and after
+ * an answer (`kept` or `closed`) the escalation goes ahead as today, but only for a held verdict
+ * newer than the answer, so a Keep is followed by at least one new verification first. The recovery
+ * budget itself is untouched. True when the escalation goes ahead.
+ */
+async function heldEscalationProceeds(
+  client: ForemanClient,
+  cfg: ForemanConfig,
+  candidate: ShipRecoveryCandidate,
+  previews: PassPreviews,
+): Promise<boolean> {
+  const { decision, session } = candidate;
+  // Decided without a read when it cannot matter: the preview is off, or this is not a held-gap escalation.
+  if (intentMismatchEscalation(decision, null, previews.editableIntent) === "proceed") return true;
+  const read = await client.intentMismatch(session.id).catch(() => null);
+  const gate = intentMismatchEscalation(decision, read, previews.editableIntent);
+  if (gate !== "file" || read === null || read === "disabled" || decision.kind !== "escalate") return gate === "proceed";
+  const [goal, window] = await Promise.all([
+    client.goal(session.id).catch(() => null),
+    client.transcript(session.id).catch(() => null),
+  ]);
+  const intent = resolvedSessionIntent(goal);
+  if (!intent || intent.episodeKey !== read.episodeKey || !window || window.unavailable) return false;
+  await fileIntentMismatchCard(client, cfg, session, intent, "budget_spent",
+    decision.summary, (decision.decision?.gaps ?? []).map(intentGapLine), window.messages);
+  return false;
+}
+
+/**
  * Keep eligible invited ship sessions moving only until their first task-owned PR.
  *
  * The pure policy decides from one observation. The daemon then repeats that decision and
@@ -1444,6 +1545,7 @@ async function runShipShepherd(
   client: ForemanClient,
   cfg: ForemanConfig,
   alreadyTouched: ReadonlySet<string>,
+  previews: PassPreviews,
 ): Promise<Set<string>> {
   const touched = new Set<string>();
   const sessions = await client.sessions().catch(() => null);
@@ -1559,6 +1661,7 @@ async function runShipShepherd(
       }
     }
 
+    if (decision.kind === "escalate" && !await heldEscalationProceeds(client, cfg, { ...candidate, decision }, previews)) continue;
     const delivered = await deliverShipRecovery(
       client,
       { ...candidate, decision },
@@ -1993,6 +2096,7 @@ async function processTarget(
   session: Session,
   reviews: ReviewItem[],
   touchedThisPass: Set<string>,
+  previews: PassPreviews,
 ): Promise<boolean> {
   // Re-resolve the target against a FRESH session list before deciding ANYTHING - including
   // whether this session is here because it needs you - through the same
@@ -2055,7 +2159,7 @@ async function processTarget(
     // and the trigger's guards both live in the row we failed to read. Decide nothing
     // and re-decide next tick.
     if (!read) return false;
-    return await processPromptedWrapup(client, cfg, fresh, live, queue, touchedThisPass);
+    return await processPromptedWrapup(client, cfg, fresh, live, queue, touchedThisPass, previews);
   }
 
   const qcfg = queueConfig(cfg);
@@ -2350,6 +2454,7 @@ export async function processPromptedWrapup(
   live: Session[],
   queue: SessionQueue | null,
   touchedThisPass: Set<string>,
+  previews: PassPreviews = PREVIEWS_OFF,
 ): Promise<boolean> {
   const pcfg = promptedConfig(cfg);
 
@@ -2517,6 +2622,10 @@ export async function processPromptedWrapup(
   }
   const verifiedAnswersDigest = operatorAnswersDigest(operatorAnswers);
   const verificationHistory = promptedVerificationHistory(queue, candidate);
+  const intentReview = previews.editableIntent;
+  const operatorConfirmed = intentReview && goal?.operatorConfirmedAt !== undefined
+    && goal.operatorConfirmedVersion === candidate.objectiveVersion
+    ? { at: goal.operatorConfirmedAt, version: goal.operatorConfirmedVersion } : null;
 
   // The SAME verifier the queue uses, deliberately. "Did this diff satisfy the durable
   // objective, in light of the latest focus?" is one question, and a second prompt for it
@@ -2553,6 +2662,10 @@ export async function processPromptedWrapup(
     completionContract,
     registeredEvidence,
     operatorAnswers,
+    // With the editable-intent preview on, the verifier is also asked whether the intent itself is
+    // out of date, and told when the operator confirmed this version. With it off, neither key is
+    // passed and the prompt is exactly today's.
+    ...(intentReview ? { intentReview: true, ...(operatorConfirmed ? { operatorConfirmed } : {}) } : {}),
   }, ...roleModelOptions(cfg, "verify"))), () => client.planPublicationContext(session.id));
   if (!result) {
     log(`${session.name}: prompted wrap-up held - plan publication ownership changed during verification`);
@@ -2793,6 +2906,21 @@ export async function processPromptedWrapup(
   ) return false;
 
   if (plan.kind === "hold") {
+    // The verifier judged the intent itself out of date (plan section 4c). The cycle is consumed as
+    // held, as for any hold; then, once per episode, the operator is asked instead of the gaps going
+    // to recovery. An episode the operator already answered is an ordinary hold.
+    if (intentReview && result.verdict.intentStale) {
+      const read = await client.intentMismatch(current.session.id).catch(() => null);
+      if (read !== null && read !== "disabled" && read.episodeKey === candidate.episodeKey
+        && (read.state === "none" || read.state === "open")) {
+        if (read.state === "none") {
+          await fileIntentMismatchCard(client, cfg, current.session, intentGuard, "stale",
+            result.verdict.intentStale.reason, blockingDecisionGaps(trackedDecisionGaps).map(intentGapLine), window.messages);
+        }
+        log(`${session.name}: prompted wrap-up held - the intent looks out of date; ${read.state === "none" ? "asked" : "waiting for"} the operator`);
+        return true;
+      }
+    }
     if (
       cfg.keepShipTasksMoving
       && current.session.task
@@ -2814,7 +2942,7 @@ export async function processPromptedWrapup(
           latestSessions,
           "immediate-held",
         );
-        if (recovery) {
+        if (recovery && (recovery.decision.kind !== "escalate" || await heldEscalationProceeds(client, cfg, recovery, previews))) {
           const payload = recovery.decision.kind === "recover" ? recovery.decision.payload : null;
           const delivered = await deliverShipRecovery(
             client,

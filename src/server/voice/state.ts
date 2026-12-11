@@ -263,7 +263,7 @@ export class VoiceStateStore {
         if (this.holdingForCall()) return null;
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;
-        if (purpose === "announcement") {
+        if (purpose === "announcement" || purpose === "reply") {
           return instance && voice?.engine === "neural" && this.speakerUnavailable(voice.id, state) === null ? { instance, voice } : null;
         }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
@@ -300,6 +300,15 @@ export class VoiceStateStore {
     if (state.speech.model.status !== "ready") return "Mission Control voices are not downloaded.";
     if (!state.speech.catalog.neural.some(voice => voice.id === voiceId)) return "This voice is unavailable.";
     return null;
+  }
+
+  /**
+   * Why the operator's Play of a stored Reply cannot start now, or null. Holding the talk key only
+   * delays it, as for any line that may wait. A call refuses it even while calls hold lines: the
+   * held list keeps lines a session or resident would have spoken, never the operator's own replay.
+   */
+  replyPlayUnavailable(voiceId: string): string | null {
+    return this.speakerUnavailable(voiceId, this.state(), true) ?? (this.callActive() ? "A call is in progress." : null);
   }
 
   /** Whether the shell reports a call in progress now, as every spoken line checks it. */
@@ -1220,6 +1229,7 @@ export class VoiceStateStore {
       // off, and a focus confirmation whatever its stage: one already handed to the listener stops
       // through the listener's stop handshake. Holding the talk key silences a confirmation too.
       this.manager?.stopAll("announcement");
+      this.manager?.stopAll("reply");
       this.manager?.stopAll("confirmation");
     } else if (enabled && this.state().mode === "push-to-talk") {
       this.manager?.stopAll("confirmation");

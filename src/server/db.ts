@@ -433,11 +433,14 @@ let db: DatabaseSync | undefined;
 //      `lease-owned-slot-state` flag is on. Null, "unknown", on every existing slot.
 // 125: spoken replies held during a call (`voice_call_holds`, `voice_call_hold_state`), two new
 //      empty tables: the words of a line kept to play after the call, until cleared.
-// 126: the intent change log (`session_intent_changes`), a new empty table written for every
+// 126: voice replies in the inbox (`voice_replies`, `reply_mutes`), two new empty tables written only
+//      while the `voice-inbox-replies` flag is on, and the nullable `reports.request_id` a report
+//      binds to the one open operator request it answers. No backfill: nothing was filed before.
+// 127: the intent change log (`session_intent_changes`), a new empty table written for every
 //      objective change whatever the `editable-intent` flag says, `session_goals`'
 //      `operator_confirmed_at` and `operator_confirmed_version`, and `tasks.intent_edited_at`.
 //      All nullable, with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 126;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 127;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2876,6 +2879,48 @@ function createSchemaObjects(d: DatabaseSync): void {
       handed_at  INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_announcements_claimed ON voice_announcements(claimed_at);
+
+    -- Voice replies in the inbox (schema 126, src/server/voice-replies.ts, the one writer). One row
+    -- per delivered operator request (request_id, unique in operator_request_deliveries), from
+    -- the agent's spoken versions at staging through filing and handling. It holds the written final
+    -- (at most 64 KiB) and the spoken versions, never audio. Every row is hard-deleted once its filing
+    -- time, or its staging time for a row never filed, is older than the retention setting, handled
+    -- or not; the sweep runs at startup, hourly and after a retention write, with the flag on or off.
+    -- reply_mutes holds the speakers whose Replies are hidden, by source key, deleted on Unmute.
+    -- New tables, so they are created here beside their upgrade path.
+    CREATE TABLE IF NOT EXISTS voice_replies (
+      request_id                 TEXT PRIMARY KEY NOT NULL,
+      session_id                 TEXT NOT NULL,
+      caller_identity            TEXT,
+      speaker_key                TEXT,
+      voice_id                   TEXT,
+      author_name                TEXT,
+      author_spoken_name         TEXT,
+      author_is_reference_name   INTEGER NOT NULL DEFAULT 0,
+      author_resident_profile_id TEXT,
+      task_id                    TEXT,
+      repository                 TEXT,
+      channel                    TEXT,
+      written_text               TEXT,
+      truncated                  INTEGER NOT NULL DEFAULT 0,
+      takeaway                   TEXT,
+      spoken_answer              TEXT,
+      spoken_level               TEXT,
+      covers                     INTEGER NOT NULL DEFAULT 0,
+      state                      TEXT NOT NULL CHECK (state IN ('staged', 'awaiting-outcome', 'filed', 'handled')),
+      staged_at                  INTEGER,
+      confirmed_at               INTEGER,
+      outcome_deadline           INTEGER,
+      filed_at                   INTEGER,
+      handled_at                 INTEGER,
+      handled_by                 TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
+    CREATE TABLE IF NOT EXISTS reply_mutes (
+      source_key  TEXT PRIMARY KEY NOT NULL,
+      author_name TEXT NOT NULL,
+      muted_at    INTEGER NOT NULL
+    ) WITHOUT ROWID;
 
     -- The Inspector's PROVENANCE ledger: one row per ISSUE per PR, not per comment.
     --
@@ -6583,6 +6628,19 @@ function migrate(d: DatabaseSync): void {
 
   addColumn(d, "reports", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "report_mutes", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 126: the operator request a report answers, when its session had exactly one open
+  // request as it posted (`ReportManager.post`). A bound report stands in for that request's Reply.
+  // Nullable, no backfill: a report posted before this binds nothing and never replaces a Reply.
+  // One transaction, so a fresh database pays one commit for the column and its index.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "reports", "request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
   // Recover the source using the profile revision at post time. A profile rename alone
   // can also make the stored spoken and pinned fallback names differ.
   if (databaseSchemaVersion(d) < 65) {
@@ -6748,13 +6806,13 @@ function rebuildDerivedPartialIndexIfStale(
 }
 
 /**
- * The intent change log and its columns (schema 126), in one transaction: outside one, each of
+ * The intent change log and its columns (schema 127), in one transaction: outside one, each of
  * its seven statements is its own commit and WAL sync on every fresh state home.
  */
 function migrateIntentChangeLog(d: DatabaseSync): void {
   d.exec("BEGIN IMMEDIATE;");
   try {
-    // The intent change log (schema 126, `Registry.prepareIntentChange` writes it through
+    // The intent change log (schema 127, `Registry.prepareIntentChange` writes it through
     // `insertSessionIntentChange`, the one INSERT). One row per change to a Goal's objective, by
     // any path, written in the transaction that writes the Goal row, whether the `editable-intent`
     // flag is on or off. `origin` holds `INTENT_CHANGE_ORIGINS` ids, append-only. A row with a
@@ -6787,11 +6845,11 @@ function migrateIntentChangeLog(d: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_session_intent_changes_task ON session_intent_changes(task_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_session_intent_changes_clicked ON session_intent_changes(clicked, created_at);
     `);
-    // When the operator last confirmed the intent, and at which objective version (schema 126).
+    // When the operator last confirmed the intent, and at which objective version (schema 127).
     // Set by a clicked intent change and, with the flag on, by an operator's accept.
     addColumn(d, "session_goals", "operator_confirmed_at", "INTEGER");
     addColumn(d, "session_goals", "operator_confirmed_version", "INTEGER");
-    // When the task's saved prompt last changed through an edit (schema 126). NULL for a task never
+    // When the task's saved prompt last changed through an edit (schema 127). NULL for a task never
     // edited, which reads as its creation time.
     addColumn(d, "tasks", "intent_edited_at", "INTEGER");
     d.exec("COMMIT;");
@@ -8549,7 +8607,7 @@ export function sessionsBoundToAgents(agentSessionIds: Iterable<string>): Set<st
 // ---- tasks ----
 
 interface TaskRow {
-  /** Optional: a row read before schema 126 has none. */
+  /** Optional: a row read before schema 127 has none. */
   intent_edited_at?: number | null;
   workspace_kind: string | null;
   id: string;
@@ -11308,7 +11366,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_source_sync WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_shaping_text WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
-    // A task's intent history lives exactly as long as the task (schema 126).
+    // A task's intent history lives exactly as long as the task (schema 127).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
@@ -15508,7 +15566,7 @@ export function getSessionGoal(noteKey: string): SessionGoal | undefined {
   return r ? rowToGoal(r) : undefined;
 }
 
-// ---- intent change log (schema 126) ----
+// ---- intent change log (schema 127) ----
 
 interface SessionIntentChangeRow {
   id: number;

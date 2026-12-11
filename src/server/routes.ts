@@ -69,6 +69,8 @@ import {
   registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
 } from "./session-control.ts";
 import { registerReportRoutes } from "./report-routes.ts";
+import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
+import type { ReplyManager } from "./voice-replies.ts";
 import { getVoiceConfig } from "./voice/config.ts";
 import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, followUpIntent, followUpKind, followUpTitle } from "@shared/reports.ts";
 import type { ReportManager } from "./reports.ts";
@@ -1530,6 +1532,11 @@ export interface RouteDeps {
    * constructing a second writer of the table and a second emitter of `report_upsert`.
    */
   reports?: ReportManager;
+  /**
+   * The owner of `voice_replies` and `reply_mutes` (`voice-inbox-replies`). Absent means the
+   * Replies routes answer 503 and nothing is staged, rather than a second writer of either table.
+   */
+  replies?: ReplyManager;
   /** The daemon's singleton snapshot/restore owner. Its loopback routes return 503 without it. */
   settingsBackups?: SettingsBackupService;
   /** The daemon's full-database backup owner. Its routes return 503 without it. */
@@ -1611,6 +1618,7 @@ export const ROUTE_DEP_NAMES = [
   "fileComments",
   "fileCommentWalkthrough",
   "reports",
+  "replies",
   "settingsBackups",
   "databaseBackups",
   "storageHealth",
@@ -1953,6 +1961,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     fileComments,
     fileCommentWalkthrough,
     reports,
+    replies,
     settingsBackups,
     databaseBackups,
     storageHealth,
@@ -6073,7 +6082,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
     if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
     if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
-    if (proposal) return c.json(proposal);
+    if (proposal) {
+      // Staged: while replies are filed in the inbox, its spoken version and `covers` are kept
+      // for filing and Play. The in-memory takeaway speech uses is unchanged.
+      replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers });
+      return c.json(proposal);
+    }
     if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
       return c.json({ error: "This request is awaiting delivery confirmation." }, 425);
     }
@@ -9930,6 +9944,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
   registerCallHoldRoutes(app);
+  registerVoiceReplyRoutes(app, replies);
   const voiceResumes = new Map<string, {
     active: Set<() => boolean>;
     result: Promise<Awaited<ReturnType<typeof hibernation.resume>> | null>;
@@ -9988,20 +10003,36 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       forms: () => registry.pendingReviews().filter(q => q.kind === "plan-decisions"),
       formsEnabled: () => getVoiceConfig().planFormsByVoice,
       emit: event => registry.emitQuestionEvent(event),
-      markReadTarget: (target, openId) => {
-        if (!reports) return undefined;
+      markReadTarget: (target, open) => {
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
-        if (openId !== null) {
-          const report = reports.get(openId);
-          if (!report || !reportToRead(report)) return undefined;
-          // A task keeps its call sign when redispatched under a new session author.
-          const sameTask = target.kind === "session" && target.taskId !== null && target.taskId === report.taskId;
-          return report.author.key === key || sameTask ? report.id : undefined;
+        // A task keeps its call sign when redispatched under a new session author.
+        const sameTask = (taskId: string | null) => target.kind === "session" && target.taskId !== null && target.taskId === taskId;
+        if (open?.kind === "reply") {
+          const reply = replies?.get(open.id);
+          return reply && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
         }
-        return key ? resolveMarkReadTarget(key, reports.openReportsBy(key), null)?.id : undefined;
+        if (open) {
+          const report = reports?.get(open.id);
+          if (!report || !reportToRead(report)) return undefined;
+          return report.author.key === key || sameTask(report.taskId) ? open : undefined;
+        }
+        if (!key) return undefined;
+        // The agent's only unread item, counting its listed Replies with its reports.
+        const report = reports ? resolveMarkReadTarget(key, reports.openReportsBy(key), null) : null;
+        const reportCount = reports ? reports.openReportsBy(key).filter(reportToRead).length : 0;
+        const listed = replies?.listedFor(key) ?? [];
+        if (reportCount + listed.length !== 1) return undefined;
+        return report ? { kind: "report", id: report.id } : { kind: "reply", id: listed[0]!.id };
       },
-      markUndrawnReportRead: async id => (await markReportRead(id, path =>
-        app.request(path, { method: "POST", headers: { host: "localhost" } }))).ok,
+      unreadKind: target => {
+        const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
+        if (!key) return undefined;
+        if (reports?.openReportsBy(key).some(reportToRead)) return "report";
+        return replies?.listedFor(key).length ? "reply" : undefined;
+      },
+      markUndrawnRead: async read => read.kind === "reply"
+        ? (await app.request(`/api/voice/replies/${encodeURIComponent(read.id)}/read`, { method: "POST", headers: { host: "localhost" } })).ok
+        : (await markReportRead(read.id, path => app.request(path, { method: "POST", headers: { host: "localhost" } }))).ok,
     },
     pending: () => registry.pendingReviews().filter(voiceQuestion),
     forSession: sessionId => registry.reviewsFor(sessionId).filter(voiceQuestion),

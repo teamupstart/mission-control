@@ -17,6 +17,15 @@ export function trustedLoopbackJsonRequest(c: Context): boolean {
   if (c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
     return false;
   }
+  return loopbackOriginOnly(c);
+}
+
+/**
+ * Guard for a browser write with no body to declare: any `Origin` must be a loopback http origin.
+ * A request with none (the daemon's own internal call, a script) passes, as a same-origin
+ * dashboard request does; a page on another site sends its own origin and is refused.
+ */
+export function loopbackOriginOnly(c: Context): boolean {
   const origin = c.req.header("origin");
   if (!origin) return true;
   try {

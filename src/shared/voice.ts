@@ -103,6 +103,23 @@ export type DirectAnswerScope = (typeof DIRECT_ANSWER_SCOPES)[number];
 export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
 export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
 
+/**
+ * When a reply to a voice request is filed in the inbox's Replies section
+ * (`voice-inbox-replies`): only when it was not fully spoken, or every time.
+ */
+export const REPLY_FILING_MODES = ["unspoken", "always"] as const;
+export type ReplyFilingMode = (typeof REPLY_FILING_MODES)[number];
+
+/**
+ * Which requests can file a Reply: those delivered by voice; those plus typed requests whose start
+ * or final line was spoken; or every delivered operator request with a confirmed final.
+ */
+export const REPLY_SCOPES = ["voice", "voice-and-cued", "all"] as const;
+export type ReplyScope = (typeof REPLY_SCOPES)[number];
+
+/** How many whole days a Reply's stored text is kept, counted from filing, handled or not. */
+export const REPLY_RETENTION_DAYS = { min: 1, max: 30, default: 7 } as const;
+
 const spokenReplyFields = {
   workStarted: z.boolean(),
   completionAcknowledgment: z.boolean(),
@@ -120,6 +137,9 @@ const spokenReplyFields = {
    * spoken during a call either way.
    */
   holdDuringCalls: z.boolean(),
+  replyFiling: z.enum(REPLY_FILING_MODES),
+  replyScope: z.enum(REPLY_SCOPES),
+  replyRetentionDays: z.int().min(REPLY_RETENTION_DAYS.min).max(REPLY_RETENTION_DAYS.max),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
@@ -132,6 +152,9 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
   holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
+  replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
+  replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
+  replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);

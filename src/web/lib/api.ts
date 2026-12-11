@@ -2415,6 +2415,25 @@ export const api = {
   muteReports: (authorKey: string) => post("/api/reports/mutes", { authorKey }),
   /** Unmute an author: its reports still waiting to be read are listed again. */
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
+  /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
+  markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Speak a Reply's stored spoken version in its recorded voice. Never clears it. */
+  playVoiceReply: (id: string) => post<ActionResult & { id?: string; reason?: string }>(`/api/voice/replies/${encodeURIComponent(id)}/play`),
+  /** Why Play cannot speak this Reply now, or null when it can. */
+  voiceReplyPlayback: async (id: string): Promise<{ ok: true; unavailable: string | null } | { ok: false; error: string }> => {
+    try {
+      const response = await fetch(`/api/voice/replies/${encodeURIComponent(id)}/play`);
+      const body = await response.json().catch(() => null) as { unavailable?: unknown; error?: unknown } | null;
+      if (!response.ok) return { ok: false, error: typeof body?.error === "string" ? body.error : `HTTP ${response.status}` };
+      return { ok: true, unavailable: typeof body?.unavailable === "string" ? body.unavailable : null };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  /** Hide a speaker's Replies from the inbox without marking any read. */
+  muteVoiceReplies: (sourceKey: string) => post("/api/voice/replies/mutes", { sourceKey }),
+  /** Unmute a speaker: its Replies still waiting are listed again. */
+  unmuteVoiceReplies: (sourceKey: string) => del(`/api/voice/replies/mutes/${encodeURIComponent(sourceKey)}`),
   /**
    * Settings > Reports' guidance: the saved text, the text in force, the default and the limit.
    * An answer missing any of them is a failed read, never filled in.

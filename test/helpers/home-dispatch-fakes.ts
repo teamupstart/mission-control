@@ -63,7 +63,6 @@ import type {
   ModState,
 } from "../../src/mod/host.ts";
 import { routes as dispatch } from "./home-dispatch-fakes-dispatch.ts";
-import { createFakeShaping, type FakeShaping } from "./shaping-fake.ts";
 import { renderPane, type PaneProps, type PaneView } from "../../src/mod/pane/index.ts";
 
 export { createFakeClaude } from "./home-dispatch-fake-claude.ts";
@@ -344,8 +343,6 @@ export interface FakeDaemon {
   requests: FakeDaemonRequestRecord[];
   /** The messages of request errors (a client that dropped mid-request) the socket server handled. */
   requestErrors: string[];
-  /** The task shaping routes' state, behind the `task-shaping` flag a PUT turns on. */
-  shaping: FakeShaping;
 }
 
 const HEALTH: FakeRoute = (request) => ({
@@ -376,7 +373,6 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
   const token = options.token === undefined ? FAKE_TOKEN : options.token;
   const requests: FakeDaemonRequestRecord[] = [];
   const requestErrors: string[] = [];
-  const shaping = createFakeShaping();
 
   const table = new Map<string, FakeRoute>(Object.entries(CANNED_ROUTES));
   table.set("GET /api/health", HEALTH);
@@ -404,13 +400,6 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
       if (intent.id === "headless-mode") flag = intent.enabled;
       else otherFlags[intent.id] = intent.enabled;
       return reply(200, { config: flagConfig() });
-    }
-
-    const shaped = shaping.handle(method, path, body, otherFlags["task-shaping"] === true);
-    if (shaped) {
-      requests.push({ method, path, pattern: path, params: {}, query: {}, body, headers: lower, at: Date.now() });
-      if (token !== null && lower["x-harness-token"] !== token) return reply(401, { error: "unauthorized" });
-      return reply(shaped.status, shaped.body);
     }
 
     for (const candidate of compiled()) {
@@ -446,7 +435,6 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
     handle,
     requests,
     requestErrors,
-    shaping,
     setFlag: (enabled) => { flag = enabled; },
     setDown: (value) => { down = value; },
     override: (key, route) => { table.set(key, route); },

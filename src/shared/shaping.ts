@@ -1681,8 +1681,7 @@ function candidates(
   return out;
 }
 
-/** A manifest as a registered shaper: the fields only a folder manifest may carry removed. */
-export function stripManifestFields(manifest: ShaperManifest): unknown {
+function stripManifestFields(manifest: ShaperManifest): unknown {
   const { enabled: _enabled, ...shaper } = manifest;
   return shaper;
 }

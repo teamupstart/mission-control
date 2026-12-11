@@ -29,31 +29,6 @@ test("--fresh, --help and the agent flag are the script's; every other argument 
   assert.equal(parseArgs(["-h"]).help, true);
 });
 
-test("--shapers and --caller are the script's, take a value either way, and reach mctl setup", () => {
-  assert.deepEqual(parseArgs(["--shapers", "~/m", "--caller=ada", "--resume"]), {
-    fresh: false, help: false, agent: "claude", harnessArgs: ["--resume"], shapers: "~/m", caller: "ada",
-  });
-  assert.equal(parseArgs(["--shapers=./m"]).shapers, "./m");
-  // Absent, neither key appears, so the agent-only results above are unchanged.
-  assert.equal("shapers" in parseArgs(["--resume"]), false);
-  // After a second --, they are the agent's like every other argument.
-  assert.deepEqual(parseArgs(["--", "--shapers", "x"]).harnessArgs, ["--shapers", "x"]);
-  const refused: Array<[string[], RegExp]> = [
-    [["--shapers"], /--shapers needs a value/],
-    [["--shapers", "--fresh"], /--shapers needs a value/],
-    [["--shapers="], /--shapers needs a value/],
-    [["--shapers", "a", "--shapers", "b"], /--shapers is given twice/],
-    [["--caller", "ada"], /pass both/],
-  ];
-  for (const [argv, expected] of refused) {
-    assert.throws(() => parseArgs(argv), expected);
-  }
-  const args = (options: { shapers?: string; caller?: string }) => setupCommand(REPO, options).args.slice(2);
-  assert.deepEqual(args({}), []);
-  assert.deepEqual(args({ shapers: "~/m" }), ["--shapers", "~/m"]);
-  assert.deepEqual(args({ shapers: "~/m", caller: "ada" }), ["--shapers", "~/m", "--caller", "ada"]);
-});
-
 test("--claude selects Claude, and no agent flag opens the default agent", () => {
   assert.equal(DEFAULT_AGENT, "claude");
   assert.equal(parseArgs(["--claude"]).agent, "claude");

@@ -10,8 +10,7 @@ skills for it ([Skill routing](#skill-routing)). How Mission Control reaches a s
 [`repository-files` gatherer](#the-built-in-gatherer), in **Settings > Task shaping** or through
 the API, and dry-run it against a repository, or you drop a folder holding its manifest into
 [the shaper folder](#the-shaper-folder), where it is switched on as soon as it is found unless
-its manifest asks to start off, or you run [`mctl setup --shapers <path>`](#set-up-from-mctl),
-which registers manifests and switches on each one whose dry run passes. A `command`, `mcp` or `http` shaper can serve any stage,
+its manifest asks to start off. A `command`, `mcp` or `http` shaper can serve any stage,
 `gather`, `select` or `route`. `repository-files` serves `gather` only, and a definition that places it at
 `select` is refused. Every dispatch then calls the enabled shapers after its worktrees are
 provisioned and before the worker starts, and adds what they return to the worker's first prompt
@@ -688,59 +687,6 @@ never cleared by the earlier save's late answer.
 The panel reads the config from the event stream's `shaping_config` frame and its snapshot
 field ([Event stream](event-stream.md#task-shaping)), and writes through the three routes
 above. Its settings are the `shaping` settings backup domain.
-
-## Set up from mctl
-
-`mctl setup` turns the `task-shaping` flag on with the headless flags, and `mctl setup --off`
-turns it off with them. Given manifests, it also registers shapers:
-
-```sh
-mctl setup --shapers ~/path/to/manifests [--caller <your username>]
-```
-
-Mission Control ships no manifest. A team that runs a shaper keeps its manifests, and any
-internal URL in them, in its own repository and points `--shapers` there. Run the command from
-inside a git checkout, because every shaper is dry-run against it.
-
-- **What it reads.** `--shapers` names one manifest, or a folder whose `*.json` files and
-  `<id>/shaper.json` entries (the [shaper folder](#the-shaper-folder) layout) are each a manifest,
-  read in name order. Hidden entries are skipped. Every manifest is checked with the manifest
-  schema and then as a registered shaper, so `enabled` is dropped and a `./` command, which
-  resolves only inside a shaper-folder entry, is refused. One that does not parse, a repeated id,
-  or more than 32 manifests stops the step before anything is written, so a typo never registers
-  half a set. A refusal names the file and the field, never a header's value.
-- **Caller identity.** A declared identity is kept, and a different `--caller` is reported and
-  not applied: change it in **Settings > Task shaping**. With none declared, `--caller` declares
-  it. With neither, a manifest whose headers send `{caller.user}` stops the step, because every
-  call it made would be `unavailable`. `--caller` without `--shapers`, and `--shapers` with
-  `--off`, are refused.
-- **Each manifest, in turn.** Setup sends `upsert`, which always replaces the stored definition
-  and stores it off. It then dry-runs the shaper against the checkout and, only when the dry run's
-  outcome is `ok`, sends `enable`. Both calls carry the revision the upsert answered as `expect`,
-  so a definition another window writes in between is never run or switched on under this one's
-  name. Any other outcome (`degraded`, `failed`, `timed_out`, `invalid`, `unavailable`) leaves the
-  shaper registered and off, and the step fails with the outcome and its reason.
-- **Running it again** replaces every shaper again. A shaper that was on and now fails its dry run,
-  for example a remote server you can reach only on a VPN, is therefore switched off, and the step
-  says `it was on; replacing it switched it off`. Fix what the dry run reports and run the same
-  command again.
-- **Dry runs see no task.** A setup dry run sends a fixed prompt, no task id and no harness, so a
-  shaper whose headers send `{caller.agent}` or `{caller.conversation}` is always `unavailable`
-  there. Register such a shaper in Settings, dry-run it, and switch it on yourself.
-- **From the app.** Settings > Feature flags > mctl setup runs the same steps with no `--shapers`,
-  so it turns the flag on and registers nothing.
-- **From the dev stack.** `npm run dev:headless-mode -- --shapers <path> [--caller <name>]` hands
-  both flags to the `mctl setup` the stack runs, so the shapers are registered on the dev daemon
-  (port 7417, state in `.dev-state/`), never on the installed app's. A relative path is read from
-  the directory you ran the command from. Without the flags the stack registers nothing, and what an
-  earlier run registered stays in `.dev-state/` until `--fresh` removes it. See
-  [Developing headless mode](headless-mode.md#developing-headless-mode).
-
-`mctl doctor` adds three checks, read from `GET /api/shaping` only: it never dry-runs a shaper
-or reaches a shaper's server. `shaping-flag` fails while the flag is off. `shaping-caller` fails
-when a registered shaper sends `{caller.user}` and no identity is declared. `shaping-shapers`
-warns while a registered shaper is switched off. When the route cannot be read, the other two say
-they cannot be checked yet. The Settings sub-menu does not show these checks.
 
 ## The shaper folder
 

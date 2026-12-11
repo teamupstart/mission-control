@@ -11,13 +11,6 @@ export interface SetupStepOptions {
   off?: boolean;
   /** The directory `mctl setup` ran from, which the trust step grants; absent when the daemon runs a step for the app. */
   cwd?: string;
-  /**
-   * `mctl setup --shapers <path>`: a shaper manifest, or a folder of them, that the shapers step
-   * registers, dry-runs against `cwd` and switches on. Absent, the step registers nothing.
-   */
-  shapers?: string;
-  /** `mctl setup --caller <name>`: the caller identity to declare when none is stored. */
-  caller?: string;
   /** What the step touches outside itself; tests inject fakes, the commands use the real ones. */
   deps?: Partial<import("./context.ts").SetupDeps>;
 }

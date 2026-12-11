@@ -108,7 +108,13 @@ None. This phase runs alongside Phase 1 and needs nothing from any other phase.
      `readClaudeAuthProblem` is null.
    - When true, call `relaunchOnPrimary(runId)` instead of sending the wake. The new run receives
      the wake.
-   - Human messages never trigger a return.
+   - **No wake scheduled.** A fallback run whose wake is off (paused by preference, or Copilot's
+     Daily wake off) would otherwise never return. For such a run the loop arms a return check
+     at the latest stored `resetsAt`, or hourly when none is stored. The daemon also runs the
+     check once at start for every adopted fallback run.
+   - A return check relaunches only at an idle moment: no turn in progress and no queued human
+     message. If the run is busy, the check re-arms for its next idle observation.
+   - Human messages never trigger a return themselves.
 9. **Without the flag,** `fallback` is ignored at launch and at turn end. The editor hides it.
 10. **UI.**
     - The chosen editor layout goes in the resident profile editor. Its Model picker reuses the
@@ -137,6 +143,9 @@ None. This phase runs alongside Phase 1 and needs nothing from any other phase.
 - the Codex exhaustion mapping;
 - `relaunchOnFallback` idempotency and message re-queue;
 - `primaryAvailableAgain` against stored `resetsAt`;
+- a fallback run with no scheduled wake returns at the armed check, and at daemon start;
+- a return check that finds a turn in progress or a queued human message waits for the next idle
+  moment;
 - flag-off ignores the fallback.
 
 **End to end:**
@@ -178,3 +187,6 @@ order (index, Concurrency).
 - **Checked against:** Phase 2's override contract (C5) and Phase 5's use of the slot.
 - **Return:** "next daily wake" in the source plan is satisfied because Copilot's cadence is
   daily. For other residents it is their next scheduled wake.
+- **Repair round 1.** The workflow's feasibility judge found that a fallback run with its wake
+  off never returned. The armed return check and the daemon-start check close that gap, and they
+  keep the rule that a return never interrupts a human turn.

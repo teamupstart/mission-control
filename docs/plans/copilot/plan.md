@@ -791,7 +791,10 @@ and the residents doc prices GPT-6.1 Terra.
    conversation.
 
 **Return (R2.4).** The next daily wake after the Claude window's `resetsAt` passes
-(`src/server/claude-rate-limit-cache.ts`) relaunches on the primary.
+(`src/server/claude-rate-limit-cache.ts`) relaunches on the primary. When a fallback run has no wake
+scheduled (for example Daily wake off), the daemon arms a return check at the latest stored
+`resetsAt` and at daemon start instead. Either way the return happens only at an idle moment: no
+turn in progress and no queued human message. A human message never triggers a return itself.
 
 **Both unavailable.** Copilot pauses with the reason on its tab, and the console offers Settings >
 Setup.
@@ -901,8 +904,11 @@ These follow `e2e/README.md`: selectors by role and label, no test ids, and agen
 **Evaluation set.** These 32 real "how do I" questions, plus four traps (T1 to T4), have expected
 answers grounded in the docs. An answer passes when it is correct, cites the expected section (or an
 equivalent one), and for a trap says Mission Control does not do that. Phase 5 runs it once on a
-real model by hand, with the operator's approval for the token spend, and the fake-agent run checks
-only structure.
+real model by hand, with the operator's approval for the token spend. In CI, a unit test checks only
+the set's structure: every cited `path#anchor` resolves in the docs index, every row has an expected
+answer and a citation, and every trap's expected answer is a stated negative ("there is none",
+"Mission Control does not"). The set holds no act or refusal questions. Acting and refusals are
+covered by the authorization unit tests and the `copilot-acting` spec instead.
 
 | # | Question | Expected answer | Citation |
 |---|---|---|---|

@@ -77,8 +77,15 @@ Phase 3 is merged: the console, the C9 store and the header slots exist.
 3. **Turn origin (C10).**
    - Add `resident_runs.turn_origin TEXT` (`wake` | `human`) through `addColumn` in a migration,
      and bump `CURRENT_DATABASE_SCHEMA_VERSION`.
-   - `claimResidentWake` sets `wake` and `humanResidentTurn` sets `human`, in the statements they
-     already run. Export `residentTurnOrigin(runId)`.
+   - **Per-turn semantics.** The column holds the origin of the turn the run is in now, not of
+     the run: a run is one long conversation in which wake and human turns interleave.
+     `claimResidentWake` sets `wake` when it claims a wake. The loop claims a wake only when the
+     session is idle with no pending turns (`loop.ts`), so a wake never overwrites a human turn
+     in progress. `humanResidentTurn`, called when a human message is delivered
+     (`onTurnDelivered`, and the pending-turn paths in `loop.ts`), sets `human`.
+   - **A human message delivered during a wake turn** sets `human` for the rest of that turn.
+     From then on the operator is present and has spoken, so later tool calls are treated as a
+     human turn. A tool call reads the origin at call time through `residentTurnOrigin(runId)`.
    - A null origin reads as `human` for other residents and as `wake` for a system resident, so
      the refusal fails closed.
    - Add `COPILOT_WAKE_REFUSED_TOOLS = ["spoken_reply"]`. The Copilot gate refuses those tools on
@@ -173,6 +180,9 @@ Phase 3 is merged: the console, the C9 store and the header slots exist.
 - the rate limits, using a fake clock;
 - the no-repeat and dismissed rules;
 - turn origin from each path, and `spoken_reply` refused on a wake turn only;
+- interleaving: wake turn, then human turn, then wake turn on one run, each classified correctly;
+  a human message delivered mid-wake switches later calls to `human`; a wake is never claimed
+  while a human turn is pending or running;
 - the landed rule within and after 14 days;
 - the teaching level derivation over all four levels and its pin;
 - `copilot_get_achievements` caller refusal for any other session;
@@ -221,3 +231,6 @@ Later phases rely on:
 - **Audit fixes.** The turn origin moved here from Phase 5 so that the `spoken_reply` refusal
   exists as soon as the daily wake does. Teaching levels now match the source plan's four.
   Override keys cover R3.4's time and frequency.
+- **Repair round 1.** The workflow's feasibility judge asked how a per-run column classifies
+  interleaved turns. Step 3 now states the per-turn semantics and the mid-wake human message
+  rule, and the unit tests cover interleaving.

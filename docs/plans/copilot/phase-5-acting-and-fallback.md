@@ -115,10 +115,15 @@ fallback relaunch and the fake exhaustion fixture.
    - Copy the source plan's 32 questions plus 4 traps into `test/fixtures/copilot-eval.json`.
      Rows 2, 4, 5 and 6 cite `docs/dispatch-and-backlog.md#task-kinds`, the heading Phase 1
      added, not the older anchor the source plan notes.
-   - `test/copilot-eval.test.ts` checks, for each question, that:
+   - `test/copilot-eval.test.ts` checks what the set contains: 32 how-to rows and 4 traps, with
+     no act or refusal questions. It checks that:
      - every cited `path#anchor` exists in the docs index;
-     - the expected tool for each act question is in `COPILOT_MISSION_MCP_TOOLS`;
-     - every trap's expected refusal maps to a Never tool or the wake refusal.
+     - every row has a non-empty expected answer and at least one citation;
+     - every trap's expected answer is a stated negative ("there is none", "Mission Control does
+       not").
+   - Acting and refusals are not part of the eval set. Step 1's unit tests cover them (the Act
+     tools on human and wake turns, the Never tools refused by the gate), and so does the
+     `copilot-acting` spec.
    - `scripts/copilot-eval.ts` runs the real-model pass by hand and is never run in CI. The
      operator approves its spend. The pass mark is at least 90%, with every answer citing a doc
      anchor.
@@ -141,7 +146,8 @@ fallback relaunch and the fake exhaustion fixture.
 - the Never tools are refused by the gate (`copilot_tool_not_allowed`);
 - `update_copilot_settings` refuses model, cap and instructions, and restarts with auto-completion;
 - a connector grant recorded, listed and forgotten;
-- the eval structural test;
+- the eval structural test: citations resolve, every row has an answer and a citation, and every
+  trap is a stated negative;
 - the fallback default parses and is ignored with the flag off.
 
 **End to end (fake agents):**
@@ -161,7 +167,7 @@ fallback relaunch and the fake exhaustion fixture.
 ## 8. Merge and exit criteria
 
 The phase is done when:
-- all of the above pass;
+- all of the above pass, including the eval structural test over the 32 rows and 4 traps;
 - the final verification in the index holds end to end.
 
 Default-on is then a separate proposal, made once the by-hand eval meets its mark.
@@ -182,3 +188,8 @@ This is the last phase. It leaves the following stable for future work:
   relaunch while Phase 0's fallback relaunch has a run live, so the two never race.
 - **Audit fixes.** The turn origin moved to Phase 4. The connector rule is persona-level, matching
   the source plan's risks section. Spec names follow the source plan's test plan.
+- **Repair round 1.** The workflow's consistency judge found the structural test asking for act
+  questions and refusal traps that the approved eval set does not have. The test now checks what
+  the set contains (option (a) of the finding), and acting and refusals stay with the
+  authorization tests. Phase 0 now returns a fallback run whose wake is off, so Copilot with
+  Daily wake off still returns to Claude.

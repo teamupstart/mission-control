@@ -107,19 +107,31 @@ Phase 1 is merged: the digest, the docs tools and the flag exist.
 4. **Supervisor and C6.**
    - `src/server/copilot/supervisor.ts`, started in `src/server/index.ts` after the resident loop
      adopts runs.
-   - **On start, with the flag on:** adopt a live run, or launch one. Use a durable claim, the run
-     row created by `launch` under `requestId = "copilot:" + daemonStartId`, so a crash mid-launch
-     cannot produce a second run.
-   - **On run end** (the manager's `endRun` path): relaunch after 1 minute, unless a run of the
-     profile is already live. The check runs inside the durable claim, so any other relaunch path
-     (C6, or Phase 0's fallback relaunch) wins and no second run starts. Failed launches retry
+   - **One live run, enforced durably.** Add `resident_runs.system_live_slot TEXT` (set to the
+     profile id for a system resident's run, null otherwise, and cleared when the run ends), with a
+     partial unique index `WHERE system_live_slot IS NOT NULL`. Create both in this phase's
+     migration. `reserveResidentRun` writes the slot in the same insert. A second live run of a
+     system resident is therefore refused by SQLite whichever path asks: start, relaunch, C6,
+     or Phase 0's fallback relaunch. `launch` answers such a refusal with the typed conflict
+     `system_resident_live`, naming the live run.
+   - **Request ids per launch attempt.** Each attempt gets its own `requestId`:
+     `copilot:<reason>:<uuid>`, where the reason is `start`, `relaunch`, `restart` or `reset`.
+     The supervisor writes the id to the profile's state before calling `launch`, and a retry
+     after a crash reuses the stored id, so the retry replays rather than duplicates. Ids are never
+     derived from the daemon start, so any number of legitimate launches in one daemon lifetime
+     stay distinct.
+   - **On start, with the flag on:** adopt a live run, or launch one.
+   - **On run end** (the manager's `endRun` path): relaunch after 1 minute. A restart (C6) or a
+     fallback relaunch that already started a run makes the timer's launch get
+     `system_resident_live`, which the supervisor treats as success and drops. Failed launches retry
      at 5 and then 15 minutes. A third consecutive failure stops relaunching and posts one report
      whose reason the console will show in Phase 3.
    - **Flag off:** stop relaunching, and complete the live run at its next idle moment.
    - **Digest hash change:** restart at the next idle moment.
    - Extract the restart route's steps into a shared function. Implement
      `restartSystemResident(profileId, reason, options?: {resetState?: boolean})` on it (Phase 4
-     uses `resetState`), completing the old task automatically
+     uses `resetState`). It ends the run and then launches at once with a `restart` request id,
+     completing the old task automatically
      through the ordinary task-complete path instead of opening the Complete dialog.
 5. **Caller check (C3).** `copilotCaller(c)` in `src/server/copilot/caller.ts`. Switch Phase 1's
    docs routes to it.
@@ -150,7 +162,9 @@ Phase 1 is merged: the digest, the docs tools and the flag exist.
 
 ## 6. Data and compatibility
 
-- **New table** `resident_profile_overrides`; old databases migrate on open.
+- **New table** `resident_profile_overrides` and the new column `resident_runs.system_live_slot`
+  with its partial unique index; old databases migrate on open, and no existing row is a system
+  resident's.
 - **Profile identity.** A new built-in profile id, `builtin:copilot`. The state folder is created
   by the existing state code.
 - **Flag off.** No run exists and nothing is shown.
@@ -162,7 +176,12 @@ Phase 1 is merged: the digest, the docs tools and the flag exist.
 - override merge order and upgrade keeping overrides;
 - Reset to defaults;
 - non-system built-ins still refuse edits;
-- supervisor: claim idempotency, the relaunch back-off, the stop after three failures, flag-off
+- the single-live-run guard: a second reservation for a system resident is refused while one is
+  live, from every launch path, and allowed once the run ends;
+- a restart followed by the 1-minute relaunch timer leaves exactly one run;
+- a crash between storing a request id and `launch` replays on retry;
+- before Phase 4 a wake turn can reach only Read, Loop and Copilot-only lookup tools;
+- supervisor: the relaunch back-off, the stop after three failures, flag-off
   completion, digest-hash restart;
 - `copilotCaller` refuses other residents and non-residents;
 - the tool requirement contains no Never tool, and the gate refuses a Never tool and an Act tool
@@ -203,3 +222,7 @@ Later phases rely on:
 - **Audit fixes.** The cadence is clamped here (`minDelaySeconds: 86400`), so Phase 4 adds no
   second clamp. The tool gate was added after the audit found that a requirement alone does not
   exclude tools. The relaunch check prevents a race with Phase 0's fallback relaunch.
+- **Repair round 1.** The workflow's feasibility judge found two problems. The per-daemon-start
+  request id collided with later launches, and the relaunch check was not durable. Per-attempt
+  request ids and the `system_live_slot` unique index replace both. Wakes run from this phase on,
+  but before Phase 4 they can reach only read-only tools, so no wake can act or speak.

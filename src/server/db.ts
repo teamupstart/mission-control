@@ -38,6 +38,7 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
+import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
@@ -231,6 +232,8 @@ import {
  * session event log.
  */
 let db: DatabaseSync | undefined;
+/** Checkpoints `db`'s write-ahead log off the event loop. Opened and closed with it. */
+let checkpointer: WalCheckpointer | undefined;
 
 /**
  * The durable marker for the forward migration contract below.
@@ -527,8 +530,16 @@ export function openDb(): DatabaseSync {
   }
   createdOnOpen = !existingDatabase;
   ranMigrationOnOpen = pendingMigration;
+  // After migrations, which run before any request can be waiting on the event loop.
+  checkpointer = startWalCheckpointer(opened);
   db = opened;
   return opened;
+}
+
+/** Whether the open connection's write-ahead log is checkpointed by the worker or, after a failure, inline. */
+export function walCheckpointMode(): Promise<WalCheckpointMode> {
+  openDb();
+  return checkpointer!.mode;
 }
 
 let createdOnOpen = false;
@@ -626,7 +637,8 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   // utility process rather than in-process. `scripts/db-shell.mjs` opens the file `-readonly`,
   // which in WAL allows the daemon to keep writing. The daemon serializes operations on
   // its cached writer connection. The fleet worker's read-only WAL transaction sees one
-  // snapshot across its queries, even when the writer commits between them.
+  // snapshot across its queries, even when the writer commits between them. The checkpoint
+  // worker (`wal-checkpointer.ts`) copies committed pages from the log and writes no rows.
   //
   // The daemon entry acquires the state-directory ownership lock before reaching this call,
   // so the one-writer contract does not depend on the API port. A second daemon pointed at
@@ -4325,6 +4337,8 @@ function withTopLevelLiteral(text: string, key: string, from: string, to: string
 /** Close the daemon's singleton connection before releasing state-directory ownership. */
 export function closeDb(): void {
   if (!db) return;
+  checkpointer?.close();
+  checkpointer = undefined;
   db.close();
   db = undefined;
   taskTitleLookup = undefined;

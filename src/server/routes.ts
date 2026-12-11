@@ -29,7 +29,7 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
-import { registerCopilotDocsRoutes } from "./copilot/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
@@ -10650,6 +10650,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // The read-only docs lookup behind `copilot_search_docs` and `copilot_read_doc`, behind the
   // `copilot` preview. See `docs/copilot.md#looking-things-up`.
   registerCopilotDocsRoutes(app, registry);
+  // `copilot_show`: open a screen, point at an element or start a tour on the person's dashboard,
+  // and the windows' reports back. See `docs/copilot.md#showing-you-around`.
+  registerCopilotShowRoutes(app, registry);
 
   // ---- achievements ----
 
@@ -11040,6 +11043,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.get("/api/copilot/status", (c) => {
     if (!deps.copilot) return c.json({ error: "Copilot supervision is unavailable" }, 503);
     return c.json(deps.copilot.status());
+  });
+  // The console's Try again: a fresh start after the supervisor stopped relaunching, when there
+  // is no live run to restart through the resident controls. Operator only, like those controls.
+  app.post("/api/copilot/restart", async (c) => {
+    if (!deps.copilot) return c.json({ error: "Copilot supervision is unavailable" }, 503);
+    const refusal = sessionControlCallerRefusal(c);
+    if (refusal !== null) return c.json({ error: "Only a dashboard window can restart Copilot." }, 403);
+    const status = deps.copilot.status();
+    const result = await deps.copilot.restartSystemResident(status.profileId, "restart");
+    return result.ok ? c.json(deps.copilot.status()) : c.json({ error: result.error }, 409);
   });
 
   app.post("/api/residents/profiles", async (c) => {

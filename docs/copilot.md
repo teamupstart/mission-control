@@ -6,7 +6,8 @@ Mission Control and cites the docs it answers from. It is being built in phases 
 
 The first phase shipped the knowledge Copilot reads and the two tools it looks things up with. The
 second runs Copilot as an always-on resident that Mission Control starts and keeps running: see
-[Lifecycle and cost](#lifecycle-and-cost). It has no conversation surface of its own yet.
+[Lifecycle and cost](#lifecycle-and-cost). The third gives it a conversation surface of its own,
+the Copilot console: see [The console](#the-console).
 
 ## Knowledge pack
 
@@ -109,6 +110,85 @@ Mission Control registered, identified by its signed credential. While the index
 they answer 503. Only Copilot's own live session may call them: any other caller is refused with
 403.
 
+## The console
+
+With the `copilot` flag on, a **Copilot** tab sits on the bottom edge of every page, above the
+voice status line when that line is shown. Press **Shift+C** (rebindable in Settings > Keyboard),
+click the tab, choose **Ask Copilot** in the palette, or say "focus Copilot" to open the console.
+Opening it puts the caret in its message box; **Esc** closes it and puts focus back where it was.
+The tab counts the replies that arrived while the console was closed.
+
+The console is mounted once, outside the page you are on, so moving between pages keeps it open
+with its conversation where you left it. It is a region named **Copilot** with:
+
+- **A header:** a grab handle, the model Copilot runs on, what it has spent of its cap, the size
+  buttons, **Dock left** or **Dock bottom**, a menu with **Settings** (Copilot's resident profile)
+  and **Restart**, and close.
+- **A body:** Copilot's live conversation and its message box. While no run is live it shows what
+  Mission Control is doing instead: **Starting**, **Restarting**, or why it stopped, with
+  **Try again**. **Restart** and **Try again** both call `POST /api/copilot/restart`, the
+  supervisor's operator restart, which only a dashboard window may call.
+
+**Sizes.** Docked at the bottom, the console is **Peek** (a 44px bar with the first line of
+Copilot's latest reply and a message box, which the page makes room for), **Half** (40% of the
+window, over the page) or **Tall** (85%). Drag the grab handle, or focus it and use the arrow
+keys, to set any height in 5% steps; below 20% it folds to Peek. Docked on the left it runs the
+window's height beside the page, 380px wide by default and resizable from 300 to 600px. A window
+narrower than 900px draws the left dock at the bottom, and one narrower than 760px draws a
+full-width sheet with Peek and Tall only, with the model and spend in the menu. Size, side, width
+and whether it is open are saved in the UI config, so a reload or another window opens it the same
+way.
+
+**Beside other surfaces.** The console sits above the page and below popovers, toasts, dialogs,
+voice cards and the live voice transcript. Docked at the bottom, its lowest edge is the top of the
+voice status line, and the floating voice button moves onto the left of its header. Docked on the
+left, it ends above the floating voice button, and an open Residents drawer stays on the right.
+
+**First run.** Until you send Copilot a message, the body shows a fixed greeting, a one-line note
+on what Copilot can see, and three starter questions. The greeting costs nothing; a starter is sent
+as your message. Once you have spoken in a run, every window remembers it, so a long conversation
+never falls back to the greeting. A message Mission Control could not deliver stays in its box with
+a notice, and the greeting stays until one gets through.
+
+**Ask Copilot.** The palette's **Ask Copilot** row opens the console and sends the query as your
+message. While Copilot is starting, restarting or stopped there is no conversation to send it to,
+so the console says the question was not sent instead.
+
+**Reaching it by voice.** "Copilot, how do I ..." sends the words to Copilot like any other name
+on the roster, and "focus Copilot" opens the console on the page you are on instead of moving to
+the fleet. See [Focus a session by voice](voice.md#focus-a-session-by-voice).
+
+## Showing you around
+
+Copilot's answers can link to screens: a link such as `#/settings/voice` opens that screen in
+this window and leaves the console open. A Settings link may name one setting,
+`#/settings/<category>?anchor=<category>/<setting>`, which scrolls to it and flashes it the way
+Settings search does. The anchor is dropped from the address once it is taken.
+
+When you ask it to show you something ("show me", "where is", "take me to"), Copilot calls
+`copilot_show({ route?, target?, tour? })` (`POST /mcp/copilot/show`). The Copilot Persona
+(`personas/copilot.md`) tells it to. The tool only moves your own dashboard view; it never
+creates, changes or dispatches anything.
+
+The fields:
+
+| Field | What the dashboard does |
+| --- | --- |
+| `route` | Opens a `#/` screen |
+| `target` | Opens the target's screen and points at it with a small card: one of `dispatch-button`, `line`, `board`, `settings-button`, `residents-button`, `residents-list`, `library`, `run-filters`, `setup-checks` or `trust-matrix`, or `settings:<anchor>` for one Settings control |
+| `tour` | Starts a guided tour: `see-work`, `library`, `workflows`, `setup` or `residents` |
+
+The card says what Copilot is pointing at and hides on a click or **Dismiss**. The tool returns
+what happened, so Copilot can tell you. A target or tour Mission Control does not know is refused,
+and an element that is not on the screen after the move is reported as not found; either way the
+console shows "Copilot couldn't find that on this screen." With no dashboard window open, the call
+returns that nothing was shown.
+
+**Never on a wake.** A daily wake may only suggest. Mission Control records whether the turn
+Copilot is in started with your message or with a wake, and refuses `copilot_show` on a wake turn
+with `copilot_wake_cannot_act`. A message you send during a wake makes the rest of that turn
+yours. A turn with no recorded origin counts as a wake, so the refusal fails closed.
+
 ## Lifecycle and cost
 
 With the `copilot` flag on, the daemon starts Copilot when it starts. Copilot is a **system
@@ -134,9 +214,9 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
 - **Flag off.** Turning `copilot` off stops relaunching and ends the live run when it is next idle.
   Nothing is shown while it is off.
 
-**Tools.** Copilot's Mission MCP tools are a fixed read-only list: the two lookup tools above,
-task, schedule, workflow and plan reads, `mission_settings` find and get, and
-`schedule_next_iteration`. The daemon refuses any other Mission MCP call from Copilot's session
+**Tools.** Copilot's Mission MCP tools are a fixed list: the two lookup tools above, task,
+schedule, workflow and plan reads, `mission_settings` find and get, `schedule_next_iteration`, and
+`copilot_show`, which moves only your dashboard view (see [Showing you around](#showing-you-around)). The daemon refuses any other Mission MCP call from Copilot's session
 with `copilot_tool_not_allowed`, so it cannot change your settings, start work or message other
 sessions. Its own Mission MCP server enforces the same list before anything reaches the daemon: it
 offers only those tools, refuses any other call, and sends no request until the session's

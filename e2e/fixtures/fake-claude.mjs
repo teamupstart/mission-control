@@ -1208,6 +1208,8 @@ emit({ type: "system", subtype: "init", session_id: SESSION_ID, model: MODEL });
 function replyTo(prompt) {
   const publish = /^Publish (\S+) as a Claude artifact\./.exec(prompt);
   if (publish) return publishReply(publish[1]);
+  // Copilot's console spec: an answer carrying an in-app link, which must navigate in place.
+  if (prompt.includes(COPILOT_LINK_TURN)) return "Open [Voice settings](#/settings/voice?anchor=voice%2Fmode) to choose how voice listens.";
   return `Mock reply to: ${prompt}`;
 }
 
@@ -2062,6 +2064,21 @@ async function withMissionMcp(work) {
   }
 }
 
+/**
+ * Copilot's console specs: a turn that calls `copilot_show` through the real Mission Control MCP
+ * server, with the JSON after the marker as its arguments, and answers with what it returned.
+ */
+const COPILOT_SHOW_TURN = "E2E_COPILOT_SHOW";
+const COPILOT_LINK_TURN = "E2E_COPILOT_LINK";
+async function runCopilotShow(prompt) {
+  const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_SHOW_TURN) + COPILOT_SHOW_TURN.length).trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name: "copilot_show", arguments: args });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `copilot_show answered: ${text}`;
+  });
+}
+
 /** A conversation delegates work through the real MCP server without a model call. */
 async function runChatTaskScheduling() {
   return withMissionMcp(async (request) => {
@@ -2488,6 +2505,10 @@ rl.on("line", (line) => {
     // card stays "working" until the archive exists, exactly as a real one would.
     if (prompt.includes(SCOUT_MARKER) || prompt === SCOUT_SUBMIT_STAGED || prompt.includes("E2E_REPORT_")) {
       beginScoutTurn(prompt);
+      return;
+    }
+    if (prompt.includes(COPILOT_SHOW_TURN)) {
+      beginHeldTurn(runCopilotShow(prompt));
       return;
     }
 

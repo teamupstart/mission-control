@@ -460,7 +460,9 @@ let db: DatabaseSync | undefined;
 // 133: system residents (Copilot): `resident_profile_overrides` and `system_resident_supervision`,
 //      two new empty tables, and the nullable `resident_runs.system_live_slot` with its partial
 //      unique index. No existing run belongs to a system resident, so every slot stays NULL.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 133;
+// 134: the per-turn origin of a resident run (`resident_runs.turn_origin`, `wake` or `human`), a
+//      nullable column (C10 in `docs/plans/copilot/phased-plan.md`). Existing rows stay NULL.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 134;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6579,6 +6581,7 @@ function migrate(d: DatabaseSync): void {
   migrateIntentProposals(d);
   migrateRunIntentAdoptions(d);
   migrateSystemResidents(d);
+  migrateResidentTurnOrigin(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -6956,6 +6959,17 @@ function migrateSystemResidents(d: DatabaseSync): void {
   addColumn(d, "resident_runs", "system_live_slot", "TEXT");
   d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
     ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
+}
+
+/**
+ * Schema 134: `resident_runs.turn_origin` (C10 in `docs/plans/copilot/phased-plan.md`), the origin
+ * of the turn a resident run is in NOW, not of the run: `wake` when the loop claimed a wake, `human`
+ * once a human message is delivered. A run is one long conversation in which the two interleave.
+ * Read through `residentTurnOrigin`, where NULL fails closed for a system resident: Copilot's tools
+ * that act on the dashboard are refused on a wake turn. Additive: existing rows stay NULL.
+ */
+function migrateResidentTurnOrigin(d: DatabaseSync): void {
+  addColumn(d, "resident_runs", "turn_origin", "TEXT");
 }
 
 /**

@@ -259,7 +259,17 @@ export type MissionRoute =
       archiveKey?: string;
       filters?: ScoutFilters;
     }
-  | { page: "settings"; category: SettingsCategoryId }
+  | {
+      page: "settings";
+      category: SettingsCategoryId;
+      /**
+       * One setting to scroll to and flash, `#/settings/<category>?anchor=<id>`. Copilot's
+       * `copilot_show` and its `#/` links use it; the page takes it once and the app drops it
+       * from the address, so a reload does not flash the setting again. Kept only when the anchor
+       * belongs to the category (`<category>/<name>`).
+       */
+      anchor?: string;
+    }
   | {
       /**
        * The Achievements page, the Career track. Reached from the ✦ title-bar glyph, the palette,
@@ -526,15 +536,18 @@ export function parseMissionRoute(hash: string): MissionRoute {
     // behind a feature flag is kept: the flags are not known until the first snapshot, and
     // the page withholds it, live, while its flag is off (`settingsCategoryInBuild`).
     const id = segment(settings[1]!);
+    const category: SettingsCategoryId = id === null
+      ? DEFAULT_SETTINGS_CATEGORY
+      : isSettingsCategory(id) && settingsCategoryInBuild(id)
+        ? id
+        : Object.hasOwn(RETIRED_SETTINGS_CATEGORIES, id)
+          ? RETIRED_SETTINGS_CATEGORIES[id]!
+          : DEFAULT_SETTINGS_CATEGORY;
+    const anchor = params.get("anchor");
     return {
       page: "settings",
-      category: id === null
-        ? DEFAULT_SETTINGS_CATEGORY
-        : isSettingsCategory(id) && settingsCategoryInBuild(id)
-          ? id
-          : Object.hasOwn(RETIRED_SETTINGS_CATEGORIES, id)
-            ? RETIRED_SETTINGS_CATEGORIES[id]!
-            : DEFAULT_SETTINGS_CATEGORY,
+      category,
+      ...(anchor && anchor.startsWith(`${category}/`) ? { anchor } : {}),
     };
   }
   return { page: "fleet" };
@@ -546,7 +559,11 @@ export function missionRouteHash(route: MissionRoute): string {
   if (route.page === "fleet") return "#/fleet";
   // Always spelled out with its category, so every settings link is a deep link and
   // back/forward steps between categories rather than collapsing them into one entry.
-  if (route.page === "settings") return `#/settings/${route.category}`;
+  if (route.page === "settings") {
+    return route.anchor
+      ? `#/settings/${route.category}?anchor=${encodeURIComponent(route.anchor)}`
+      : `#/settings/${route.category}`;
+  }
   if (route.page === "library") {
     if (!route.shelf) return "#/library";
     // The `creating` guard is the parser's rule stated on the way out too. `parseMissionRoute`

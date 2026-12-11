@@ -340,9 +340,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last: copilot_search_docs and copilot_read_doc).
+      // Changes only when a tool is added to or removed from the stdio surface (last: copilot_show).
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "acc473fb2eeb3b03a9908205723f861f96565e8de891496d1eb3414ba3e67f08");
+        "21aee260e2d5501ad5e115781fb0c3a39f0164e29d4a32f7874775216ee46afb");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],

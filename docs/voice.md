@@ -3543,6 +3543,10 @@ draft. The command sends nothing and never clears or replaces a draft. It needs 
 preview flag. “switch to” and “swap to” are there because a recognizer mishears “focus” more often,
 depending on the speaker's accent.
 
+“focus Copilot” is the one exception to opening a conversation in place of the page: Copilot's
+conversation lives in the [Copilot console](copilot.md#the-console), so the console opens on the
+page you are on, with the caret in its message box, and nothing navigates.
+
 The grammar is `[lead] verb [","] name [courtesy] [end]`:
 
 - **Lead**: up to four words before the verb, so the verb is within the first five words, as the

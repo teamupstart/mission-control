@@ -333,6 +333,7 @@ const uiFields = {
   achievementsEnabled: "operational",
   achievementsChime: "operational",
   voice: "setting",
+  copilot: "setting",
 } satisfies Record<keyof UiConfig, AppConfigValueClass>;
 
 /**

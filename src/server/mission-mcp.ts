@@ -105,6 +105,7 @@ export const MISSION_MCP_TOOLS = [
   "propose_intent_change",
   "copilot_search_docs",
   "copilot_read_doc",
+  "copilot_show",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
   // scrapes `registerTool("...")` out of the server and compares the two lists by value, and
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
@@ -207,7 +208,28 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   "mission_settings:get",
   // Loop.
   "schedule_next_iteration",
+  // Show (Phase 3): open a screen, point at an element, or start a tour. Never on a wake turn.
+  "copilot_show",
 ] as const satisfies readonly (MissionMcpTool | `${MissionMcpTool}:${string}`)[];
+
+/**
+ * The calls in `COPILOT_MISSION_MCP_TOOLS` a wake turn may not make (C10 in
+ * `docs/plans/copilot/phased-plan.md`): a daily wake only suggests, so it never moves, speaks to or
+ * acts on the person's dashboard. The Copilot tool gate refuses these with
+ * `copilot_wake_cannot_act` whenever `residentTurnOrigin` reads `wake`.
+ *
+ * A wake turn may call the Read and Loop groups, `copilot_search_docs`, `copilot_read_doc`, and,
+ * from Phase 4, `copilot_get_achievements` and `copilot_record_learning`. Every other tool a phase
+ * appends to `COPILOT_MISSION_MCP_TOOLS` is appended here in the same change. Append only.
+ */
+export const COPILOT_WAKE_REFUSED_TOOLS = [
+  "copilot_show",
+] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
+
+/** Whether a call made under `tag` is refused on a wake turn. */
+export function copilotWakeRefused(tag: string | undefined | null): boolean {
+  return !!tag && (COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tag);
+}
 
 /** Whether Copilot may make a call made under `tag` (`missionMcpCallTag`). */
 export function copilotToolAllowed(tag: string | undefined | null): boolean {

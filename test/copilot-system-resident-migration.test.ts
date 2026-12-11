@@ -41,8 +41,8 @@ test("a schema 132 database gains the empty override and supervision tables and 
   db.closeDb();
 
   const upgraded = db.openDb();
-  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 133);
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 133);
+  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 133);
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
   assert.ok(tables().includes("resident_profile_overrides"));
   assert.ok(tables().includes("system_resident_supervision"));
   assert.ok(columns("resident_runs").includes("system_live_slot"));
@@ -67,6 +67,6 @@ test("a schema 132 database gains the empty override and supervision tables and 
 
   db.closeDb();
   const reopened = db.openDb();
-  assert.equal((reopened.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 133);
+  assert.equal((reopened.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
   assert.ok(columns("resident_runs").includes("system_live_slot"));
 });

@@ -195,6 +195,34 @@ test("a stop-asking row is never carried over, and a later conversation carries 
   assert.equal(registry.captureAcceptedPrompt(second.id, PROMPT, noteKeyFor(second), 4_000)?.objective, EDITED);
 });
 
+test("a clock that steps back neither carries a superseded text nor hides a carried-over seed", () => {
+  const registry = new Registry();
+  const { first, second } = secondConversation(registry, "carry-clock-back");
+  // A later change written while the clock read earlier than the operator's edit at 3,000, but
+  // still after the saved prompt: insertion order, not the clock, says it is the newest.
+  const LATER = "Ship the parser, the lexer and the docs";
+  db.insertSessionIntentChange({
+    noteKey: noteKeyFor(first), sessionId: first.id, taskId: "carry-clock-back",
+    objectiveVersion: 3, previousVersion: 2, objective: LATER, previousObjective: EDITED,
+    origin: "amend_auto", source: "classifier", actor: "classifier", surface: null, clicked: false,
+    instruction: "and the docs", reviewId: null, revertedChangeId: null, createdAt: 2_500,
+  });
+  assert.equal(db.newestTaskIntentChange("carry-clock-back", noteKeyFor(second))?.objective, LATER);
+  outbox();
+  assert.equal(registry.captureAcceptedPrompt(second.id, PROMPT, noteKeyFor(second), 4_000)?.objective, LATER);
+
+  // A row inserted after the seed with an earlier clock reading does not displace it as the
+  // conversation's first row, so the refiner still treats the conversation as carried over.
+  db.insertSessionIntentChange({
+    noteKey: noteKeyFor(second), sessionId: second.id, taskId: "carry-clock-back",
+    objectiveVersion: 2, previousVersion: 1, objective: `${LATER}\nand tests`, previousObjective: LATER,
+    origin: "amend_auto", source: "classifier", actor: "classifier", surface: null, clicked: false,
+    instruction: "and tests", reviewId: null, revertedChangeId: null, createdAt: 1_500,
+  });
+  assert.equal(db.firstSessionIntentChange(noteKeyFor(second))?.origin, "carry_over");
+  assert.equal(registry.intentCarriedOver(second.id), true);
+});
+
 test("a terminal launch's composed prompt is recognised by its launch marker as the dispatched prompt", () => {
   const registry = new Registry();
   const { second } = secondConversation(registry, "carry-launch-marker");

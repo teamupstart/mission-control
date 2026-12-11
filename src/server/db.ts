@@ -15669,12 +15669,13 @@ export function getSessionIntentChange(id: number): SessionIntentChange | null {
 /**
  * The newest change for a task from a conversation other than `exceptNoteKey`, other than a
  * stop-asking row (which changes no text): the intent a new conversation for the task may carry
- * over (phase 5). Null when the task has no such row this build can read.
+ * over (phase 5). Null when the task has no such row this build can read. Newest by insertion
+ * order, like `loadSessionIntentChanges`: a clock that steps back must not carry a superseded text.
  */
 export function newestTaskIntentChange(taskId: string, exceptNoteKey: string): SessionIntentChange | null {
   const rows = openDb().prepare(`SELECT * FROM session_intent_changes
       WHERE task_id = ? AND note_key <> ? AND origin NOT IN ('stop_asking_granted', 'stop_asking_revoked')
-      ORDER BY created_at DESC, id DESC LIMIT 20`)
+      ORDER BY id DESC LIMIT 20`)
     .all(taskId, exceptNoteKey) as unknown as SessionIntentChangeRow[];
   for (const r of rows) {
     const change = rowToIntentChange(r);
@@ -15683,16 +15684,21 @@ export function newestTaskIntentChange(taskId: string, exceptNoteKey: string): S
   return null;
 }
 
-/** A conversation's first log row, or null: a `carry_over` here marks a carried-over conversation. */
+/**
+ * A conversation's first log row by insertion order, or null: a `carry_over` here marks a
+ * carried-over conversation.
+ */
 export function firstSessionIntentChange(noteKey: string): SessionIntentChange | null {
   const r = openDb().prepare(`SELECT * FROM session_intent_changes WHERE note_key = ?
-      ORDER BY created_at ASC, id ASC LIMIT 1`).get(noteKey) as unknown as SessionIntentChangeRow | undefined;
+      ORDER BY id ASC LIMIT 1`).get(noteKey) as unknown as SessionIntentChangeRow | undefined;
   return r ? rowToIntentChange(r) : null;
 }
 
 /**
  * The fleet-wide list's rows (phase 5): changes applied without the operator's click, other than
- * `opening` seeds, across every conversation, newest first, at most `INTENT_LEDGER_LIMIT`.
+ * `opening` seeds, across every conversation, newest first, at most `INTENT_LEDGER_LIMIT`. Ordered
+ * by clock on `idx_session_intent_changes_clicked`, since the order is only shown: Revert reads
+ * each conversation's History through `loadSessionIntentChanges`, which orders by insertion.
  */
 export function recentUnclickedIntentChanges(limit = INTENT_LEDGER_LIMIT): SessionIntentChange[] {
   const rows = openDb().prepare(`SELECT * FROM session_intent_changes WHERE clicked = 0 AND origin <> 'opening'

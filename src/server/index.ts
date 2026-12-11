@@ -430,6 +430,7 @@ const inboxAnnouncer = new InboxAnnouncer({
 const replies = new ReplyManager(registry, {
   speech: () => voiceStateStore.speech,
   speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
+  speechParts: () => voiceStateStore.speechParts(),
 });
 const directAnswerScan = setInterval(() => {
   try {

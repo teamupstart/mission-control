@@ -40,6 +40,9 @@ const BUSY_TIMEOUT_MS = 5_000;
  * Nothing in `src/` sets this pragma; see the note over `openDb` in `src/server/db.ts` for
  * why the daemon itself correctly does not need one.
  *
+ * The pragma protects only this side. A daemon write that meets a lock held here fails at once,
+ * so never write here while the daemon is mid-operation; stage through its routes instead.
+ *
  * A scope function rather than an `openDaemonDb()` that hands back a configured handle,
  * because the argument for centralising the pragma is exactly the argument for centralising
  * the `close()`: the NEXT spec to want direct access is the one that forgets. Every call

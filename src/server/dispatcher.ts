@@ -1,6 +1,6 @@
 import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
-import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
@@ -609,9 +609,10 @@ export class Dispatcher {
       reserveTaskPlans(task);
       const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
       const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
+      const level = operatorAnswerLevel(task.intent, policy);
       const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
       const markPrompt = (prompt: string) => markedOrigin
-        ? markOperatorRequest(prompt, markedOrigin, policy)
+        ? markOperatorRequest(prompt, markedOrigin, policy, level)
         : prompt;
       const confirmRequest = (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => {
         if (!origin) return;
@@ -619,7 +620,7 @@ export class Dispatcher {
           if (!fingerprint) return;
           const session = this.registry.getSession(sessionId);
           const identity = session?.agentSessionId ? this.registry.operatorReplyIdentity(sessionId) : null;
-          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null);
+          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null, level);
         };
         // Pi can publish its session while the operator is answering a startup question.
         const failed = (error: unknown) => console.error("Could not confirm operator dispatch", error);

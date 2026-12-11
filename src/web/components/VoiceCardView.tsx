@@ -40,6 +40,31 @@ function RosterRow({ target, title, detail, transcript, state, pick, disabled }:
   return pick ? <Tooltip label={`Choose ${title} for this message`}>{row}</Tooltip> : row;
 }
 
+/** About this many candidate rows show at once; the rest scroll, so a long roster cannot fill the screen. */
+const VISIBLE_CANDIDATES = 5;
+
+/**
+ * The rows of a "Who is this for?", "Focus which?" or "Which question?" card. The cap is measured
+ * from the rows themselves, so it holds at any font size and row height: five rows and half of the
+ * sixth, which shows there is more to scroll to. The heading, hint and Cancel stay outside it.
+ */
+function CandidateList({ label, children }: { label: string; children: ReactNode }) {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element) return;
+    const fit = () => {
+      const peek = element.querySelectorAll<HTMLElement>(".vc-roster")[VISIBLE_CANDIDATES];
+      element.style.maxBlockSize = peek ? `${peek.offsetTop + peek.offsetHeight / 2}px` : "";
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    for (const row of element.querySelectorAll(".vc-roster")) observer.observe(row);
+    return () => observer.disconnect();
+  });
+  return <div ref={list} className="vc-candidates" role="group" aria-label={label}>{children}</div>;
+}
+
 /** These outcomes show the daemon's own sentence instead of per-recipient rows. */
 const DETAIL_REASONS: readonly string[] = ["capture-limit", "question-notice", "form-not-open", "form-incomplete", "inbox-action", "voice-answer",
   "focus-notice", ...VOICE_RESEND_RULES];
@@ -224,6 +249,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
   const waitingForSilence = playing || job?.state === "stopping";
   // "focus Steve" with the name in doubt: a pick focuses the agent and sends nothing.
   const focusUnsure = card.reason === "focus-unsure";
+  const question = card.candidates[0]?.kind === "question" ? "Which question?" : focusUnsure ? "Focus which?" : "Who is this for?";
   let body: ReactNode;
   switch (card.state) {
     case "resolving": body = <b>Working out who this is for</b>; break;
@@ -231,14 +257,14 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
       body = <>{asking ? <div className="vc-ask"><VoiceIcon name="speaker" />
         <span className="vc-grow">Asking aloud: <q>{askSentence(card.candidates.map(c => c.kind === "agent" && c.target ? spokenNameLabel(c.target) : c.title))}</q></span>
         {button("Stop", "Stop asking aloud", () => void run(() => api.stopVoiceSpeech(job.id)), "btn-ghost")}</div>
-        : <><div className="vc-row"><VoiceIcon name="unsure" /><b>{card.candidates[0]?.kind === "question" ? "Which question?" : focusUnsure ? "Focus which?" : "Who is this for?"}</b></div>
+        : <><div className="vc-row"><VoiceIcon name="unsure" /><b>{question}</b></div>
         {card.resend ? <><span className="vc-meta">Resending your last message</span><Transcript className="vc-heard" text={first?.text ?? ""} /></>
           : card.reason === "unaddressed-hold" || focusUnsure ? <Transcript className="vc-heard" text={first?.text ?? ""} />
           : card.prefix !== undefined && first?.text.startsWith(card.prefix)
           ? <><Transcript className="vc-heard" text={first.text}><s>{card.prefix}</s><u>{first.text.slice(card.prefix.length).match(/^\S+/u)?.[0]}</u>{first.text.slice(card.prefix.length).replace(/^\S+/u, "")}</Transcript>
             <span className="vc-meta">Not sent: something came before the name.</span></>
           : <Transcript className="vc-heard" text={first?.text ?? ""}><u>{first?.text.match(/^\S+/u)?.[0]}</u>{first?.text.replace(/^\S+/u, "")}</Transcript>}</>}
-        {card.candidates.map(c => {
+        <CandidateList label={question}>{card.candidates.map(c => {
           if (c.kind === "question") return <Tooltip key={c.id} label="Choose this question for your voice reply">
             <button type="button" className="vc-roster" disabled={busy}
               onClick={() => void run(() => api.voiceCardAction(card.id, "pick", { candidate: c }))}><span>{c.title}</span><span className="vc-meta">{c.detail}</span></button>
@@ -246,7 +272,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
           const target = actions.roster.find(t => t.key === (c.target?.key ?? c.id)) ?? c.target;
           return <RosterRow key={c.id} title={c.target ? spokenNameLabel(c.target) : c.title} target={target} detail={c.detail} state={stateOf(target)}
             pick={() => void run(() => api.voiceCardAction(card.id, "pick", { candidate: c }), "", "Recipient selection was not confirmed. ")} disabled={busy} />;
-        })}
+        })}</CandidateList>
         <div className="vc-row"><span className="vc-grow vc-hint">{waitingForSilence ? "Pick a row now, or speak once playback ends." : <>{card.candidates[0]?.kind === "question" ? (card.detail ?? "Say the ordinal, or click a question.") : card.reason === "unaddressed-hold" ? "Say a recipient’s name or click a row." : focusUnsure ? "Say the name again, or click a row. Nothing is sent." : "Say the name again, or click a row."}{!focusUnsure && <> <q>Cancel</q> drops it.</>}</>}</span>{cancel()}</div>
         {historyLink}</>;
       break;

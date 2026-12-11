@@ -18,6 +18,12 @@ const tables = (): string[] =>
 
 test("a schema 128 database gains the intent card tables and keeps its reviews", () => {
   const d = db.openDb();
+  // An ordinary pending question written before the upgrade, carrying the card's decision id.
+  const decisions = [{ id: "decide-intent-proposal", question: "Which?", options: [{ id: "accept", label: "Accept" }] }];
+  db.insertReview({
+    id: "review-before-129", sessionId: "sdk:before", kind: "input", title: "A question", body: "body",
+    status: "pending", response: null, snoozable: false, createdAt: 1, resolvedAt: null, decisions,
+  } as never);
   d.exec(`
     DROP TABLE intent_proposals;
     DROP TABLE intent_standing_approvals;
@@ -33,6 +39,12 @@ test("a schema 128 database gains the intent card tables and keeps its reviews",
   assert.ok(tables().includes("intent_standing_approvals"));
   assert.equal(db.loadOpenIntentProposal("agent:nobody"), null);
   assert.deepEqual(db.loadIntentStopAsking("task-none"), { taskId: "task-none", enabled: false, grantedAt: null });
+  const kept = db.loadPendingReviews().find((review) => review.id === "review-before-129");
+  assert.ok(kept, "the pending review survived the upgrade");
+  assert.equal(kept.status, "pending");
+  assert.deepEqual(kept.decisions?.map((decision) => decision.id), ["decide-intent-proposal"]);
+  assert.equal(kept.intentProposal ?? null, null, "it is still an ordinary question");
+  assert.equal(db.isStoredIntentCard(kept), false);
 
   db.closeDb();
   assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 129);

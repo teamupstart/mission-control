@@ -553,12 +553,23 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   }
 });
 
+// Foreman's first config and status read reflows everything above the tab strip, so a click
+// pressed before it lands and released after it misses the tab. Wait for both reads first.
+async function openForemanSafety(page: Page): Promise<void> {
+  await expect(page.getByRole("group", { name: "Cheap tier" })
+    .getByRole("radio", { name: "On", exact: true })).toBeEnabled();
+  await expect(page.getByRole("heading", { name: "Right now" })).toBeVisible();
+  const safety = page.getByRole("tab", { name: "Safety" });
+  await safety.click();
+  await expect(safety).toHaveAttribute("aria-selected", "true");
+}
+
 test("Foreman completion safeguards default on and persist independently", async ({
   dashboard,
   daemon,
 }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/foreman`);
-  await dashboard.getByRole("tab", { name: "Safety" }).click();
+  await openForemanSafety(dashboard);
 
   const scout = dashboard.getByRole("checkbox", {
     name: "Skip automatic completion for Scout tasks",
@@ -605,7 +616,7 @@ test("Foreman completion safeguards default on and persist independently", async
   }).toBe(37);
 
   await dashboard.reload();
-  await dashboard.getByRole("tab", { name: "Safety" }).click();
+  await openForemanSafety(dashboard);
   await expect(scout).toBeChecked();
   await expect(artifacts).not.toBeChecked();
   await expect(recoveryWait).toHaveValue("37");

@@ -822,14 +822,19 @@ predate it. It advertises the built-in **Agent Shepherd**, shows how a resident 
 then where running residents live. Ten stops, in two halves. The first seven stand on the
 Residents page with Agent Shepherd's read-only profile open:
 
-1. **Agents that stay on the job** is a centered card over that page: what a resident is.
+1. **Agents that stay on the job** is a centered card over that page: what a resident is, and
+   that it either keeps working on a loop or stands by on call until you talk to it.
 2. **Agent Shepherd ships ready to launch** spotlights its row under **Built-in** in the rail,
    with what it does as a definition list, and names Sidekick, the built-in listed beside it.
 3. **A profile is the resident's role** spotlights the editor's head and lists what a profile
-   decides.
+   decides, starting with its **Mode**.
 4. **Make Agent Shepherd your own** spotlights **Duplicate to edit**.
 5. **Or author one from scratch** spotlights the rail's **New**.
-6. **How a resident keeps working** spotlights the profile's **Loop and guardrails** section.
+6. **On a loop or on call** spotlights the profile's **Mode** card, which shows Agent Shepherd
+   on a loop. It explains both [modes](residents.md#on-call-residents): a loop's cadence and caps,
+   and an on-call resident standing by, with **Talk to it** in place of **Pause**, **Resume** and
+   **Run now**, and the **loop** or **on call** chip. It says Agent Shepherd keeps working on a
+   loop and that Sidekick and every new profile start on call.
 7. **Launch it** spotlights **Launch**.
 
 The last three are the drawer:
@@ -839,8 +844,9 @@ The last three are the drawer:
    **Settings > Display > Top bar** can minimize it to its ⌂ but cannot hide it. The stop's
    copy also names Shift+H, the palette and the edge tab, and says that under **Board and
    Console** placement the button and Shift+H open the Residents dock instead.
-9. **Every resident at a glance** opens the drawer and spotlights it. Back puts away a drawer
-   the tour opened.
+9. **Every resident at a glance** opens the drawer and spotlights it. Its copy says what a
+   looping card offers and what an on-call card offers. Back puts away a drawer the tour
+   opened.
 10. **Pin it open** spotlights the drawer's **Pin** and finishes.
 
 **It shows the drawer in either placement.** Under **Board and Console** the tour borrows the
@@ -854,7 +860,7 @@ the top bar's **Residents** button. That button exists in both placements, after
 and in every top-bar layout, minimized or not, so the landing always has a target.
 The tour is read-only: no profile is duplicated or saved, nothing launches, and Pin is the
 operator's to press. Its one write is giving its announcement back when it is dismissed midway,
-so the startup picker shows it again in the next window. Agent Shepherd's row and the Loop section resolve inside the registered
+so the startup picker shows it again in the next window. Agent Shepherd's row and the Mode card resolve inside the registered
 rail and editor; the **Residents** button is registered by App rather than by the dock that draws
 it, because **Settings > Display** draws a preview top bar whose dock would take the
 registration over.

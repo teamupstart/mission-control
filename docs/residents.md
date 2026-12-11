@@ -150,7 +150,8 @@ live-profile limit. Settings snapshots do not carry them, and a restore never ar
 
 The build includes the [Agent Shepherd instructions](../residents/agent-shepherd.md), the [Bug Fix Inspector instructions](../residents/bug-fix-inspector.md) and the [Sidekick Persona](../personas/sidekick.md). See [`residents/README.md`](../residents/README.md) for how to change or add one.
 
-The **Meet your residents** guided tour walks this page on Agent Shepherd, then opens the
+The **Meet your residents** guided tour walks this page on Agent Shepherd, including the
+**Mode** card and what a loop and [on call](#on-call-residents) each mean, then opens the
 [Residents drawer](#the-residents-drawer) and points at **Pin**. Start it from **Settings > Help &
 tours** or the palette; the startup tour picker announces it once to profiles that predate it.
 See [guided tours](ui.md#meet-your-residents).

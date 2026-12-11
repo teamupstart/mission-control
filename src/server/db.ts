@@ -431,7 +431,10 @@ let db: DatabaseSync | undefined;
 // 126: voice replies in the inbox (`voice_replies`, `reply_mutes`), two new empty tables written only
 //      while the `voice-inbox-replies` flag is on, and the nullable `reports.request_id` a report
 //      binds to the one open operator request it answers. No backfill: nothing was filed before.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 126;
+// 127: a voice Reply's answers (`voice-inbox-replies`): the nullable `voice_replies.follow_up_task_id`
+//      a Start a follow-up task records, and `voice_replies.reply_request_id`, the operator request a
+//      sent reply became, whose answer inherits the Reply's scope. No backfill: neither existed.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 127;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6625,6 +6628,20 @@ function migrate(d: DatabaseSync): void {
   try {
     addColumn(d, "reports", "request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
+  // Schema 127: a Reply's follow-up task and the request its sent reply became (`ReplyManager`).
+  // Nullable, no backfill: a Reply filed before this has neither and offers both answers. One
+  // transaction, so the two columns and their indexes land together.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "voice_replies", "follow_up_task_id", "TEXT");
+    addColumn(d, "voice_replies", "reply_request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}

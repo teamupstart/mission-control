@@ -367,10 +367,11 @@ export const FEATURE_FLAGS = [
     description:
       "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, " +
       "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
+      "answered with a reply or followed up with a new task as a report is, " +
       "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
     stage: "preview",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
-    keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play"],
+    keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
   },
   {
     id: ACHIEVEMENTS_FLAG_ID,

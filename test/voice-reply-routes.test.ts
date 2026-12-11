@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { VoiceInboxEvent } from "../src/shared/voice-answers.ts";
 import type { VoiceReplyItem } from "../src/shared/voice-replies.ts";
-import { act, app, applyFeatureFlagIntent, cards, post, registry, replies, reports, say } from "./helpers/voice-http.ts";
+import { act, app, applyFeatureFlagIntent, cards, post, queued, registry, replies, reports, say } from "./helpers/voice-http.ts";
 import { mockCaptureClock, put } from "./helpers/voice-question.ts";
 
 // The Replies routes and "{name}, mark read" on a Reply (`voice-inbox-replies`), over the daemon's
@@ -33,7 +33,8 @@ const listed = async () => ((await (await get("/api/voice/replies")).json()) as 
 test("every Replies route answers 404 while the feature is off, and reads, mutes and marks read while it is on", async t => {
   seed("off-request");
   for (const [method, path] of [["GET", "/api/voice/replies"], ["POST", "/api/voice/replies/off-request/read"],
-    ["POST", "/api/voice/replies/off-request/play"], ["GET", "/api/voice/replies/mutes"]] as const) {
+    ["POST", "/api/voice/replies/off-request/play"], ["GET", "/api/voice/replies/mutes"],
+    ["POST", "/api/voice/replies/off-request/reply"], ["POST", "/api/voice/replies/off-request/follow-up"]] as const) {
     const response = method === "GET" ? await get(path) : await post(path);
     assert.equal(response.status, 404, path);
   }
@@ -127,4 +128,61 @@ test("{name}, mark read presses the open Reply card's own button", async t => {
   assert.equal(actions[0]!.cardId, "drawn-reply");
   assert.equal(actions[0]!.action, "mark-read");
   assert.ok(replies.get("drawn-reply"), "the write belongs to the button's click");
+});
+
+test("Send reply queues the restated Reply in the agent's outbox as an operator request, and the Reply leaves at once", async t => {
+  enableReplies(t);
+  seed("answered");
+  const removed: string[] = [];
+  t.after(registry.subscribe(event => { if (event.type === "voice_reply_remove") removed.push(event.id); }));
+  const before = queued("Steve").length;
+  const response = await post("/api/voice/replies/answered/reply", { text: "Ship it after the retry." });
+  assert.equal(response.status, 200, await response.clone().text());
+  const body = await response.json() as { reply: VoiceReplyItem; sessionId: string; pendingTurn: { id: string } };
+  assert.equal(body.sessionId, "sdk:Steve");
+  // The session is busy taking nothing here, so the message waits in its outbox: the Reply is handled all the same.
+  assert.equal(queued("Steve").length, before + 1);
+  assert.match(queued("Steve").at(-1)!, /^Reply to your answer, filed just now\.\n\nYour answer:\nCI passed on the branch\.\n\nYour operator's reply:\nShip it after the retry\.$/u);
+  const turn = openDb().prepare("SELECT operator_session_id FROM pending_turns WHERE id = ?").get(body.pendingTurn.id) as { operator_session_id: string | null };
+  assert.equal(turn.operator_session_id, "sdk:Steve", "an operator request, whose answer is tracked and can file");
+  const row = openDb().prepare("SELECT state, handled_by, reply_request_id FROM voice_replies WHERE request_id = 'answered'").get() as Record<string, unknown>;
+  assert.deepEqual({ ...row }, { state: "handled", handled_by: "reply", reply_request_id: body.pendingTurn.id });
+  assert.deepEqual(removed, ["answered"]);
+  assert.deepEqual(await listed(), []);
+
+  assert.equal((await post("/api/voice/replies/answered/reply", { text: "Again" })).status, 409, "a handled Reply is refused");
+  seed("bodies");
+  assert.equal((await post("/api/voice/replies/bodies/reply", { text: "  " })).status, 400, "words are required");
+  const agent = await app.request("/api/voice/replies/bodies/reply", { method: "POST",
+    headers: { host: "localhost", "content-type": "application/json", "x-mission-operation-actor": "agent" }, body: JSON.stringify({ text: "Hi" }) });
+  assert.equal(agent.status, 403, "an agent never replies as the operator");
+  assert.equal(queued("Steve").length, before + 1, "nothing else was sent");
+  assert.ok(replies.get("bodies"));
+});
+
+test("reply, ... and {name}, follow up, ... press a focused Reply card's own reply and follow-up controls", async t => {
+  mockCaptureClock(t);
+  enableReplies(t);
+  seed("live-reply");
+  seed("ended-reply");
+  const windowId = "reply-answers";
+  t.after(registry.voiceRouter!.openCards.connect(windowId));
+  const actions: Array<[string, string, string]> = [];
+  t.after(registry.subscribe(event => { if (event.type === "voice_inbox_action") actions.push([event.cardId, event.action, event.text]); }));
+  const speak = async (words: string) => {
+    await say(words);
+    t.mock.timers.tick(1000);
+    return actions.splice(0);
+  };
+  await put("/api/voice/open-cards", { windowId, focused: true, cards: [
+    { kind: "reply", id: "live-reply", sessionId: "sdk:Steve", focused: true, actions: ["mark-read", "reply"] },
+  ] });
+  assert.deepEqual(await speak("reply, ship it after the retry"), [["live-reply", "reply", "ship it after the retry"]]);
+  assert.deepEqual(await speak("Steve, ship it after the retry"), [["live-reply", "reply", "ship it after the retry"]]);
+  await put("/api/voice/open-cards", { windowId, focused: true, cards: [
+    { kind: "reply", id: "ended-reply", sessionId: "sdk:Steve", focused: true, actions: ["mark-read", "follow-up"] },
+  ] });
+  assert.deepEqual(await speak("Steve, follow up, pin the clock"), [["ended-reply", "follow-up", "pin the clock"]]);
+  assert.deepEqual(await speak("reply, pin the clock"), [["ended-reply", "follow-up", "pin the clock"]]);
+  assert.ok(replies.get("live-reply") && replies.get("ended-reply"), "every write belongs to the card's own button");
 });

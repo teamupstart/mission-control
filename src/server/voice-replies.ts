@@ -1,4 +1,5 @@
-import type { ReportAuthor } from "@shared/reports.ts";
+import { followUpTitle, replyRefusal, replyTarget, reportAgeText, reportAuthorLabel, type ReplyTarget, type ReportAuthor } from "@shared/reports.ts";
+import type { PendingTurn } from "@shared/types.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { directAnswerLine, SPOKEN_REPLY_TAKEAWAY_CHARS } from "@shared/voice-direct-answers.ts";
@@ -11,6 +12,7 @@ import {
   REPLY_MORE_IN_INBOX,
   replyComplete,
   replyPlaybackVersion,
+  replyTitle,
   VOICE_INBOX_REPLIES_FLAG,
   type ReplyHandledBy,
   type ReplyMute,
@@ -21,8 +23,9 @@ import type { VoiceSpeechJob } from "@shared/voice-speech.ts";
 import { DIRECT_ANSWER_FALLBACK } from "@shared/voice-direct-answers.ts";
 import { openDb } from "./db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
+import { FollowUps, type FollowUpOwner, type FollowUpRun, type FollowUpStanding, type FollowUpTaskPort } from "./follow-ups.ts";
 import type { Registry } from "./registry.ts";
-import { sessionReportAuthor } from "./reports.ts";
+import { sessionReportAuthor, type SubmitOperatorTurn } from "./reports.ts";
 import { unref } from "./util/timers.ts";
 import { resolveSpeaker } from "./voice/announcements.ts";
 import { getVoiceConfig, onVoiceConfigChanged } from "./voice/config.ts";
@@ -44,7 +47,15 @@ import { speakerStore, type SpeakerStore } from "./voice/speakers.ts";
  *   unless the line finished, was complete under O1 and filing is `unspoken`. A deadline, or a
  *   restart, files it: a line cut off by a restart was not fully spoken.
  * - `filed`: in the Replies section until handled.
- * - `handled`: marked read, or replaced by a report bound to its request. Out of the inbox.
+ * - `handled`: marked read, replaced by a report bound to its request, answered with a reply the
+ *   outbox accepted, or followed up with a dispatched task. Out of the inbox.
+ *
+ * A Reply is answered the way a report is. **Send reply** delivers the operator's words through
+ * the agent's outbox as an operator request that names and restates the Reply, and handles it the
+ * moment the outbox accepts; that request is recorded as `reply_request_id`, and its answer is in
+ * scope whenever the Reply's own request is, so it files as a fresh row. **Start a follow-up task**
+ * runs on the follow-up state machine reports share (`follow-ups.ts`), and a cancelled or
+ * never-started deleted task reopens the Reply only while it is inside its retention cap.
  *
  * Every row is hard-deleted, with SQLite's secure delete, once its filing time (or staging time for
  * a row never filed) is older than `replyRetentionDays`, handled or not. The sweep runs at
@@ -84,6 +95,57 @@ interface Row {
   confirmed_at: number | null;
   outcome_deadline: number | null;
   filed_at: number | null;
+  handled_by: ReplyHandledBy | null;
+  follow_up_task_id: string | null;
+  reply_request_id: string | null;
+}
+
+/** How far a chain of replies to Replies is followed when deciding scope. Rows are capped by retention anyway. */
+const SCOPE_CHAIN_LIMIT = 32;
+
+/** Why a Reply's reply was refused, with its status. */
+export class ReplyRefusal extends Error {
+  constructor(message: string, readonly status: 404 | 409) {
+    super(message);
+  }
+}
+
+const NOT_LISTED = "This reply is not in the inbox.";
+
+/**
+ * The message a reply delivers: a line naming the Reply it answers by its age, the written reply
+ * restated, then the operator's words. Self-contained, as a report reply is, so the agent needs no
+ * memory of its answer to act on the reply.
+ */
+export function voiceReplyText(reply: Pick<VoiceReplyItem, "text" | "truncated" | "filedAt">, words: string, now: number): string {
+  return [
+    `Reply to your answer, filed ${reportAgeText(reply.filedAt, now)}.`,
+    "",
+    "Your answer:",
+    reply.text.trim(),
+    ...(reply.truncated ? ["", "(Your answer was longer than the inbox keeps. Only its start is restated here.)"] : []),
+    "",
+    "Your operator's reply:",
+    words.trim(),
+  ].join("\n");
+}
+
+/**
+ * A follow-up task's intent from a Reply: the operator's words, then the written reply as context.
+ * The session that wrote it has ended, so the new session reads everything it needs here.
+ */
+export function voiceReplyFollowUpIntent(reply: Pick<VoiceReplyItem, "text" | "truncated" | "author">, words: string): string {
+  return [
+    words.trim(),
+    "",
+    `This follows up a reply that ${reply.author.name} wrote before its session ended. ` +
+      "That session is not resumed; this is a new task, and the reply below is its context.",
+    "",
+    "Reply:",
+    "",
+    reply.text.trim(),
+    ...(reply.truncated ? ["", "(The reply was longer than the inbox keeps. Only its start is here.)"] : []),
+  ].join("\n");
 }
 
 export interface ReplyTimers {
@@ -179,6 +241,7 @@ function item(row: Row): VoiceReplyItem {
     truncated: !!row.truncated,
     playable: replyPlaybackVersion({ takeaway: row.takeaway, spokenAnswer: row.spoken_answer }) !== null,
     filedAt: Number(row.filed_at),
+    followUpTaskId: row.state === "filed" ? row.follow_up_task_id : null,
   };
 }
 
@@ -200,6 +263,9 @@ export class ReplyManager {
   private readonly deadlines = new Map<string, unknown>();
   private wasEnabled: boolean;
   private retentionDays: number;
+  /** Start a follow-up task, on the state machine Replies share with reports. */
+  private readonly followUps: FollowUps<Row>;
+  private readonly stopTasks: () => void;
 
   constructor(private readonly registry: Registry, private readonly options: ReplyManagerOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -225,11 +291,17 @@ export class ReplyManager {
       this.guard("retention", () => this.sweep());
     });
     this.sweepTimer = this.timers.set(() => this.hourly(), SWEEP_EVERY_MS);
+    // A Reply's follow-up follows its task, as a report's does, with the flag on or off, so a
+    // Reply is right the moment the preview is on again. Checked once now for anything that
+    // changed while the daemon was down; a deleted Reply's task outlives it.
+    this.followUps = new FollowUps(registry, this.followUpOwner());
+    this.stopTasks = this.followUps.watch();
   }
 
   stop(): void {
     this.stopFlags();
     this.stopConfig();
+    this.stopTasks();
     this.timers.clear(this.sweepTimer);
     if (this.walTimer !== undefined) this.timers.clear(this.walTimer);
     this.walTimer = undefined;
@@ -319,7 +391,7 @@ export class ReplyManager {
     // A typed request is in the default scope only once one of its lines was handed off. The final
     // line's words are said only if it is handed off, so they assume it will be.
     const scope = settings().replyScope;
-    if (delivery.channel !== "voice" && scope === "voice") return this.drop(requestId);
+    if (delivery.channel !== "voice" && scope === "voice" && !this.inheritsScope(requestId)) return this.drop(requestId);
     if (this.reportBound(requestId)) return this.drop(requestId);
     const speaker = resolveSpeaker(this.registry, this.speakers, { sessionId });
     const written = boundedReplyText(final.text);
@@ -366,8 +438,9 @@ export class ReplyManager {
     };
     const generation = this.generation;
     const active = () => this.enabled && this.generation === generation;
-    // A scope narrowed to spoken requests while a typed request's line waits files nothing for it.
-    const fileable = () => active() && (delivery.channel === "voice" || settings().replyScope !== "voice");
+    // A scope narrowed to spoken requests while a typed request's line waits files nothing for it,
+    // unless it is a reply to a Reply whose own request is still in scope.
+    const fileable = () => active() && (delivery.channel === "voice" || settings().replyScope !== "voice" || this.inheritsScope(requestId));
     return {
       // Read at every render: once the preview is off nothing files, so a queued line goes back to
       // the legacy words rather than pointing at an inbox Reply that will not exist; out of scope,
@@ -414,14 +487,35 @@ export class ReplyManager {
       .get(announcementKey.start(speakerKey, requestId), announcementKey.final(speakerKey, requestId));
   }
 
+  /**
+   * Whether a request is in the current scope: a voice request always, a typed one under `all`, or
+   * under `voice-and-cued` once one of its lines was handed off. A reply sent from a Reply inherits:
+   * it is in scope whenever the Reply it answers is (`inheritsScope`).
+   */
+  private inScope(requestId: string, channel: string | null, speakerKey: string | null, depth = 0): boolean {
+    const scope = settings().replyScope;
+    if (channel === "voice" || scope === "all") return true;
+    if (scope === "voice-and-cued" && !!speakerKey && this.cued(requestId, speakerKey)) return true;
+    return this.inheritsScope(requestId, depth);
+  }
+
+  /**
+   * Whether this request is a reply sent from a Reply (its `reply_request_id`) whose own request is
+   * in scope now. Followed up a chain of replies to Replies, so the answer to an inbox reply to a
+   * filed answer to an inbox reply still files. A Reply deleted at its cap passes nothing on.
+   */
+  private inheritsScope(requestId: string, depth = 0): boolean {
+    if (depth >= SCOPE_CHAIN_LIMIT) return false;
+    const parent = openDb().prepare("SELECT request_id, channel, speaker_key FROM voice_replies WHERE reply_request_id = ? LIMIT 1")
+      .get(requestId) as { request_id: string; channel: string | null; speaker_key: string | null } | undefined;
+    return !!parent && this.inScope(parent.request_id, parent.channel, parent.speaker_key, depth + 1);
+  }
+
   /** File a confirmed row, or discard it when it is out of scope or a report now stands in for it. */
   private fileRow(requestId: string): void {
     const row = readRow(requestId);
     if (!row || (row.state !== "staged" && row.state !== "awaiting-outcome") || row.confirmed_at === null) return;
-    const scope = settings().replyScope;
-    const inScope = row.channel === "voice" || scope === "all" ||
-      (scope === "voice-and-cued" && !!row.speaker_key && this.cued(requestId, row.speaker_key));
-    if (!inScope || this.reportBound(requestId)) return this.discard(requestId);
+    if (!this.inScope(requestId, row.channel, row.speaker_key) || this.reportBound(requestId)) return this.discard(requestId);
     const filed = openDb().prepare(`UPDATE voice_replies SET state = 'filed', filed_at = ?, outcome_deadline = NULL
       WHERE request_id = ? AND state IN ('staged', 'awaiting-outcome') RETURNING *`).get(this.now(), requestId) as Row | undefined;
     if (filed) this.registry.upsertVoiceReply(item(filed));
@@ -491,6 +585,129 @@ export class ReplyManager {
       WHERE request_id = ? AND state = 'filed'`).run(this.now(), by, requestId).changes > 0;
     if (changed) this.registry.removeVoiceReply(requestId);
     return changed;
+  }
+
+  // ---- answering a Reply ----
+
+  /** Where a reply to this Reply goes now: the rule a report card draws from (`replyTarget`). */
+  replyTargetFor(reply: VoiceReplyItem): ReplyTarget {
+    return replyTarget(reply, this.registry.liveSessions(), this.registry.listResidentRuns());
+  }
+
+  /**
+   * Send reply: deliver the operator's words as an operator request that names and restates the
+   * Reply, through the agent's outbox, and handle the Reply the moment the outbox accepts it. A
+   * busy session queues the message and the Reply is handled all the same; a target that cannot
+   * take it refuses, and the Reply stays. The request the outbox assigned is recorded on the Reply,
+   * so its answer is in scope whenever the Reply's own request is, and files as a fresh row.
+   */
+  reply(requestId: string, words: string, submit: SubmitOperatorTurn): { reply: VoiceReplyItem; sessionId: string; pendingTurn: PendingTurn | null } {
+    const row = this.enabled ? readRow(requestId) : undefined;
+    if (!row || (row.state !== "filed" && row.state !== "handled")) throw new ReplyRefusal(NOT_LISTED, 404);
+    if (row.state === "handled") throw new ReplyRefusal("This reply has already left the inbox.", 409);
+    const reply = item(row);
+    const target = this.replyTargetFor(reply);
+    if (target.kind !== "live") throw new ReplyRefusal(replyRefusal(target, reportAuthorLabel(reply.author)), 409);
+    const sent = submit(target.sessionId, voiceReplyText(reply, words, this.now()));
+    if (!sent.ok) throw new ReplyRefusal(sent.error ?? "the message could not be queued", 409);
+    // Accepted: handled now, whatever happens to the message next, and the request it became is
+    // the one whose answer inherits this Reply's scope.
+    const pendingTurn = sent.pendingTurn ?? null;
+    const handled = openDb().prepare(`UPDATE voice_replies SET state = 'handled', handled_at = ?, handled_by = 'reply', reply_request_id = ?
+      WHERE request_id = ? AND state = 'filed'`).run(this.now(), pendingTurn?.id ?? null, requestId).changes > 0;
+    if (handled) this.registry.removeVoiceReply(requestId);
+    return { reply, sessionId: target.sessionId, pendingTurn };
+  }
+
+  /**
+   * Start a follow-up task for a Reply whose agent has ended: a new task in the Reply's recorded
+   * repository, with the operator's words and the written reply as its intent. The report rules,
+   * on the same state machine: words required, created once, dispatched, Retry on a failed
+   * dispatch, a resident told to relaunch. A dispatched follow-up handles the Reply.
+   */
+  async followUp(requestId: string, words: string, port: FollowUpTaskPort): Promise<FollowUpRun<VoiceReplyItem>> {
+    if (!this.enabled) return { ok: false, status: 404, error: NOT_LISTED, item: null, taskId: null };
+    const outcome = await this.followUps.run(requestId, words, port);
+    const reply = outcome.item ? item(outcome.item) : null;
+    return outcome.ok ? { ok: true, item: reply!, taskId: outcome.taskId } : { ...outcome, item: reply };
+  }
+
+  /**
+   * The `voice_replies` table's half of the follow-up state machine (`follow-ups.ts`). A Reply
+   * waits while filed, is followed up when handled by `follow-up`, and is cleared when handled any
+   * other way. Rows not yet filed are never follow-up items. Going back to the inbox (a cancelled
+   * task, or a failed launch) happens only inside the Reply's retention cap: past it, the row is
+   * the sweep's to delete, and a follow-up task outlives it.
+   */
+  private followUpOwner(): FollowUpOwner<Row> {
+    const standing = (where: FollowUpStanding) => where === "waiting" ? "state = 'filed'"
+      : where === "followed-up" ? "(state = 'handled' AND handled_by = 'follow-up')"
+        : "(state = 'handled' AND handled_by IS NOT 'follow-up')";
+    const withinCap = () => this.now() - settings().replyRetentionDays * REPLY_DAY_MS;
+    return {
+      get: (id) => {
+        const row = readRow(id);
+        return row && (row.state === "filed" || row.state === "handled") ? row : null;
+      },
+      subject: (row) => {
+        const reply = item(row);
+        return {
+          followUpTaskId: row.follow_up_task_id,
+          standing: row.state === "filed" ? "waiting" : row.handled_by === "follow-up" ? "followed-up" : "cleared",
+          author: reply.author,
+          repository: row.repository,
+        };
+      },
+      target: (row) => this.replyTargetFor(item(row)),
+      request: (row, words) => {
+        const reply = item(row);
+        return {
+          repository: row.repository!,
+          originalTaskId: row.task_id,
+          intent: voiceReplyFollowUpIntent(reply, words),
+          title: followUpTitle({ title: replyTitle(reply.text) }),
+        };
+      },
+      refuseNew: () => null,
+      recording: (taskId, standings) => (openDb()
+        .prepare(`SELECT request_id FROM voice_replies WHERE follow_up_task_id = ? AND (${standings.map(standing).join(" OR ")})`)
+        .all(taskId) as Array<{ request_id: string }>).map(row => row.request_id),
+      tracked: () => (openDb()
+        .prepare(`SELECT DISTINCT follow_up_task_id FROM voice_replies WHERE follow_up_task_id IS NOT NULL
+          AND (state = 'filed' OR (state = 'handled' AND handled_by = 'follow-up'))`)
+        .all() as Array<{ follow_up_task_id: string }>).map(row => row.follow_up_task_id),
+      stamp: (id, taskId) => openDb()
+        .prepare("UPDATE voice_replies SET follow_up_task_id = ? WHERE request_id = ? AND state = 'filed' AND follow_up_task_id IS NULL")
+        .run(taskId, id).changes > 0,
+      markFollowedUp: (id) => { this.handle(id, "follow-up"); },
+      reopen: (id) => {
+        const reopened = openDb().prepare(`UPDATE voice_replies SET state = 'filed', handled_at = NULL, handled_by = NULL
+          WHERE request_id = ? AND state = 'handled' AND handled_by = 'follow-up' AND filed_at > ?`).run(id, withinCap()).changes > 0;
+        if (reopened) this.publishReply(id);
+      },
+      forget: (id, taskId) => {
+        const changed = openDb().prepare(`UPDATE voice_replies SET follow_up_task_id = NULL,
+            state = CASE WHEN handled_by = 'follow-up' AND filed_at > ? THEN 'filed' ELSE state END,
+            handled_at = CASE WHEN handled_by = 'follow-up' AND filed_at > ? THEN NULL ELSE handled_at END,
+            handled_by = CASE WHEN handled_by = 'follow-up' AND filed_at > ? THEN NULL ELSE handled_by END
+          WHERE request_id = ? AND follow_up_task_id = ?`).run(withinCap(), withinCap(), withinCap(), id, taskId).changes > 0;
+        if (changed) this.publishReply(id);
+      },
+      publish: (id) => this.publishReply(id),
+      text: {
+        missing: NOT_LISTED,
+        alreadyCleared: "This reply has already left the inbox.",
+        noRepository: "This reply recorded no repository, so a follow-up task cannot be started from it.",
+        alreadyStarted: "a follow-up task was already started for this reply",
+      },
+    };
+  }
+
+  /** Tell every window how a Reply stands: listed while filed. A handled one was removed when it was handled. */
+  private publishReply(requestId: string): void {
+    if (!this.enabled) return;
+    const row = readRow(requestId);
+    if (row?.state === "filed") this.registry.upsertVoiceReply(item(row));
   }
 
   // ---- Play ----

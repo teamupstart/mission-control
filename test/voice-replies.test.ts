@@ -115,7 +115,7 @@ test("the covers request line is written and read back only as a candidate varia
 function reply(id: string, speaker: string, filedAt: number): VoiceReplyItem {
   return { id, sessionId: speaker.slice("session:".length), taskId: null, repository: null,
     author: { key: speaker, name: speaker.slice("session:".length), residentProfileId: null }, voiceId: "supertonic-3/F1",
-    channel: "voice", text: "Reply " + id, truncated: false, playable: true, filedAt };
+    channel: "voice", text: "Reply " + id, truncated: false, playable: true, filedAt, followUpTaskId: null };
 }
 
 test("Replies fold one row per speaker before Reports, count toward to read only, and only a Replies mute hides them (R8)", () => {

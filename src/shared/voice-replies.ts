@@ -168,6 +168,11 @@ export interface VoiceReplyItem {
   /** Whether a spoken version was stored, so Play can be offered. */
   playable: boolean;
   filedAt: number;
+  /**
+   * The follow-up task Start a follow-up task created, while the Reply still waits: its dispatch
+   * failed or is held, so the card offers Retry, which dispatches that same task. Null otherwise.
+   */
+  followUpTaskId: string | null;
 }
 
 /** A speaker whose Replies are muted: hidden from the section and the figure, never marked read. */
@@ -177,8 +182,8 @@ export interface ReplyMute {
   mutedAt: number;
 }
 
-/** How a Reply left the inbox. Phase 4 adds a sent reply and a dispatched follow-up. */
-export const REPLY_HANDLED_BY = ["read", "report"] as const;
+/** How a Reply left the inbox: Mark read, a report bound to its request, a sent reply, or a dispatched follow-up task. */
+export const REPLY_HANDLED_BY = ["read", "report", "reply", "follow-up"] as const;
 export type ReplyHandledBy = (typeof REPLY_HANDLED_BY)[number];
 
 export const ReplyMuteRequestSchema = z.object({ sourceKey: SpeakerSourceKeySchema }).strict();

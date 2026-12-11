@@ -5,10 +5,12 @@ reference when you need the underlying behavior or configuration.
 
 ## The daemon will not start because port 7317 is already in use
 
-Mission Control's daemon uses port 7317 by default. First run `make status` to see
-whether the expected daemon already owns that port. If this checkout started a
-background daemon that you want to replace, run `make down`, then start the service
-again. Use `make logs` when the daemon did not bind so you can see its startup error.
+Mission Control's daemon uses port 7317 by default. First run `make status` to find the
+process id listening on that port. It does not say which checkout started that daemon, so check
+with `lsof -a -p <pid> -d cwd`. To replace only that daemon, stop it with `kill <pid>`, then
+start the service again. `make down` and `make up` stop the background daemons of every
+checkout, because they match any `src/server/index.ts` process. Use `make logs` when the daemon
+did not bind so you can see its startup error.
 
 Do not casually start a second daemon on another port. The default port bind is also
 not the state ownership boundary; a daemon with an isolated home and a different port can

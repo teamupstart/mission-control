@@ -20,14 +20,13 @@ export function slug(heading) {
     .replace(/[^\p{L}\p{N}_-]/gu, "");
 }
 
-/** Every anchor a link may name: each heading's slug and each explicit `<a id>`. */
+/**
+ * Every anchor a link may name: each heading's anchor as `markdownSections` resolves it (outside
+ * fenced code, with the `-1`, `-2` suffix of a repeated heading) and each explicit `<a id>`.
+ */
 export function anchors(markdown) {
-  const result = new Set();
-  for (const line of markdown.split("\n")) {
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (heading) result.add(slug(heading[2]));
-    for (const match of line.matchAll(/<a\s+[^>]*\bid=["']([^"']+)["'][^>]*>/gi)) result.add(match[1]);
-  }
+  const result = new Set(markdownSections(markdown).map((section) => section.anchor));
+  for (const match of markdown.matchAll(/<a\s+[^>]*\bid=["']([^"']+)["'][^>]*>/gi)) result.add(match[1]);
   return result;
 }
 

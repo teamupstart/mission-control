@@ -16,6 +16,7 @@ const {
 const { COPILOT_DIGEST, COPILOT_DIGEST_HASH } = await import("../src/server/copilot/knowledge.generated.ts");
 const { COPILOT_BYTES_PER_TOKEN, COPILOT_DIGEST_TOKEN_CAP, CopilotDocsIndexSchema, estimateCopilotTokens } = await import("../src/shared/copilot.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+const { anchors } = await import("../scripts/doc-anchors.mjs");
 
 const fixtures: string[] = [];
 after(() => {
@@ -90,6 +91,48 @@ test("a recipe citing an anchor the docs no longer have fails the build", () => 
     (error: unknown) => error instanceof CopilotKnowledgeError
       && error.problems.some((problem) => problem.includes("turning-it-off is not an anchor")),
   );
+});
+
+test("recipe citations follow the docs index's anchors: fenced lines are not headings, repeats take -1", () => {
+  const guide = "# Guide\n\n## Install\n\n```sh\n# install the app\nnpm install\n```\n\n## Install\n\nAgain.\n";
+  const dir = fixtureRoot({
+    "docs/guide.md": guide,
+    "copilot/recipes/repeat.md": "# How do I install it again?\n\n1. Install.\n\nSource: docs/guide.md#install-1\n",
+    "copilot/recipes/fenced.md": "# How do I install the app?\n\n1. Install.\n\nSource: docs/guide.md#install-the-app\n",
+  });
+  const problems: string[] = [];
+  readCopilotRecipes(dir, problems);
+  assert.deepEqual(problems, ["copilot/recipes/fenced.md: docs/guide.md#install-the-app is not an anchor in docs/guide.md"]);
+  const keys = new Set(CopilotDocsIndexSchema.parse(renderCopilotDocsIndex(dir)).sections.map((section) => section.key));
+  assert.ok(keys.has("docs/guide.md#install-1"));
+  assert.ok(!keys.has("docs/guide.md#install-the-app"));
+  assert.deepEqual([...anchors(`${guide}<a id="custom"></a>\n`)].sort(), ["custom", "guide", "install", "install-1"]);
+});
+
+test("an intro stops at the first subheading, never at a `#` line inside fenced code", () => {
+  const dir = fixtureRoot({
+    "docs/guide.md": "# Guide\n\n## Setup\n\nRun this:\n\n```sh\n# install the app\nnpm install\n```\n\nThen open it.\n\n### Details\n\nNot in the intro.\n",
+  });
+  const { digest } = renderCopilotKnowledge({
+    root: dir,
+    manifest: { sections: [{ id: "setup", title: "Setup", budgetTokens: 1_000, source: { doc: "docs/guide.md", anchors: [{ anchor: "setup", intro: true }] } }] },
+  });
+  assert.match(digest, /```sh\n# install the app\nnpm install\n```\n\nThen open it\./);
+  assert.doesNotMatch(digest, /Not in the intro/);
+});
+
+test("the docs map labels each guide as docs/README.md links it, else by its first level-1 heading", () => {
+  const dir = fixtureRoot({
+    "docs/README.md": "# Docs\n\n- [User interface](ui.md): every screen.\n",
+    "docs/ui.md": "# Dialog keyboard actions\n\nText.\n\n# The Line\n\nMore.\n",
+    "docs/notes.md": "## Aside\n\n# Spike notes\n\nText.\n",
+  });
+  const { digest } = renderCopilotKnowledge({
+    root: dir,
+    manifest: { sections: [{ id: "docs", title: "Docs", budgetTokens: 1_000, source: { registry: "docs" } }] },
+  });
+  assert.match(digest, /- `docs\/ui\.md`: User interface\n/);
+  assert.match(digest, /- `docs\/notes\.md`: Spike notes\n/);
 });
 
 test("a section over its budget fails, naming the section", () => {

@@ -175,10 +175,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
   // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
   // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
+  // Copilot's docs lookup adds POST /mcp/copilot/docs/search and POST /mcp/copilot/docs/read,
+  // which answer 404 with `copilot` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 572);
+  assert.equal(others.length, 574);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a5343099c36571283d903635eae6c08b8afc42ab208ddb3cb3b883573c6f76a3");
+    "be30d8fb581f6a4b6c9e63e74945623ea93896efac132554720e0b10ae607664");
 });
 
 function sourceFiles(dir: string): string[] {

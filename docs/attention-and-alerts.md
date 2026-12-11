@@ -422,9 +422,16 @@ opens in the pane with its card and controls, so answering, **Mark read**, **Acc
   snoozed rows included. Only a submit that leaves nothing at all closes the inbox. A question
   moved to chat is settled here like any other answer: the inbox does not leave for the
   conversation, as the review modal does.
-- **Moving around.** Click a row, or press **J** for the next row and **K** for the previous one
-  (not while typing in a field). The arrow keys move through the list when it has focus.
-  **Previous** and **Next** in the pane do the same, and **Up next** lists the next two rows.
+- **Moving around.** Click a row, or press **J** or **Down** for the next row and **K** or **Up**
+  for the previous one. They work from anywhere in the inbox: the tabs, the list, the pane or the
+  Close button, and the selection and keyboard focus follow. They stay out of the way while you
+  type in a text box, select or editable field, when **Cmd**, **Ctrl**, **Alt** (or **Shift**, for
+  the arrows) is held, and in controls that use the arrows themselves (a menu, a radio group, or a
+  code block you have focused that scrolls). **Left** and **Right** stay the tabs' own. In the pane
+  the arrows change the item rather than scroll it, and keyboard focus moves to the selected row;
+  click into the pane or use the mouse wheel to scroll a long report, then **Page Up**,
+  **Page Down** or **Space**. **Previous** and **Next** in the pane do the same, and **Up next**
+  lists the next two rows.
 - **Tabs.** **All**, **To answer** (everything owed, including rows that open elsewhere), **To
   read** (reports) and **Snoozed**, each with its count.
 - **Reports opened from a notification.** A report the inbox already lists, or an earlier version

@@ -1855,7 +1855,8 @@ preview on or off, so turning it off never stretches retention. Lowering the set
 once; raising it extends only the rows still present. Deletes use SQLite secure delete, and about
 a second later the write-ahead log is checkpointed and truncated, so the deleted text leaves the live
 database files too. Another connection's read blocks that checkpoint; it is tried again every 30
-seconds until it succeeds. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
+seconds until it succeeds, and the daemon schedules one at every start, so a checkpoint the
+previous daemon could not finish is not lost. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
 
 | Content | Stored | Passes through | Never reaches |
 | --- | --- | --- | --- |

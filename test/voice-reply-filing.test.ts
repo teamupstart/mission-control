@@ -253,6 +253,15 @@ test("deleted Reply text leaves the write-ahead log: one checkpoint follows dele
   const wal = openDb().location() + "-wal";
   checkpoint()[0]!.fn();
   assert.equal((await import("node:fs")).statSync(wal).size, 0, "the log holding the deleted frames is truncated");
+
+  // A checkpoint still pending when the daemon stopped is lost with it: the next start schedules one
+  // even when its sweep deletes nothing.
+  f.replies.stop();
+  const startTimers: Array<{ ms: number }> = [];
+  const restarted = new ReplyManager(f.registry, { now: () => f.clock.now,
+    timers: { set: (_fn, ms) => { startTimers.push({ ms }); return startTimers.length; }, clear: () => {} } });
+  t.after(() => restarted.stop());
+  assert.equal(startTimers.filter(timer => timer.ms === 1_000).length, 1, "startup schedules a checkpoint");
 });
 
 test("startup deletes an awaiting row older than the cap before it would file it", async t => {

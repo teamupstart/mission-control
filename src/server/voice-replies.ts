@@ -209,10 +209,12 @@ export class ReplyManager {
     this.retentionDays = settings().replyRetentionDays;
     // Startup, before anything can read: whatever passed the cap while the daemon was down goes
     // first, so recovery cannot restart an expired row's age; then a row still awaiting its line's
-    // outcome when the daemon stopped was not fully spoken, so it files.
+    // outcome when the daemon stopped was not fully spoken, so it files. A checkpoint still pending
+    // or blocked when the last daemon stopped is lost with it, so one is always scheduled here.
     this.guard("startup", () => {
       this.sweep();
       if (this.wasEnabled) this.fileAwaitingAtStartup();
+      this.emptyWalSoon();
     });
     if (this.wasEnabled) this.publishAll();
     this.stopFlags = onFeatureFlagsChanged(() => this.flagsChanged());

@@ -1,6 +1,6 @@
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { TOUR_CONTENT_SOURCES } from "./content.generated.ts";
-import type { TourId, TourStep, TourStopDetail } from "./contracts.ts";
+import type { TourId, TourStep, TourStopDetail, TourStopDetailKind } from "./contracts.ts";
 
 export interface TourStageContent {
   title: string;
@@ -17,8 +17,14 @@ export class TourContentError extends Error {}
 
 const STAGE_MARKER = /^<!--\s*stage:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->$/;
 const DETAIL = /^-\s+\*\*(.+?):\*\*\s+(.+)$/;
-/** A trailing `<!-- requires: <id> -->` on a definition entry: shown only while `<id>` is on. */
-const REQUIRES = /\s*<!--\s*requires:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->$/;
+/**
+ * One trailing `<!-- key: value -->` annotation on a definition entry. An entry may end with
+ * several; they are read from the end. `requires: <id>` shows the entry only while that
+ * integration is on; `kind: speech | action` says whether its description is words to say or
+ * something to do; `mode: <id>` shows it only in that mode of the page that draws it.
+ */
+const ANNOTATION = /\s*<!--\s*([a-z]+):\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->$/;
+const DETAIL_KINDS: readonly TourStopDetailKind[] = ["speech", "action"];
 
 /**
  * Which optional integrations this build offers, by the id a tour entry names in `requires`.
@@ -69,19 +75,42 @@ function parseStageBody(
     const match = DETAIL.exec(line);
     if (match) {
       readingDetails = true;
-      const required = REQUIRES.exec(match[2]!);
-      if (required) {
+      let rest = match[2]!;
+      const notes = new Map<string, string>();
+      for (let note = ANNOTATION.exec(rest); note; note = ANNOTATION.exec(rest)) {
+        if (notes.has(note[1]!)) {
+          throw new TourContentError(`tour ${slug} stage ${stageId} repeats the ${note[1]} annotation`);
+        }
+        notes.set(note[1]!, note[2]!);
+        rest = rest.slice(0, note.index);
+      }
+      for (const key of notes.keys()) {
+        if (key !== "requires" && key !== "kind" && key !== "mode") {
+          throw new TourContentError(`tour ${slug} stage ${stageId} has unknown annotation ${key}`);
+        }
+      }
+      const required = notes.get("requires");
+      if (required !== undefined) {
         // Own keys only: an inherited name such as `constructor` is not a requirement.
-        const offered = Object.hasOwn(requirements, required[1]!) ? requirements[required[1]!] : undefined;
+        const offered = Object.hasOwn(requirements, required) ? requirements[required] : undefined;
         if (offered === undefined) {
           throw new TourContentError(
-            `tour ${slug} stage ${stageId} requires unknown integration ${required[1]}`,
+            `tour ${slug} stage ${stageId} requires unknown integration ${required}`,
           );
         }
         if (!offered) continue;
       }
-      const description = (required ? match[2]!.slice(0, required.index) : match[2]!).trim();
-      details.push({ label: match[1]!.trim(), description });
+      const kind = notes.get("kind");
+      if (kind !== undefined && !(DETAIL_KINDS as readonly string[]).includes(kind)) {
+        throw new TourContentError(`tour ${slug} stage ${stageId} has unknown kind ${kind}`);
+      }
+      const mode = notes.get("mode");
+      details.push({
+        label: match[1]!.trim(),
+        description: rest.trim(),
+        ...(kind !== undefined && { kind: kind as TourStopDetailKind }),
+        ...(mode !== undefined && { mode }),
+      });
       continue;
     }
     if (BULLET.test(line)) {

@@ -1122,7 +1122,8 @@ export class VoiceRouter {
       if (inbox !== false) return inbox;
       const routed = cardFill && named ? false : this.routeQuestion(utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
       if (routed !== false) return routed;
-      const fill = !fillerOnly && !options.practice && cardFill ? this.cardFill(utterance, decision) : undefined;
+      const fill = !fillerOnly && !options.practice && (cardFill || this.practiceQuestionFocused(roster))
+        ? this.cardFill(utterance, decision) : undefined;
       if (fill) {
         // Fixed phrases fill directly. Other speech for a plan form goes to the decision model with the whole form.
         const filled = this.routeInbox(fill.utterance, decision, entry, time, options.heldSends, roster, options.practice,
@@ -1548,6 +1549,17 @@ export class VoiceRouter {
     const card: VoiceCard = { id: entry.id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule,
       parts: [{ target: null, text: entry.text }], candidates: candidates.map(agentRow) };
     this.openCard({ entry, card, time, message: entry.text, pickTargets: candidates, choicesOfferedAt: laterTime(time, this.now()) });
+  }
+
+  /**
+   * Whether the focused card is a voice practice agent's question. Card fill without a name is a
+   * preview, but the practice question is the practice's own: it takes the option alone either way.
+   */
+  private practiceQuestionFocused(roster: readonly SpokenName[]): boolean {
+    const report = this.openCards.current;
+    const card = report && focusedVoiceCard(report.cards);
+    if (card?.kind !== "question") return false;
+    return !!roster.find(target => target.sessionId === card.sessionId)?.practice;
   }
 
   /**

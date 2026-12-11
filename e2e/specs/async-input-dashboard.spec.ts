@@ -413,7 +413,7 @@ test("the Residents drawer lists a working resident's question under Needs you w
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
     // A long cadence keeps the resident between steps rather than iterating under the test.
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "launch-linter-watcher" });
   await expect.poll(() => waitingResidents(daemon), { timeout: 60_000 }).toBe(1);

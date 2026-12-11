@@ -1228,15 +1228,16 @@ const CHECKOUT_INDEX_LIMIT = 8 * 1024 * 1024;
 const CHECKOUT_LISTING_LIMIT = 16 * 1024 * 1024;
 /** How many tracked paths one comparison may look up in the remnant. */
 const CHECKOUT_ENTRY_LIMIT = 5_000;
-/** The index keeps the low 32 bits of a file's device and inode. */
+/** The index keeps the low 32 bits of a file's device and inode, and of its ctime seconds. */
 const INDEX_STAT_MASK = 0xffffffffn;
+const NS_PER_SECOND = 1_000_000_000n;
 
 type CheckoutComparison =
   | { outcome: "holds"; why?: never }
   | { outcome: "none"; why?: never }
   | { outcome: "skipped"; why: string };
 
-type IndexEntry = { path: string; dev: bigint; ino: bigint };
+type IndexEntry = { path: string; dev: bigint; ino: bigint; ctimeNs: bigint };
 /** What an index lists, within the budget: its first entries, or why it could not be listed. */
 type IndexListing = { entries: IndexEntry[]; truncated: boolean } | { skipped: string };
 
@@ -1252,8 +1253,8 @@ const INDEX_LISTINGS_KEPT = 16;
 /**
  * Whether a held remnant holds, right now, at least one file its registration's checkout
  * wrote: a tracked path whose device and inode are the ones git recorded when it wrote that
- * file. Evidence about files only, for the operator's diagnostic; git records nothing about the
- * directory.
+ * file, and that was born no later than git last recorded it. Evidence about files only, for
+ * the operator's diagnostic; git records nothing about the directory.
  *
  * The registration's `index` is read through the held registration directory and handed to
  * git as a private copy, so git parses it (every index version and object format) without
@@ -1272,9 +1273,7 @@ async function compareWithCheckout(
   if ("skipped" in listing) return { outcome: "skipped", why: listing.skipped };
   for (const entry of listing.entries) {
     const stat = trackedFileStat(tree, entry.path);
-    if (stat && (stat.dev & INDEX_STAT_MASK) === entry.dev && (stat.ino & INDEX_STAT_MASK) === entry.ino) {
-      return { outcome: "holds" };
-    }
+    if (stat && isRecordedFile(stat, entry)) return { outcome: "holds" };
   }
   return listing.truncated
     ? { outcome: "skipped", why: `more than ${CHECKOUT_ENTRY_LIMIT} tracked files to compare` }
@@ -1352,24 +1351,41 @@ async function parseIndex(repoRoot: string, index: Buffer, execute: typeof run):
  * kept: each path ends in NUL, and is followed by exactly five newline-ended stat lines -
  * ctime, mtime, dev and ino, uid and gid, size and flags.
  */
-function* indexEntries(listing: string): Generator<{ path: string; dev: bigint; ino: bigint }> {
+function* indexEntries(listing: string): Generator<IndexEntry> {
   let cursor = 0;
   while (cursor < listing.length) {
     const end = listing.indexOf("\0", cursor);
     if (end < 0) return;
     const path = listing.slice(cursor, end);
     let next = end + 1;
+    let ctimeLine = "";
     let statLine = "";
     for (let line = 0; line < 5; line++) {
       const newline = listing.indexOf("\n", next);
       if (newline < 0) return;
+      if (line === 0) ctimeLine = listing.slice(next, newline);
       if (line === 2) statLine = listing.slice(next, newline);
       next = newline + 1;
     }
     cursor = next;
+    const ctime = /ctime: (\d+):(\d+)/.exec(ctimeLine);
     const ids = /dev: (\d+)\s+ino: (\d+)/.exec(statLine);
-    if (ids) yield { path, dev: BigInt(ids[1]!), ino: BigInt(ids[2]!) };
+    if (ctime && ids) {
+      const ctimeNs = BigInt(ctime[1]!) * NS_PER_SECOND + BigInt(ctime[2]!);
+      yield { path, dev: BigInt(ids[1]!), ino: BigInt(ids[2]!), ctimeNs };
+    }
   }
+}
+
+// A deleted file's inode number is soon handed out again, so a match must also be born by the
+// entry's ctime; where a filesystem keeps no birth time it reads 0 and the inode alone decides.
+function isRecordedFile(
+  stat: Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">,
+  entry: Pick<IndexEntry, "dev" | "ino" | "ctimeNs">,
+): boolean {
+  if ((stat.dev & INDEX_STAT_MASK) !== entry.dev || (stat.ino & INDEX_STAT_MASK) !== entry.ino) return false;
+  const birthNs = ((stat.birthtimeNs / NS_PER_SECOND) & INDEX_STAT_MASK) * NS_PER_SECOND + stat.birthtimeNs % NS_PER_SECOND;
+  return birthNs <= entry.ctimeNs;
 }
 
 /** A tracked path's stat inside a held tree, reached without following a symlink, or null. */

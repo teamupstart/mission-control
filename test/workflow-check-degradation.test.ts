@@ -879,12 +879,13 @@ for (const remnant of ["files Git checked out", "someone else's files"] as const
       // The incident: the killed removal took `.git`, and the checkout's own files remain.
       rmSync(join(path, ".git"));
     } else {
-      // The tree is gone and another directory stands at its path: the same tracked name,
-      // other content and inodes, and no `.git`.
-      rmSync(path, { recursive: true, force: true });
+      // Another directory, without `.git`, stands at its path with the same tracked name; the tree
+      // is deleted only once that directory's files exist, so none can be given its inode numbers.
+      renameSync(path, `${path}-gone`);
       mkdirSync(path);
       writeFileSync(join(path, "file.txt"), "someone else's\n");
       writeFileSync(join(path, "notes.txt"), "also theirs\n");
+      rmSync(`${path}-gone`, { recursive: true, force: true });
     }
     const before = readdirSync(path).sort();
     const contents = readFileSync(join(path, "file.txt"), "utf8");
@@ -917,6 +918,46 @@ for (const remnant of ["files Git checked out", "someone else's files"] as const
     assert.equal(leases.cleanupAttentionForNode(ref.submissionId, ref.nodeId), null);
   });
 }
+
+test("a pre-upgrade remnant whose file was given a checked-out file's freed inode number is not said to hold Git's checkout", async () => {
+  const { repo, head } = mkRepo("git-provider-repair-legacy-reused-inode");
+  let path = "";
+  let compared = false;
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
+    const result = await runCommand(bin, args, options);
+    if (!args.includes("ls-files")) return result;
+    // The filesystem gave the deleted file.txt's inode number to the replacement's file.txt,
+    // which was born after git last recorded the deleted one.
+    compared = true;
+    const replacement = lstatSync(join(path, "file.txt"), { bigint: true });
+    const recordedNs = replacement.birthtimeNs - 1n;
+    return {
+      ...result,
+      stdout: result.stdout
+        .replace(/ctime: \d+:\d+/, `ctime: ${recordedNs / 1_000_000_000n}:${recordedNs % 1_000_000_000n}`)
+        .replace(/dev: \d+(\s+)ino: \d+/, `dev: ${replacement.dev & 0xffffffffn}$1ino: ${replacement.ino & 0xffffffffn}`),
+    };
+  } });
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
+  const ref = attemptRef();
+  path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
+  asPreUpgradeRow(ref.attemptId);
+  rmSync(path, { recursive: true, force: true });
+  mkdirSync(path);
+  writeFileSync(join(path, "file.txt"), "someone else's\n");
+
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) }).reclaimLeaked();
+  assert.ok(compared, "the checkout was never compared");
+  assert.match(
+    leaseRows.get(ref.attemptId)?.attention ?? "",
+    /none of its files is one Git checked out for this attempt, so it cannot be proven/,
+  );
+  assert.equal(readFileSync(join(path, "file.txt"), "utf8"), "someone else's\n");
+
+  rmSync(path, { recursive: true, force: true });
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) }).reclaimLeaked();
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
 
 test("a replacement whose .git names this registration is never handed to git, across a restart", async () => {
   const { repo, head } = mkRepo("git-provider-repair-valid-pointer-retry");

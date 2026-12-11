@@ -1828,8 +1828,9 @@ With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by d
 with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
 filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
 works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
-reply is in your inbox." and a row appears under **Replies** with Finch's name, the age and the
-written reply.
+reply is in your inbox." and a row appears under **Replies** naming Finch's session beside its
+call sign, with the age and the written reply. See
+[Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 **When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
 `covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
@@ -2244,7 +2245,9 @@ session's own title, and its Open button is named by that title (`voiceCardsShow
   still matches it, and voice still routes to it.
 
 The Console rail row has room for one compact pill after its title, which it draws for every
-style but Off. Each style reads "Call sign Juniper" to a screen reader. The choice is
+style but Off. The attention inbox draws the call sign its own way whatever the style: a chip
+before the session's name in each row, and first on the line under the name in an open item's
+header (see [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox)). Each style reads "Call sign Juniper" to a screen reader. The choice is
 `callSignCardStyle` in the UI config (`CALL_SIGN_CARD_STYLES` in `src/shared/protocol.ts`), stored
 and searchable like the other Display choices, and applies to both listening modes. The decision and its
 four variants were picked from mock-ups with the operator; the variants were kept as choices.

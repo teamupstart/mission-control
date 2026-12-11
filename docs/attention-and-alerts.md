@@ -107,14 +107,13 @@ head of each question card. The first of these that is set wins:
 4. the session name;
 5. "a session".
 
-The attention inbox's row headers and its split list are the exception to rank 1. A call sign or
-reference name there never replaces the title: the header prints the agent's resident profile name,
-task title or session name, then the spoken name in quotes beside it, drawn by the board card's own
-call sign badge (`CallSignMark`, its Trailing badge in a header and the Console rail's compact pill in
-a list row, where the title is cut short before the pill is). A question card inside the inbox
-leaves the name to its row header and draws no name line of its own. `agentNamePair` in
-`src/shared/display-name.ts` splits the two names; with voice off there is no pill. The tray
-shows counts only, so it names no agent.
+The attention inbox is the exception to rank 1. A call sign or reference name there never replaces
+the session's name: every row and every open item names the session (the resident profile name,
+task title or session name) and draws the spoken name in quotes beside it, with the board card's
+own call sign mark (`CallSignMark`). [Session names in the inbox](#session-names-in-the-inbox)
+describes the layout. A question card inside the inbox leaves the name to its header and draws no
+name line of its own. `agentNamePair` in `src/shared/display-name.ts` splits the two names; with
+voice off there is no call sign. The tray shows counts only, so it names no agent.
 
 The inbox's sections follow one fixed order, `INBOX_SECTION_ORDER` in
 `src/shared/inbox/fold.ts`, whatever order the fold derives them in. Later sections are inserted at
@@ -149,9 +148,10 @@ order to act. The tool returns at once and the agent carries on: a report is not
 nothing waits on it.
 
 - **Reports** in the inbox lists every report waiting to be read, one row per agent, agents in
-  the order of their oldest report. A resident is one agent across all of its runs. Each report is
-  collapsed to its title, the agent's name and its age; clicking the title opens it to show the
-  body, the link and **Mark read**, and clicking it again closes it.
+  the order of their oldest report. A resident is one agent across all of its runs. Each report's
+  row names the session it came from beside the agent's call sign, with the report's title below
+  (see [Session names in the inbox](#session-names-in-the-inbox)); clicking the title in the open
+  report shows the body, the link and **Mark read**, and clicking it again closes it.
 - The top bar shows a separate, neutral **to read** figure, which opens the inbox. It never counts
   toward **need you** or **to answer**, and a report never turns a session amber.
 - A report with an attached document offers **Open report**, which shows the copy stored when it
@@ -165,7 +165,9 @@ nothing waits on it.
   **Dismiss**: one of those is how it leaves.
 - **Mark read** is an open report's default action. It leads the card's one row of controls as
   the primary button, followed by **Send reply** (or **Start a follow-up task**), with **Mute** at
-  the far end. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox but the reply
+  the far end. The reply box and that row are docked at the foot of the pane, so they stay in
+  reach under a long report. Once something is typed in the box, **Send reply** becomes the
+  primary button; clearing the box gives it back to **Mark read**. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox but the reply
   box to mark the selected report read: it leaves the list and the next row opens, as described
   in [Moving on](#unified-split-inbox). Marking the last thing in the inbox read closes it.
 - An agent that posts again with `replaces` set to its earlier report's id replaces it: the inbox
@@ -280,7 +282,9 @@ Like reports, Replies are something to read: one row per agent, agents in the or
 oldest Reply, each counted in the neutral **to read** figure and never in **need you**. In the
 split inbox each Reply is its own entry under the **To read** tab. Opening one shows the written
 reply with **Mark read**, the answer its agent can take now, **Play** and **Mute <name>'s
-replies**. Mark read, a sent reply or a dispatched follow-up task is how a Reply leaves; it has no
+replies**. Like a report, its row and header name the session the Reply came from beside the call
+sign, and its reply box is docked at the foot of the pane with **Mark read** as the primary button
+until something is typed. Mark read, a sent reply or a dispatched follow-up task is how a Reply leaves; it has no
 Dismiss. A Replies mute hides that agent's Replies without marking them read, and a report mute
 never hides a Reply. Under the inbox categories preview they are their own **Replies** category.
 Replies raise no notification. See [Replies in the inbox](voice.md#replies-in-the-inbox-preview)
@@ -448,6 +452,39 @@ opens in the pane with its card and controls, so answering, **Mark read**, **Acc
   **Reports** heading.
 - **Narrow windows.** Below 800 px wide the list and the pane stack: the list fills the inbox,
   choosing a row shows its pane, and **‹ Inbox** goes back.
+
+#### Session names in the inbox
+
+Every row, of every kind, says which session it is about, so a Reply or a Report names the piece
+of work and not only the agent that sent it.
+
+- **The list row.** Line one is the call sign chip, then the session's name, then the row's age.
+  Line two is what the row is about: a question's title, a report's title, a Reply's text, with
+  the kind after it. A long session name is cut short with an ellipsis before the chip is, and
+  hovering it shows the whole name. A row that directly follows one from the same session, under
+  the same heading, draws the repeated name muted.
+- **The open item's header.** Line one is the session's name in full, wrapping rather than being
+  cut, with the item's actions at its right; in a narrow pane they move under it. Line two is the
+  call sign, the age and the kind, separated by dots, and for some kinds a further fact such as a
+  stuck rule or a halt class.
+- **Rows with no session.** Pipeline, ensemble and launch rows that belong to no single session
+  show their kind's mark (⇶, ⧉, ⊘) where the chip would be, and what the row is about as the name.
+- **Names.** The name follows the rule in [One name for an agent](#one-name-for-an-agent), less
+  the call sign. While the session is known the current name is shown, so a renamed task's rows
+  follow it; a report or Reply whose session has gone keeps the name stored when it was filed.
+  A session with no name of its own (its name would read "a session") shows its call sign alone.
+  The call sign is drawn only while voice is on.
+- **Accessible names.** A report card's name is "Report: title, from session name, call sign
+  Kestrel", and a Reply's is "Reply: text, from ..." the same way, so a screen reader hears both
+  names. An untitled session reads "from call sign Kestrel".
+- **The report document reader** names the report's session and call sign in its header the same
+  way.
+
+`InboxHead` and `InboxSubjectName` in `src/web/components/InboxHead.tsx` draw the header and the
+row's name; `src/web/lib/inbox-subject.ts` resolves the name from the live session or the stored
+author. `e2e/specs/inbox-session-names.spec.ts` covers a Reply and a Report showing the session
+name beside the call sign, the muted follow-on row, a long name at wide and narrow widths, an
+untitled session, voice off, and the docked composer's primary action.
 
 Nothing is stored by the split view itself. `e2e/specs/inbox-split.spec.ts` covers selecting,
 moving on after an answer and a **Mark read**, **J**, the tabs and the narrow layout.

@@ -449,11 +449,15 @@ let db: DatabaseSync | undefined;
 // 129: a voice Reply's answers (`voice-inbox-replies`): the nullable `voice_replies.follow_up_task_id`
 //      a Start a follow-up task records, and `voice_replies.reply_request_id`, the operator request a
 //      sent reply became, whose answer inherits the Reply's scope. No backfill: neither existed.
-// 130: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
+// 130: `worktree_slots.held_reason`, why a quarantined task slot waits for its task's archive,
+//      `worktree_pools.recent_rebuilds`, the pool's automatic rebuilds of the last day, and
+//      `worktree_pools.replacements_owed`, the warm replacements those rebuilds still owe. Null
+//      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
+// 131: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
 //      new empty tables written only while the `editable-intent` flag is on.
-// 131: run intent adoptions (`workflow_run_intent_adoptions`), a new empty append-only table
+// 132: run intent adoptions (`workflow_run_intent_adoptions`), a new empty append-only table
 //      written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 131;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 132;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1479,6 +1483,10 @@ function createSchemaObjects(d: DatabaseSync): void {
       setup_history_known    INTEGER NOT NULL DEFAULT 0,
       last_reconciled_at     INTEGER,
       reconciliation_error  TEXT,
+      -- Lease-owned slot state: the pool's automatic rebuilds of the last day, and the warm
+      -- replacements they still owe. Also added by \`migrate\` for an existing database.
+      recent_rebuilds        TEXT,
+      replacements_owed      INTEGER NOT NULL DEFAULT 0,
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
@@ -1530,6 +1538,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       returned_install_proof    TEXT,
       deps_claimed_at           INTEGER,
       deps_last_error           TEXT,
+      -- Lease-owned slot state's one hold: why a quarantined task slot waits for its task's
+      -- archive. Also added by \`migrate\` for an existing database.
+      held_reason               TEXT,
       created_at                INTEGER NOT NULL,
       updated_at                INTEGER NOT NULL
     );
@@ -4749,6 +4760,15 @@ function migrate(d: DatabaseSync): void {
   // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
   // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
   addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
+  // Lease-owned slot state's one hold: why a quarantined slot whose last lease was a task waits
+  // for that task's completion archive. Null whenever the slot is not held.
+  addColumn(d, "worktree_slots", "held_reason", "TEXT");
+  // Lease-owned slot state's automatic rebuilds of this pool's slots in the last day, a JSON
+  // array of `{ at, ordinal, finding }`. The rows they describe are gone, so the pool keeps it.
+  addColumn(d, "worktree_pools", "recent_rebuilds", "TEXT");
+  // How many warm replacements those rebuilds still owe the pool. Durable, so a replacement that
+  // failed, or was interrupted by a restart, is made by a later maintenance pass.
+  addColumn(d, "worktree_pools", "replacements_owed", "INTEGER NOT NULL DEFAULT 0");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline
@@ -6840,7 +6860,7 @@ function rebuildDerivedPartialIndexIfStale(
 }
 
 /**
- * Intent cards and stop-asking grants (schema 130, docs/plans/editable-intent phase 2).
+ * Intent cards and stop-asking grants (schema 131, docs/plans/editable-intent phase 2).
  *
  * `intent_proposals` is one row per intent card, keyed by its review. It holds what the card was
  * filed against (the conversation, the intent version and, for a classifier card, the instruction's
@@ -6894,7 +6914,7 @@ function migrateIntentProposals(d: DatabaseSync): void {
 }
 
 /**
- * Run intent adoptions (schema 131, docs/plans/editable-intent phase 3). Append-only: one row per
+ * Run intent adoptions (schema 132, docs/plans/editable-intent phase 3). Append-only: one row per
  * later intent the operator applied to a run in progress, numbered by `sequence` within the run.
  * `workflow_runs.intent_json` stays the write-once intent the run was created with; a run reads its
  * newest adoption instead when it has one (`WorkflowStore.getRun`). `intent_json` is the snapshot
@@ -11501,7 +11521,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     // A task's intent history lives exactly as long as the task (schema 127).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
-    // And so does its stop-asking grant (schema 130).
+    // And so does its stop-asking grant (schema 131).
     d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
@@ -15847,7 +15867,7 @@ export function markIntentNotice(id: number, status: IntentNoticeStatus): void {
   openDb().prepare(`UPDATE session_intent_changes SET notice = ? WHERE id = ? AND notice IS NULL`).run(status, id);
 }
 
-// ---- intent cards and stop-asking grants (schema 130) ----
+// ---- intent cards and stop-asking grants (schema 131) ----
 
 /** One intent card's stored proposal (`intent_proposals`), as the daemon reads it. */
 export interface IntentProposalRecord {

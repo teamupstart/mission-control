@@ -663,7 +663,7 @@ test("an identical ordinary question already pending is not reported as a filed 
   const s = opened(registry, "occupied");
   classifierCard(registry, reviews, s, "write the docs instead");
   const review = card(registry, s);
-  // The same question with no stored proposal: an ordinary review, as one from before schema 130.
+  // The same question with no stored proposal: an ordinary review, as one from before schema 131.
   db.openDb().prepare("DELETE FROM intent_proposals WHERE review_id = ?").run(review.id);
   const filing = proposals.fileIntentProposal(registry, reviews, {
     sessionId: s.id, source: "classifier", proposed: "Write the docs", instruction: "write the docs instead",
@@ -711,7 +711,10 @@ test("an unedited Accept of an over-long intent's shortened copy keeps the inten
   classifierCard(registry, reviews, s, "something unclear", "unclear");
   const review = card(registry, s);
   assert.ok(review.intentProposal!.proposed.length < long.length, "precondition: the box holds a shortened copy");
-  proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept"), "human", OPERATOR);
+  const result = proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept"), "human", OPERATOR);
+  assert.equal(result?.kind, "committed", "Accept was refused rather than read as Keep");
+  assert.equal(db.loadIntentProposal(review.id)?.outcome, "kept");
+  assert.notEqual(registry.getReview(review.id)?.status, "pending", "the card is settled");
   assert.equal(registry.getGoal(s.id)?.objectiveVersion, 1);
   assert.equal(registry.getGoal(s.id)?.objective, long);
 });

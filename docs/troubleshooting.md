@@ -34,6 +34,11 @@ in `daemon.log` can be another symptom: in the incident behind issue #1843 one a
 loop was stopped. Whether they always mean a stall has not been established, so the watchdog's own
 lines below are what confirm one.
 
+A `[sqlite] checkpoint worker failed; checkpointing inline` line means the daemon's write-ahead
+log checkpoints moved back onto the event loop. The daemon keeps working, but on a busy disk single
+commits can then stall it for hundreds of milliseconds. See
+[the architecture guide](agent-guides/architecture.md#process-boundaries).
+
 The daemon runs an event-loop watchdog. A worker thread watches a heartbeat from the main thread,
 and when the main thread goes `MISSION_LOOP_STALL_MS` (default 5 seconds) without yielding, the
 worker counts it as a stall. If no capture was attempted within the cooldown (five minutes by

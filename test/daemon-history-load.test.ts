@@ -6,7 +6,7 @@ import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
 import { serve } from "@hono/node-server";
-import { openDb } from "../src/server/db.ts";
+import { openDb, walCheckpointMode } from "../src/server/db.ts";
 import { Registry, SDK_SESSION_ID_PREFIX } from "../src/server/registry.ts";
 import { ReviewManager } from "../src/server/reviews.ts";
 import { TaskManager } from "../src/server/tasks.ts";
@@ -53,6 +53,9 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
   let wall = new Date(2026, 5, 10, 12).getTime();
   t.mock.method(Date, "now", () => wall);
   const db = openDb();
+  // The bounds below hold because the daemon's commits never wait on the disk: a worker thread
+  // checkpoints and syncs the log. Inline checkpoints stalled single commits for over 500 ms.
+  assert.equal(await walCheckpointMode(), "worker");
   seedHistory(db);
   const laggingJournal = 75_000;
   registerBuiltinTelemetry();

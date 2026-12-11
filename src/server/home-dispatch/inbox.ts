@@ -11,6 +11,7 @@ import {
 } from "@shared/home-dispatch.ts";
 import { inboxStateFor, needsYouOrder, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
+import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
 import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -413,7 +414,7 @@ export function buildInbox(
     const pr = prBlock(task, session);
     const shaping = shapingOf(task);
     // Voice's name for the worker, only while voice is on (the dashboard's `spokenNames` rule).
-    const callSign = featureEnabled(VOICE_FLAG) ? sessionCallSign({ task: { kind: task.kind, callSign: task.callSign ?? undefined } }) : null;
+    const callSign = featureEnabled(VOICE_FLAG) ? sessionCallSign({ task: { kind: task.kind, callSign: answeringCallSign(task) ?? undefined } }) : null;
     const item: HomeDispatchInboxItem = {
       taskId: task.id,
       title: task.title,

@@ -63,6 +63,28 @@ test("Agent Shepherd ships with Shepherd as its reference name", async ({ dashbo
   await expect(referenceNameOf(identity)).toHaveValue("Shepherd");
 });
 
+test("a voice practice call sign is refused as a reference name, with the reason, and the profile keeps its revision", async ({ dashboard: page, daemon }) => {
+  await page.setViewportSize({ width: 1500, height: 1100 });
+  await setFlag(daemon, "voice", true);
+  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+    identity: { name: "Release Captain", description: "Cuts the weekly release" },
+    persona: { personaId: PERSONA_ID },
+  } });
+  await page.goto(`${daemon.baseURL}/#/residents`);
+  const editor = page.getByRole("region", { name: "Resident profile Release Captain" });
+  await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button", { name: /Release Captain/ }).first().click();
+  const identity = editor.getByRole("region", { name: "Identity", exact: true });
+  await referenceNameOf(identity).fill("Echo");
+  const saved = page.waitForResponse((r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === `/api/residents/profiles/${captain.id}`);
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await saved).status()).toBe(400);
+  await expect(editor.getByText("Echo is reserved for the voice practice agents, so no other agent can take it. Choose another reference name.")).toBeVisible();
+  await shoot(editor, "06-echo-refused");
+  const stored = (await api<ResidentProfile[]>(daemon, "/api/residents/profiles")).find((profile) => profile.id === captain.id);
+  expect(stored?.revision).toBe(1);
+  expect(stored?.settings.identity.referenceName ?? null).toBeNull();
+});
+
 test("a reference name set on a resident's profile is checked as it is typed, survives a restart, and the roster says it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });

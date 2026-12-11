@@ -165,12 +165,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
   // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
   // GET /api/ui/config's default body adds the `replies` inbox category, on.
+  // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
+  // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
   // Deferred workflow criteria add the run's read and move routes, its proof approval route and
   // the task's decision read. The move answers 404 with the preview off once the operator check passes.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 566);
+  assert.equal(others.length, 567);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3066de439c3f9eb24841767c290d7d2d44689d45b8c1d1e912ca83519312101f");
+    "619bf256f544491cf72461e0856a94ed6b79b4f486482fdef5b62b19309f6d84");
 });
 
 function sourceFiles(dir: string): string[] {

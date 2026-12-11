@@ -1,7 +1,7 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
@@ -56,7 +56,8 @@ export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
  * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
  * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
- * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
+ * and it takes precedence over `pooled-ignored-sweep` for native slots.
  * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
  */
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
@@ -395,6 +396,17 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play"],
+  },
+  {
+    id: VOICE_ANSWER_LENGTH_FLAG,
+    label: "Spoken answer length",
+    description:
+      "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
+      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
+      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
   },
   {
     id: ACHIEVEMENTS_FLAG_ID,

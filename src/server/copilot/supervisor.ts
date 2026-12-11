@@ -235,7 +235,7 @@ export class CopilotSupervisor {
 
   // ---- decisions ----
 
-  /** Bring the world in line with the flag, the profile and the live run. */
+  /** Bring the world in line with the flag, the profile and the live run. Never rejects. */
   private reconcile(reason: CopilotLaunchReason): Promise<void> {
     return this.serial(async () => {
       if (this.stopped) return;
@@ -259,7 +259,7 @@ export class CopilotSupervisor {
       if (stored?.stoppedReason) return;
       if (this.timer) return; // A relaunch or retry is already due.
       await this.launchNow(reason);
-    });
+    }).catch(() => {}); // `serial` logged it; callers fire and forget, so nothing may reject.
   }
 
   /** A live run on a revision behind the profile's, or launched with other inputs (digest, version, Persona). */
@@ -304,7 +304,8 @@ export class CopilotSupervisor {
     });
     // An action that arrived while this one was queued (the flag turned off behind a restart)
     // waited on `acting`: take it up now rather than at the next session or task update.
-    void work.finally(() => {
+    // `serial` logged a failed step; handled here so it never becomes an unhandled rejection.
+    void work.catch(() => {}).finally(() => {
       this.acting = false;
       if (this.waitingForIdle) this.tryIdleAction();
     });

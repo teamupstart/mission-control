@@ -577,6 +577,37 @@ test("a flag turned off behind a queued restart still completes the run once tha
   assert.equal(s.completed.length, 1);
 });
 
+test("a supervisor step that throws is logged, never left as an unhandled rejection", async (t) => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => { process.off("unhandledRejection", onUnhandled); });
+  const errors = t.mock.method(console, "error", () => {});
+  const internals = s.supervisor as unknown as {
+    deps: { enabled: () => boolean };
+    waitingForIdle: "complete" | "restart" | null;
+    tryIdleAction(): void;
+  };
+  const enabled = internals.deps.enabled;
+  internals.deps.enabled = () => { throw new Error("the database is locked"); };
+  try {
+    // A queued idle action, and a reconcile from a flag change, both reach the throw.
+    internals.waitingForIdle = "complete";
+    internals.tryIdleAction();
+    await s.flagChanged();
+    await settle();
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    internals.deps.enabled = enabled;
+  }
+  assert.deepEqual(unhandled, []);
+  assert.ok(errors.mock.calls.some((call) => String(call.arguments[0]).includes("supervisor step failed")));
+});
+
 test("two restarts of the same run leave its first replacement running", async () => {
   const h = harness();
   const s = supervise(h);

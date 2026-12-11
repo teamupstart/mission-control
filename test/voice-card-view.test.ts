@@ -105,7 +105,7 @@ test("the floating pill stacks every open countdown oldest first and drops the s
   assert.match(popover, /Voice message/);
 });
 
-test("every settled card that offers no action is a status notice with one Dismiss control, and every card that needs the operator has none", () => {
+test("every settled card that needs no action is a status notice with one Dismiss control, and every card that needs the operator has none", () => {
   const withDismiss: VoiceCardActions = { ...actions, dismiss() {}, openRecentlyHeard() {} };
   const render = (card: VoiceCard, cardActions: VoiceCardActions = withDismiss) => renderToStaticMarkup(createElement(VoiceCardView, { card, actions: cardActions, operation }));
   const base = { reason: "exact", deadline: null, candidates: [], openQuestions: 0 } satisfies Partial<VoiceCard>;
@@ -128,6 +128,11 @@ test("every settled card that offers no action is a status notice with one Dismi
     ["Failed to send to Steve", { ...base, id: "failed", state: "failed", detail: "Find your words in Recently heard.", parts: [{ target, text: "check CI" }] }],
     ["Steve is unavailable", { ...base, id: "gone", state: "not-running", parts: [{ target, text: "check CI", detail: "The selected session is unavailable." }] }],
     ["agent is unavailable", { ...base, id: "nobody", state: "not-running", parts: [{ target: null, text: "check CI" }] }],
+    // A stopped recipient's Relaunch or Start a follow-up task is an offer: the card still hides on a click.
+    ["Steve isn't running", { ...base, id: "relaunch", state: "not-running", parts: [{ target, text: "check CI" }] }],
+    ["Steve has finished", { ...base, id: "follow-up", state: "not-running", parts: [{ target: { ...target, kind: "session", key: "task:t" }, text: "check CI" }] }],
+    ["Sent to Will, Steve isn't running", { ...base, id: "split-relaunch", state: "sent", parts: [{ target: will, text: "check CI", outcome: "sent" }, { target, text: "run it", outcome: "not-running" }] }],
+    ["Steve isn’t running. Relaunch, then say it again.", sentence("focus-notice", "Steve isn’t running. Relaunch, then say it again.", [{ target: { ...target, state: "not-running" }, text: "focus Steve" }])],
     ...["Not sent. No recipients are running.", "Not sent. The voice cards are full.", "Not sent. Say a message after the name."].map(detail =>
       [detail, sentence("unaddressed-hold", detail, words)] as [string, VoiceCard]),
     ["Not sent: no speech was heard during this hold. Say it again.", sentence("not-sent", "Not sent: no speech was heard during this hold. Say it again.", words)],
@@ -144,12 +149,14 @@ test("every settled card that offers no action is a status notice with one Dismi
   for (const [label, card] of notices) {
     const html = render(card);
     assert.equal(html.match(/class="vc-dismiss"/g)?.length, 1, card.id + ": " + label);
-    assert.ok(html.includes(`aria-label="Dismiss: ${label}"`), card.id + ": " + html);
+    assert.ok(html.includes(`aria-label="Dismiss: ${label.replaceAll("'", "&#x27;")}"`), card.id + ": " + html);
   }
   // A not-sent notice keeps its way to Recently heard as a link, and still dismisses.
   assert.match(render(notices.find(([, card]) => card.id === "not-sent")![1]), />Recently heard</);
-  // Cards still counting down, choosing a recipient, held, stopping or offering a recovery action need the operator.
-  const resident = { ...target, state: "not-running" } satisfies SpokenName;
+  // A stopped recipient's card keeps its offer beside the Dismiss control.
+  const offers = { relaunch: "Relaunch Steve", "follow-up": "Start a follow-up task", "split-relaunch": "Relaunch Steve", "focus-notice": "Relaunch Steve" };
+  for (const [id, label] of Object.entries(offers)) assert.ok(render(notices.find(([, card]) => card.id === id)![1]).includes(">" + label + "</button>"), id);
+  // Cards still counting down, choosing a recipient, held or stopping need the operator.
   const interactive: VoiceCard[] = [
     { ...base, id: "pending", state: "pending", deadline: Date.now() + 4000, parts: [{ target, text: "check CI" }] },
     { ...base, id: "sending", state: "pending", reason: "delivering", parts: [{ target, text: "check CI" }] },
@@ -159,10 +166,6 @@ test("every settled card that offers no action is a status notice with one Dismi
     { ...base, id: "held", state: "held", parts: [{ target, text: "check CI" }] },
     { ...base, id: "held-part", state: "sent", parts: [{ target, text: "check CI", outcome: "sent" }, { target: will, text: "run it", outcome: "held" }] },
     { ...split, id: "stopping", state: "cancelled", parts: [{ target, text: "check CI", outcome: "cancelled" }, { target: will, text: "stop", command: "stop", immediateStop: true }] },
-    { ...base, id: "relaunch", state: "not-running", parts: [{ target, text: "check CI" }] },
-    { ...base, id: "follow-up", state: "not-running", parts: [{ target: { ...target, kind: "session", key: "task:t" }, text: "check CI" }] },
-    { ...base, id: "split-relaunch", state: "sent", parts: [{ target: will, text: "check CI", outcome: "sent" }, { target, text: "run it", outcome: "not-running" }] },
-    sentence("focus-notice", "Steve isn’t running.", [{ target: resident, text: "focus Steve" }]),
   ];
   for (const card of interactive) assert.doesNotMatch(render(card), /vc-dismiss/, card.id);
   // A surface without the action renders the notice without a control.

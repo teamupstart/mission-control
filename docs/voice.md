@@ -69,14 +69,18 @@ That is every settled card with no action of its own: **Sent to**, **Queued**, *
 where a resend took its words, “Resent to Luna”), **Failed to send**, an unavailable recipient, a submitted voice answer
 or inbox action, and every notice that leads with a sentence, such as “Not sent. No recipients are running.”, the other
 push-to-talk **Not sent** notices, the resend, plan-form and focus notices and a capture that ran too long.
+A card for a recipient that took nothing (“Nova has finished”, “Sidekick isn't running”) also dismisses on a click.
+Its **Relaunch** or **Start a follow-up task** button is only an offer: pressing it runs that action without
+dismissing the card first. The card closes as soon as the relaunch is accepted or the follow-up draft opens. A relaunch
+that is refused keeps the card with its reason, so you can retry. A card for a stopped resident also clears itself
+once that resident is running again, however it was started.
 A notice that shows a hold's words keeps them selectable: drag across them to copy, and the drag does not dismiss the card.
 The words also stay in Recently heard after the card closes. A **Recently heard** link on a notice opens it, not the dismissal.
 Each of these cards is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
 Only that card closes: the cards around it close the gap and keep their own countdowns and
 reading intervals. Cards that still need you do not dismiss on click: those counting down or sending, working out
-or choosing a recipient (**Who is this for?**), held (**Open question**, **Cancel message**), stopping, or offering a
-recovery action such as **Relaunch** or **Start a follow-up task**. Every settled card also leaves on its own after its reading interval.
+or choosing a recipient (**Who is this for?**), held (**Open question**, **Cancel message**) or stopping. Every settled card also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -2862,7 +2866,9 @@ It checks the reported messages after a released hold, the **Who is this for?** 
 are ignored.
 [`e2e/specs/voice-notice-dismiss.spec.ts`](../e2e/specs/voice-notice-dismiss.spec.ts) covers dismissing those
 notices on a click, on the dashboard, the pill and the tray popover, while a drag selects their words and a countdown
-or **Who is this for?** card beside them ignores a click. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
+or **Who is this for?** card beside them ignores a click. It also covers a finished session's card and a stopped
+resident's card: each hides on a click, a follow-up or accepted relaunch closes it, a refused relaunch keeps it with its
+reason, and the resident's card clears once the resident runs again. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
 until it is said with commas (“Uh, Stevie, check the build.”).
 [`e2e/specs/voice-hold-without-capture.spec.ts`](../e2e/specs/voice-hold-without-capture.spec.ts) covers a dedicated hold during
 a call and a hold whose grant is revoked while the key is down.

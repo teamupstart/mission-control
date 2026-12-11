@@ -252,28 +252,35 @@ Incorrect:
 </Overlay>
 ```
 
-A notice or overlay that offers no action of its own only reports a status, so a click anywhere
-on it hides it. Decide this with one shared rule, from whether the surface drew an action, never
-with a list of the kinds that may close. That way a new status notice closes on a click without
-being opened up for it, and a card gains an action only by drawing a control. Keep its words
+A status notice hides when it is clicked. That is a transient card, toast or popup that reports an
+outcome that has already happened ("Sent to Steve", "Not sent. No recipients are running.") and
+offers no control of its own. Decide this with one shared rule, from whether the surface drew a
+control, never with a list of the kinds that may close. That way a new status notice closes on a
+click without being opened up for it, and it stops closing only by drawing a control. Keep its words
 selectable: a drag that selects text is not a click. Give the keyboard the same path through one
-**Dismiss** button that Tab reaches. Anything that still needs the operator - a countdown, a
-choice, a pending question or a recovery action - never hides on a plain click. Voice cards
-follow this rule in `src/web/components/VoiceCardView.tsx`, and
-[the voice guide](docs/voice.md) lists which cards it covers.
+**Dismiss** button that Tab reaches.
+
+The rule does not reach:
+
+- Anything that still needs the operator: a countdown, a choice, a pending question or a recovery action.
+- A live indicator of work still in progress, such as the live voice transcript or "Muting voice…". It leaves when the work ends.
+- Persistent page content, such as banners and empty states.
+
+Voice cards are the reference implementation, in `src/web/components/VoiceCardView.tsx`, and
+[the voice guide](docs/voice.md) lists which cards are status notices.
 
 Correct:
 
 ```tsx
-// Every action goes through `button()`, so a settled card that drew none is a status notice.
-const dismiss = settled && !offersAction && actions.dismiss;
+// The one helper that draws a control records it, so "no control drawn" needs no list of kinds.
+const dismissible = outcomeSettled && !drewControl;
 ```
 
 Incorrect:
 
 ```tsx
 // A new notice kind stays stuck on screen until someone remembers to add it here.
-const dismiss = settled && (card.state === "sent" || card.state === "queued") && actions.dismiss;
+const dismissible = kind === "sent" || kind === "queued";
 ```
 
 Tests in `test/` use `node:test` and `node:assert/strict`. React rendering tests use

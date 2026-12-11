@@ -1,0 +1,248 @@
+import { constants } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, realpath, unlink } from "node:fs/promises";
+import { basename, join, sep } from "node:path";
+import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
+
+/**
+ * Lease-owned slot state (preview): every native lease starts with the main checkout's current
+ * Git-ignored env files, with nothing to configure.
+ *
+ * The copies are placed after the slot's last lease output is deleted and before the slot's
+ * `before` listing, so a copy outside the prepared layer is lease output by the layer's own diff
+ * rule: it never enters the layer, and the lease's return deletes it. A copy at or inside a
+ * layer path replaces the slot's file there, because the main checkout's file always wins at its
+ * paths; the return removes it again (`removeEnvCopies`), and the layer is never recorded with
+ * it. No lease therefore inherits another lease's env file.
+ *
+ * File contents are never read into the daemon and never logged; only relative paths are.
+ */
+
+/** A larger file is not an env file anyone means to copy. */
+export const ENV_FILE_LIMIT_BYTES = 1024 * 1024;
+const REASON_LIMIT = 256;
+
+export interface EnvProvisionFailure {
+  /** Repository-relative path of the file that was not copied. */
+  path: string;
+  /** Why, without the file's contents. */
+  reason: string;
+}
+
+export interface EnvProvisionResult {
+  /** Repository-relative paths copied into the slot, sorted. */
+  copied: string[];
+  /** Files that should have been copied but could not be. A failure never fails the lease. */
+  failed: EnvProvisionFailure[];
+}
+
+export interface EnvProvisionOptions {
+  /**
+   * The slot's prepared layer. A main checkout env file at or inside a layer path replaces the
+   * file the slot holds there, which setup, a claim or an earlier copy left; anywhere else, a
+   * path the slot already holds is its commit's and is skipped.
+   */
+  layer?: readonly string[];
+  /** The main checkout's env files, already listed by `mainCheckoutEnvFiles`. */
+  candidates?: readonly string[];
+}
+
+/** `.env` or `.env.<anything>`, matched on the basename at any depth. */
+export function isEnvFileName(name: string): boolean {
+  return name === ".env" || name.startsWith(".env.");
+}
+
+function bounded(value: string): string {
+  return value.length <= REASON_LIMIT ? value : `${value.slice(0, REASON_LIMIT - 1)}…`;
+}
+
+function message(error: unknown): string {
+  // Node's fs errors name the syscall and path, never what a file holds.
+  return bounded(error instanceof Error ? error.message : String(error));
+}
+
+function within(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(`${parent}/`);
+}
+
+async function lstatOrNull(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/** A working tree, not a bare repository and not a missing path. */
+async function workingTree(path: string): Promise<boolean> {
+  const info = await lstatOrNull(path).catch(() => null);
+  if (!info?.isDirectory()) return false;
+  const result = await isolatedGit(["rev-parse", "--is-bare-repository", "--is-inside-work-tree"], path);
+  return answered(result) && result.stdout.trim() === "false\ntrue";
+}
+
+/**
+ * The main checkout's Git-ignored env files, repository-relative and sorted: none when it is
+ * a bare repository or not a directory. Throws when Git did not answer.
+ */
+export async function mainCheckoutEnvFiles(mainCheckout: string): Promise<string[]> {
+  return (await workingTree(mainCheckout)) ? ignoredEnvFiles(mainCheckout) : [];
+}
+
+/**
+ * The main checkout's ignored env files. Git collapses an ignored directory into one entry, so
+ * this never descends into `node_modules` or any other ignored tree.
+ */
+async function ignoredEnvFiles(mainCheckout: string): Promise<string[]> {
+  const result = await isolatedGit(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], mainCheckout);
+  if (!answered(result) || result.stderr) {
+    throw new Error(`git ls-files could not list the main checkout's ignored files: ${result.stderr.slice(0, 256)}`);
+  }
+  return result.stdout.split("\0")
+    .filter((entry) => entry && !entry.endsWith("/") && !entry.includes("�") && isEnvFileName(basename(entry)))
+    .sort();
+}
+
+/**
+ * Whether the slot's own ignore rules ignore `path`. A path the slot's commit tracks, or no
+ * longer ignores, is not: a copy there would make the slot dirty, and the grant's cleanliness
+ * proof would quarantine it. The exit status is the answer, so nothing is parsed back out of
+ * Git's quoted output. Throws when Git cannot say, for example beyond a symbolic link.
+ */
+async function slotIgnores(slot: string, path: string): Promise<boolean> {
+  // `./` keeps a name that starts with `:` from being read as pathspec magic.
+  const result = await isolatedGit(["check-ignore", "-q", "--", `./${path}`], slot);
+  if (answered(result)) return true;
+  if (result.code === 1 && !result.stderr && !result.outcomeUnknown && !result.overflowed) return false;
+  throw new Error(`git check-ignore could not read the slot's ignore rules: ${result.stderr.trim().slice(0, 256)}`);
+}
+
+/**
+ * Make the slot directory that will hold `relative`. Every parent that already exists must be a
+ * real directory that resolves inside the slot; a missing one is created, one level at a time.
+ */
+async function slotParent(slot: string, slotReal: string, relative: string): Promise<void> {
+  const segments = relative.split("/").slice(0, -1);
+  for (let depth = 1; depth <= segments.length; depth++) {
+    const parent = join(slot, ...segments.slice(0, depth));
+    const info = await lstatOrNull(parent);
+    if (!info) {
+      await mkdir(parent);
+      continue;
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw new Error(`${segments.slice(0, depth).join("/")} in the slot is not a real directory`);
+    }
+    const resolved = await realpath(parent);
+    if (resolved !== slotReal && !resolved.startsWith(slotReal + sep)) {
+      throw new Error(`${segments.slice(0, depth).join("/")} in the slot resolves outside the slot`);
+    }
+  }
+}
+
+/**
+ * Copy the main checkout's Git-ignored env files into `slot` at the same relative paths.
+ *
+ * - A main checkout that is a bare repository, or not a directory, provides none.
+ * - Selected: ignored files whose basename is `.env` or starts with `.env.`, at any depth,
+ *   never inside an ignored directory.
+ * - Skipped: a symbolic link or anything else that is not a regular file, a file over 1 MiB,
+ *   one the slot's commit does not ignore, and a destination outside the layer that already
+ *   exists, which the slot's commit tracks.
+ * - At or inside a `layer` path, the file the slot holds is replaced.
+ * - Copied with `COPYFILE_EXCL`, then given the source's mode.
+ *
+ * Never throws. A file that could not be copied is reported in `failed` and skipped.
+ */
+export async function provisionEnvFiles(mainCheckout: string, slot: string, options: EnvProvisionOptions = {}): Promise<EnvProvisionResult> {
+  const layer = options.layer ?? [];
+  const copied: string[] = [];
+  const failed: EnvProvisionFailure[] = [];
+  let candidates: string[];
+  let slotReal: string;
+  let mainReal: string;
+  try {
+    candidates = options.candidates ? [...options.candidates] : await mainCheckoutEnvFiles(mainCheckout);
+    if (!candidates.length) return { copied, failed };
+    mainReal = await realpath(mainCheckout);
+    slotReal = await realpath(slot);
+  } catch (error) {
+    return { copied, failed: [{ path: ".", reason: message(error) }] };
+  }
+  for (const relative of candidates) {
+    const source = join(mainCheckout, relative);
+    const destination = join(slot, relative);
+    try {
+      const info = await lstatOrNull(source);
+      if (!info || !info.isFile() || info.size > ENV_FILE_LIMIT_BYTES) continue;
+      // Git lists nothing through a symbolic link, but a parent can change after the listing.
+      const resolved = await realpath(source);
+      if (!resolved.startsWith(mainReal + sep)) continue;
+      if (!(await slotIgnores(slot, relative))) continue;
+      await slotParent(slot, slotReal, relative);
+      const present = await lstatOrNull(destination);
+      if (present) {
+        // Outside the layer, the slot's commit has it: not the main checkout's to give. Inside
+        // it, setup, a claim or an earlier copy left it, and the main checkout's file wins.
+        if (!layer.some((path) => within(relative, path)) || present.isDirectory()) continue;
+        await unlink(destination);
+      }
+      await copyFile(source, destination, constants.COPYFILE_EXCL);
+      await chmod(destination, info.mode & 0o7777);
+      copied.push(relative);
+    } catch (error) {
+      failed.push({ path: relative, reason: message(error) });
+    }
+  }
+  return { copied, failed };
+}
+
+/**
+ * Remove the env files at `paths` that lie at or inside a `layer` path, so a copy placed there
+ * never outlives its lease; the lease output deletion removes every other copy. `paths` are the
+ * main checkout's env files and the copies this lease made. Each directory on the way must be a
+ * real directory inside the slot; only a file or a symbolic link is removed, never followed.
+ * Never throws.
+ */
+export async function removeEnvCopies(slot: string, layer: readonly string[], paths: readonly string[]): Promise<{
+  removed: string[];
+  failed: EnvProvisionFailure[];
+}> {
+  const removed: string[] = [];
+  const failed: EnvProvisionFailure[] = [];
+  const inLayer = [...new Set(paths)].filter((relative) => layer.some((path) => within(relative, path))).sort();
+  if (!inLayer.length) return { removed, failed };
+  let slotReal: string;
+  try {
+    slotReal = await realpath(slot);
+  } catch (error) {
+    return { removed, failed: [{ path: ".", reason: message(error) }] };
+  }
+  for (const relative of inLayer) {
+    try {
+      const segments = relative.split("/");
+      let reachable = true;
+      for (let depth = 1; depth < segments.length; depth++) {
+        const parent = join(slot, ...segments.slice(0, depth));
+        const info = await lstatOrNull(parent);
+        if (!info) {
+          reachable = false;
+          break;
+        }
+        if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`${segments.slice(0, depth).join("/")} in the slot is not a real directory`);
+        const resolved = await realpath(parent);
+        if (resolved !== slotReal && !resolved.startsWith(slotReal + sep)) {
+          throw new Error(`${segments.slice(0, depth).join("/")} in the slot resolves outside the slot`);
+        }
+      }
+      if (!reachable) continue;
+      const info = await lstatOrNull(join(slot, relative));
+      if (!info || info.isDirectory()) continue;
+      await unlink(join(slot, relative));
+      removed.push(relative);
+    } catch (error) {
+      failed.push({ path: relative, reason: message(error) });
+    }
+  }
+  return { removed, failed };
+}

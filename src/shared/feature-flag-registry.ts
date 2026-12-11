@@ -48,7 +48,8 @@ export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
  * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
  * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
- * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
+ * and it takes precedence over `pooled-ignored-sweep` for native slots.
  * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
  */
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;

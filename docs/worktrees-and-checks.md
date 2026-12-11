@@ -1730,7 +1730,8 @@ and recreates a 141,000-file `node_modules` and a `.yarn` cache returns its slot
 every attempt. A new dependency package never needs a marker or an allowlist.
 
 Each lease runs these steps in order: the previous lease's output is deleted, the layer is checked,
-the slot's ignored entries are listed, setup and the claim run, and the entries are listed again.
+the main checkout's env files are copied in, the slot's ignored entries are listed, setup and the
+claim run, and the entries are listed again.
 The new layer is the previous layer that still exists, plus what appeared between the two
 listings, plus the paths matching **Preserved dependency paths**. Anything already in the slot
 before the first listing is never recorded as layer.
@@ -1825,7 +1826,8 @@ the sweep enforces.
   never an action to take. Quarantined cards read **Rebuilt automatically in the background**
   instead of **Needs operator action**, or **Rebuilt once its task ends and its archive is saved**
   for a task's slot. A slot a manual lease still holds keeps **Needs operator action**: its
-  operator returns the lease first.
+  operator returns the lease first. So does a slot with another volume mounted inside it, or any
+  slot while the mount table cannot be read, because the rebuild refuses it.
 
 **Destroy**, **Recover** and **Return** stay available. A slot holding an active lease is never
 rebuilt; only its owner releases it.
@@ -1853,6 +1855,59 @@ as one cut short by a connection error, can still wait there for its worktree to
 before the retry starts. A run that cannot be proved, because the HEAD moved, the
 lease was lost or a process outlived the command, keeps the withhold rule above. Disposable Git
 and historical Treehouse checks keep it too.
+
+### Env files
+
+While the flag is on, every native lease starts with the main checkout's current Git-ignored env
+files. Nothing has to be configured. When a lease is granted, the pool asks Git for the ignored
+files in the pool's main checkout (`git ls-files --others --ignored --exclude-standard
+--directory`) and keeps those whose name is `.env` or starts with `.env.`, at any depth. Git
+collapses an ignored directory into one entry, so a `.env` inside `node_modules` or any other
+ignored directory is never copied. Each file is copied to the same relative path in the slot and
+keeps its mode, so `.env`, `.env.local` and `apps/web/.env.test.local` all arrive where a command
+expects them. A missing parent directory is created inside the slot.
+
+A file is skipped when it is a symbolic link or anything other than a regular file, when it is
+over 1 MiB, when the slot already holds that path because the lease's commit tracks it, when the
+lease's commit does not ignore that path, so a copy would leave the slot dirty, when a parent
+directory in the slot is a symbolic link or resolves outside the slot, and when the copy would
+have to create a directory the slot ignores whole. Git would list that new directory as one
+ignored entry before setup and the claim run, so anything they installed inside it could not be
+recorded as prepared layer. A file that cannot be copied
+is logged for the slot by its relative path (`env_provision_failed`) and skipped; it never fails
+a lease or quarantines a slot. The daemon log records an `env_provisioned` event for the slot with
+the copied relative paths. File contents are never logged.
+
+The main checkout is the pool's primary working checkout, even when the operator works in a
+linked worktree of it. A pool whose repository is bare has no working files, so its leases get no
+env files. A main checkout with no env files gives none.
+
+The copies are placed before the slot's `before` listing, so a copy outside the prepared layer is
+always lease output and never layer. The lease's return deletes it with the rest of its output.
+
+The prepared layer is recorded whole, by the paths described above. Env files that setup or the
+claim put inside a layer directory, such as a `.env` a setup command generates or a `.env.example`
+a package ships in `node_modules`, are setup output and stay with the layer, like any other file
+there. Where the main checkout has an env file at the same path, the main checkout's file wins:
+
+- At the grant, the main checkout's file replaces the one the slot holds at that path, including
+  inside a layer directory. If that path is itself a layer path, such as a `.env` setup wrote
+  before the main checkout had one, the copy is not recorded as layer again. Where the lease skips
+  the main checkout's file, setup's file stays.
+- At the return, the pool removes every copy it placed inside a layer directory: exactly the paths
+  the lease's copy wrote, so a file the main checkout lists but the lease skipped, for example one
+  over 1 MiB, never removes setup's file at that path, and a copy still leaves when the main
+  checkout dropped its file during the lease. A file the slot's commit tracks after the return's
+  reset is never removed. The daemon keeps the copied paths in memory; after a restart during a
+  lease, the return uses the main checkout's env files that a lease would copy instead. A copy
+  whose file the main checkout also dropped across that restart is left in the layer; **Rebuild
+  layer** clears it. Each directory on the way must be a real directory inside the slot. Only the
+  named files are removed; nothing else in the layer is touched. A failure is logged as
+  `env_provision_failed` and never holds the return.
+
+So every lease gets the main checkout's env files, with whatever values they hold then. No lease
+inherits another lease's env file or its edits to one, and fixing a wrong value in the main
+checkout fixes every later lease. With the flag off, nothing is copied.
 
 ## Ignored file sweep
 

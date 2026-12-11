@@ -208,6 +208,10 @@ word, a name that sounds like another agent's, one short syllable, or a voice co
 warnings explain and never block; **Dispatch** stays enabled whatever they say. Closed, the fold's
 summary names the call sign beside the Persona.
 
+Echo and Nova, the voice practice agents' names, are reserved for them. **Dispatch** or **Save**
+with either is refused, and the form shows why and keeps your draft. See
+[Call signs](voice.md#call-signs).
+
 Left blank, the task is given a call sign as it launches when a safe one is free: a distinctive
 name no other agent is heard as, from a short built-in list. If every safe name is taken, it
 launches without one. Your own call sign is always kept. See

@@ -517,6 +517,13 @@ export class WorktreeOperationsService {
     }
     const running = new Map(this.manager.claims.list().map((claim) => [claim.slotId, claim]));
     const leaseOwned = leaseOwnedSlotState();
+    // A slot the rebuild would refuse for a mounted volume needs its operator, not a promise.
+    const mountBlocked = leaseOwned
+      ? await this.manager.rebuildsBlockedByMounts(shown
+        .flatMap((pool) => pool.slots.slice(0, WORKTREE_INVENTORY_LIMITS.slotsPerRepository))
+        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot) === "rebuild")
+        .map((entry) => entry.slot.path))
+      : new Set<string>();
     const repositories: WorktreeRepositoryView[] = [];
     for (const pool of shown) {
       const slots = pool.slots
@@ -583,7 +590,9 @@ export class WorktreeOperationsService {
             ...(preparedLayer && { preparedLayer }),
             ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null &&
               { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
-            ...(leaseOwned && entry.slot.state === "quarantined" && { rebuildOutlook: rebuildOutlook(entry.slot) }),
+            ...(leaseOwned && entry.slot.state === "quarantined" && {
+              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot),
+            }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),
               slot: entry.slot,

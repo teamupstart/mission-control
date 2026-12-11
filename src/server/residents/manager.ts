@@ -1,4 +1,6 @@
 import { ensureResidentState, removeResidentState, residentStateDir } from "./state.ts";
+import { isReservedCallSign, reservedReferenceNameRefusal } from "@shared/voice-practice.ts";
+import { normalizeSpokenName } from "@shared/voice-names.ts";
 import { residentProfileTasks } from "./store.ts";
 import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
@@ -252,6 +254,19 @@ function builtinRefusal(profile: ResidentProfile, verb: "edited" | "archived"): 
   return `${profile.name} ships with Mission Control and cannot be ${verb}; duplicate it to make your own`;
 }
 
+/**
+ * Why a profile save cannot give the resident this reference name: a voice practice call sign is
+ * the practice agents' alone. Checked on save, never at launch, and only when the name changes,
+ * so a profile saved with one before the names were reserved still saves and launches; voice
+ * ignores that name (`activeReferenceName`).
+ */
+function reservedReferenceNameProblem(settings: ResidentProfileRevision, previous: string | null): string | null {
+  const next = settings.identity.referenceName?.trim();
+  if (!next || !isReservedCallSign(next)) return null;
+  if (previous && normalizeSpokenName(previous) === normalizeSpokenName(next)) return null;
+  return reservedReferenceNameRefusal(next);
+}
+
 export class ResidentManager {
   private readonly now: () => number;
   private readonly resolveRepoRoot: typeof resolveTaskRepoRoot;
@@ -414,7 +429,7 @@ export class ResidentManager {
   }
 
   createProfile(settings: ResidentProfileRevision): ResidentProfileOutcome {
-    const problem = this.settingsProblem(settings);
+    const problem = this.settingsProblem(settings) ?? reservedReferenceNameProblem(settings, null);
     if (problem) return { ok: false, status: 400, error: problem };
     try {
       const profile = createResidentProfile({ id: randomUUID(), settings, at: this.now() });
@@ -439,7 +454,8 @@ export class ResidentManager {
       ?? residentProfileRevision(id, expectedRevision)?.mcp.nativeSources
       ?? "pinned";
     const settings = { ...request, mcp: { ...request.mcp, nativeSources } };
-    const problem = this.settingsProblem(settings);
+    const problem = this.settingsProblem(settings)
+      ?? reservedReferenceNameProblem(settings, residentProfileRevision(id, expectedRevision)?.identity.referenceName ?? null);
     if (problem) return { ok: false, status: 400, error: problem };
     let write;
     try {

@@ -138,7 +138,27 @@ the bundle files. Opening an exact revision or file verifies its retained conten
 the manifest, so missing or changed bytes still refuse review and archive capture.
 Exact revision/file reads and save receipts retain their existing shape. The reader
 identifies the revision, source Markdown and pinned Git eligibility. Relative phase links navigate the verified
-bundle. It uses the same sandbox and CSP as Files and Archives. Guarded file endpoints
+bundle. It uses the same sandbox and CSP as Files and Archives. Opened from a session's Files
+tab, the reader carries that session (`&session=<id>`). A link in the plan's Markdown whose
+whole href names a file in that session's checkout, such as a mock-up under `docs/mockups/`,
+previews that file in the reader, in the same sandbox, with **Back to the plan** to return. A
+`./` prefix, `#fragment` or `:line` suffix names the same file, and a bundle file of the same
+name wins. The plan's HTML can link a checkout file the same plain way, as
+`<a href="docs/mockups/x.html">` or `./docs/mockups/x.html`. Save stores such a link as the
+fragment `#checkout:docs/mockups/x.html`, because an archive re-checks its page against the files
+it holds and accepts a fragment unchanged; an archived copy is a harmless dead anchor. Save
+rewrites only an `<a href>` inside the checkout that is not a bundle file, dropping its query
+and fragment, and only when the checkout holds that file (for `docs/x.md:12`, the file before
+the `:line`), so `README.md` links the root file. A link to a file the checkout does not hold,
+such as a mistyped `phases.htm` or `docs/mockups/pacement.html`, is still refused at save, and
+`../`, absolute paths and other schemes are refused as before. The revision records which links
+it rewrote, so retrying an interrupted save rebuilds the same bytes even if those files have
+since changed; the request's identity is the request as sent. An agent may also write the
+fragment form directly. The reader, and the Files and conversation previews of an HTML page,
+open the file a `#checkout:` link names. The reader holds a link clicked before the session's
+file list arrives and follows it once the list loads, reports a list that could not load with a
+**Retry** button, and says when a `#checkout:` link names a file the checkout does not hold. The `request_plan_decisions` form that
+reviews a plan links its mock-ups to the session's Files tab in the same way. Guarded file endpoints
 serve attachments; the session-file API remains checkout-confined.
 
 At plan-task cleanup the existing archive manager reserves exact registered revisions

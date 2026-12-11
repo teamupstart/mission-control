@@ -201,8 +201,9 @@ export interface NativeWorktreeSlotView {
   /**
    * Lease-owned slot state: what ends this quarantine when Reconcile cannot. `rebuild` when
    * maintenance rebuilds the slot in the background, `task` when it waits for its task to end
-   * and its archive to be saved, and `operator` while a manual lease holds it. Absent whenever
-   * the slot is not quarantined or the flag is off.
+   * and its archive to be saved, and `operator` while a manual lease holds it or a rebuild would
+   * be refused for a volume mounted inside it. Absent whenever the slot is not quarantined or the
+   * flag is off.
    */
   rebuildOutlook?: "rebuild" | "task" | "operator";
   /** Null when the pool has no dependency claim configured. */

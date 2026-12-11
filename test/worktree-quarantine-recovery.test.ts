@@ -2131,3 +2131,30 @@ test("terminal task quarantine removes the exact released dispatch after an orph
   assert.equal(manager.store.slot(lease.slotId), null);
   assert.equal(existsSync(lease.path), false);
 });
+
+test("lease-owned slot state: the inventory promises a rebuild only to a slot the rebuild would take", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const repository = repo("mission-outlook-mounted-");
+  const mounts = { value: [] as string[], unreadable: false };
+  const { manager } = harness(4, { mountPoints: async () => {
+    if (mounts.unreadable) throw new Error("mount exited 1");
+    return mounts.value;
+  } });
+  const lease = acquired(await manager.acquire({ repositoryPath: repository.clone, baseSha: repository.sha,
+    owner: { kind: "check", key: "outlook" } }));
+  assert.equal((await manager.release(lease, { ownerAuthorized: true })).outcome, "released");
+  const slot = manager.store.slot(lease.slotId)!;
+  assert.ok(manager.store.quarantine(slot.id, "state", "its HEAD could not be proved", null, 1, slot.version));
+  const outlook = async () => (await recoveryOperations(manager).inventory()).repositories
+    .flatMap((pool) => pool.slots).find((entry) => entry.id === slot.id)?.rebuildOutlook;
+
+  assert.equal(await outlook(), "rebuild");
+  mounts.value = ["/", join(slot.path, "cache")];
+  assert.equal(await outlook(), "operator", "a volume mounted inside it blocks the rebuild");
+  mounts.value = ["/"];
+  mounts.unreadable = true;
+  assert.equal(await outlook(), "operator", "so does a mount table that cannot be read");
+  mounts.unreadable = false;
+  assert.equal(await outlook(), "rebuild");
+  assert.deepEqual(await manager.rebuildsBlockedByMounts([]), new Set(), "no slot to ask about reads no table");
+});

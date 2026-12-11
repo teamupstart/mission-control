@@ -203,7 +203,11 @@ function IntentDocument({
     const res = await api.acceptGoal(sessionId, INTENT_REQUEST_TIMEOUT_MS);
     setBusy(false);
     reload();
-    if (!res.ok) setError(`The intent was not accepted: ${res.error.replace(/[.\s]+$/, "")}.`);
+    if (res.ok) return;
+    const reason = res.error.replace(/[.\s]+$/, "");
+    setError(res.unknown
+      ? `No answer came back (${reason}), so the intent may or may not have been accepted. The tab rereads it; accept again if it still asks.`
+      : `The intent was not accepted: ${reason}.`);
   }
 
   if (!goal.objective) {

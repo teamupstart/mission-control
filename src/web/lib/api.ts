@@ -1179,7 +1179,19 @@ export async function resolveRepo(
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =
   | { ok: true; goal: SessionGoal }
-  | { ok: false; error: string; status?: number };
+  | { ok: false; error: string; status?: number; unknown?: true };
+
+/**
+ * A write that got no answer (a timeout or a dropped connection) may still have committed, so
+ * its outcome is unknown rather than a refusal. Null for any other error.
+ */
+function unansweredWrite(err: unknown): { ok: false; error: string; unknown: true } | null {
+  if (err instanceof DOMException && err.name === "TimeoutError") {
+    return { ok: false, error: "the daemon did not answer in time", unknown: true };
+  }
+  if (err instanceof TypeError) return { ok: false, error: err.message, unknown: true };
+  return null;
+}
 
 /**
  * POST the accept route and hand back the full goal it answers with. Its own fetch rather than
@@ -1196,6 +1208,8 @@ async function acceptGoal(id: string, timeoutMs?: number): Promise<AcceptGoalRes
     if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     return { ok: true, goal: data };
   } catch (err) {
+    const unanswered = timeoutMs ? unansweredWrite(err) : null;
+    if (unanswered) return unanswered;
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -1231,12 +1245,8 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
     }
     return { ok: true, goal: data.goal, change: data.change ?? null, notice: data.notice ?? "skipped" };
   } catch (err) {
-    // No answer (a timeout or a dropped connection): the PUT may still have committed, so the
-    // outcome is unknown rather than a refusal.
-    if (err instanceof DOMException && err.name === "TimeoutError") {
-      return { ok: false, error: "the daemon did not answer in time", unknown: true };
-    }
-    if (err instanceof TypeError) return { ok: false, error: err.message, unknown: true };
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return unanswered;
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

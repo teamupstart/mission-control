@@ -3146,6 +3146,8 @@ async function runIntentStalePass(opts: {
   blankGap?: boolean;
   /** The daemon refuses the card with an error that names no open card. */
   filingRefused?: boolean;
+  /** The card's POST gets no answer: the connection drops, so the card may or may not be stored. */
+  filingUnanswered?: boolean;
   /** Fields laid over the session's goal record, such as the operator's confirmation. */
   goal?: Partial<typeof shipGoalRecord> & { operatorConfirmedAt?: number; operatorConfirmedVersion?: number };
 }) {
@@ -3193,6 +3195,10 @@ async function runIntentStalePass(opts: {
     if (p === "/api/sessions/s1/intent/mismatch") {
       if (!opts.preview) return { status: 404, json: { error: "This feature is disabled.", feature: "editable-intent" } };
       if (_req.method === "POST") {
+        if (opts.filingUnanswered) {
+          settledAt = Date.now();
+          return (_r: IncomingMessage, res: ServerResponse) => { res.socket?.destroy(); };
+        }
         if (opts.filingRefused) {
           settledAt = Date.now();
           return { status: 500, json: { error: "the card could not be stored" } };
@@ -3321,6 +3327,18 @@ test("a spent budget whose card the daemon will not take escalates, as the previ
   assert.equal((claims[0]!.body as { attempt: number }).attempt, 4);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
+
+for (const budgetSpent of [true, false]) {
+  test(`a card filing the daemon never answered holds the ${budgetSpent ? "escalation" : "stale-intent hold"}: the card may be open`, async () => {
+    const { stub, out } = await runIntentStalePass({
+      preview: true, mismatch: "none", plainHold: budgetSpent, budgetSpent, filingUnanswered: true,
+    });
+    assert.ok(stub.to("POST", "/api/sessions/s1/intent/mismatch").length >= 1, out);
+    assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, `nothing escalated or delivered\n${out}`);
+    assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+    assert.match(out, /intent mismatch card outcome unknown/);
+  });
+}
 
 test("a draft that fails still files the one card, offering the current intent in the box", async () => {
   const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", draftFails: true });

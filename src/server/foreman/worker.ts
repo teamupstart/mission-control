@@ -1393,8 +1393,9 @@ function intentGapLine(gap: { path?: string | null; detail: string }): string {
  * Draft a replacement intent and file Foreman's mismatch card for the episode `intent` names. A
  * failed draft files the card with the current intent in the box rather than losing the question.
  * `asked` when the operator now has a card for the conversation: this one, or one the daemon says is
- * already open. Any other refusal changes nothing and returns `not-asked`, so the caller goes on as
- * the preview off would.
+ * already open. `unknown` when the daemon never answered, so the card may have been stored: the
+ * caller holds, and a later pass reads the state. Any other refusal changes nothing and returns
+ * `not-asked`, so the caller goes on as the preview off would.
  */
 async function fileIntentMismatchCard(
   client: ForemanClient,
@@ -1405,7 +1406,7 @@ async function fileIntentMismatchCard(
   reason: string,
   gaps: string[],
   transcript: TranscriptMessage[],
-): Promise<"asked" | "not-asked"> {
+): Promise<"asked" | "not-asked" | "unknown"> {
   const drafted = await observeModel("review", cfg, session, () => draftProposedIntent({
     currentIntent: intent.objective,
     reason,
@@ -1429,6 +1430,10 @@ async function fileIntentMismatchCard(
     return "asked";
   }
   if (filing.kind === "refused" && filing.state === "open") return "asked";
+  if (filing.kind === "refused" && filing.status === 0) {
+    log(`${session.name}: intent mismatch card outcome unknown (the daemon did not answer); holding`);
+    return "unknown";
+  }
   log(`${session.name}: intent mismatch card not filed (${filing.kind === "disabled" ? "the preview is off" : filing.error})`);
   return "not-asked";
 }
@@ -1436,8 +1441,8 @@ async function fileIntentMismatchCard(
 /**
  * The mismatch gate in front of a pre-PR held-gap delivery (plan section 4c; the rules are
  * `intentMismatchGate`'s). With the preview on, `none` drafts and files the card in place of a
- * spent-budget escalation; a filing the daemon will not take lets the escalation go ahead, as the
- * preview off would. The recovery budget itself is untouched. True when the delivery goes ahead.
+ * spent-budget escalation; a filing the daemon refused lets the escalation go ahead, as the preview
+ * off would, and one it never answered holds for a later pass. The recovery budget itself is untouched. True when the delivery goes ahead.
  */
 async function heldGapDeliveryProceeds(
   client: ForemanClient,
@@ -2920,7 +2925,7 @@ export async function processPromptedWrapup(
       if (read !== null && read !== "disabled" && read.episodeKey === candidate.episodeKey
         && (read.state === "open" || (read.state === "none" && await fileIntentMismatchCard(client, cfg, current.session,
           intentGuard, "stale", result.verdict.intentStale.reason, blockingDecisionGaps(trackedDecisionGaps).map(intentGapLine),
-          window.messages) === "asked"))) {
+          window.messages) !== "not-asked"))) {
         log(`${session.name}: prompted wrap-up held - the intent looks out of date; ${read.state === "none" ? "asked" : "waiting for"} the operator`);
         return true;
       }

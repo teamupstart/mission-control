@@ -557,10 +557,12 @@ SQLite, so a restart of either process changes nothing.
   drafts a replacement intent with one model call (the review model role, billed as **Foreman
   intent draft**) and files the card with trigger `stale`; the gaps are not sent to recovery in
   that pass. With `open` it waits. With `kept` or `closed` the verdict is an ordinary hold, and so
-  is a card the daemon would not take; the next verification that finds the intent stale asks again.
+  is a card the daemon refused; the next verification that finds the intent stale asks again. A
+  filing the daemon never answered holds, since the card may be open.
 - **Budget spent.** Where a pre-PR held-gap recovery would escalate after its three attempts,
   Foreman reads the state first. With `none` it drafts and files the card with trigger
-  `budget_spent` instead of escalating; a card the daemon will not take escalates as before. With
+  `budget_spent` instead of escalating; a card the daemon refuses escalates as before, and one it
+  never answered (the card may be open) holds for a later pass. With
   `open` it waits. With `kept` or `closed` it escalates as before. The three-attempt budget itself
   is unchanged.
 - **Held-gap recovery.** A recovery that would send held gaps waits while the episode's intent

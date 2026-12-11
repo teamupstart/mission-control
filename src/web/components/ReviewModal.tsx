@@ -8,7 +8,6 @@ import {
   INTENT_PROPOSAL_KEEP,
   type IntentProposalDetails,
 } from "@shared/intent.ts";
-import { Markdown } from "./Markdown.tsx";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -383,7 +382,17 @@ export function ReviewCard({
   );
 
   // An intent card has its own form: a box the operator edits, and Accept or Keep current intent.
-  if (review.intentProposal) return <IntentProposalCard review={review} details={review.intentProposal} titleRef={titleRef} />;
+  if (review.intentProposal) {
+    return (
+      <IntentProposalCard
+        review={review}
+        details={review.intentProposal}
+        titleRef={titleRef}
+        checkoutPaths={checkoutPaths}
+        onOpenPath={onOpenPath}
+      />
+    );
+  }
 
   return (
     <section className={`review review-${review.kind}`} data-dialog-action-scope data-voice-kind={voicePlan ? "plan" : undefined} data-voice-id={voicePlan ? review.id : undefined} data-voice-session={review.sessionId} data-voice-question={drawnQuestion ? review.id : undefined} tabIndex={drawnQuestion ? -1 : undefined}>
@@ -635,21 +644,31 @@ function AmendmentField({ label, value }: { label: string; value: string }) {
  * the box; **Keep current intent** declines. The box and the stop-asking checkbox live in the
  * review draft, so they survive a close or a reload. The click is armed for the desktop app in the
  * handler itself, so the answer is logged `desktop` there and `browser` elsewhere.
+ *
+ * Every free-text section is Markdown written by a person or a model, so each renders through
+ * `QuestionBody`, the input review's own renderer: its headings, lists and code arrive as such,
+ * raw HTML in them stays inert text, and a checkout path still opens Files. The box holds the
+ * Markdown source the operator edits; **Preview** shows it rendered the same way.
  */
 function IntentProposalCard({
   review,
   details,
   titleRef,
+  checkoutPaths,
+  onOpenPath,
 }: {
   review: ReviewItem;
   details: IntentProposalDetails;
   titleRef?: Ref<HTMLHeadingElement>;
+  checkoutPaths: ReadonlySet<string> | null;
+  onOpenPath?: OpenCheckoutPath;
 }): React.JSX.Element {
   const [draft, updateDraft] = useReviewDraft(review.id);
   const text = draft.intentText ?? details.proposed;
   const stopAsking = draft.stopAskingIntent === true;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const boxId = useId();
   const liftsHold = dropsOperatorHandoffHold(details.currentIntent, text);
   const trigger = details.source === "session" ? "The session's reason" : details.source === "foreman" ? "Foreman's reason" : "Your message";
@@ -698,38 +717,66 @@ function IntentProposalCard({
       </div>
       <div className="review-content intent-card">
         {details.instruction && (
-          <div className="intent-card-field">
+          <div className="intent-card-field" role="group" aria-label={trigger}>
             <span className="intent-card-label">{trigger}</span>
-            <p className="intent-quote">{details.instruction}</p>
+            <QuestionBody className="intent-card-text intent-card-quote" text={details.instruction}
+              paths={checkoutPaths} onOpenPath={onOpenPath} />
           </div>
         )}
         {foreman && (
           <div className="intent-card-field" role="group" aria-label="Gaps Foreman found">
             <span className="intent-card-label">Gaps Foreman found</span>
             {details.gaps && details.gaps.length > 0
-              ? <ol className="intent-card-gaps">{details.gaps.map((gap, i) => <li key={i}>{gap}</li>)}</ol>
+              ? (
+                <ol className="intent-card-gaps">
+                  {details.gaps.map((gap, i) => (
+                    <li key={i}>
+                      <QuestionBody className="intent-card-gap" text={gap} paths={checkoutPaths} onOpenPath={onOpenPath} />
+                    </li>
+                  ))}
+                </ol>
+              )
               : <p className="detail-empty">Foreman reported no specific gaps.</p>}
           </div>
         )}
         <div className="intent-card-field" role="group" aria-label="Current intent">
           <span className="intent-card-label">Current intent (version {details.objectiveVersion})</span>
-          <div className="intent-card-current">
-            {details.currentIntent ? <Markdown breaks>{details.currentIntent}</Markdown> : <p className="detail-empty">No intent yet.</p>}
-          </div>
+          {details.currentIntent
+            ? <QuestionBody className="intent-card-text intent-card-current" text={details.currentIntent}
+              paths={checkoutPaths} onOpenPath={onOpenPath} />
+            : <div className="intent-card-text intent-card-current"><p className="detail-empty">No intent yet.</p></div>}
         </div>
         <div className="intent-card-field">
-          <label className="intent-card-label" htmlFor={boxId}>Proposed intent</label>
-          <textarea
-            id={boxId}
-            className="intent-editor-text"
-            value={text}
-            rows={8}
-            disabled={busy}
-            onChange={(e) => {
-              const next = e.target.value;
-              updateDraft((d) => ({ ...d, intentText: next }));
-            }}
-          />
+          <div className="intent-card-label-row">
+            {previewing
+              ? <span className="intent-card-label">Proposed intent</span>
+              : <label className="intent-card-label" htmlFor={boxId}>Proposed intent</label>}
+            <Tooltip label={previewing ? "Edit the text in the box again" : "Show the text in the box as it will read"}>
+              <button type="button" className="btn btn-ghost intent-card-mode" onClick={() => setPreviewing((on) => !on)}>
+                {previewing ? "Edit" : "Preview"}
+              </button>
+            </Tooltip>
+          </div>
+          {previewing ? (
+            <div role="group" aria-label="Proposed intent preview">
+              {text.trim()
+                ? <QuestionBody className="intent-card-text intent-card-preview" text={text}
+                  paths={checkoutPaths} onOpenPath={onOpenPath} />
+                : <div className="intent-card-text intent-card-preview"><p className="detail-empty">The box is empty.</p></div>}
+            </div>
+          ) : (
+            <textarea
+              id={boxId}
+              className="intent-editor-text"
+              value={text}
+              rows={8}
+              disabled={busy}
+              onChange={(e) => {
+                const next = e.target.value;
+                updateDraft((d) => ({ ...d, intentText: next }));
+              }}
+            />
+          )}
           {details.alternatives.length > 0 && (
             <div className="intent-card-alternatives">
               <span className="intent-meta">Other wordings:</span>

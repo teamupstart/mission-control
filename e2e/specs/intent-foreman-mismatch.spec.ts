@@ -19,7 +19,8 @@ import { api, dispatch, intentRead, openIntentCards, setFlag, settled } from "..
 const OBJECTIVE = "E2E_INTENT_STALE ship the parser";
 const DRAFT = "E2E_INTENT_STALE build the lexer instead of the parser";
 const REASON = "The operator asked for the lexer after the intent was written.";
-const GAP = "src/lexer.ts: No lexer exists yet";
+// The gap is Markdown (`Lexer` is inline code): the card renders it, rather than printing backticks.
+const GAP = "src/lexer.ts: No Lexer exists yet";
 const HELD = "prompted wrap-up held - The parser is built, but the operator now wants the lexer";
 test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20" } });
 
@@ -115,9 +116,10 @@ test("Foreman's mismatch card shows its reason, gaps and draft; Keep sends the g
 
   const { modal } = await openForemanCard(dashboard, daemon, sessionId, logStart);
   await expect(modal.getByText("Foreman's reason", { exact: true })).toBeVisible();
-  await expect(modal.locator(".intent-quote")).toHaveText(REASON);
+  await expect(modal.getByRole("group", { name: "Foreman's reason" })).toContainText(REASON);
   const gaps = modal.getByRole("group", { name: "Gaps Foreman found" });
   await expect(gaps.getByRole("listitem")).toHaveText([GAP]);
+  await expect(gaps.locator("code")).toHaveText("Lexer");
   await expect(modal.getByRole("group", { name: "Current intent" })).toContainText(OBJECTIVE);
   await expect(modal.getByLabel("Proposed intent")).toHaveValue(DRAFT);
   await expect(modal.getByLabel("Stop asking about intent changes for this task")).toHaveCount(0);

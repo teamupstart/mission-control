@@ -19,7 +19,8 @@ import {
   copilotSessionReducer,
   effectiveCopilotLayout,
 } from "../src/web/copilot/store.ts";
-import { runCopilotShow, type CopilotShowDeps, type CopilotShowEvent } from "../src/web/copilot/show.ts";
+import { copilotRouteResolves, runCopilotShow, type CopilotShowDeps, type CopilotShowEvent } from "../src/web/copilot/show.ts";
+import { COPILOT_PAGE_TARGETS } from "../src/shared/copilot-show.ts";
 import {
   CopilotGreeting,
   copilotAskNotRunning,
@@ -233,4 +234,30 @@ test("a failed send and an ask with Copilot not running both say what happened t
   assert.match(copilotSendFailed("x"), /^Copilot didn't get that message\. It is back in the box/);
   assert.equal(copilotAskNotRunning("How do I dispatch?"),
     "Copilot isn't running yet, so \"How do I dispatch?\" wasn't sent. Ask again once it has started.");
+});
+
+test("copilot_show opens only a route the dashboard has, and reports a made-up one as not found", async () => {
+  // Every screen a route can name round-trips, including a section named without its default page.
+  for (const hash of ["#/", "#/fleet", "#/library", "#/library/personas", "#/runs", "#/runs/abc", "#/residents",
+    "#/residents/builtin%3Acopilot", "#/scouts", "#/settings", "#/settings/voice", "#/settings/voice?anchor=voice%2Fmode"]) {
+    assert.equal(copilotRouteResolves(hash), true, hash);
+  }
+  for (const spec of Object.values(COPILOT_PAGE_TARGETS)) {
+    if (spec.route) assert.equal(copilotRouteResolves(spec.route), true, spec.route);
+  }
+  // The router would land these on the fleet or on Settings' first page.
+  for (const hash of ["#/billing", "#/settings/wizard", "#/fleet/nowhere", "#/library/attic"]) {
+    assert.equal(copilotRouteResolves(hash), false, hash);
+  }
+
+  const invented = showDeps();
+  assert.equal(await runCopilotShow(show({ route: "#/settings/wizard" }), invented.deps), "not_found");
+  assert.ok(!invented.calls.some((call) => call.startsWith("navigate:")), "the window does not move");
+  assert.ok(invented.calls.includes(`notice:${COPILOT_SHOW_NOT_FOUND}`));
+  assert.deepEqual(invented.reports, ["not_found"]);
+
+  // A made-up route named beside a real target is refused too, rather than pointing on the wrong page.
+  const beside = showDeps();
+  assert.equal(await runCopilotShow(show({ target: "board", route: "#/billing" }), beside.deps), "not_found");
+  assert.ok(!beside.calls.some((call) => call.startsWith("navigate:") || call.startsWith("highlight:")));
 });

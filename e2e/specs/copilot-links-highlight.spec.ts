@@ -59,4 +59,16 @@ test("links navigate in place, copilot_show highlights, and an unknown target sa
   await expect(copilotRegion(page).getByRole("status").filter({ hasText: "Copilot couldn't find that on this screen." })).toBeVisible({ timeout: 30_000 });
   await expect(copilotRegion(page).getByText(/copilot_show answered: .*the-moon/)).toBeVisible({ timeout: 30_000 });
   await capture(page, "03-not-found");
+
+  // A route the dashboard does not have leaves the window where it is and is reported as not found,
+  // rather than landing on the router's fallback page and telling Copilot it opened.
+  const notice = copilotRegion(page).getByRole("status").filter({ hasText: "Copilot couldn't find that on this screen." });
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect(notice).toHaveCount(0);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  await ask(page, 'E2E_COPILOT_SHOW {"route":"#/settings/wizard"}');
+  await expect(notice).toBeVisible({ timeout: 30_000 });
+  await expect(copilotRegion(page).getByText(/copilot_show answered: Copilot couldn't find that on this screen\. Tell the person/))
+    .toBeVisible({ timeout: 30_000 });
+  await expect(page).toHaveURL(/#\/settings\/voice$/);
 });

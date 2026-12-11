@@ -7,12 +7,36 @@ import {
 } from "@shared/copilot-show.ts";
 import type { ServerEvent } from "@shared/types.ts";
 import { actionFetch } from "../lib/experience.ts";
+import { missionRouteHash, parseMissionRoute } from "../workflows/useWorkflowRoute.ts";
 
 /** The `copilot_show` event as the stream hands it to the window (`useEventStream.ts`). */
 export type CopilotShowEvent = Extract<ServerEvent, { type: "copilot_show" }>;
 
 /** The window event `useEventStream` re-dispatches `copilot_show` as. */
 export const COPILOT_SHOW_WINDOW_EVENT = "copilot-show";
+
+/**
+ * Whether a `#/` hash names a screen this dashboard has. The router parses every hash to some
+ * route and falls back to the fleet (or a section's first page) for one it does not know, so a
+ * route Copilot made up would otherwise open the wrong screen and be reported as opened. A hash
+ * resolves when the route it parses to writes the same path back, or when it names a section whose
+ * default page that path is (`#/settings` for `#/settings/display`). The query is not compared.
+ */
+export function copilotRouteResolves(hash: string): boolean {
+  const path = (value: string): string => {
+    const bare = value.split("?")[0]!.replace(/\/+$/, "");
+    let decoded = bare;
+    try {
+      decoded = decodeURIComponent(bare);
+    } catch {
+      // A malformed escape is compared as written.
+    }
+    return decoded === "#" ? "#/fleet" : decoded;
+  };
+  const asked = path(hash);
+  const canonical = path(missionRouteHash(parseMissionRoute(hash)));
+  return canonical === asked || canonical.startsWith(`${asked}/`);
+}
 
 /** How long a target may take to mount after the navigation it needed, before it is not found. */
 export const COPILOT_TARGET_WAIT_MS = 3_000;
@@ -61,7 +85,7 @@ export async function runCopilotShow(event: CopilotShowEvent, deps: CopilotShowD
   } else if (event.target !== null) {
     outcome = await showTarget(event.target, event.route, deps) ?? notFound();
   } else if (event.route !== null) {
-    outcome = deps.navigate(event.route) ? "navigated" : notFound();
+    outcome = copilotRouteResolves(event.route) && deps.navigate(event.route) ? "navigated" : notFound();
   } else {
     outcome = notFound();
   }
@@ -81,7 +105,7 @@ async function showTarget(target: string, route: string | null, deps: CopilotSho
   }
   // A page target opens its own page first; a route Copilot named wins over it.
   const hash = route ?? spec.route;
-  if (hash !== null && !deps.navigate(hash)) return null;
+  if (hash !== null && !(copilotRouteResolves(hash) && deps.navigate(hash))) return null;
   const found = await deps.waitFor(() => deps.tourTarget(spec.tourTarget), COPILOT_TARGET_WAIT_MS);
   if (!found) return null;
   deps.highlight(found, spec.label);

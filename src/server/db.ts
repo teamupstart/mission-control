@@ -4819,6 +4819,17 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  // When this session's runtime went away without anybody asking (`markSdkSessionEndedUnexpectedly`),
+  // which is what lets resident recovery act on it after any number of restarts. Older builds
+  // recorded no such fact. On the upgrade itself, a resident whose episode an older build left
+  // recoverable while its task still runs is marked. Residents ship nothing, and that state is
+  // exactly the stranded one recovery exists to clear. Nothing else is backfilled.
+  if (addColumn(d, "sdk_sessions", "ended_unexpectedly_at", "INTEGER")) {
+    d.prepare(`UPDATE sdk_sessions SET ended_unexpectedly_at = ? WHERE status IN ('exited','failed') AND id IN (
+      SELECT e.session_id FROM managed_episodes e JOIN tasks t ON t.id = e.task_id AND t.session_id = e.session_id
+      WHERE e.state = 'recoverable' AND e.refusal IS NULL AND e.disposition IS NULL AND e.receipt IS NULL
+        AND t.kind = 'resident' AND t.status IN ('dispatching','running'))`).run(Date.now());
+  }
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the
   // actual provider/model selected when each Persona attempt starts. Existing Phase 1/2

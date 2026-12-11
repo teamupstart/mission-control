@@ -1122,6 +1122,17 @@ export class ResidentManager {
    * launch replay reads not granted rather than pending. Runs this daemon run launched or decided
    * are its own watches' business and are left alone.
    */
+  /**
+   * A run's session was reopened after an unexpected exit, so its recorded grant is owed again:
+   * watched like a restored one and decided on the reopened session's identity. Call it once the
+   * session is registered. With the session absent, the decision reads it as gone and forgets the
+   * record.
+   */
+  rewatchGrantForReopen(runId: string): void {
+    this.decidedGrants.delete(runId);
+    this.watchRestoredGrants();
+  }
+
   private watchRestoredGrants(): void {
     for (const { run } of listOpenResidentRuns()) {
       if (run.launchState !== "launched") continue;

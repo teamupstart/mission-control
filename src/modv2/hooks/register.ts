@@ -9,15 +9,23 @@ import {
   INBOX_PANE_ID,
   closeInbox,
   focusInbox,
+  followInboxFocused,
   inboxAvailable,
+  inboxJump,
+  inboxToList,
+  refreshInboxChords,
   renderInbox,
+  setInboxShortcuts,
+  toggleInboxSheet,
   startInbox,
   stopInbox,
   syncInbox,
+  type InboxSession,
 } from "./inbox-pane.ts";
 import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
-import { LAUNCHER_COMMAND, parseLauncherCommand } from "./launcher-command.ts";
+import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
+import { LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
 import {
@@ -35,6 +43,7 @@ import {
   startLauncher,
   stopLauncher,
   summonLauncher,
+  toggleLauncher,
 } from "./launcher.ts";
 import { noticeText, type Notice } from "./notices.ts";
 import { trustToasts } from "./trust-notice.ts";
@@ -60,8 +69,8 @@ import {
 /**
  * Wiring only: engine events in, the poller, the banner and the inbox pane out. What to fetch lives
  * in `poller.ts`, what to draw in `banner.ts`, what is shown in `visibility.ts`; the inbox pane's own
- * wiring is `inbox-pane.ts`. The launcher and the keyboard shortcuts register here in later changes,
- * each beside its own module.
+ * wiring is `inbox-pane.ts`. The launcher and the keyboard shortcuts each register here beside their own module
+ * (`launcher.ts`, `shortcuts.ts`).
  *
  * Everything that is handed `$` is a function declared at the top of the module: the engine follows
  * `$` through the source statically and refuses a closure it cannot see into.
@@ -89,6 +98,8 @@ interface ProcessInfo {
   isInteractive: boolean;
 }
 let launch: ProcessInfo | null = null;
+/** Registers this session with the daemon, shared by the poller, the inbox and the launcher; a shortcut reads the flag through it. */
+let registerNow: InboxSession["register"] | null = null;
 
 /** The `session.end` reasons that swap the conversation while the process goes on. */
 const SWAPS_CONVERSATION: ReadonlySet<string> = new Set(["clear", "resume"]);
@@ -177,6 +188,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   const register = () => {
     inFlight ??= registerOnce().then(async (answer) => {
       if (answer.kind === "ok") announceTrust($, answer.value);
+      if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
       return answer;
     }).finally(() => {
@@ -184,6 +196,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     });
     return inFlight;
   };
+  registerNow = register;
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
   startInbox($, { fetcher, sessionId, cwd, register });
@@ -247,6 +260,69 @@ async function focusInboxCommand($: EngineInterface): Promise<{ text: string; ex
   return saved(openInboxFocused($), "Mission Control inbox focused. Esc returns to the prompt.");
 }
 
+/** The flag is off: said plainly, never bypassed, with where to turn it on. */
+const SHORTCUTS_FLAG_OFF = "Mission Control keyboard shortcuts are a preview that is turned off. Turn on Claude Code keyboard shortcuts in Mission Control under Settings > Feature flags, or run `mctl setup`.";
+const SHORTCUTS_UNAVAILABLE = "Mission Control keyboard shortcuts need an interactive session.";
+
+/**
+ * The shortcut commands this mod registers, the pane's included: hidden from the typeahead, because
+ * a chord runs them, and immediate, so a chord works while Claude is mid-turn and writes nothing into
+ * the conversation.
+ */
+const SHORTCUT_COMMANDS = HEADLESS_SHORTCUTS;
+
+/**
+ * One shortcut, run from its chord. The flag is read fresh from a registration, because flags apply
+ * live. A shortcut that cannot go anywhere says why in a toast, which a chord pressed with the pane
+ * hidden can still be seen by, and changes nothing.
+ */
+async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<{ text?: string; exitCode?: number }> {
+  const register = registerNow;
+  if (!register || !inboxAvailable()) return { text: SHORTCUTS_UNAVAILABLE, exitCode: 1 };
+  const answer = await register();
+  if (answer.kind !== "ok") return toastRefusal($, registrationFailedLine(answer));
+  if (answer.value.keyboardShortcuts !== true) return toastRefusal($, SHORTCUTS_FLAG_OFF);
+  switch (target.kind) {
+    case "pane": {
+      // A conversation or the sheet steps back to the list first; only the list closes. The banner's
+      // toggle and `/mission-control-inbox` stay a plain show-and-hide, as their labels say.
+      if (await inboxToList($)) return {};
+      const toggled = await toggleComponent($, "inbox");
+      return toggled.exitCode ? toastRefusal($, toggled.text) : {};
+    }
+    case "dispatch": {
+      const refused = await toggleLauncher($);
+      return refused === null ? {} : toastRefusal($, refused);
+    }
+    case "sheet": {
+      await refreshInboxChords($);
+      if (toggleInboxSheet()) await openInboxFocused($);
+      return {};
+    }
+    case "session":
+    case "resident":
+    case "step": {
+      const outcome = await inboxJump(target);
+      if (!outcome) return { text: SHORTCUTS_UNAVAILABLE, exitCode: 1 };
+      if (outcome.kind === "refused") return toastRefusal($, outcome.text);
+      await showInbox($);
+      await followInboxFocused($, outcome.target);
+      return {};
+    }
+  }
+}
+
+function toastRefusal($: EngineInterface, text: string): Record<string, never> {
+  $.ui.toast(text);
+  return {};
+}
+
+/** Shows the inbox pane and remembers it shown, as `/mission-control-inbox` would, without moving the keyboard. */
+async function showInbox($: EngineInterface): Promise<void> {
+  if ((await currentVisibility($)).inbox) return;
+  await applyOverrides($, { ...(await readOverrides($)), inbox: true }, true);
+}
+
 /** Whether this session already said Live delivery is off; every registration reports the same switch. */
 let liveOffShown = false;
 
@@ -307,6 +383,7 @@ export function register(on: On, options: PluginOptions): void {
         ALL_COMMAND,
         FOCUS_COMMAND,
         ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description })),
+        ...SHORTCUT_COMMANDS.map((shortcut) => ({ name: shortcut.command, description: shortcut.description, isHidden: true as const, immediate: true as const, isTerminalOnly: true as const })),
       ].map((command) => $.command.register(command)),
     );
     await $.command.register(LAUNCHER_COMMAND);
@@ -400,6 +477,10 @@ export function register(on: On, options: PluginOptions): void {
 
   for (const name of COMPONENT_NAMES) {
     on("command.run", { command: COMPONENTS[name].command }, async ($) => toggleComponent($, name));
+  }
+
+  for (const shortcut of SHORTCUT_COMMANDS) {
+    on("command.run", { command: shortcut.command }, async ($) => runShortcut($, shortcut.target));
   }
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {

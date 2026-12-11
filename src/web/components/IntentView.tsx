@@ -27,10 +27,13 @@ import { Tooltip } from "./Tooltip.tsx";
 export function IntentView({
   sessionId,
   refreshStamp,
+  onOpenReview,
 }: {
   sessionId: string;
-  /** Changes whenever the Goal's version or revisions move, so the tab rereads. */
+  /** Changes whenever the Goal's version or revisions move, or a card opens or closes, so the tab rereads. */
   refreshStamp: string;
+  /** Open the review modal on an intent card (the banner's button). */
+  onOpenReview?: (reviewId: string) => void;
 }): React.JSX.Element {
   const { read, failed, reload, apply } = useSessionIntent(sessionId, refreshStamp);
 
@@ -59,7 +62,7 @@ export function IntentView({
       </div>
     );
   }
-  return <IntentDocument sessionId={sessionId} read={read} reload={reload} apply={apply} />;
+  return <IntentDocument sessionId={sessionId} read={read} reload={reload} apply={apply} onOpenReview={onOpenReview} />;
 }
 
 /** What an open Edit box was started from. */
@@ -134,13 +137,15 @@ function IntentDocument({
   read,
   reload,
   apply,
+  onOpenReview,
 }: {
   sessionId: string;
   read: SessionIntentRead;
   reload: () => void;
   apply: (goal: SessionGoal, change: SessionIntentChange | null) => void;
+  onOpenReview?: (reviewId: string) => void;
 }): React.JSX.Element {
-  const { goal, history, opening, steering } = read;
+  const { goal, history, opening, steering, proposal } = read;
   // The version and text the open Edit box was started from, or null while it is closed. An edit
   // is checked against this version, not the newest read, so a change that lands while the
   // operator types is refused as stale instead of being silently overwritten. `changeId` is the
@@ -222,9 +227,30 @@ function IntentDocument({
 
   const resolving = goal.resolvedPromptRevision < goal.promptRevision;
   const paused = resolving || goal.relationship === "unclear";
+  // An open card is the operator's decision on the waiting instruction, so the card answers it
+  // and the plain accept is not offered beside it (the server refuses it with 409 too).
+  const cardOpen = proposal !== null;
 
   return (
     <div className="intent-view">
+      {proposal && (
+        <div className="intent-proposal-banner" role="status">
+          <span>
+            A proposed change to this intent is waiting for you.{" "}
+            {proposal.source === "session"
+              ? "The session proposed it."
+              : "It came from your last instruction."}{" "}
+            Automatic wrap-up waits until you answer it.
+          </span>
+          {onOpenReview && (
+            <Tooltip label="Open the intent card to accept the proposed intent or keep the current one">
+              <button type="button" className="btn btn-send" onClick={() => onOpenReview(proposal.reviewId)}>
+                Open the intent card
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      )}
       <section className="intent-doc" aria-label="Intent">
         <header className="intent-doc-head">
           <span className="intent-kicker">Intent</span>
@@ -272,7 +298,7 @@ function IntentDocument({
             <Markdown breaks>{goal.objective}</Markdown>
           </div>
         )}
-        {paused && (
+        {paused && !cardOpen && (
           <div className="intent-reconciling">
             <span>
               {resolving
@@ -298,6 +324,16 @@ function IntentDocument({
           </p>
         )}
       </section>
+
+      {read.stopAsking.taskId !== null && (
+        <IntentStopAskingSwitch
+          sessionId={sessionId}
+          taskId={read.stopAsking.taskId}
+          enabled={read.stopAsking.enabled}
+          read={read}
+          reload={reload}
+        />
+      )}
 
       <IntentHistory
         history={history}
@@ -334,6 +370,85 @@ function IntentDocument({
         )}
       </section>
     </div>
+  );
+}
+
+/**
+ * The task's stop-asking switch: on, an instruction that replaces the intent applies with no
+ * card, and a session's proposal applies too, each tagged **no click**. Turning it on is the
+ * operator's click (armed like an edit); turning it off needs no click, since it only asks more.
+ */
+function IntentStopAskingSwitch({
+  sessionId,
+  taskId,
+  enabled,
+  read,
+  reload,
+}: {
+  sessionId: string;
+  taskId: string;
+  enabled: boolean;
+  /** The read `enabled` came from: a new one after the write answered is authoritative. */
+  read: SessionIntentRead;
+  reload: () => void;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // What the operator just chose, shown until the reread agrees, so the switch moves on the click
+  // rather than snapping back while the request and the reread are in flight.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  // Set once the write has answered: the next read is the authority even when it disagrees (an
+  // operator elsewhere turned it back), so the choice is dropped rather than shown forever.
+  const awaitingReread = useRef(false);
+  useEffect(() => {
+    if (chosen === enabled) setChosen(null);
+  }, [chosen, enabled]);
+  useEffect(() => {
+    if (!awaitingReread.current) return;
+    awaitingReread.current = false;
+    setChosen(null);
+  }, [read]);
+  const shown = chosen ?? enabled;
+  async function toggle(next: boolean): Promise<void> {
+    const requestId = crypto.randomUUID();
+    const clicked = authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
+    setBusy(true);
+    setError(null);
+    setChosen(next);
+    const res = await api.setIntentStopAsking(taskId, {
+      enabled: next,
+      sessionId,
+      ...(clicked ? { intentClick: requestId } : {}),
+    });
+    setBusy(false);
+    awaitingReread.current = true;
+    reload();
+    if (!res.ok || res.stopAsking.enabled !== next) setChosen(null);
+    if (!res.ok) {
+      setError(`The setting was not changed: ${res.error.replace(/[.\s]+$/, "")}.`);
+    }
+  }
+  return (
+    <section className="intent-section intent-stop-asking" aria-label="Stop asking">
+      <Tooltip label="When on, a new instruction that replaces the intent applies without a card, and so does a session's proposal">
+        <label className="intent-switch">
+          <input
+            type="checkbox"
+            role="switch"
+            aria-checked={shown}
+            checked={shown}
+            disabled={busy}
+            onChange={(event) => void toggle(event.target.checked)}
+          />
+          <span>Stop asking about intent changes for this task</span>
+        </label>
+      </Tooltip>
+      {error && (
+        <p className="wf-error intent-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

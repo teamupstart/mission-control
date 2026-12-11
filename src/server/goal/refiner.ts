@@ -11,6 +11,7 @@ import { answeredReply, buildGoalPrompt, GOAL_CONTEXT_POLICY, GoalSchema, prompt
 import { goalTranscriptSize, readGoalWindow } from "./source.ts";
 import { contextualHandoffRestriction, explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./handoff-restrictions.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
+import type { RefinerIntentHooks } from "../intent/proposals.ts";
 
 // Tier 2: reconcile each human prompt with the durable session objective, in captured
 // revision order, with one headless model call on the cheap tier.
@@ -86,7 +87,16 @@ const GOAL_CONCURRENCY = 2;
 const GOAL_PRUNE_INTERVAL_MS = Number(envVar("GOAL_PRUNE_INTERVAL_MS") ?? 60 * 60 * 1000);
 const GOAL_PRUNE_AGE_MS = Number(envVar("GOAL_PRUNE_AGE_MS") ?? 7 * 24 * 60 * 60 * 1000);
 
-export function startGoalRefiner(registry: Registry): () => void {
+/**
+ * The refiner's intent hooks (docs/plans/editable-intent, plan section 4a), bound by the daemon to
+ * its registry and reviews (`refinerIntentHooks`). Absent in a test that drives the refiner alone,
+ * which then behaves as it does with the preview off.
+ */
+export interface GoalRefinerOptions {
+  intent?: RefinerIntentHooks;
+}
+
+export function startGoalRefiner(registry: Registry, options: GoalRefinerOptions = {}): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -149,6 +159,9 @@ export function startGoalRefiner(registry: Registry): () => void {
         // Before the due check, which may read the transcript: a session already classifying
         // has nothing to gain from it until that call settles.
         if (refining.has(s.id)) continue;
+        // While an intent card of any source is open for the conversation, classify nothing: later
+        // instructions wait in the queue, in order, until the operator answers it.
+        if (options.intent?.cardOpen(s)) continue;
         const pending = dueForRefine(registry, s, failedFor, contextChecked);
         if (!pending) continue;
         // Claimed only once everything else says go, because a claim consumes the window
@@ -163,6 +176,7 @@ export function startGoalRefiner(registry: Registry): () => void {
           failedFor,
           transportAttempts,
           () => stopped,
+          options.intent,
         ).finally(() => refining.delete(s.id));
       }
       const liveIds = new Set(live.map((x) => x.id));
@@ -434,6 +448,7 @@ async function refine(
   failedFor: Map<string, string>,
   transportAttempts: Map<string, { key: string; attempts: number }>,
   isStopped: () => boolean,
+  intent?: RefinerIntentHooks,
 ): Promise<void> {
   const { goal, prompt } = pending;
   // A conversation's first instruction is its opening, unless the conversation was seeded by
@@ -566,6 +581,8 @@ async function refine(
       // without moving `promptRevision` or `objectiveVersion`, so the resolved revision is the
       // fact that says this verdict arrived too late to apply.
       const current = registry.getGoal(s.id);
+      // A card opened while the model was thinking: the operator decides first.
+      if (intent?.cardOpen(s)) return;
       if (pending.reconsider) {
         // The same parked verdict, still parked: any new instruction, acceptance or verdict
         // since the offer makes this answer late, exactly as for a queued revision.
@@ -676,6 +693,34 @@ async function refine(
         if (relationship === "steer") {
           relationship = "amend";
           rationale = "The operator explicitly reserved the completion handoff.";
+        }
+      }
+      // A judged session asks the operator before a `replace` or an `unclear` verdict moves anything
+      // (docs/plans/editable-intent, plan section 4a). A message that restricts or releases
+      // automatic handoff keeps today's handling in every session and files no card.
+      if (intent && !initial && !requestsRelease && !humanRestriction
+        && (relationship === "replace" || relationship === "unclear")) {
+        // The session as it is now: Foreman may have been invited while the model classified.
+        const decision = intent.decide(registry.getSession(s.id) ?? s, {
+          relationship,
+          objective: relationship === "replace" ? objective : null,
+          rationale,
+          instruction: prompt.prompt,
+          revision: prompt.revision,
+          objectiveVersion: current.objectiveVersion,
+        });
+        if (decision.kind === "filed") {
+          // Nothing is written: the instruction stays at the head of the queue until the card is
+          // answered, so the Goal reads as reconciling and Foreman waits, as it does today.
+          failedFor.delete(s.id);
+          transportAttempts.delete(s.id);
+          return;
+        }
+        if (decision.kind === "steer") {
+          relationship = "steer";
+          rationale = decision.rationale;
+          objective = currentObjective ?? current.prompt;
+          text = current.text;
         }
       }
       const objectiveChanged = objective !== current.objective;

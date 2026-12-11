@@ -19,6 +19,9 @@ import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/pro
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { editIntent } from "./intent/edit.ts";
 import { readSessionIntent } from "./intent/read.ts";
+import { INTENT_PROPOSAL_REFUSALS, proposeSessionIntent, sessionIntentView } from "./intent/proposals.ts";
+import { setIntentStopAsking } from "./intent/stop-asking.ts";
+import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
@@ -59,7 +62,7 @@ import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@s
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
-import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, setStackAwaitReplacement } from "./db.ts";
+import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, isStoredIntentCard, setStackAwaitReplacement } from "./db.ts";
 import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStackStanding } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
@@ -248,6 +251,9 @@ import {
   ResetSchema,
   ResolveReviewSchema,
   IntentEditSchema,
+  IntentStopAskingSchema,
+  McpIntentProposeSchema,
+  McpIntentReadSchema,
   SnoozeReviewSchema,
   ArchiveScheduleSchema,
   DeleteScheduleSchema,
@@ -816,6 +822,7 @@ import type {
   WorkflowRuntimeMutation,
   WorkflowValidationMutation,
 } from "./workflows/manager.ts";
+import { IntentProposalOpenError } from "./workflows/manager.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
   WORKFLOW_EVIDENCE_COVERAGE_LIMITS,
@@ -3926,7 +3933,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (error) {
       return c.json({
         error: error instanceof Error ? error.message : String(error),
-        code: "workflow_completion_not_claimed",
+        code: error instanceof IntentProposalOpenError ? error.code : "workflow_completion_not_claimed",
+        ...(error instanceof IntentProposalOpenError ? { reviewId: error.reviewId } : {}),
       }, 409);
     }
   });
@@ -5965,6 +5973,39 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(outcome);
   });
 
+  // `get_intent` (docs/plans/editable-intent, plan section 4b): the calling session's own intent.
+  // Answers with the preview off too, so the tool can say so rather than fail.
+  app.post("/mcp/intent/read", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpIntentReadSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return c.json({ error: INTENT_PROPOSAL_REFUSALS.off }, 404);
+    return c.json(sessionIntentView(registry, session));
+  });
+
+  // `propose_intent_change`: the calling session proposes a new intent, as a card for the operator,
+  // or applied at once under the task's stop-asking grant (plan section 4b). The proposer is the
+  // session its signed Registry credential names, never the body's `env` or `sessionId`, which any
+  // holder of the machine token can write: a proposal can change intent, so a body naming another
+  // session is refused rather than retargeted.
+  app.post("/mcp/intent/propose", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpIntentProposeSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd, proposedIntent, reason } = parsed.data;
+    const callerId = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    if (!callerId) return c.json({ error: "Only a live session Mission Control registered can propose its own intent." }, 403);
+    const named = registry.findSessionByEnv(env, sessionId, cwd);
+    if (named && named.id !== callerId) return c.json({ error: "A session can only propose its own intent." }, 403);
+    const session = registry.getSession(callerId);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    const result = proposeSessionIntent(registry, reviews, session, proposedIntent, reason);
+    return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);
+  });
+
   app.post("/mcp/questions/list", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, ListOpenQuestionsSchema);
@@ -6668,7 +6709,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       && await (authorizeSessionControl ?? sessionControlAuthorization())({
         requestId: click, enabled: true, sessionId: review.sessionId, goalAmendmentReviewId: id,
       }));
-    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified });
+    // An intent card: the operator's alone (contract C9), and a desktop click armed for its session
+    // labels the answer `desktop` (contract C7). Read only for an intent card, so no other answer
+    // spends a click.
+    const intentCard = !!review && isIntentProposalReview(review);
+    const intentClick = intentCard ? parsed.data.intentClick : undefined;
+    const intent = {
+      operator: intentCard && isIntentOperator(c),
+      surface: (intentClick && review && await (authorizeSessionControl ?? sessionControlAuthorization())({
+        requestId: intentClick, enabled: true, sessionId: review.sessionId, intentClick: true,
+      }) ? "desktop" : "browser") as IntentSurface,
+    };
+    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified, intent });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
@@ -8306,6 +8358,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // With the editable intent on, an operator's accept also records that the operator confirmed
     // this version of the intent (`SessionGoal.operatorConfirmedAt`).
     const confirmed = featureEnabled(EDITABLE_INTENT_FLAG_ID) && isIntentOperator(c);
+    // While an intent card is open for the conversation, the card is where that decision is made.
+    const acceptingSession = registry.getSession(c.req.param("id"));
+    const card = acceptingSession ? registry.openIntentProposal(noteKeyFor(acceptingSession)) : null;
+    if (card) {
+      return c.json({ error: "An intent card is open for this session. Answer it in the inbox.", reviewId: card.reviewId }, 409);
+    }
     const result = registry.acceptGoalObjective(c.req.param("id"), Date.now(), confirmed);
     if (!result) return c.json({ error: "no goal for this session" }, 404);
     if (!result.accepted) {
@@ -8351,6 +8409,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok
       ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
       : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
+  });
+
+  // A task's stop-asking grant (plan section 5): the Intent tab's switch. The operator's alone
+  // (contract C9); `mctl` has its own door under `/dispatch`. `sessionId` names the conversation
+  // whose History records it, and a desktop click armed for that session labels it (contract C7).
+  app.put("/api/tasks/:id/intent-stop-asking", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can change whether intent changes are asked about." }, 403);
+    const parsed = await parseBody(c, IntentStopAskingSchema);
+    if (!parsed.ok) return parsed.res;
+    const { enabled, sessionId, intentClick } = parsed.data;
+    const desktop = !!intentClick && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: intentClick, enabled: true, sessionId, intentClick: true,
+    });
+    const result = setIntentStopAsking(registry, c.req.param("id"), sessionId, enabled,
+      { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ stopAsking: result.stopAsking, change: result.change })
+      : c.json({ error: result.error }, result.status);
   });
 
   // Re-attach an orphaned queue onto this live session. Always an explicit click:
@@ -9959,7 +10035,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
-  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1;
+  // An intent card is answered in a dashboard text box by the operator, never by voice.
+  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isStoredIntentCard(q);
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
   registerCallHoldRoutes(app);

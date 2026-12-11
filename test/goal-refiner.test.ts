@@ -91,6 +91,8 @@ case "$(cat ${modeFile} 2>/dev/null)" in
     esac
     ;;
   replace) printf %s '{"result":"\`\`\`json\\n{\\"relationship\\":\\"replace\\",\\"objective\\":\\"Replace the session database with a remote service\\",\\"goal\\":\\"Replace the session database with a remote service\\",\\"focus\\":\\"Design the remote persistence layer\\",\\"reason\\":\\"The user explicitly changed the desired end state.\\"}\\n\`\`\`"}' ;;
+  # The same verdict after a pause, so a test can change the session while the call is in flight.
+  slow-replace) sleep 0.4; printf %s '{"result":"\`\`\`json\\n{\\"relationship\\":\\"replace\\",\\"objective\\":\\"Replace the session database with a remote service\\",\\"goal\\":\\"Replace the session database with a remote service\\",\\"focus\\":\\"Design the remote persistence layer\\",\\"reason\\":\\"The user explicitly changed the desired end state.\\"}\\n\`\`\`"}' ;;
   # A genuine schema-valid model verdict of "unclear" - distinct from a parse or transport
   # failure, which never reach the schema at all.
   model-unclear) printf %s '{"result":"\`\`\`json\\n{\\"relationship\\":\\"unclear\\",\\"objective\\":\\"Ship the Goal feature end to end\\",\\"goal\\":\\"Ship the Goal feature end to end\\",\\"focus\\":\\"Finish the current instruction\\",\\"reason\\":\\"The latest instruction could not be reconciled with the existing objective.\\"}\\n\`\`\`"}' ;;
@@ -120,6 +122,7 @@ const setMode = (
     | "amend-long"
     | "rapid"
     | "replace"
+    | "slow-replace"
     | "model-unclear",
 ): void => {
   // A run logs its prompt before reading the mode. Publish atomically so switching modes
@@ -156,6 +159,10 @@ const { openDb } = await import("../src/server/db.ts");
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
 const { startGoalRefiner } = await import("../src/server/goal/refiner.ts");
+const flags = await import("../src/server/feature-flags/index.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
+const { refinerIntentHooks } = await import("../src/server/intent/proposals.ts");
+const { setIntentStopAsking } = await import("../src/server/intent/stop-asking.ts");
 
 openDb();
 after(() => {
@@ -945,6 +952,102 @@ test("a review-delivery prune that throws does not skip the cleanup after it on 
   assert.deepEqual(calls.slice(0, 2), ["review", "standing"]);
 });
 
+// Intent cards (docs/plans/editable-intent, phase 2): with the preview on, a `replace` or an
+// `unclear` verdict in a judged session files a card instead of writing, the refiner then
+// classifies nothing for that conversation, and a stop-asking grant or an unjudged session keeps
+// today's writes. Driven through the real loop with the daemon's hooks bound.
+
+function withIntentPreview(t: TestContext): void {
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);
+  t.after(() => {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false });
+    setMode("good");
+  });
+}
+
+async function openedJudged(t: TestContext, id: string, pane: string, judged = true) {
+  const handle = withSession(id, pane);
+  const { r, s, env } = handle;
+  if (judged) assert.equal(r.inviteForeman(s.id), "operator");
+  r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "ship the Goal feature" }));
+  const stop = startGoalRefiner(r, { intent: refinerIntentHooks(r, new ReviewManager(r)) });
+  await until(() => r.getGoal(s.id)?.resolvedPromptRevision === 1, "the initial objective");
+  // On only once the opening objective is in: the card concerns later instructions.
+  withIntentPreview(t);
+  return { ...handle, stop };
+}
+
+for (const [mode, proposed] of [
+  ["replace", "Replace the session database with a remote service"],
+  ["model-unclear", "Ship the Goal feature end to end"],
+] as const) {
+  test(`a judged session's ${mode} verdict files an intent card and writes nothing, then the refiner waits`, async (t) => {
+    const { r, s, env, stop } = await openedJudged(t, `intent-card-${mode}`, mode === "replace" ? "%71" : "%72");
+    try {
+      setMode(mode);
+      const ask = `intent card ${mode}: use a remote service instead`;
+      r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: ask }));
+      await until(() => r.openIntentProposal(noteKeyFor(r.getSession(s.id)!)) !== null, "the intent card");
+      const card = r.getReview(r.openIntentProposal(noteKeyFor(r.getSession(s.id)!))!.reviewId)!;
+      assert.equal(card.intentProposal?.proposed, proposed);
+      assert.equal(card.intentProposal?.instruction, ask);
+      const goal = r.getGoal(s.id)!;
+      assert.equal(goal.objectiveVersion, 1);
+      assert.equal(goal.resolvedPromptRevision, 1, "the instruction stays at the head of the queue");
+      assert.equal(goal.promptRevision, 2);
+
+      // A later message waits behind the card: no model call while it is open.
+      const later = `intent card ${mode}: and keep the drawer fast`;
+      r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: later }));
+      await new Promise((done) => setTimeout(done, FLOOR_MS * 3));
+      assert.equal(runsAsking(later), 0);
+      assert.equal(runsAsking(ask), 1);
+      assert.equal(r.getGoal(s.id)?.resolvedPromptRevision, 1);
+    } finally {
+      stop();
+    }
+  });
+}
+
+test("under a stop-asking grant a judged session's replace applies and an unclear is kept as steering", async (t) => {
+  const { r, s, env, stop } = await openedJudged(t, "intent-granted", "%73");
+  try {
+    r.upsertTask(mkTask({ id: "task-intent-granted", sessionId: s.id, status: "running", worktreePath: s.cwd }));
+    assert.equal(setIntentStopAsking(r, "task-intent-granted", s.id, true, { actor: "human", surface: "browser" }).ok, true);
+
+    setMode("model-unclear");
+    r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "granted: something unreconcilable" }));
+    await until(() => r.getGoal(s.id)?.resolvedPromptRevision === 2, "the unclear verdict kept as steering");
+    let goal = r.getGoal(s.id)!;
+    assert.equal(goal.relationship, "steer");
+    assert.equal(goal.objectiveVersion, 1);
+    assert.match(goal.rationale ?? "", /^Kept automatically:/);
+
+    setMode("replace");
+    r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "granted: use a remote service instead" }));
+    await until(() => r.getGoal(s.id)?.resolvedPromptRevision === 3, "the replacement");
+    goal = r.getGoal(s.id)!;
+    assert.equal(goal.relationship, "replace");
+    assert.equal(goal.objective, "Replace the session database with a remote service");
+    assert.equal(r.openIntentProposal(noteKeyFor(r.getSession(s.id)!)), null);
+  } finally {
+    stop();
+  }
+});
+
+test("a session nothing judges keeps today's replace with the preview on", async (t) => {
+  const { r, s, env, stop } = await openedJudged(t, "intent-unjudged", "%74", false);
+  try {
+    setMode("replace");
+    r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "unjudged: use a remote service instead" }));
+    await until(() => r.getGoal(s.id)?.resolvedPromptRevision === 2, "the replacement");
+    assert.equal(r.getGoal(s.id)?.objective, "Replace the session database with a remote service");
+    assert.equal(r.openIntentProposal(noteKeyFor(r.getSession(s.id)!)), null);
+  } finally {
+    stop();
+  }
+});
+
 test("a carried-over conversation's first message is classified against the carried intent, and its dispatched prompt never is", async () => {
   // docs/plans/editable-intent, phase 5. The refiner forces `initial` on revision 1, which would
   // overwrite a carried intent with the conversation's first message.
@@ -988,5 +1091,19 @@ test("a carried-over conversation's first message is classified against the carr
     stop();
     bindIntentNoticeOutbox(null);
     assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false }).ok, true);
+  }
+});
+
+test("a session Foreman is invited to while its message is classified files a card instead of replacing", async (t) => {
+  const { r, s, env, stop } = await openedJudged(t, "intent-invited-midway", "%75", false);
+  try {
+    setMode("slow-replace");
+    r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "midway: use a remote service instead" }));
+    await until(() => runsAsking("midway: use a remote service instead") === 1, "the classification in flight");
+    assert.equal(r.inviteForeman(s.id), "operator");
+    await until(() => r.openIntentProposal(noteKeyFor(r.getSession(s.id)!)) !== null, "the intent card");
+    assert.equal(r.getGoal(s.id)?.objectiveVersion, 1, "the replacement waits for the operator");
+  } finally {
+    stop();
   }
 });

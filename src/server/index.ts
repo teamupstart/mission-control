@@ -107,6 +107,7 @@ import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
+import { refinerIntentHooks } from "./intent/proposals.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
 import { startAchievementTracker } from "./achievements/tracker.ts";
 import { achievementAwayAlerts } from "./achievements/digest.ts";
@@ -880,7 +881,8 @@ const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // never looked at again. See `retro-worthiness.ts` for why the steady-state cost is a stat.
 const stopRetroWorthiness = startRetroWorthinessPoller(registry);
 const stopUsage = startUsagePoller(registry);
-const stopGoalRefiner = startGoalRefiner(registry);
+// The refiner files intent cards for judged sessions while `editable-intent` is on.
+const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {

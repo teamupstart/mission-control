@@ -36,6 +36,7 @@ const BODIES: Partial<Record<FakeRouteKey, unknown>> = {
   "POST /dispatch/residents/:runId/:action": { sessionId: FAKE_SESSION_ID },
   "POST /dispatch/tasks/:taskId/send": { sessionId: "session-worker-1", text: "hello" },
   "POST /dispatch/tasks/:taskId/intent": { objective: "Fix logging", expectedObjectiveVersion: 1 },
+  "POST /dispatch/tasks/:taskId/intent-stop-asking": { enabled: true },
 };
 
 test("the fake daemon has a canned reply and a response schema for every /dispatch route", () => {

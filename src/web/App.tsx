@@ -619,8 +619,10 @@ export function App(): React.JSX.Element {
   /** Where a per-session entry point goes: Inbox on its item under the preview, else the review modal. */
   const openSessionAsks = useCallback((sessionId: string, reviewId?: string) => {
     if (inboxTitleBar) openInboxOn(sessionId, reviewId);
-    else setReviewSessionId(sessionId);
-  }, [inboxTitleBar, openInboxOn, setReviewSessionId]);
+    // The modal opens on the named item when there is one (an intent card's Review link), and on
+    // every pending ask for the session otherwise.
+    else setReviewRequest(reviewId ? { sessionId, questionId: reviewId } : { sessionId });
+  }, [inboxTitleBar, openInboxOn]);
   // The agent report open on screen in the inbox, if any. Held here rather than in a card so there
   // is one answer to "which report is open", which a later voice layer binds "reply" and "mark
   // read" to. Opening a report records that it was opened (once) and never marks it read.
@@ -6443,6 +6445,7 @@ export function App(): React.JSX.Element {
                 workflowRunsBySession={workflowRunsBySession}
                 onClose={() => setWorkflowBindingTarget(null)}
                 onRun={openWorkflowRun}
+                onOpenReview={openSessionAsks}
               />
             </>
           )}

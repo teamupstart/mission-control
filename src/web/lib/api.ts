@@ -1,6 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
-import type { IntentChangesRead, IntentNoticeStatus, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
+import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -1247,6 +1247,33 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
   } catch (err) {
     const unanswered = unansweredWrite(err);
     if (unanswered) return unanswered;
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What the stop-asking switch answered: the grant as it now stands, or the refusal. */
+export type SetIntentStopAskingResult =
+  | { ok: true; stopAsking: IntentStopAsking }
+  | { ok: false; error: string; status?: number };
+
+async function setIntentStopAsking(
+  taskId: string,
+  body: { enabled: boolean; sessionId: string; intentClick?: string },
+): Promise<SetIntentStopAskingResult> {
+  try {
+    const res = await actionFetch(`/api/tasks/${encodeURIComponent(taskId)}/intent-stop-asking`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; stopAsking?: IntentStopAsking };
+    if (!res.ok || !data.stopAsking) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, stopAsking: data.stopAsking };
+  } catch (err) {
+    // No answer may still have committed: the switch rereads the setting after every attempt.
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return { ok: false, error: `${unanswered.error}, so the setting may or may not have changed` };
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -2530,9 +2557,14 @@ export const api = {
     voiceSubmitId?: string,
     workflowDecisionRequestId?: string,
     goalAmendmentClick?: string,
+    /** An intent card's answer: the box's text, the stop-asking checkbox and a desktop click id. */
+    intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
   ) =>
     post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
-      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick }),
+      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent },
+      // An intent card's answer is bounded like the Intent tab's writes, so a stalled request
+      // gives its buttons back instead of leaving them disabled.
+      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : undefined),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -3058,6 +3090,12 @@ export const api = {
     }),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
+  /**
+   * Turn a task's stop-asking grant on or off (`editable-intent`), recorded in `sessionId`'s
+   * History. `intentClick` is a desktop click armed for that session. Never throws.
+   */
+  setIntentStopAsking: (taskId: string, body: { enabled: boolean; sessionId: string; intentClick?: string }) =>
+    setIntentStopAsking(taskId, body),
   /**
    * The fleet-wide Intent changes list: the newest changes applied without the operator's click,
    * other than opening seeds, across every session. Null when `editable-intent` is off or the

@@ -70,6 +70,7 @@ import { reportProductIssueWithConfirmation } from "./product-issues.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
+import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX } from "@shared/protocol.ts";
 import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
@@ -1633,6 +1634,61 @@ server.registerTool(
         return textResult(`Mission Control refused this clear (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       }
       return textResult(body.cleared ? "Wait cleared." : "There was no wait to clear.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// The intent this session is judged against (docs/plans/editable-intent, plan section 4b). Both
+// tools answer behind the `editable-intent` preview; with it off the daemon says so.
+server.registerTool(
+  "get_intent",
+  {
+    title: "Read this session's intent",
+    description:
+      "Read the intent Mission Control judges this session's work against: its full text, its version, " +
+      "whether something (Foreman or a bound workflow) judges this session, and whether a proposed change " +
+      "is waiting for the operator. Read it before proposing a change with propose_intent_change.",
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/intent/read", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, false, AbortSignal.timeout(30_000));
+      return textResult(await res.text(), !res.ok);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "propose_intent_change",
+  {
+    title: "Propose a change to this session's intent",
+    description:
+      "Propose a new intent when the work shows the current one cannot or should not be met as written. " +
+      "Send the whole revised intent, not a diff, and a one-line reason. The operator decides in the inbox; " +
+      "keep working meanwhile, and the answer arrives later as a message. Do not use it to restate the " +
+      "operator's own steering, which Mission Control already reconciles. Refused when nothing judges this " +
+      "session, and for a change the operator already kept the current intent over.",
+    inputSchema: {
+      proposedIntent: z.string().trim().min(1).max(INTENT_MAX).describe("The whole revised intent, as Markdown"),
+      reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX).describe("One line: why the intent should change"),
+    },
+  },
+  async ({ proposedIntent, reason }) => {
+    try {
+      const res = await http("/mcp/intent/propose", "POST",
+        { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), proposedIntent, reason }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { kind?: string; objectiveVersion?: number; error?: string };
+      if (!res.ok) return textResult(`Not proposed (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      if (body.kind === "approved") {
+        return textResult(`Approved automatically: the task stopped asking about intent changes, so version ${body.objectiveVersion} is now your intent.`);
+      }
+      return textResult(body.kind === "joined"
+        ? "Added to the intent card already waiting for the operator. Keep working; the answer arrives later as a message."
+        : "Filed for the operator in the inbox. Keep working; the answer arrives later as a message.");
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

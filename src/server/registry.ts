@@ -22,6 +22,7 @@ import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.
 import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
+import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
@@ -139,7 +140,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -397,6 +398,8 @@ import {
   workEpisodePromptIdentities,
   getInspectorPr as getInspectorPrRow,
   readCarriedMergeLanding,
+  loadIntentStopAsking,
+  loadIntentStopAskingTaskIds,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -2068,10 +2071,16 @@ export class Registry extends EventEmitter {
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
+    const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
     this.emitEvent({ type: "feature_flags", config });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
+      for (const id of sessions) this.refreshPendingCount(id);
+    }
+    // An intent card holds only while the preview is on: recount the sessions that have one.
+    if (intentWasOn !== resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, config)) {
+      const sessions = new Set(this.pendingReviews().filter(isIntentProposalReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
     }
     if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
@@ -8691,7 +8700,8 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)) n++;
+      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)
+        && !isInactiveIntentProposal(this, r)) n++;
     return n;
   }
 
@@ -8714,7 +8724,8 @@ export class Registry extends EventEmitter {
    */
   completionHeldByQuestion(session: Pick<Session, "id" | "task">): boolean {
     if (session.task?.kind === "resident") return false;
-    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review) && !isInactiveGoalAmendment(this, review));
+    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review)
+      && !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review));
   }
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
@@ -8846,7 +8857,9 @@ export class Registry extends EventEmitter {
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
     if (!this.sessions.get(sessionId)?.pendingReviews) return false;
-    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment);
+    // A daemon-filed card (a Goal amendment or an intent card) waits in no call: its session keeps working.
+    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment
+      && !isIntentProposalReview(review));
   }
 
   /**
@@ -9731,6 +9744,8 @@ export class Registry extends EventEmitter {
           // Present only while the task has one, so every other card's payload is unchanged. A
           // practice name ordinary work kept from before the reservation is not one it answers to.
           ...(callSign ? { callSign } : {}),
+          // Present only while the task stopped intent prompts, for the Intent tab to reread.
+          ...(this.intentStopAskingGranted(t.id) ? { intentStopAsking: true as const } : {}),
         }
       : null;
   }
@@ -12289,6 +12304,70 @@ export class Registry extends EventEmitter {
       ...confirmation,
     }, now, notes);
     return next ? { accepted: true, goal: next } : null;
+  }
+
+  /**
+   * A Keep on an intent card (docs/plans/editable-intent, plan section 4a): no objective change, so
+   * no change-log row. For a classifier card, its instruction is recorded as one steering note
+   * through the single-note writer the refiner uses for a steer verdict, resolving that revision
+   * and leaving later instructions queued. Every Keep the operator makes stamps the
+   * operator-confirmed fields. Built, not written: the card's answer persists it with its own row.
+   */
+  prepareIntentKeep(
+    id: string,
+    keep: { steering: WorkflowSteeringNote | null; rationale: string; operatorConfirmed: boolean },
+    now = Date.now(),
+  ): PreparedIntentChange | null {
+    const goal = this.getGoal(id);
+    if (!goal) return null;
+    const note = keep.steering;
+    return this.prepareIntentChange(id, {
+      patch: note
+        ? {
+            relationship: "steer",
+            rationale: note.rationale,
+            resolvedPromptRevision: Math.max(goal.resolvedPromptRevision, note.revision),
+            pendingPrompts: goal.pendingPrompts.filter((p) => p.revision !== note.revision),
+            contextPolicy: null,
+            contextPending: null,
+          }
+        : { rationale: keep.rationale },
+      // No objective moves, so none of these reach the log; they name the write for the type.
+      origin: "proposal_accepted",
+      actor: "human",
+      operatorConfirmed: keep.operatorConfirmed,
+      ...(note ? { steering: note } : {}),
+    }, now);
+  }
+
+  /**
+   * Tasks with a stop-asking grant, read from the database on first use and kept in step by
+   * `refreshIntentStopAsking`, so a task summary can carry the flag without a query on every
+   * re-emit of the card.
+   */
+  private intentStopAskingTasks: Set<string> | null = null;
+
+  private intentStopAskingGranted(taskId: string): boolean {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    return this.intentStopAskingTasks.has(taskId);
+  }
+
+  /**
+   * A task's stop-asking grant changed (the Intent tab switch, `mctl`, or a card's checkbox):
+   * re-read it after the commit and republish the task's sessions, so an open Intent tab rereads.
+   */
+  refreshIntentStopAsking(taskId: string): void {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    if (loadIntentStopAsking(taskId).enabled) this.intentStopAskingTasks.add(taskId);
+    else this.intentStopAskingTasks.delete(taskId);
+    for (const s of this.sessions.values()) {
+      if (s.task?.id === taskId) this.resyncSessionTask(s.id);
+    }
+  }
+
+  /** The conversation's active intent card, or null (`openIntentProposal`). */
+  openIntentProposal(noteKey: string): ReturnType<typeof openIntentProposal> {
+    return openIntentProposal(this, noteKey);
   }
 
   getGoalSteering(id: string, resolvedRevision: number): WorkflowSteeringNote[] {

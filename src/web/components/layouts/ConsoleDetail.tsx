@@ -25,6 +25,7 @@ import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
 import { ShapingChip } from "../ShapingChip.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
 import { IntentView } from "../IntentView.tsx";
+import { isIntentProposalReview } from "@shared/intent.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SessionWorkflowsPane } from "../SessionWorkflowsPane.tsx";
@@ -545,9 +546,15 @@ export function ConsoleDetail({
     () => unreadAgentReplies(view.fileCommentThreads ?? [], session.id),
     [session.id, view.fileCommentThreads],
   );
+  // The open intent card for this session, if any: the Intent tab's pip, and the card its banner opens.
+  const intentProposalOpen = useMemo(
+    () => view.reviews.some((r) => r.sessionId === session.id && r.status === "pending" && isIntentProposalReview(r)),
+    [session.id, view.reviews],
+  );
   const tabs = useMemo(
-    () => detailTabs({ queueCount, fileReplyCount, editableIntent }).filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
-    [editableIntent, fileReplyCount, queueCount, session.task],
+    () => detailTabs({ queueCount, fileReplyCount, editableIntent, intentProposalOpen })
+      .filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
+    [editableIntent, fileReplyCount, intentProposalOpen, queueCount, session.task],
   );
   const tabLabel = tabs.find((t) => t.id === tab)?.label ?? "Detail";
 
@@ -1087,7 +1094,13 @@ export function ConsoleDetail({
 
         {tab === "intent" && editableIntent && (
           <div ref={paneRef} className="detail-pane">
-            <IntentView key={session.id} sessionId={session.id} refreshStamp={intentRefreshStamp(session.goal)} />
+            <IntentView
+              key={session.id}
+              sessionId={session.id}
+              // A card opening or closing rereads the tab too: its banner and switch come from the read.
+              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}`}
+              onOpenReview={(reviewId) => view.onOpenReviews(session.id, reviewId)}
+            />
           </div>
         )}
 

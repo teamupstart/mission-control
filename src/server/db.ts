@@ -1,8 +1,10 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import {
-  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_LEDGER_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_SOURCES,
-  INTENT_SURFACES, isIntentActor, type IntentNoticeStatus, type SessionIntentChange,
+  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_LEDGER_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX, distinctIntentAlternatives,
+  INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
+  type IntentNoticeStatus, type IntentProposalAlternative, type IntentProposalDetails, type IntentProposalOutcome,
+  type IntentProposalSource, type IntentStopAsking, type IntentSurface, type SessionIntentChange,
 } from "@shared/intent.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
@@ -153,9 +155,10 @@ import {
   type PromptedCompletionDisposition,
   type PromptedRecoveryClaim,
   type PromptedRecoveryDelivery,
+  INTENT_MAX,
 } from "@shared/protocol.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
-import { clampPrompt } from "./util/prompt-text.ts";
+import { clampPrompt, clampPromptWithin } from "./util/prompt-text.ts";
 import { isInspectorLegacyPosted } from "@shared/inspector-findings.ts";
 import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
@@ -450,7 +453,9 @@ let db: DatabaseSync | undefined;
 //      `worktree_pools.recent_rebuilds`, the pool's automatic rebuilds of the last day, and
 //      `worktree_pools.replacements_owed`, the warm replacements those rebuilds still owe. Null
 //      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 130;
+// 131: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
+//      new empty tables written only while the `editable-intent` flag is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 131;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6566,6 +6571,7 @@ function migrate(d: DatabaseSync): void {
   `);
 
   migrateIntentChangeLog(d);
+  migrateIntentProposals(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -6847,6 +6853,60 @@ function rebuildDerivedPartialIndexIfStale(
       `[db] could not rebuild ${name} (rows may already violate ` +
         `${label}); keeping the previous index: ${String(err)}`,
     );
+  }
+}
+
+/**
+ * Intent cards and stop-asking grants (schema 131, docs/plans/editable-intent phase 2).
+ *
+ * `intent_proposals` is one row per intent card, keyed by its review. It holds what the card was
+ * filed against (the conversation, the intent version and, for a classifier card, the instruction's
+ * revision), the proposed text, up to three alternative wordings that joined it, and how it ended
+ * (`outcome`: `INTENT_PROPOSAL_OUTCOMES` ids, null while open). `episode_key`, `mismatch_trigger`
+ * and `gaps` are Foreman's (phase 4) and stay null until then; at most one Foreman card is filed
+ * per intent episode. `intent_standing_approvals` is one row per task that stopped the prompts:
+ * revoking deletes it, and deleting the task does too.
+ */
+function migrateIntentProposals(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS intent_proposals (
+        review_id          TEXT NOT NULL PRIMARY KEY,
+        note_key           TEXT NOT NULL,
+        session_id         TEXT NOT NULL,
+        task_id            TEXT,
+        source             TEXT NOT NULL,
+        objective_version  INTEGER NOT NULL,
+        prompt_revision    INTEGER,
+        relationship       TEXT,
+        episode_key        TEXT,
+        mismatch_trigger   TEXT,
+        gaps               TEXT,
+        instruction        TEXT,
+        proposed           TEXT NOT NULL,
+        alternatives       TEXT NOT NULL DEFAULT '[]',
+        outcome            TEXT,
+        answered_at        INTEGER,
+        created_at         INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_intent_proposals_note ON intent_proposals(note_key, outcome);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_intent_proposals_foreman_episode
+        ON intent_proposals(note_key, episode_key) WHERE source = 'foreman';
+      CREATE TABLE IF NOT EXISTS intent_standing_approvals (
+        task_id     TEXT NOT NULL PRIMARY KEY,
+        granted_by  TEXT NOT NULL,
+        surface     TEXT,
+        review_id   TEXT,
+        granted_at  INTEGER NOT NULL
+      );
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
   }
 }
 
@@ -7256,11 +7316,13 @@ function rowToReview(r: ReviewRow): ReviewItem {
   const status = r.status as ReviewStatus;
   const decisions = parseJsonArray<PlanDecision>(r.decisions);
   const proposal = isGoalAmendmentReview({ kind, decisions }) ? loadAmendmentProposal(openDb(), r.id) : null;
+  const intentProposal = isIntentProposalReview({ kind, decisions }) ? loadIntentProposal(r.id) : null;
   return {
     id: r.id,
     sessionId: r.session_id,
     kind,
     ...(proposal ? { goalAmendment: amendmentDetails(proposal) } : {}),
+    ...(intentProposal ? { intentProposal: intentProposalDetails(intentProposal) } : {}),
     title: r.title,
     body: r.body,
     status,
@@ -7618,6 +7680,12 @@ const CONTINUATION_ACTOR_SQL = (() => {
             OR (wait_mode = 'message' AND resolved_by IN (${sqlLiterals(messageWait.actors)})))`;
 })();
 const CONTINUATION_STATUS_SQL = `status IN (${sqlLiterals(HUMAN_REVIEW_STATUSES)})`;
+/**
+ * `deliversContinuation`'s intent-card exclusion, in SQL: an intent card's answer reaches its
+ * session as an intent notice, never as an answer message (docs/plans/editable-intent, F5).
+ */
+// Correlated, not `NOT IN`: one NULL in the subquery would make `NOT IN` exclude every review.
+const NOT_AN_INTENT_CARD_SQL = "NOT EXISTS (SELECT 1 FROM intent_proposals WHERE intent_proposals.review_id = reviews.id)";
 
 /**
  * SQL for "settled by a home session or mctl", built from the same list `isHomeDispatchActor` reads
@@ -7637,6 +7705,7 @@ export function loadReviewContinuationCandidates(id?: string): ReviewItem[] {
       `SELECT * FROM reviews
         WHERE mcp_wait_detached_at IS NOT NULL
           AND continuation_queued_at IS NULL
+          AND ${NOT_AN_INTENT_CARD_SQL}
           AND ${CONTINUATION_ACTOR_SQL}
           AND ${CONTINUATION_STATUS_SQL}${suffix}
         ORDER BY resolved_at ASC, created_at ASC`,
@@ -7663,6 +7732,7 @@ export function createReviewContinuationPendingTurn(input: ReviewPendingTurnInpu
     turnId: `${mode?.wait_mode === "message" ? MESSAGE_ANSWER_TURN_PREFIX : REVIEW_MESSAGE_TURN_PREFIX}${input.reviewId}`,
     eligible: `mcp_wait_detached_at IS NOT NULL
             AND continuation_queued_at IS NULL
+            AND ${NOT_AN_INTENT_CARD_SQL}
             AND ${CONTINUATION_ACTOR_SQL}
             AND ${CONTINUATION_STATUS_SQL}`,
     stamp: "continuation_queued_at",
@@ -7814,6 +7884,12 @@ export function transferPendingReviews(sourceId: string, successorId: string, no
   // A snoozed question is as unanswered as a pending one, so it moves with the session too.
   const rows = db.prepare(`UPDATE reviews SET session_id = ?, mcp_wait_detached_at = COALESCE(mcp_wait_detached_at, ?)
     WHERE session_id = ? AND status IN ('pending', 'snoozed') RETURNING *`).all(successorId, now, sourceId) as unknown as ReviewRow[];
+  // An intent card's proposal moves with its review, so the adopted conversation can still answer
+  // it; its conversation key and objective version stay as they are.
+  if (rows.length) {
+    db.prepare(`UPDATE intent_proposals SET session_id = ? WHERE session_id = ? AND review_id IN (${rows.map(() => "?").join(", ")})`)
+      .run(successorId, sourceId, ...rows.map((row) => row.id));
+  }
   return withStandingApprovalEligibility(rows.map(rowToReview));
 }
 
@@ -11413,6 +11489,8 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     // A task's intent history lives exactly as long as the task (schema 127).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
+    // And so does its stop-asking grant (schema 131).
+    d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
     taskTitleCache.delete(id);
@@ -15755,6 +15833,198 @@ export function recentUnclickedIntentChanges(limit = INTENT_LEDGER_LIMIT): Sessi
 /** Record an intent notice's outcome on its row, once: a later attempt never overwrites it. */
 export function markIntentNotice(id: number, status: IntentNoticeStatus): void {
   openDb().prepare(`UPDATE session_intent_changes SET notice = ? WHERE id = ? AND notice IS NULL`).run(status, id);
+}
+
+// ---- intent cards and stop-asking grants (schema 131) ----
+
+/** One intent card's stored proposal (`intent_proposals`), as the daemon reads it. */
+export interface IntentProposalRecord {
+  reviewId: string;
+  noteKey: string;
+  sessionId: string;
+  taskId: string | null;
+  source: IntentProposalSource;
+  objectiveVersion: number;
+  /** A classifier card's instruction revision: the card is current while it heads the queue. */
+  promptRevision: number | null;
+  relationship: string | null;
+  episodeKey: string | null;
+  mismatchTrigger: string | null;
+  gaps: string[] | null;
+  instruction: string | null;
+  proposed: string;
+  alternatives: IntentProposalAlternative[];
+  outcome: IntentProposalOutcome | null;
+  answeredAt: number | null;
+  createdAt: number;
+}
+
+interface IntentProposalRow {
+  review_id: string;
+  note_key: string;
+  session_id: string;
+  task_id: string | null;
+  source: string;
+  objective_version: number;
+  prompt_revision: number | null;
+  relationship: string | null;
+  episode_key: string | null;
+  mismatch_trigger: string | null;
+  gaps: string | null;
+  instruction: string | null;
+  proposed: string;
+  alternatives: string;
+  outcome: string | null;
+  answered_at: number | null;
+  created_at: number;
+}
+
+/** A row a newer build wrote with a source this build does not know reads as absent. */
+function rowToIntentProposal(r: IntentProposalRow): IntentProposalRecord | null {
+  const source = readPersistedEnum(INTENT_PROPOSAL_SOURCES, r.source);
+  if (!source) return null;
+  const alternatives = (parseJsonArray<IntentProposalAlternative>(r.alternatives) ?? [])
+    .filter((a) => a && typeof a.text === "string" && readPersistedEnum(INTENT_PROPOSAL_SOURCES, a.source))
+    .slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX);
+  const gaps = r.gaps === null ? null : (parseJsonArray<string>(r.gaps) ?? []).filter((g) => typeof g === "string");
+  return {
+    reviewId: r.review_id,
+    noteKey: r.note_key,
+    sessionId: r.session_id,
+    taskId: r.task_id,
+    source,
+    objectiveVersion: r.objective_version,
+    promptRevision: r.prompt_revision,
+    relationship: r.relationship,
+    episodeKey: r.episode_key,
+    mismatchTrigger: r.mismatch_trigger,
+    gaps,
+    instruction: r.instruction,
+    proposed: r.proposed,
+    alternatives,
+    outcome: readPersistedEnum(INTENT_PROPOSAL_OUTCOMES, r.outcome),
+    answeredAt: r.answered_at,
+    createdAt: r.created_at,
+  };
+}
+
+export type NewIntentProposal = Omit<IntentProposalRecord, "outcome" | "answeredAt">;
+
+/** Store a card's proposal, inside the transaction that inserts its review (`persistWith`). */
+export function insertIntentProposal(p: NewIntentProposal): void {
+  // The card offers this text for Accept as is, which `INTENT_MAX` validates again: count the
+  // elision marker inside the cap so an over-long objective still answers.
+  const clamp = (text: string): string => clampPromptWithin(text, INTENT_MAX);
+  openDb().prepare(`INSERT INTO intent_proposals
+      (review_id, note_key, session_id, task_id, source, objective_version, prompt_revision, relationship,
+       episode_key, mismatch_trigger, gaps, instruction, proposed, alternatives, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(p.reviewId, p.noteKey, p.sessionId, p.taskId, p.source, p.objectiveVersion, p.promptRevision, p.relationship,
+      p.episodeKey, p.mismatchTrigger, p.gaps === null ? null : JSON.stringify(p.gaps),
+      p.instruction === null ? null : clampPrompt(p.instruction), clamp(p.proposed),
+      JSON.stringify(p.alternatives.slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX)), p.createdAt);
+}
+
+/**
+ * An intent card: the card's decision id AND a stored proposal. A review that only carries the
+ * decision id (one filed before the id was reserved) is an ordinary question everywhere.
+ */
+export function isStoredIntentCard(review: Pick<ReviewItem, "id" | "kind" | "decisions">): boolean {
+  return isIntentProposalReview(review) && loadIntentProposal(review.id) !== null;
+}
+
+export function loadIntentProposal(reviewId: string): IntentProposalRecord | null {
+  const r = openDb().prepare(`SELECT * FROM intent_proposals WHERE review_id = ?`).get(reviewId) as
+    | unknown as IntentProposalRow | undefined;
+  return r ? rowToIntentProposal(r) : null;
+}
+
+/**
+ * The conversation's open intent card: its proposal has no outcome and its review is still
+ * unanswered. Newest first, though the filing rule keeps at most one open.
+ */
+export function loadOpenIntentProposal(noteKey: string): IntentProposalRecord | null {
+  const r = openDb().prepare(`SELECT p.* FROM intent_proposals p JOIN reviews r ON r.id = p.review_id
+      WHERE p.note_key = ? AND p.outcome IS NULL AND r.status IN ('pending', 'snoozed')
+      ORDER BY p.created_at DESC LIMIT 1`).get(noteKey) as unknown as IntentProposalRow | undefined;
+  return r ? rowToIntentProposal(r) : null;
+}
+
+/**
+ * Every card the operator answered with Keep at one intent version, so a session is not asked
+ * twice. Scoped by version rather than capped by count: a cap applied before the text is matched
+ * would let an old kept wording through once enough newer ones were kept. Each row took an
+ * operator's answer, so the set stays small.
+ */
+export function loadKeptSessionProposals(noteKey: string, objectiveVersion: number): IntentProposalRecord[] {
+  const rows = openDb().prepare(`SELECT * FROM intent_proposals WHERE note_key = ? AND outcome = 'kept'
+      AND objective_version = ? ORDER BY created_at DESC`).all(noteKey, objectiveVersion) as unknown as IntentProposalRow[];
+  return rows.flatMap((r) => rowToIntentProposal(r) ?? []);
+}
+
+/** A later proposal joins an open card: its wording as an alternative, its instruction appended. */
+export function joinIntentProposal(reviewId: string, alternatives: IntentProposalAlternative[], instruction: string | null): boolean {
+  return Number(openDb().prepare(`UPDATE intent_proposals SET alternatives = ?, instruction = ?
+      WHERE review_id = ? AND outcome IS NULL`)
+    .run(JSON.stringify(alternatives.slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX)),
+      instruction === null ? null : clampPrompt(instruction), reviewId).changes) > 0;
+}
+
+/** Record how a card ended, once: a card that already has an outcome keeps it. */
+export function setIntentProposalOutcome(reviewId: string, outcome: IntentProposalOutcome, at: number): boolean {
+  return Number(openDb().prepare(`UPDATE intent_proposals SET outcome = ?, answered_at = ?
+      WHERE review_id = ? AND outcome IS NULL`).run(outcome, at, reviewId).changes) > 0;
+}
+
+/** What an intent card shows, read from its stored proposal and the conversation's Goal. */
+export function intentProposalDetails(p: IntentProposalRecord): IntentProposalDetails {
+  return {
+    source: p.source,
+    taskId: p.taskId,
+    objectiveVersion: p.objectiveVersion,
+    currentIntent: getSessionGoal(p.noteKey)?.objective ?? null,
+    instruction: p.instruction,
+    proposed: p.proposed,
+    alternatives: distinctIntentAlternatives(p.proposed, p.alternatives),
+    // The grant covers classifier and session cards (plan D7). A session with no task has nowhere to keep it.
+    canStopAsking: p.taskId !== null && p.source !== "foreman",
+    outcome: p.outcome,
+  };
+}
+
+interface IntentStopAskingRow {
+  task_id: string;
+  granted_by: string;
+  surface: string | null;
+  review_id: string | null;
+  granted_at: number;
+}
+
+/** A task's stop-asking grant. A null task reads as no grant. */
+export function loadIntentStopAsking(taskId: string | null): IntentStopAsking {
+  if (!taskId) return { taskId: null, enabled: false, grantedAt: null };
+  const r = openDb().prepare(`SELECT * FROM intent_standing_approvals WHERE task_id = ?`).get(taskId) as
+    | unknown as IntentStopAskingRow | undefined;
+  return { taskId, enabled: !!r, grantedAt: r?.granted_at ?? null };
+}
+
+/** Every task with a stop-asking grant, read once by the Registry to mark its task summaries. */
+export function loadIntentStopAskingTaskIds(): string[] {
+  return (openDb().prepare(`SELECT task_id FROM intent_standing_approvals`).all() as unknown as { task_id: string }[])
+    .map((r) => r.task_id);
+}
+
+/** Grant stop-asking for a task. False when it was already granted: nothing is written. */
+export function insertIntentStopAsking(
+  taskId: string, grantedBy: "human" | "mctl", surface: IntentSurface | null, reviewId: string | null, at: number,
+): boolean {
+  return Number(openDb().prepare(`INSERT INTO intent_standing_approvals (task_id, granted_by, surface, review_id, granted_at)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(task_id) DO NOTHING`).run(taskId, grantedBy, surface, reviewId, at).changes) > 0;
+}
+
+/** Revoke a task's grant. False when there was none. */
+export function deleteIntentStopAsking(taskId: string): boolean {
+  return Number(openDb().prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(taskId).changes) > 0;
 }
 
 /** All goals, reloaded into the registry on start so a card keeps its Goal across one. */

@@ -518,6 +518,15 @@ ends the pause; what it records and what it leaves alone are described under
 [Goal](sessions.md#goal). Foreman's next tick after that verifies the work against the
 objective and can claim the session's bound Workflow.
 
+With the `editable-intent` preview on, an open [intent card](sessions.md#intent-cards-preview)
+waits for you too. A classifier card leaves its instruction unresolved, so the Goal reads as
+reconciling and Foreman skips the session as above; **Accept objective as is** is refused while
+the card is open, because the card is where that decision is made. Whatever its source, an open
+card holds prompted completion like an open question, and the daemon refuses Foreman's
+completion claim (`POST /api/sessions/:id/workflow-completion`) with 409 and the code
+`intent_proposal_open`, naming the card's `reviewId`. Foreman never answers an intent card; it is
+not a question the session is stopped on, so Foreman's pending-question handling skips it.
+
 Only one worker drives the sessions at a time. A manually started worker beside the packaged
 app is safe: the second process acquires no **lease** and idles as a standby, taking over automatically if the
 leader dies. That matters because two workers would double-answer a prompt - or, with work

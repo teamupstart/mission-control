@@ -1468,11 +1468,12 @@ interface HarnessDaemonSlots {
   resumeTools: (context: import("./resume-tools.ts").ResumeToolsContext) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /**
    * A resume that carries no Mission tools but has a stored out-of-band standing-instructions
-   * snapshot to put back, for a harness whose channel for it is launch-scoped (Gemini CLI's
-   * private home). Absent: such a resume carries nothing, as before.
+   * snapshot to put back, or a session skill folder to carry (`sessionSkillsDir`), for a harness
+   * whose channel for them is launch-scoped (Gemini CLI's private home). Absent: such a resume
+   * carries nothing, as before.
    */
   resumeStandingInstructions?: (
-    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions">,
+    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions" | "sessionSkillsDir">,
   ) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /** Matches this harness's key in `HARNESSES`. */
   id: AgentType;

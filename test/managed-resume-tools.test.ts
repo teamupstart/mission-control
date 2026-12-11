@@ -180,6 +180,61 @@ test("a resumed Claude terminal whose trust record cannot be written gets no fol
   } finally { resumed.dispose(); }
 });
 
+test("resumed Pi and Gemini terminals carry their own skill folder with session-scoped-skills on", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  const names = ["PI_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR", "GEMINI_CLI_HOME", "MISSION_GEMINI_BIN"] as const;
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  // The duplicate rule reads these and the overlay mirrors the Gemini home: all inside the fixture.
+  for (const name of ["PI_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR"] as const) process.env[name] = tempDir("resume-skills-links-");
+  process.env.GEMINI_CLI_HOME = tempDir("resume-gemini-home-");
+  const bin = join(home, "fake-gemini-bin-skills");
+  writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  process.env.MISSION_GEMINI_BIN = bin;
+  t.after(() => {
+    setFlag(false);
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+    }
+  });
+  const unmanaged = { ...context, managed: false };
+  const pi = { ...session("pi-skills-resume"), agent: "pi" as const, runtime: "terminal" as const };
+  const gemini = { ...session("gemini-skills-resume"), agent: "gemini" as const, runtime: "terminal" as const };
+
+  setFlag(false);
+  const piOff = await prepareTerminalResume(pi, unmanaged);
+  try { assert.equal(piOff.argv.includes("--skill"), false); } finally { piOff.dispose(); }
+  const geminiOff = await prepareTerminalResume(gemini, unmanaged);
+  try {
+    const record = JSON.parse(readFileSync(join(geminiOff.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
+    assert.equal(record.env.GEMINI_CLI_HOME, undefined, "flag off: no private home, as before");
+  } finally { geminiOff.dispose(); }
+
+  setFlag(true);
+  const piOn = await prepareTerminalResume(pi, unmanaged);
+  try {
+    const at = piOn.argv.indexOf("--skill");
+    assert.ok(at > 0, "the resume argv carries --skill");
+    const root = piOn.argv[at + 1]!;
+    assert.ok(root.startsWith(join(realpathSync(home), "session-skills", "launch-")) && root.endsWith(join("", "pi")));
+    const manifest = JSON.parse(readFileSync(join(dirname(root), "manifest.json"), "utf8"));
+    assert.deepEqual([manifest.agent, manifest.owner], ["pi", { kind: "launch-home", path: piOn.lease.home }]);
+  } finally { piOn.dispose(); }
+
+  // Nothing else to carry, yet the private home is built for the folder, and no trust is asked.
+  const geminiOn = await prepareTerminalResume(gemini, unmanaged);
+  try {
+    assert.ok(!geminiOn.argv.includes("--skip-trust"));
+    const record = JSON.parse(readFileSync(join(geminiOn.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
+    const cliHome = record.env.GEMINI_CLI_HOME!;
+    assert.ok(cliHome?.startsWith(geminiOn.stateHome), String(cliHome));
+    const skills = join(cliHome, ".gemini", "skills");
+    assert.equal(lstatSync(skills).isSymbolicLink(), false, "a real skills folder, not the operator's");
+  } finally { geminiOn.dispose(); }
+});
+
 test("Codex resumes retain each permission posture, exact scope and coupled hooks", async () => {
   const bridge = join(home, "codex-hook.mjs");
   writeFileSync(bridge, "");

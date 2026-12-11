@@ -1179,22 +1179,37 @@ export async function resolveRepo(
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =
   | { ok: true; goal: SessionGoal }
-  | { ok: false; error: string; status?: number };
+  | { ok: false; error: string; status?: number; unknown?: true };
+
+/**
+ * A write that got no answer (a timeout or a dropped connection) may still have committed, so
+ * its outcome is unknown rather than a refusal. Null for any other error.
+ */
+function unansweredWrite(err: unknown): { ok: false; error: string; unknown: true } | null {
+  if (err instanceof DOMException && err.name === "TimeoutError") {
+    return { ok: false, error: "the daemon did not answer in time", unknown: true };
+  }
+  if (err instanceof TypeError) return { ok: false, error: err.message, unknown: true };
+  return null;
+}
 
 /**
  * POST the accept route and hand back the full goal it answers with. Its own fetch rather than
  * `post`, which spreads the body into an `ActionResult` and would mix the record's fields with
  * the transport's. Never throws.
  */
-async function acceptGoal(id: string): Promise<AcceptGoalResult> {
+async function acceptGoal(id: string, timeoutMs?: number): Promise<AcceptGoalResult> {
   try {
     const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/goal/accept`, {
       method: "POST",
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
     const data = (await res.json().catch(() => ({}))) as SessionGoal & { error?: string };
     if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     return { ok: true, goal: data };
   } catch (err) {
+    const unanswered = timeoutMs ? unansweredWrite(err) : null;
+    if (unanswered) return unanswered;
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -1202,13 +1217,13 @@ async function acceptGoal(id: string): Promise<AcceptGoalResult> {
 /** What an intent edit or revert answered: the new Goal, or the refusal and the Goal it saw. */
 export type EditIntentResult =
   | { ok: true; goal: SessionGoal; change: SessionIntentChange | null; notice: IntentNoticeStatus }
-  | { ok: false; error: string; status?: number; goal?: SessionGoal };
+  | { ok: false; error: string; status?: number; goal?: SessionGoal; unknown?: true };
 
 /**
  * How long the Intent tab waits for the daemon before giving up on a read or a write, so an
  * unanswered request ends in Retry or an error rather than a tab left loading or busy.
  */
-const INTENT_REQUEST_TIMEOUT_MS = 15_000;
+export const INTENT_REQUEST_TIMEOUT_MS = 15_000;
 
 /** PUT an intent edit or revert (`editable-intent`). Its own fetch for `acceptGoal`'s reason. */
 async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResult> {
@@ -1230,9 +1245,8 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
     }
     return { ok: true, goal: data.goal, change: data.change ?? null, notice: data.notice ?? "skipped" };
   } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") {
-      return { ok: false, error: "the daemon did not answer in time; the tab rereads to show whether it was saved" };
-    }
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return unanswered;
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -3058,7 +3072,7 @@ export const api = {
    * Foreman judge completion against this objective on its next tick. Never changes the
    * objective. 404 without a goal, 409 without an objective, otherwise the full record.
    */
-  acceptGoal: (id: string) => acceptGoal(id),
+  acceptGoal: (id: string, timeoutMs?: number) => acceptGoal(id, timeoutMs),
   /**
    * The session's intent as the Intent tab reads it: the Goal, its change history newest
    * first, the opening request and the steering notes. Null when the `editable-intent` flag

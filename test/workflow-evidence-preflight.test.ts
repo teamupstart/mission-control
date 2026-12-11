@@ -35,6 +35,7 @@ import {
   passingRunner,
   waitFor,
   harness,
+  appendAtHandoffs,
 } from "./helpers/evidence-preflight-harness.ts";
 
 test("a cancelled submission keeps its capture result when candidate cleanup fails", async t => {
@@ -75,19 +76,18 @@ test("evidence refinement with no checkout confirms the frozen prefix during sus
   const original = record("Original result");
   writeFileSync(path, original);
   let comparisons = 0;
-  let writer: NodeJS.Timeout | undefined;
-  t.after(() => clearInterval(writer));
   let refining = false;
   let prompt = "";
+  const handoffs = appendAtHandoffs(path, n => record(`Late progress at handoff ${n}`), () => refining);
   const h = await harness(t, id, undefined, {
     cwd: root, transcriptPath: path, deliveryMode: "preview", readContextRaw: readWorkflowContextRaw,
     runner: { ...passingRunner, async run(request) { prompt = request; return passingRunner.run(request); } },
+    captureCheckoutRevision: handoffs.revision,
     boundaryChanged: async (...args) => {
       const changed = await captureBoundaryChanged(...args);
       if (refining) {
         assert.equal(args[2].checkout, null);
         appendFileSync(path, record(`Late progress ${++comparisons}`));
-        writer ??= setInterval(() => appendFileSync(path, record("Late progress in background")), 3);
       }
       return changed;
     },
@@ -108,13 +108,10 @@ test("evidence refinement with no checkout confirms the frozen prefix during sus
   });
   refining = true;
   const refined = await h.manager.retryEvidenceReadiness(run.id, submission.id, id + "-retry");
-  clearInterval(writer);
   assert.ok(refined.ok, JSON.stringify(refined));
-  // One accepted attempt compares the boundary twice. Linux updates a file's mtime before its
-  // size during write(), so a stat that lands inside one of these 3 ms appends can read a new
-  // revision that has not grown; the handoff check then conservatively rejects that attempt
-  // ("transcript revision during handoff") and the second attempt confirms the same prefix.
-  assert.ok(comparisons === 2 || comparisons === 4, `boundary compared ${comparisons} times`);
+  // The first attempt is accepted: two boundary comparisons, then appends at both worker handoffs.
+  assert.equal(comparisons, 2);
+  assert.equal(handoffs.appends(), 2);
   const child = h.store.latestSubmission(run.id)!;
   const { evidence } = WorkflowContextSnapshotSchema.parse(child.context);
   assert.equal(evidence.transcriptAnchor, Buffer.byteLength(original));

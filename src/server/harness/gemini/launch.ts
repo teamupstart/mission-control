@@ -26,23 +26,32 @@ export interface GeminiTerminalMission {
   descriptor: MissionMcpDescriptor | null;
   /** The composed standing-instruction block for the global memory file; empty for none. */
   standingInstructions: string;
+  /**
+   * This launch's session skill folder (`prepareSessionSkills`'s `directory`), carried in the
+   * private home's `.gemini/skills`. Absent or null carries none.
+   */
+  sessionSkills?: string | null;
 }
 
 /**
- * What a TERMINAL launch adds to carry Mission's server and the operator's standing instructions.
+ * What a TERMINAL launch adds to carry Mission's server, the operator's standing instructions and
+ * the session's skill folder.
  *
- * Gemini CLI has no flag for an MCP server or for system text, so both travel in the launch's
- * private `GEMINI_CLI_HOME` (`home-overlay.ts`): the server in a copy of the operator's settings,
- * the block in the global `GEMINI.md`. A settings server starts only in a trusted folder, so
- * `--skip-trust` trusts the workspace for this process alone, as argv so a managed resume carries
- * it too, and the Mission policy lets the operator-input tools run. Nothing to carry renders
- * nothing. Throws when the overlay or the policy cannot be written; the launch is refused.
+ * Gemini CLI has no flag for an MCP server, for system text or for a skills folder, so all three
+ * travel in the launch's private `GEMINI_CLI_HOME` (`home-overlay.ts`): the server in a copy of
+ * the operator's settings, the block in the global `GEMINI.md`, the skills in its `.gemini/skills`.
+ * A settings server starts only in a trusted folder, so `--skip-trust` trusts the workspace for
+ * this process alone, as argv so a managed resume carries it too, and the Mission policy lets the
+ * operator-input tools run. User skills need no trust, so skills alone add no argv. Nothing to
+ * carry renders nothing. Throws when the overlay or the policy cannot be written; the launch is
+ * refused.
  */
 export function geminiTerminalMissionLaunch(
   input: GeminiTerminalMission & { stateHome: string; baseEnv?: NodeJS.ProcessEnv },
 ): { args: string[]; env: Record<string, string>; missionMcp: boolean } {
   const { descriptor } = input;
-  if (!descriptor && !input.standingInstructions.trim()) return { args: [], env: {}, missionMcp: false };
+  const sessionSkills = input.sessionSkills ?? null;
+  if (!descriptor && !input.standingInstructions.trim() && !sessionSkills) return { args: [], env: {}, missionMcp: false };
   if (descriptor) {
     const clash = geminiMissionServerProblem({ cwd: input.cwd, serverName: descriptor.serverName, env: input.baseEnv });
     if (clash) throw new Error(`Gemini CLI would not run Mission Control's own MCP server: ${clash}`);
@@ -53,6 +62,7 @@ export function geminiTerminalMissionLaunch(
     mcpServers: descriptor
       ? { [descriptor.serverName]: { command: descriptor.command, args: descriptor.args, env: descriptor.env } }
       : undefined,
+    sessionSkills,
     baseEnv: input.baseEnv,
   });
   const args = descriptor

@@ -1294,25 +1294,33 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         extraDirs: opts.extraDirs,
         baseEnv: agentEnv,
       });
-      // The private home carries the standing instructions in its global memory file, and for a
-      // Resident the settings copy without the operator's servers and with the backstop. A
+      // The private home carries the standing instructions in its global memory file, for a
+      // Resident the settings copy without the operator's servers and with the backstop, and the
+      // session's skill folder (`sessionSkills`, `home-overlay`) in its `.gemini/skills`. A
       // standing-only overlay that cannot be written falls back to the prose the caller composed,
-      // and says so; a Resident's cannot, because without it the set is not pinned.
+      // and says so. One carrying a Resident's set or a skill folder cannot: without it the set is
+      // not pinned, and the folder the caller already counted as delivered (required skills
+      // included, `undeliveredSkillProblem`) would never reach the agent, so the launch fails as
+      // a terminal launch does. ACP has no `/skills reload`, so the folder is read at launch,
+      // relaunch and restore, each of which rebuilds this home.
       let standingMechanism: StandingInstructionsMechanism | undefined;
       let overlayEnv: Record<string, string> = {};
       const residentOverlay = resident !== null || compressionThreshold !== null;
-      if (opts.standingInstructions || residentOverlay) {
+      const sessionSkills = opts.sessionSkillsDir ?? null;
+      if (opts.standingInstructions || residentOverlay || sessionSkills) {
         try {
           overlayEnv = prepareGeminiHomeOverlay({
             stateHome: opts.stateHome,
             standingInstructions: opts.standingInstructions,
             isolateMcp: resident !== null,
             compressionThreshold,
+            sessionSkills,
           }).env;
           if (opts.standingInstructions) standingMechanism = "gemini-home-memory";
         } catch (err) {
           if (residentOverlay) throw new Error(`Gemini CLI's private home for this resident could not be written: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-          console.warn("[sdk] gemini standing instructions overlay unavailable, sending them as prose:", err);
+          if (sessionSkills) throw new Error(`Gemini CLI's private home could not be written, so this session's skill folder cannot reach it: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+          console.warn("[sdk] gemini private home unavailable; standing instructions go as prose:", err);
           standingMechanism = "prompt-prefix";
         }
       }

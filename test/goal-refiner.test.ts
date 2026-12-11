@@ -91,6 +91,8 @@ case "$(cat ${modeFile} 2>/dev/null)" in
     esac
     ;;
   replace) printf %s '{"result":"\`\`\`json\\n{\\"relationship\\":\\"replace\\",\\"objective\\":\\"Replace the session database with a remote service\\",\\"goal\\":\\"Replace the session database with a remote service\\",\\"focus\\":\\"Design the remote persistence layer\\",\\"reason\\":\\"The user explicitly changed the desired end state.\\"}\\n\`\`\`"}' ;;
+  # The same verdict after a pause, so a test can change the session while the call is in flight.
+  slow-replace) sleep 0.4; printf %s '{"result":"\`\`\`json\\n{\\"relationship\\":\\"replace\\",\\"objective\\":\\"Replace the session database with a remote service\\",\\"goal\\":\\"Replace the session database with a remote service\\",\\"focus\\":\\"Design the remote persistence layer\\",\\"reason\\":\\"The user explicitly changed the desired end state.\\"}\\n\`\`\`"}' ;;
   # A genuine schema-valid model verdict of "unclear" - distinct from a parse or transport
   # failure, which never reach the schema at all.
   model-unclear) printf %s '{"result":"\`\`\`json\\n{\\"relationship\\":\\"unclear\\",\\"objective\\":\\"Ship the Goal feature end to end\\",\\"goal\\":\\"Ship the Goal feature end to end\\",\\"focus\\":\\"Finish the current instruction\\",\\"reason\\":\\"The latest instruction could not be reconciled with the existing objective.\\"}\\n\`\`\`"}' ;;
@@ -1088,5 +1090,19 @@ test("a carried-over conversation's first message is classified against the carr
     stop();
     bindIntentNoticeOutbox(null);
     assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false }).ok, true);
+  }
+});
+
+test("a session Foreman is invited to while its message is classified files a card instead of replacing", async (t) => {
+  const { r, s, env, stop } = await openedJudged(t, "intent-invited-midway", "%75", false);
+  try {
+    setMode("slow-replace");
+    r.applyHook(evt({ event: "UserPromptSubmit", env, prompt: "midway: use a remote service instead" }));
+    await until(() => runsAsking("midway: use a remote service instead") === 1, "the classification in flight");
+    assert.equal(r.inviteForeman(s.id), "operator");
+    await until(() => r.openIntentProposal(noteKeyFor(r.getSession(s.id)!)) !== null, "the intent card");
+    assert.equal(r.getGoal(s.id)?.objectiveVersion, 1, "the replacement waits for the operator");
+  } finally {
+    stop();
   }
 });

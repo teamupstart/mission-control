@@ -6852,7 +6852,7 @@ function migrateIntentProposals(d: DatabaseSync): void {
   try {
     d.exec(`
       CREATE TABLE IF NOT EXISTS intent_proposals (
-        review_id          TEXT PRIMARY KEY,
+        review_id          TEXT NOT NULL PRIMARY KEY,
         note_key           TEXT NOT NULL,
         session_id         TEXT NOT NULL,
         task_id            TEXT,
@@ -6874,7 +6874,7 @@ function migrateIntentProposals(d: DatabaseSync): void {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_intent_proposals_foreman_episode
         ON intent_proposals(note_key, episode_key) WHERE source = 'foreman';
       CREATE TABLE IF NOT EXISTS intent_standing_approvals (
-        task_id     TEXT PRIMARY KEY,
+        task_id     TEXT NOT NULL PRIMARY KEY,
         granted_by  TEXT NOT NULL,
         surface     TEXT,
         review_id   TEXT,
@@ -7664,7 +7664,8 @@ const CONTINUATION_STATUS_SQL = `status IN (${sqlLiterals(HUMAN_REVIEW_STATUSES)
  * `deliversContinuation`'s intent-card exclusion, in SQL: an intent card's answer reaches its
  * session as an intent notice, never as an answer message (docs/plans/editable-intent, F5).
  */
-const NOT_AN_INTENT_CARD_SQL = "id NOT IN (SELECT review_id FROM intent_proposals)";
+// Correlated, not `NOT IN`: one NULL in the subquery would make `NOT IN` exclude every review.
+const NOT_AN_INTENT_CARD_SQL = "NOT EXISTS (SELECT 1 FROM intent_proposals WHERE intent_proposals.review_id = reviews.id)";
 
 /**
  * SQL for "settled by a home session or mctl", built from the same list `isHomeDispatchActor` reads

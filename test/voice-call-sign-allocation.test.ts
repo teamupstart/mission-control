@@ -162,6 +162,26 @@ test("ordinary work holding a practice call sign from before keeps it, answers t
   assert.equal(now("rel-plain"), "Marlowe");
 });
 
+test("two New call signs pressed at once never give both holders the same name", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  // The first free name in a fixed order, so both replacements choose the same one up front.
+  tasks.useCallSignAllocation((task) => {
+    const held = new Set(registry.listTasks().filter((other) => other.id !== task.id && other.callSign).map((other) => other.callSign!.toLowerCase()));
+    return ["Atlas", "Basil"].find((name) => !held.has(name.toLowerCase())) ?? null;
+  });
+  registry.upsertTask(mkTask({ id: "race-a", title: "A", callSign: "Echo", status: "running", dispatchedAt: 5 }));
+  registry.upsertTask(mkTask({ id: "race-b", title: "B", callSign: "Nova", status: "running", dispatchedAt: 5 }));
+
+  const [a, b] = await Promise.all([tasks.replacePracticeCallSign("race-a"), tasks.replacePracticeCallSign("race-b")]);
+  assert.equal(a.ok, true, a.error);
+  assert.equal(b.ok, true, b.error);
+  const names = [registry.getTask("race-a")!.callSign, registry.getTask("race-b")!.callSign];
+  assert.deepEqual(names.toSorted(), ["Atlas", "Basil"], "the second rechecked its name at the write and took the next one");
+  assert.deepEqual([a.callSign, b.callSign].toSorted(), ["Atlas", "Basil"], "each reports the name it stored");
+});
+
 test("the claims are every unfinished task's name and the roster's, less the task's own", () => {
   const tasks: Task[] = [
     mkTask({ id: "self", status: "dispatching" }),

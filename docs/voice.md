@@ -1087,8 +1087,10 @@ Nova and never has to pick another name or refuse to start over one:
 - A task that is not a practice agent and still holds one from before the reservation
   (`heldPracticeCallSign` in `src/shared/voice-practice.ts`) is never renamed on its own, so an
   agent the operator is working with never changes name mid-work. It keeps the stored name and
-  keeps working, but it does not answer to the name: the roster leaves it out, its card and its
-  inbox row show no call sign, and a retry of it launches with a fresh automatic name instead.
+  keeps working, but it does not answer to the name: the roster leaves it out and its card and its
+  inbox row show no call sign. A failed chat's retry, filed as a new task, launches with a fresh
+  automatic name instead; a backlog task retried in place is the same row, so it keeps the held
+  name and still answers to nothing until it is given a new call sign.
   Settings > Voice, under "Who you can address", and the practice page say so for each unfinished
   one: "“<title>” was named Echo before Echo was kept for voice practice. It keeps working, but it
   does not answer to Echo until you give it a new call sign." Its **New call sign** button
@@ -1096,7 +1098,11 @@ Nova and never has to pick another name or refuse to start over one:
   fresh [automatic call sign](#automatic-call-signs) chosen the way a launch chooses one, or none
   when no distinctive name is free, and says which. The route answers 409 for a task that holds
   no practice name and 404 for no such task. The work itself is untouched: a call sign is
-  annotation.
+  annotation. The name is chosen again in the same step that stores it, so two presses at once, or
+  a launch in between, never leave two agents with one name. The button waits 30 seconds
+  (`PRACTICE_CALL_SIGN_REQUEST_MS`); only the daemon's own refusal says the task kept its name, and
+  a request that got no answer says the change could not be confirmed, since the list drops a task
+  once it has a new name.
 
 A practice agent the practice closed (`done` or `cancelled`) leaves the roster at once rather than
 after the day a stopped agent's name is normally kept.

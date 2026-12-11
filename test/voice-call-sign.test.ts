@@ -168,12 +168,22 @@ test("only the practice start may write the practice identity, so copying it doe
       (error) => error instanceof TaskCallSignReservedError && error.message === VOICE_PRACTICE_IDENTITY_REFUSAL,
     );
   }
+  // Judged on what would be stored: a padded title is trimmed into the identity, so it is refused too.
+  for (const title of [` ${VOICE_PRACTICE_TITLES.agent} `, `${VOICE_PRACTICE_TITLES.agent}\n`]) {
+    assert.throws(
+      () => tasks.create({ ...forged, title }),
+      (error) => error instanceof TaskCallSignReservedError && error.message === VOICE_PRACTICE_IDENTITY_REFUSAL,
+      JSON.stringify(title),
+    );
+  }
   assert.equal(registry.listTasks().some((task) => task.title === VOICE_PRACTICE_TITLES.agent), false, "nothing was stored");
 
   // Nor can an edit turn ordinary work, or a task holding Echo from before, into a practice agent.
   registry.upsertTask(mkTask({ id: "t-old-echo", title: "Old Echo", callSign: "Echo", status: "backlog" }));
   const edited = await tasks.update("t-old-echo", { labels: forged.labels, title: forged.title, intent: forged.intent });
   assert.deepEqual(edited, { ok: false, error: VOICE_PRACTICE_IDENTITY_REFUSAL });
+  const padded = await tasks.update("t-old-echo", { labels: forged.labels, title: `  ${forged.title}  `, intent: forged.intent });
+  assert.deepEqual(padded, { ok: false, error: VOICE_PRACTICE_IDENTITY_REFUSAL }, "a padded title is trimmed before it is judged");
   assert.equal(heldPracticeCallSign(registry.getTask("t-old-echo")!), "Echo", "still ordinary work that does not answer to Echo");
   registry.upsertTask(mkTask({ id: "t-plain", title: "Plain", labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], status: "backlog" }));
   const relabelled = await tasks.update("t-plain", { callSign: "Echo" });

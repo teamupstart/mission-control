@@ -23,6 +23,18 @@ export function practiceNameHolders(tasks: readonly Task[]): PracticeNameHolder[
 }
 
 /**
+ * What a failed **New call sign** says. Only an answer from the daemon (one with a status) is a
+ * refusal the task certainly kept its name through; a request that timed out or lost its answer may
+ * have renamed it anyway, so that says it could not be confirmed. The list itself reconciles: it
+ * reads the live tasks, so a holder the rename did reach drops out of it.
+ */
+export function practiceNameRefusal(title: string, name: string, result: { error?: string; status?: number }): string {
+  return result.status !== undefined
+    ? `“${title}” kept ${name}. ${result.error ?? "The change was refused."}`
+    : `Mission Control could not confirm whether “${title}” got a new call sign (${result.error ?? "no answer"}). It drops out of this list once it has one; if it is still here, try again.`;
+}
+
+/**
  * Says which agents kept a practice name from before Echo and Nova were reserved: each keeps
  * working, but does not answer to it. Nothing renames one on its own, so the operator is never
  * surprised by an agent changing name mid-work; **New call sign** gives it a fresh automatic name
@@ -42,7 +54,7 @@ export function PracticeNameHolders({ tasks }: { tasks: readonly Task[] }): Reac
     try {
       const result = await api.replacePracticeCallSign(task.id);
       if (!result.ok) {
-        setError(`“${task.title}” kept ${name}. ${result.error ?? "The change was refused."}`);
+        setError(practiceNameRefusal(task.title, name, result));
         return;
       }
       setOutcome(result.callSign

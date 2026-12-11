@@ -34,12 +34,15 @@ import type { Registry, SdkSessionRegistration } from "../registry.ts";
 import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
+  intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
 } from "../mission-mcp.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
 import { sleep } from "../util/timers.ts";
@@ -525,6 +528,8 @@ export class SdkSupervisor {
     advisorModel?: AdvisorChoice | null;
     permissionMode: PermissionMode | null;
     mcp: MissionMcpDescriptor | null;
+    /** Mission tools allowed without a prompt beyond the operator input tools (`SdkLaunchOptions`). */
+    preapprovedMissionTools?: readonly string[];
     /** A resident run's pinned MCP set; absent for every other launch. */
     residentMcp?: ResidentMcpLaunch | null;
     /**
@@ -623,6 +628,7 @@ export class SdkSupervisor {
         advisorModel: input.advisorModel,
         permissionMode: input.permissionMode,
         mcp: missionMcpForSession(input.mcp, id),
+        ...(input.preapprovedMissionTools?.length ? { preapprovedMissionTools: input.preapprovedMissionTools } : {}),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(id) } : {}),
@@ -1699,6 +1705,7 @@ export class SdkSupervisor {
   ): Promise<void> {
     if (row.extraDirs === null) throw new ResumeDeferred("additional checkout grants could not be read");
     const task = row.taskId ? this.registry.getTask(row.taskId) : null;
+    const preapprovedMissionTools = task ? intentMissionMcpTools(task, featureEnabled(EDITABLE_INTENT_FLAG_ID)) : [];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);
@@ -1834,6 +1841,8 @@ export class SdkSupervisor {
         advisorModel: row.advisorModel,
         permissionMode: row.permissionMode,
         mcp: missionMcpForSession(mcp, row.id),
+        // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
+        ...(preapprovedMissionTools.length ? { preapprovedMissionTools } : {}),
         ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(row.id) } : {}),

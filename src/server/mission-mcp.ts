@@ -191,7 +191,19 @@ export const KIND_CAN_BE_JUDGED: Record<TaskKind, boolean> = {
  * dispatch's argv is unchanged with the preview off, and only for a kind something can judge.
  */
 export function intentMissionMcpTools(task: Pick<Task, "kind">, editableIntent: boolean): readonly MissionMcpTool[] {
-  return editableIntent && KIND_CAN_BE_JUDGED[task.kind] ? ["get_intent", "propose_intent_change"] : [];
+  return editableIntent && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_MCP_TOOLS : [];
+}
+
+const INTENT_MCP_TOOLS: readonly MissionMcpTool[] = ["get_intent", "propose_intent_change"];
+
+/**
+ * The complete Mission tools vocabulary, for a launch that has no subset ledger to carry (a resume
+ * of an SDK conversation, or a managed one with no task requirement). The intent tools join it only
+ * while `editable-intent` is on, so a preview-off resume pre-approves nothing a preview-off
+ * dispatch would not.
+ */
+export function missionMcpVocabulary(editableIntent: boolean): readonly MissionMcpTool[] {
+  return editableIntent ? MISSION_MCP_TOOLS : MISSION_MCP_TOOLS.filter((tool) => !INTENT_MCP_TOOLS.includes(tool));
 }
 
 /**

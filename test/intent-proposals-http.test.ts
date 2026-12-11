@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
@@ -30,6 +30,9 @@ const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts"
 const { fileIntentProposal } = await import("../src/server/intent/proposals.ts");
 const { HomeDispatchIntentStopAskingResultSchema } = await import("../src/shared/home-dispatch.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
+const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
+const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
+const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 
 after(() => {
   bindIntentNoticeOutbox(null);
@@ -148,25 +151,42 @@ test("the Intent tab's read carries the open card and the task's switch; the swi
   assert.equal((await post(path, { enabled: false, sessionId: session.id }, operator, "PUT")).status, 404);
 });
 
-test("the session tools read the intent and file a proposal for the calling session", async () => {
+test("the session tools read the intent and file a proposal for the calling session", async (t) => {
+  t.after(maintainScoutSessionCredentials(registry));
   const { session } = opened("tools");
+  const { session: other } = opened("tools-other");
+  // The signed Registry credential each session's MCP bridge sends: it, not the body, names the proposer.
+  const credentialOf = (id: string) => {
+    const path = sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(id)}`);
+    t.after(() => rmSync(path, { force: true }));
+    return readFileSync(path, "utf8").trim();
+  };
+  const own = { ...agent, "x-mission-scout-credential": credentialOf(session.id) };
+  const foreign = { ...agent, "x-mission-scout-credential": credentialOf(other.id) };
   const caller = { env: {}, sessionId: session.agentSessionId, cwd: session.cwd };
   assert.equal((await post("/mcp/intent/read", caller, operator)).status, 401);
   const read = await post("/mcp/intent/read", caller, agent);
   assert.equal(read.status, 200, await read.clone().text());
   assert.equal(((await read.json()) as { intent: string }).intent, "Ship the parser");
 
-  const proposed = await post("/mcp/intent/propose", { ...caller, proposedIntent: "Parse and format", reason: "the formatter is needed" }, agent);
+  // The machine token alone, or another session's credential naming this one, proposes nothing.
+  const change = { ...caller, proposedIntent: "Parse and format", reason: "the formatter is needed" };
+  assert.equal((await post("/mcp/intent/propose", change, agent)).status, 403);
+  assert.equal((await post("/mcp/intent/propose", change, foreign)).status, 403);
+  assert.equal(registry.openIntentProposal(noteKeyFor(session)), null);
+  assert.equal(registry.openIntentProposal(noteKeyFor(other)), null);
+
+  const proposed = await post("/mcp/intent/propose", change, own);
   assert.equal(proposed.status, 200, await proposed.clone().text());
   assert.equal(((await proposed.json()) as { kind: string }).kind, "filed");
   const open = registry.openIntentProposal(noteKeyFor(session));
   assert.equal(registry.getReview(open!.reviewId)?.intentProposal?.source, "session");
 
-  const same = await post("/mcp/intent/propose", { ...caller, proposedIntent: "Ship the parser", reason: "no change" }, agent);
+  const same = await post("/mcp/intent/propose", { ...caller, proposedIntent: "Ship the parser", reason: "no change" }, own);
   assert.equal(same.status, 409);
   setFlag("editable-intent", false);
   assert.equal((await post("/mcp/intent/read", caller, agent)).status, 404);
-  assert.equal((await post("/mcp/intent/propose", { ...caller, proposedIntent: "Other", reason: "why" }, agent)).status, 404);
+  assert.equal((await post("/mcp/intent/propose", { ...caller, proposedIntent: "Other", reason: "why" }, own)).status, 404);
 });
 
 // ---- mctl -------------------------------------------------------------------------------

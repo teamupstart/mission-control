@@ -32,9 +32,9 @@ const repoRoot = tempDir("voice-practice-repo-");
 execFileSync("git", ["init", "-q", repoRoot]);
 
 /** A real agent answering to `name`, as the voice roster lists it. */
-const realAgent = (name: string): SpokenName => ({
+const realAgent = (name: string, over: Partial<SpokenName> = {}): SpokenName => ({
   key: `task:real-${name}`, name, kind: "session", taskId: `real-${name}`, sessionId: `sdk:real-${name}`,
-  role: "", colorId: null, agent: "claude", state: "running",
+  role: "", colorId: null, agent: "claude", state: "running", ...over,
 });
 
 let roster: SpokenName[] = [];
@@ -69,7 +69,8 @@ function rig(): Rig {
     return next;
   };
   const tasks = {
-    create(input: CreateTaskInput) {
+    // The practice start creates its agents through the one creator allowed the practice identity.
+    createVoicePracticeAgent(input: CreateTaskInput) {
       if (created.length === failCreate.at) throw new Error("the task store refused the write");
       created.push(input);
       const task = mkTask({
@@ -131,34 +132,17 @@ beforeEach(() => {
   openDb().exec("DELETE FROM tasks");
 });
 
-test("start launches Echo and Nova, skipping a call sign a real agent already answers to", async () => {
+test("start launches Echo and Nova, their reserved names, and never falls back or refuses over a name", async () => {
   const { app, created } = rig();
-  roster = [realAgent("Echo")];
+  // Nothing but a practice agent can be on the roster under either name (`computeVoiceRoster`);
+  // even a roster that claimed both, running, does not move the practice off them.
+  roster = [realAgent("Echo", { role: "Fix the parser" }), realAgent("Nova", { key: "resident:p1", kind: "resident", taskId: null, sessionId: null })];
   const response = await start(app);
   assert.equal(response.status, 200);
   const body = await response.json() as { agents: { role: string; callSign: string }[] };
-  assert.deepEqual(body.agents.map((agent) => [agent.role, agent.callSign]), [["agent", "Pixel"], ["absent", "Nova"]]);
-  assert.deepEqual(created.map((input) => input.callSign), ["Pixel", "Nova"]);
-});
-
-test("start refuses with 409 and creates nothing when every practice call sign is taken", async () => {
-  const { app, created } = rig();
-  roster = VOICE_PRACTICE_CALL_SIGNS.agent.map(realAgent);
-  const response = await start(app);
-  assert.equal(response.status, 409);
-  assert.match((await response.json() as { error: string }).error, /Every practice call sign is already taken/);
-  assert.deepEqual(created, []);
-});
-
-test("a start that cannot pick the second call sign closes the agent it already launched", async () => {
-  const { app, created, registry } = rig();
-  roster = VOICE_PRACTICE_CALL_SIGNS.absent.map(realAgent);
-  const response = await start(app);
-  assert.equal(response.status, 409);
-  assert.deepEqual(created.map((input) => input.callSign), ["Echo"]);
-  const echo = registry.getTask("practice-1");
-  assert.equal(echo?.status, "done", "the launched agent was cancelled, then closed with the recipe's outcome");
-  assert.ok(echo?.outcome);
+  assert.deepEqual(body.agents.map((agent) => [agent.role, agent.callSign]), [["agent", "Echo"], ["absent", "Nova"]]);
+  assert.deepEqual(created.map((input) => [input.callSign, input.intent.includes(`name=${input.callSign}`)]), [["Echo", true], ["Nova", true]]);
+  assert.deepEqual(created.map((input) => input.callSign), [VOICE_PRACTICE_CALL_SIGNS.agent, VOICE_PRACTICE_CALL_SIGNS.absent]);
 });
 
 test("a start whose second create throws answers 500 and closes the first agent", async () => {

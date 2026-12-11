@@ -8,6 +8,7 @@ import {
   INTENT_KEPT_RATIONALE,
   INTENT_PROPOSAL_ACCEPT,
   INTENT_PROPOSAL_ALTERNATIVES_MAX,
+  distinctIntentAlternatives,
   INTENT_PROPOSAL_DECISION,
   INTENT_PROPOSAL_KEEP,
   intentChangedNotice,
@@ -214,13 +215,24 @@ export function fileIntentProposal(registry: Registry, reviews: ReviewManager, i
   const open = currentOpenProposal(registry, noteKey);
   if (open) {
     if (input.source === "foreman") return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.foremanWaits };
-    // The same wording again joins nothing new; the card already offers it.
+    const reason = input.instruction?.trim() || null;
+    // The same wording again adds no alternative; the card already offers it. A session that had
+    // no part in the card is still recorded, hidden from the card, so Keep tells it not to
+    // propose that again.
     if (open.proposed.trim() === proposed || open.alternatives.some((a) => a.text.trim() === proposed)) {
+      const sessionJoined = open.source === "session" || open.alternatives.some((a) => a.source === "session");
+      if (input.source === "session" && !sessionJoined
+        && joinIntentProposal(open.reviewId, [...open.alternatives, { source: "session", text: proposed, instruction: reason }], open.instruction)) {
+        const refreshed = loadReview(open.reviewId);
+        if (refreshed) registry.upsertReview(refreshed);
+      }
       return { kind: "joined", reviewId: open.reviewId };
     }
-    if (open.alternatives.length >= INTENT_PROPOSAL_ALTERNATIVES_MAX) return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.full };
-    const instruction = [open.instruction, input.instruction?.trim() || null].filter((part): part is string => !!part).join("\n\n");
-    const alternatives = [...open.alternatives, { source: input.source, text: proposed, instruction: input.instruction?.trim() || null }];
+    if (distinctIntentAlternatives(open.proposed, open.alternatives).length >= INTENT_PROPOSAL_ALTERNATIVES_MAX) {
+      return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.full };
+    }
+    const instruction = [open.instruction, reason].filter((part): part is string => !!part).join("\n\n");
+    const alternatives = [...open.alternatives, { source: input.source, text: proposed, instruction: reason }];
     if (joinIntentProposal(open.reviewId, alternatives, instruction || null)) {
       const refreshed = loadReview(open.reviewId);
       if (refreshed) registry.upsertReview(refreshed);
@@ -365,11 +377,14 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
   by: ReviewActor, answerer: IntentAnswerer, now = Date.now()): IntentProposalResolution | null {
   const review = registry.getReview(id);
   if (!review || !isIntentProposalReview(review)) return null;
+  // Only a review Mission Control filed as a card has a stored proposal. Any other review carrying
+  // the decision id (filed before the id was reserved) resolves the ordinary way.
+  const p = loadIntentProposal(id);
+  if (!p) return null;
   const refused = (status: 400 | 403 | 409, error: string): IntentProposalResolution => ({ kind: "refused", status, error });
   const actor = by === "mctl" ? "mctl" : by === "human" && answerer.operator ? "human" : null;
   if (!actor) return refused(403, INTENT_ANSWER_ERRORS.actor);
-  const p = loadIntentProposal(id);
-  if (!p || p.outcome !== null || !isOutstandingReview(review)) return refused(409, INTENT_ANSWER_ERRORS.settled);
+  if (p.outcome !== null || !isOutstandingReview(review)) return refused(409, INTENT_ANSWER_ERRORS.settled);
   const surface: IntentSurface = actor === "mctl" ? "mctl" : answerer.surface;
   const flagOn = featureEnabled(EDITABLE_INTENT_FLAG_ID);
   const stale = intentProposalStale(registry, p);
@@ -427,6 +442,7 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
   // Republished with its outcome, so the inbox and any open modal read the settled card.
   const settled = loadReview(id);
   if (settled) registry.upsertReview(settled);
+  if (grant && p.taskId) registry.refreshIntentStopAsking(p.taskId);
   // After the commit, like every daemon turn: the notice reports a decision already made.
   if (applies) {
     sendIntentNotice(p.sessionId, intentChangedNotice(prepared.goal.objectiveVersion, text), written.change?.id);
@@ -450,8 +466,8 @@ export const SESSION_PROPOSAL_REFUSALS = {
 
 /** Whether the operator already kept this version over this exact text from this session. */
 function alreadyKept(noteKey: string, version: number, text: string): boolean {
-  return loadKeptSessionProposals(noteKey).some((p) =>
-    p.objectiveVersion === version && (p.proposed.trim() === text || p.alternatives.some((a) => a.source === "session" && a.text.trim() === text)));
+  return loadKeptSessionProposals(noteKey, version).some((p) =>
+    (p.proposed.trim() === text || p.alternatives.some((a) => a.source === "session" && a.text.trim() === text)));
 }
 
 /**

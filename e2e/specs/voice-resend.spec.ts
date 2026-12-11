@@ -110,8 +110,11 @@ function outcomeOf(inside: readonly Heard[]): ResendOutcome {
   return message ? `message:${message.matchedName}` : "other";
 }
 
-/** The roster the native cases name, all running. */
-const NATIVE_ROSTER = ["Luna", "Sage", "Steve", "Atlas", "Nova", "Quinn", "Rowan", "Max"];
+/**
+ * The roster the native cases name, all running. Nova is kept for the voice practice agent that
+ * stops, so no dispatched agent can answer to it and the cases that name it are left out.
+ */
+const NATIVE_ROSTER = ["Luna", "Sage", "Steve", "Atlas", "Quinn", "Rowan", "Max"];
 
 test("native Always-on audio through recognition and the router: how each resend and none phrase is transcribed and routed",
   async ({ dashboard: page, daemon }) => {

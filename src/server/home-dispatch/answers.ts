@@ -13,7 +13,7 @@ import {
 } from "@shared/home-dispatch-inbox.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem } from "@shared/types.ts";
-import { openDb } from "../db.ts";
+import { loadIntentProposal, openDb } from "../db.ts";
 import { INTENT_PROPOSAL_ACCEPT, INTENT_PROPOSAL_DECISION, isIntentProposalReview } from "@shared/intent.ts";
 import { ResolveReviewSchema } from "@shared/protocol.ts";
 import { resolveIntentProposal } from "../intent/proposals.ts";
@@ -272,7 +272,8 @@ function answer(
   // An intent card (docs/plans/editable-intent): `mctl` answers it through the same function the
   // dashboard does, an option for the choice and text for the intent. A home session is an agent,
   // and answers it in the dashboard like any other card it cannot read as a question.
-  if (isIntentProposalReview(review)) {
+  // A review carrying the decision id with no stored proposal is not a card (`resolveIntentProposal`).
+  if (isIntentProposalReview(review) && loadIntentProposal(review.id)) {
     if (surface !== "cli") return refuse(400, ANSWER_IN_DASHBOARD);
     return intentCardAnswer(deps, review, task.id, identity, body);
   }

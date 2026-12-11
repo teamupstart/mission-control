@@ -619,8 +619,10 @@ export function App(): React.JSX.Element {
   /** Where a per-session entry point goes: Inbox on its item under the preview, else the review modal. */
   const openSessionAsks = useCallback((sessionId: string, reviewId?: string) => {
     if (inboxTitleBar) openInboxOn(sessionId, reviewId);
-    else setReviewSessionId(sessionId);
-  }, [inboxTitleBar, openInboxOn, setReviewSessionId]);
+    // The modal opens on the named item when there is one (an intent card's Review link), and on
+    // every pending ask for the session otherwise.
+    else setReviewRequest(reviewId ? { sessionId, questionId: reviewId } : { sessionId });
+  }, [inboxTitleBar, openInboxOn]);
   // The agent report open on screen in the inbox, if any. Held here rather than in a card so there
   // is one answer to "which report is open", which a later voice layer binds "reply" and "mark
   // read" to. Opening a report records that it was opened (once) and never marks it read.
@@ -3003,11 +3005,11 @@ export function App(): React.JSX.Element {
    * whose memo compares the link handler by identity, so a new one per App render re-parsed
    * every open question on every SSE frame.
    */
-  const openSessionPathOnFleet = useCallback((sessionId: string, path: string): void => {
+  const openSessionPathOnFleet = useCallback((sessionId: string, path: string, line?: number | null): void => {
     navigate({ page: "fleet" }, (allowed) => {
       if (!allowed) return;
       setFilter("");
-      openSessionPath(sessionId, path);
+      openSessionPath(sessionId, path, line);
     });
   }, [navigate, openSessionPath]);
 
@@ -5858,6 +5860,7 @@ export function App(): React.JSX.Element {
               voice={voice}
               sessions={sessions}
               residentProfiles={residentProfiles}
+              tasks={tasks}
               category={route.page === "settings" ? route.category : DEFAULT_SETTINGS_CATEGORY}
               onNavigate={(cat) => navigate({ page: "settings", category: cat })}
               // The return leg of the Workflows page's own "Workflow settings →" button:
@@ -6288,7 +6291,9 @@ export function App(): React.JSX.Element {
                   }}
                   files={files}
                   // The review stays pending; "to review" brings the operator back to decide.
-                  onOpenPath={openSessionPath}
+                  // Fleet-aware, like the Inbox: the modal also opens over Sitrep and other pages,
+                  // and a Fleet filter could otherwise hide the session the file opens in.
+                  onOpenPath={openSessionPathOnFleet}
                 />
               )}
 

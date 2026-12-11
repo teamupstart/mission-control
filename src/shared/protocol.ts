@@ -8,6 +8,7 @@ import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MA
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
+import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
@@ -772,6 +773,12 @@ export const CreateReviewSchema = z
   })
   .refine((r) => r.kind !== "input" || (r.decisions?.length ?? 0) <= 1, {
     message: "kind 'input' carries at most one decision",
+    path: ["decisions"],
+  })
+  // Reserved for intent cards, which Mission Control files itself (`fileIntentProposal`): a review
+  // carrying it is read as a card, so no caller may file one.
+  .refine((r) => !r.decisions?.some((d) => d.id === INTENT_PROPOSAL_DECISION), {
+    message: `decision id '${INTENT_PROPOSAL_DECISION}' is reserved for Mission Control's intent cards`,
     path: ["decisions"],
   })
   .superRefine((r, ctx) => {

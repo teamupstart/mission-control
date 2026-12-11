@@ -1,5 +1,5 @@
 import { expect, test } from "../fixtures/test.ts";
-import { dispatch, intentRead, openIntentCards, sendReplace, setFlag } from "../fixtures/intent.ts";
+import { api, dispatch, intentRead, openIntentCards, sendReplace, setFlag } from "../fixtures/intent.ts";
 
 // Stop asking (docs/plans/editable-intent, phase 2). Ticking the card's checkbox with Keep turns
 // on the task's grant: the Intent tab's switch reads on, and the next `replace` applies with no
@@ -65,4 +65,11 @@ test("Keep with the stop-asking box ticked turns the switch on, the next replace
   await expect(toggle).not.toBeChecked();
   await expect.poll(async () => (await intentRead(daemon, sessionId)).stopAsking.enabled).toBe(false);
   await expect(history.locator(".intent-change").first()).toContainText("Stop asking turned off");
+
+  // Turned on elsewhere (another window, or `mctl`): the open tab's switch follows without a
+  // reopen, because the task's sessions republish and the tab rereads.
+  const { taskId } = (await intentRead(daemon, sessionId)).stopAsking;
+  await api(daemon, `/api/tasks/${taskId}/intent-stop-asking`, { enabled: true, sessionId }, "PUT");
+  await expect(toggle).toBeChecked();
+  await expect(history.locator(".intent-change").first()).toContainText("Stop asking turned on");
 });

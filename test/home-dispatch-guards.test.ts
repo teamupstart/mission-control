@@ -167,11 +167,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
   // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
   // GET /api/ui/config's default body adds the `replies` inbox category, on.
+  // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
+  // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
   // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 566);
+  assert.equal(others.length, 567);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7e84687af1cc8db2cccdccab9256ddb121a9be0b75790ad73212986d4606f669");
+    "a3e386fd072b20ae2bfd1ec73f9eb399bf921353f7234eb52bfd71687a083182");
 });
 
 function sourceFiles(dir: string): string[] {

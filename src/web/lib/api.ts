@@ -1265,11 +1265,15 @@ async function setIntentStopAsking(
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
     });
     const data = (await res.json().catch(() => ({}))) as { error?: string; stopAsking?: IntentStopAsking };
     if (!res.ok || !data.stopAsking) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     return { ok: true, stopAsking: data.stopAsking };
   } catch (err) {
+    // No answer may still have committed: the switch rereads the setting after every attempt.
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return { ok: false, error: `${unanswered.error}, so the setting may or may not have changed` };
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -1529,6 +1533,13 @@ const del = (path: string) => request("DELETE", path);
  * (`PRACTICE_STOP_WAIT_MS` in `routes.ts`), so this leaves room.
  */
 export const VOICE_PRACTICE_REQUEST_MS = 60_000;
+
+/**
+ * How long **New call sign** waits for the daemon. The rename waits out any titling still running
+ * for the task, so this leaves room for that; a request that never answers must not leave the
+ * button disabled.
+ */
+export const PRACTICE_CALL_SIGN_REQUEST_MS = 30_000;
 
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
@@ -2355,6 +2366,13 @@ export const api = {
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
   /** Reopen a hibernated task's conversation in its worktree. */
   resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /**
+   * Give a task that still holds a voice practice call sign from before the names were reserved
+   * a fresh automatic one: the operator's "New call sign", never run on its own.
+   */
+  replacePracticeCallSign: (taskId: string) =>
+    post<ActionResult & { from?: string; callSign?: string | null }>(`/api/tasks/${encodeURIComponent(taskId)}/call-sign/replace`,
+      undefined, { signal: AbortSignal.timeout(PRACTICE_CALL_SIGN_REQUEST_MS) }),
   /** Pause every live session; optionally hold automatic launches and resume at a set time. */
   pauseFleet: (options: { holdDispatch: boolean; resumeAt: number | null }) => post("/api/pause/fleet", options),
   /** Resume what Pause all paused. Sessions paused one at a time stay paused. */
@@ -2559,7 +2577,10 @@ export const api = {
     intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
   ) =>
     post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
-      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent }),
+      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent },
+      // An intent card's answer is bounded like the Intent tab's writes, so a stalled request
+      // gives its buttons back instead of leaving them disabled.
+      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : undefined),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.

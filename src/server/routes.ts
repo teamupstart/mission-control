@@ -423,6 +423,7 @@ import {
   MANUAL_DISPATCH_TASK_CREATE,
   ScoutArchiveNotReadyError,
   TaskDependencyError,
+  TaskCallSignReservedError,
   TaskEffortUnsupportedError,
   TaskHarnessUnavailableError,
   TaskPersonaError,
@@ -434,7 +435,8 @@ import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
 import {
   isVoicePracticeTask,
-  pickVoicePracticeCallSign,
+  VOICE_PRACTICE_CALL_SIGNS,
+  answeringCallSign,
   VOICE_PRACTICE_ROLES,
   VOICE_PRACTICE_TOUR_ID,
   voicePracticeIntent,
@@ -443,8 +445,6 @@ import {
   type VoicePracticeAgent,
   type VoicePracticeLeftover,
 } from "@shared/voice-practice.ts";
-import { normalizeSpokenName } from "@shared/voice-names.ts";
-import { voiceStateStore } from "./voice/state.ts";
 import { sseHandler } from "./sse.ts";
 import { openEndedRequests } from "./http-shutdown.ts";
 import { KeepAwakeSaveError, type KeepAwakeManager } from "./keep-awake.ts";
@@ -5833,7 +5833,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json(task);
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return c.json({ error: error.message }, 409);
-      if (error instanceof TaskEffortUnsupportedError || error instanceof TaskHarnessUnavailableError) {
+      if (
+        error instanceof TaskEffortUnsupportedError ||
+        error instanceof TaskHarnessUnavailableError ||
+        error instanceof TaskCallSignReservedError
+      ) {
         return c.json({ error: error.message }, 400);
       }
       throw error;
@@ -6002,13 +6006,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // `propose_intent_change`: the calling session proposes a new intent, as a card for the operator,
-  // or applied at once under the task's stop-asking grant (plan section 4b).
+  // or applied at once under the task's stop-asking grant (plan section 4b). The proposer is the
+  // session its signed Registry credential names, never the body's `env` or `sessionId`, which any
+  // holder of the machine token can write: a proposal can change intent, so a body naming another
+  // session is refused rather than retargeted.
   app.post("/mcp/intent/propose", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, McpIntentProposeSchema);
     if (!parsed.ok) return parsed.res;
     const { env, sessionId, cwd, proposedIntent, reason } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    const callerId = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    if (!callerId) return c.json({ error: "Only a live session Mission Control registered can propose its own intent." }, 403);
+    const named = registry.findSessionByEnv(env, sessionId, cwd);
+    if (named && named.id !== callerId) return c.json({ error: "A session can only propose its own intent." }, 403);
+    const session = registry.getSession(callerId);
     if (!session) return c.json({ error: "no matching active session" }, 404);
     const result = proposeSessionIntent(registry, reviews, session, proposedIntent, reason);
     return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);
@@ -10494,7 +10505,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (
         error instanceof TaskEffortUnsupportedError ||
         error instanceof TaskHarnessUnavailableError ||
-        error instanceof TaskPersonaError
+        error instanceof TaskPersonaError ||
+        error instanceof TaskCallSignReservedError
       ) {
         return { ok: false, status: 400, body: { error: error.message } };
       }
@@ -10781,8 +10793,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       model: task.model ?? undefined,
       effort: task.effort ?? undefined,
       personaId: task.personaId ?? undefined,
-      // The same agent tried again answers to the same name.
-      callSign: task.callSign ?? undefined,
+      // The same agent tried again answers to the same name, unless it is a practice name the
+      // task kept from before the reservation: the retry launches with a fresh automatic one.
+      callSign: answeringCallSign(task) ?? undefined,
       workflowId: task.workflowId,
       grillFirst: task.grillFirst ?? false,
       priority: task.priority,
@@ -11202,8 +11215,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
 
   // Voice practice's two agents, launched together for one practice run. The body names only the
-  // repository they open in; everything else is the recipes' (`VOICE_PRACTICE_RECIPES`). A call
-  // sign a real agent already answers to is skipped for the next one in its fixed list.
+  // repository they open in; everything else is the recipes' (`VOICE_PRACTICE_RECIPES`). Each takes
+  // its own call sign (`VOICE_PRACTICE_CALL_SIGNS`): the names are reserved, so no other agent is
+  // given one or answers to one on the roster, and a leftover practice agent is closed first.
   app.post(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, async (c) => {
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled) return disabled;
@@ -11238,11 +11252,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       // The last wait before anything launches: from here to the answer, no stop can come between.
       if (run.abandoned) return pageLeft();
-      const taken = new Set(voiceStateStore.state().roster
-        .filter((entry) => !(entry.taskId && isVoicePracticeTask(registry.getTask(entry.taskId))))
-        .map((entry) => normalizeSpokenName(entry.name)));
       const agents: VoicePracticeAgent[] = [];
-      const abandon = async (error: string, status: 409 | 500) => {
+      const abandon = async (error: string, status: 500) => {
         for (const agent of agents) {
           const task = registry.getTask(agent.taskId);
           const recipe = task && tourRecipeFor(tour, task);
@@ -11251,14 +11262,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return c.json({ ok: false, error }, status);
       };
       for (const role of VOICE_PRACTICE_ROLES) {
-        const callSign = pickVoicePracticeCallSign(role, (name) => taken.has(normalizeSpokenName(name)));
-        if (!callSign) return abandon("Every practice call sign is already taken by a real agent.", 409);
-        taken.add(normalizeSpokenName(callSign));
+        const callSign = VOICE_PRACTICE_CALL_SIGNS[role];
         const recipe = VOICE_PRACTICE_RECIPES[role];
         try {
-          const task = tasks.create(
+          const task = tasks.createVoicePracticeAgent(
             { ...recipe.create, intent: voicePracticeIntent(role, callSign), callSign, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
-            undefined,
             MANUAL_DISPATCH_TASK_CREATE,
           );
           agents.push({ role, taskId: task.id, callSign });
@@ -11470,6 +11478,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   }
+
+  /**
+   * The operator's "New call sign" for an ordinary task that still holds a voice practice call
+   * sign from before the names were reserved: it takes a fresh automatic name, or none when no
+   * distinctive one is free (`TaskManager.replacePracticeCallSign`). Nothing calls this on its
+   * own, so no agent is renamed mid-work unless the operator asks. 404 for no such task, 409 for
+   * one that holds no practice name or cannot be changed.
+   */
+  app.post("/api/tasks/:id/call-sign/replace", async (c) => {
+    const r = await tasks.replacePracticeCallSign(c.req.param("id"));
+    return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
+  });
 
   /**
    * File this backlog task as an item in the external tracker a configured source points

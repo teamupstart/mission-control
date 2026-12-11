@@ -15,6 +15,12 @@ export const SpeechHelloSchema = z.object({
   audio: z.boolean(),
   systemVoices: z.array(z.object({ id: z.string().min(1).max(256), name: z.string().min(1).max(256),
     language: z.string().max(64), quality: z.enum(["premium", "enhanced", "default"]) })).max(256),
+  /**
+   * The listener plays one job as ordered parts under a single capture pause (`voice-answer-length`):
+   * it reads `part` and `last` on an `audio` directive, fetches `?part=`, and posts `part-ended`
+   * between parts. Absent means false: such a listener only ever receives single-part jobs.
+   */
+  audioParts: z.boolean().optional(),
 });
 type Entry = { id: string; name: string; detail: string };
 export interface VoiceSpeechCatalog { neural: Entry[]; system: Entry[] }
@@ -30,16 +36,29 @@ export type VoiceSpeechPurpose = (typeof VOICE_SPEECH_PURPOSES)[number];
 export interface VoiceSpeechJob {
   id: string; purpose: VoiceSpeechPurpose; text: string; voice: VoiceSpeechVoice | null; cardId: string | null;
   state: "preparing" | "ready" | "speaking" | "stopping" | "finished" | "stopped" | "failed" | "timed-out";
+  /** The current part's duration: the whole line's for a single-part job. */
   durationMs: number | null; holder: string | null;
+  /** A multi-part job's current part (1-based) and how many it has. Absent on a single-part job. */
+  part?: number; parts?: number;
 }
 export interface VoiceSpeechState {
   voice: VoiceSpeechVoice | null; reason: string | null; catalog: VoiceSpeechCatalog; model: VoiceModelState;
   job: Pick<VoiceSpeechJob, "id" | "purpose" | "state" | "cardId"> | null;
   lastAudition: { id: string; state: "finished" | "stopped" | "failed" | "timed-out" } | null;
 }
+/** How long the daemon gives the synthesis of each later part of a multi-part job. */
+export const VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS = 5000;
+/** The longest a listener waits after one part ends for the directive that names the next. */
+export const VOICE_SPEECH_PART_WAIT_MS = VOICE_SPEECH_START_LIMIT_MS + 5000;
 export const SpeakDirectiveSchema = z.union([
   z.object({ id: z.string(), stop: z.literal(true) }),
-  z.object({ id: z.string(), kind: z.literal("audio"), durationMs: z.number().nonnegative() }),
+  /**
+   * `part` (1-based) and `last` are present only on a multi-part job, and only for a listener that
+   * advertised `audioParts`. Each part's audio is fetched with `?part=`; every part but the last
+   * ends with a `part-ended` event, and the last with `ended`, which releases the hold.
+   */
+  z.object({ id: z.string(), kind: z.literal("audio"), durationMs: z.number().nonnegative(),
+    part: z.int().min(1).optional(), last: z.boolean().optional() }),
   z.object({ id: z.string(), kind: z.literal("system"), voiceId: z.string(), text: z.string() }),
 ]);
 export type SpeakDirective = z.infer<typeof SpeakDirectiveSchema>;

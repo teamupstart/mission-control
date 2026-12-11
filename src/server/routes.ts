@@ -1,5 +1,5 @@
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
-import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
+import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
@@ -6089,7 +6089,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (proposal) {
       // Staged: while replies are filed in the inbox, its spoken version and `covers` are kept
       // for filing and Play. The in-memory takeaway speech uses is unchanged.
-      replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers });
+      replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers,
+        spokenAnswer: parsed.data.spokenAnswer, level: deliveredAnswerLevel(parsed.data.requestId) });
       return c.json(proposal);
     }
     if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {

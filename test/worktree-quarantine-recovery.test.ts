@@ -2167,6 +2167,22 @@ test("lease-owned slot state: the inventory promises a rebuild only to a slot th
   assert.equal((await view())?.heldReason, undefined, "so no hold is shown for it");
 });
 
+test("lease-owned slot state: a task slot's card waits for its task, unless a mount would refuse its rebuild", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const mounts = { value: ["/"] };
+  const f = await quarantinedTaskLease("outlook-task-mounted", "running", null, { mountPoints: async () => mounts.value });
+  // The durable row the inventory's deleted-task check reads.
+  const { upsertTask } = await import("../src/server/db.ts");
+  upsertTask(f.task);
+  const outlook = async () => (await recoveryOperations(f.manager).inventory()).repositories
+    .flatMap((pool) => pool.slots).find((entry) => entry.id === f.lease.slotId)?.rebuildOutlook;
+  assert.equal(await outlook(), "task", "its task still exists, so the slot waits for it");
+  mounts.value = ["/", join(f.lease.path, "cache")];
+  assert.equal(await outlook(), "operator", "a mount would refuse the rebuild after its archive");
+  mounts.value = ["/"];
+  assert.equal(await outlook(), "task");
+});
+
 test("lease-owned slot state: a terminal task's slot is not rebuilt while a volume is mounted inside it", async (t) => {
   overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
   const mounts = { value: ["/"] };

@@ -237,7 +237,7 @@ test("a question card's spoken hints address the agent, and stay hidden until vo
 // ---- card files: every control is a declared action ----
 
 /** Cards whose controls are all drawn through `InboxActionButton`. */
-const CARD_FILES = ["src/web/components/ReportCard.tsx", "src/web/components/ReportEntryCard.tsx", "src/web/components/StuckCard.tsx"];
+const CARD_FILES = ["src/web/components/ReportCard.tsx", "src/web/components/InboxAnswer.tsx", "src/web/components/ReplyCard.tsx", "src/web/components/ReportEntryCard.tsx", "src/web/components/StuckCard.tsx"];
 
 test("a card file draws no control except through InboxActionButton, and names only declared actions", () => {
   const declared = new Set(actions.map((action) => action.id));
@@ -362,6 +362,51 @@ test("after a failed dispatch the card says so, and Retry carries the follow-up 
   // No box that would file a second task.
   assert.doesNotMatch(html, /<textarea/);
   assert.doesNotMatch(html, />Start a follow-up task</);
+});
+
+/** A voice Reply's card (`voice-inbox-replies`) with the answer its target gives. */
+async function drawReplyCard(
+  target: import("../src/shared/reports.ts").ReplyTarget,
+  over: Partial<import("../src/shared/voice-replies.ts").VoiceReplyItem> = {},
+): Promise<string> {
+  const { ReplyCard } = await import("../src/web/components/ReplyCard.tsx");
+  const reply = { id: "req-1", sessionId: "sdk:steve", taskId: null, repository: "/repo",
+    author: { key: "session:sdk:steve", name: "Steve", residentProfileId: null }, voiceId: "supertonic-3/F1",
+    channel: "voice" as const, text: "CI passed on the branch.", truncated: false, playable: false, filedAt: 1, followUpTaskId: null, ...over };
+  const refused = async () => null;
+  const controls = { targetFor: () => target, onReply: refused, onFollowUp: refused, onMarkRead: refused, onPlay: refused,
+    onMute: refused, playing: () => null, voiceRevision: null, playUnavailable: refused };
+  return renderToStaticMarkup(voice(true, createElement(ReplyCard, { reply, controls })));
+}
+
+test("a Reply card answers by the report card's rule: Send reply, Start a follow-up task, Retry, or the not-running text", async () => {
+  const live = await drawReplyCard({ kind: "live", sessionId: "sdk:steve" });
+  assert.match(live, /<textarea[^>]*aria-label="Reply to Steve"[^>]*placeholder="Reply to Steve\. The message names and restates this reply"/);
+  assert.match(live, /data-inbox-action="reply"[^>]*>Send reply<\/button>/);
+  assert.match(live, /data-spoken-action="reply">&quot;Steve, \.\.\.&quot; or &quot;reply, \.\.\.&quot;</);
+  // Mark read leads and stays the one dialog default; Send reply sits before Play in the one row.
+  assert.equal(live.match(/data-dialog-default="true"/g)?.length, 1);
+  assert.match(live, /data-dialog-default="true"[^>]*data-inbox-action="mark-read"/);
+  assert.ok(live.indexOf('data-inbox-action="mark-read"') < live.indexOf('data-inbox-action="reply"'));
+  assert.ok(live.indexOf('data-inbox-action="reply"') < live.indexOf('data-inbox-action="play"'));
+  assert.equal(live.match(/class="agent-report-actions"/g)?.length, 1);
+
+  const gone = await drawReplyCard({ kind: "gone" });
+  assert.match(gone, /A follow-up task starts a new session\s+with this reply as its context\./);
+  assert.match(gone, /<textarea[^>]*aria-label="Instructions for the follow-up task"/);
+  assert.match(gone, /data-inbox-action="follow-up"[^>]*>Start a follow-up task<\/button>/);
+  assert.match(gone, /data-spoken-action="follow-up">&quot;Steve, follow up, \.\.\.&quot;/);
+
+  const retry = await drawReplyCard({ kind: "gone" }, { followUpTaskId: "t-follow" });
+  assert.match(retry, /Follow-up task created but not started\./);
+  assert.match(retry, /data-inbox-action="follow-up"[^>]*>Retry<\/button>/);
+  assert.doesNotMatch(retry, /<textarea/);
+
+  const resident = await drawReplyCard({ kind: "resident-not-running" });
+  assert.match(resident, /Steve isn&#x27;t running\./);
+  assert.match(resident, /launch it again from the Residents drawer/);
+  assert.doesNotMatch(resident, /data-inbox-action="(reply|follow-up)"/);
+  assert.match(await drawReplyCard({ kind: "gone-no-repository" }, { repository: null }), /its reply recorded no repository/);
 });
 
 test("a conversation entry draws its toggle and Mark read as declared actions, and says how it stands", async () => {

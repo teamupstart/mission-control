@@ -12,10 +12,11 @@ import {
   RepositoryViewFieldsSchema,
   RepositoryViewDescriptorSchema,
   type RepositoryViewDescriptor,
+  REPOSITORY_MAX_BLOB_BYTES,
 } from "@shared/repository-access.ts";
 
 const compress = promisify(deflate);
-export const MAX_CAPTURE_OBJECT_BYTES = 64 * 1024 * 1024;
+export const MAX_CAPTURE_OBJECT_BYTES = REPOSITORY_MAX_BLOB_BYTES;
 export function decodedPath(key: string) {
   const raw = Buffer.from(key, "hex");
   const text = raw.toString("utf8");

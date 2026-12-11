@@ -1832,8 +1832,10 @@ the sweep enforces.
   operator returns the lease first. So does a slot with another volume mounted inside it, or any
   slot while the mount table cannot be read, because the rebuild refuses it.
 
-**Destroy**, **Recover** and **Return** stay available. A slot holding an active lease is never
-rebuilt; only its owner releases it.
+**Destroy**, **Recover** and **Return** stay available. A slot whose active lease a domain owner
+still references is never rebuilt, and neither is one an active manual lease holds: only their
+owners release them. A stale active check lease, which no owner references any more, is cleared
+by the rebuild, as described above.
 
 ### Proved check results
 

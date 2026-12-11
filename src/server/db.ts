@@ -1,8 +1,8 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import {
-  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES,
-  isIntentActor, type IntentNoticeStatus, type SessionIntentChange,
+  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_LEDGER_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_SOURCES,
+  INTENT_SURFACES, isIntentActor, type IntentNoticeStatus, type SessionIntentChange,
 } from "@shared/intent.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
@@ -443,11 +443,14 @@ let db: DatabaseSync | undefined;
 // 128: spoken answer length (`voice-answer-length`): nullable `pending_turns.answer_level` and
 //      `operator_request_deliveries.answer_level`, the length a direct-answer candidate was given
 //      when queued. No backfill: a row without it reads as Brief.
-// 129: `worktree_slots.held_reason`, why a quarantined task slot waits for its task's archive,
+// 129: a voice Reply's answers (`voice-inbox-replies`): the nullable `voice_replies.follow_up_task_id`
+//      a Start a follow-up task records, and `voice_replies.reply_request_id`, the operator request a
+//      sent reply became, whose answer inherits the Reply's scope. No backfill: neither existed.
+// 130: `worktree_slots.held_reason`, why a quarantined task slot waits for its task's archive,
 //      `worktree_pools.recent_rebuilds`, the pool's automatic rebuilds of the last day, and
 //      `worktree_pools.replacements_owed`, the warm replacements those rebuilds still owe. Null
 //      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 129;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 130;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6664,6 +6667,20 @@ function migrate(d: DatabaseSync): void {
   try {
     addColumn(d, "reports", "request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
+  // Schema 129: a Reply's follow-up task and the request its sent reply became (`ReplyManager`).
+  // Nullable, no backfill: a Reply filed before this has neither and offers both answers. One
+  // transaction, so the two columns and their indexes land together.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "voice_replies", "follow_up_task_id", "TEXT");
+    addColumn(d, "voice_replies", "reply_request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -15692,6 +15709,47 @@ export function getSessionIntentChange(id: number): SessionIntentChange | null {
   const r = openDb().prepare(`SELECT * FROM session_intent_changes WHERE id = ?`).get(id) as
     | unknown as SessionIntentChangeRow | undefined;
   return r ? rowToIntentChange(r) : null;
+}
+
+/**
+ * The newest change for a task from a conversation other than `exceptNoteKey`, other than a
+ * stop-asking row (which changes no text): the intent a new conversation for the task may carry
+ * over (phase 5). Null when the task has no such row this build can read. Newest by insertion
+ * order, like `loadSessionIntentChanges`: a clock that steps back must not carry a superseded text.
+ */
+export function newestTaskIntentChange(taskId: string, exceptNoteKey: string): SessionIntentChange | null {
+  const rows = openDb().prepare(`SELECT * FROM session_intent_changes
+      WHERE task_id = ? AND note_key <> ? AND origin NOT IN ('stop_asking_granted', 'stop_asking_revoked')
+      ORDER BY id DESC LIMIT 20`)
+    .all(taskId, exceptNoteKey) as unknown as SessionIntentChangeRow[];
+  for (const r of rows) {
+    const change = rowToIntentChange(r);
+    if (change) return change;
+  }
+  return null;
+}
+
+/**
+ * A conversation's first log row by insertion order, or null: a `carry_over` here marks a
+ * carried-over conversation.
+ */
+export function firstSessionIntentChange(noteKey: string): SessionIntentChange | null {
+  const r = openDb().prepare(`SELECT * FROM session_intent_changes WHERE note_key = ?
+      ORDER BY id ASC LIMIT 1`).get(noteKey) as unknown as SessionIntentChangeRow | undefined;
+  return r ? rowToIntentChange(r) : null;
+}
+
+/**
+ * The fleet-wide list's rows (phase 5): changes applied without the operator's click, other than
+ * `opening` seeds, across every conversation, newest first, at most `INTENT_LEDGER_LIMIT`. Ordered
+ * by clock on `idx_session_intent_changes_clicked`, since the order is only shown: Revert reads
+ * each conversation's History through `loadSessionIntentChanges`, which orders by insertion.
+ */
+export function recentUnclickedIntentChanges(limit = INTENT_LEDGER_LIMIT): SessionIntentChange[] {
+  const rows = openDb().prepare(`SELECT * FROM session_intent_changes WHERE clicked = 0 AND origin <> 'opening'
+      ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .all(Math.max(1, Math.min(limit, INTENT_LEDGER_LIMIT))) as unknown as SessionIntentChangeRow[];
+  return rows.flatMap((r) => rowToIntentChange(r) ?? []);
 }
 
 /** Record an intent notice's outcome on its row, once: a later attempt never overwrites it. */

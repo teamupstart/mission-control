@@ -158,19 +158,22 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
-  // `editable-intent` off.
+  // `editable-intent` off. Its fleet-wide list adds GET /api/intent-changes, which answers 404
+  // with `editable-intent` off.
   // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
   // which answer 404 with Voice off.
   // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
   // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
   // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
-  // GET /api/ui/config's default body adds the `replies` inbox category, on.
+  // GET /api/ui/config's default body adds the `replies` inbox category, on. Answering a Reply adds
+  // POST /api/voice/replies/:id/reply and POST /api/voice/replies/:id/follow-up, which answer 404
+  // with Voice off.
   // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
   // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 563);
+  assert.equal(others.length, 566);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a4fe6a2f0020d5bd522e223df3157579b8f300bb8ecc490e4af4defd5c75fefc");
+    "b1235f2612988cf86a252034431670e16f45350b5df4c9e2f1cc4ef91e584f0f");
 });
 
 function sourceFiles(dir: string): string[] {

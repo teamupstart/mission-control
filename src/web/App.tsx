@@ -16,7 +16,7 @@ import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicator
 import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
-import type { InboxReplyControls } from "./components/ReplyCard.tsx";
+import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
@@ -713,16 +713,24 @@ export function App(): React.JSX.Element {
       },
     };
   }, [openReportId, recordReportOpened, refreshPinned]);
-  // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
-  // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
-  // re-renders the card alone; a send that is accepted clears it here.
   // The Replies section's controls. Which Reply is playing is the daemon's speech job, so every
   // window draws Stop on the same card; Play's disabled reason is asked again as voice state moves.
+  // Reply and follow-up follow the report card's rule, read from the live sessions and resident
+  // runs, and an accepted send clears the card's draft; the daemon removes the row from every window.
   const playingReplyJob = voice?.speech.job?.purpose === "reply" ? voice.speech.job : null;
   const replyControls = useMemo<InboxReplyControls>(() => {
     const result = (outcome: { ok: boolean; error?: string; reason?: string }, fallback: string) =>
       outcome.ok ? null : outcome.reason ?? outcome.error ?? fallback;
+    const sent = (reply: VoiceReplyItem, text: string, refused: string | null) => {
+      if (refused === null) clearReportDraft(replyDraftKey(reply), text);
+      return refused;
+    };
     return {
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      onReply: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
+      onFollowUp: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.followUpVoiceReply(reply.id, text), "Could not start the follow-up task")),
       onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
       onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
         ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
@@ -735,7 +743,10 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
     };
-  }, [playingReplyJob, voice]);
+  }, [playingReplyJob, voice, sessions, residentRuns]);
+  // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
+  // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
+  // re-renders the card alone; a send that is accepted clears it here.
   const reportControls = useMemo<InboxReportControls>(() => ({
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
@@ -5898,6 +5909,11 @@ export function App(): React.JSX.Element {
               onBrowseTours={() => openTourPicker()}
               onStartTour={(tourId) => {
                 startTour(tourId, captureFocusBookmark(document.activeElement));
+              }}
+              // The Intent changes list's way into a session: the fleet, that session, its Intent tab.
+              onOpenSessionIntent={(sessionId) => {
+                focusSession(sessionId);
+                setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
               onOpenForemanProfile={() => navigate({
                 page: "library",

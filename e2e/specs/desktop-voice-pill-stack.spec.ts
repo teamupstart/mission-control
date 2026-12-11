@@ -5,7 +5,7 @@ import type { HeardEntry } from "../../src/shared/voice-routing.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
-import { beListener, enableVoice, say } from "../fixtures/voice.ts";
+import { beListener, enableVoice, postAsListener, say } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
 
@@ -188,6 +188,36 @@ test("clicking the native Sent pill dismisses it, and the focus shortcut reaches
     await expect.poll(() => app.evaluate(({ Menu }) => !!Menu.getApplicationMenu()?.getMenuItemById("focus-voice-confirmation"))).toBe(true);
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById("focus-voice-confirmation")!.click());
     await expect(sent.getByRole("button", { name: "Dismiss: Sent to Dana" })).toBeFocused();
+    await pill.keyboard.press("Enter");
+    await expect(pill.getByRole("status")).toHaveCount(0);
+  } finally { listener.stop(); await app.close(); }
+});
+
+test("a native Not sent notice hides on a click, and the focus shortcut lands on its Dismiss before its Recently heard link", async ({ daemon }) => {
+  const { app, dashboard } = await launch(daemon);
+  const listener = await beListener(daemon, { backend: "fluidaudio", version: "4.3" });
+  const detail = "Not sent: a spoken reply started during this hold. Say it again.";
+  const drop = async (revision: number) => {
+    const response = await postAsListener(daemon, "/voice/listener/dropped?revision=grant:" + revision,
+      { reason: "speech-to-play", released: false, holdMs: 1452, phrases: 1 });
+    expect(await response.json()).toEqual({ accepted: true });
+  };
+  try {
+    expect((await dashboard.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } })).ok()).toBe(true);
+    await drop(1);
+    const { page: pill, win } = await pillWindow(app);
+    const notice = pill.getByRole("status").filter({ hasText: detail });
+    await expect(notice.getByRole("button", { name: "Recently heard" })).toBeVisible();
+    await captureWindow(win, "not-sent-notice");
+    await notice.click({ position: { x: 24, y: 12 } });
+    await expect(pill.getByRole("status")).toHaveCount(0);
+    await expect.poll(() => win.evaluate(win => win.isVisible())).toBe(false);
+
+    await drop(2);
+    await expect(notice).toBeVisible();
+    await expect.poll(() => app.evaluate(({ Menu }) => !!Menu.getApplicationMenu()?.getMenuItemById("focus-voice-confirmation"))).toBe(true);
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById("focus-voice-confirmation")!.click());
+    await expect(notice.getByRole("button", { name: "Dismiss: " + detail })).toBeFocused();
     await pill.keyboard.press("Enter");
     await expect(pill.getByRole("status")).toHaveCount(0);
   } finally { listener.stop(); await app.close(); }

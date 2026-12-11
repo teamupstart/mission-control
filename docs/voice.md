@@ -64,14 +64,19 @@ A settled card stays visible while one of its controls has focus or its action i
 progress, including when the dashboard reconnects to the daemon. Once both end, the card
 gives you another eight seconds to read the result or retry.
 When a queued message changes to Sent, its reading interval starts again before the card fades.
-Click anywhere on a **Sent to**, **Queued** or **Cancelled** receipt, on the dashboard, the pill or the tray popover, to
-dismiss it at once. That includes a Cancelled card that names where a resend took its words (“Resent to Luna”).
-The receipt is also one **Dismiss** button that Tab reaches, as does
+Click anywhere on a card that only reports a status to dismiss it at once, on the dashboard, the pill or the tray popover.
+That is every settled card with no action of its own: **Sent to**, **Queued**, **Cancelled** (including one that names
+where a resend took its words, “Resent to Luna”), **Failed to send**, an unavailable recipient, a submitted voice answer
+or inbox action, and every notice that leads with a sentence, such as “Not sent. No recipients are running.”, the other
+push-to-talk **Not sent** notices, the resend, plan-form and focus notices and a capture that ran too long.
+A notice that shows a hold's words keeps them selectable: drag across them to copy, and the drag does not dismiss the card.
+The words also stay in Recently heard after the card closes. A **Recently heard** link on a notice opens it, not the dismissal.
+Each of these cards is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
-Only that receipt closes: the cards around it close the gap and keep their own countdowns and
-reading intervals. Cards still counting down, choosing a recipient, held or offering a recovery
-action do not dismiss on click. Neither does a notice that keeps a hold's words on screen to copy,
-such as “Not sent. No recipients are running.” Every settled card, Cancelled included, also leaves on its own after its reading interval.
+Only that card closes: the cards around it close the gap and keep their own countdowns and
+reading intervals. Cards that still need you do not dismiss on click: those counting down or sending, working out
+or choosing a recipient (**Who is this for?**), held (**Open question**, **Cancel message**), stopping, or offering a
+recovery action such as **Relaunch** or **Start a follow-up task**. Every settled card also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -726,7 +731,8 @@ sessions. The most recently addressed recipient comes first. Click a recipient o
 start the ordinary cancel window with the whole capture as the message. Nothing is sent until then.
 Voice displays **Not sent** with the transcript instead when no recipient is running, when five
 unsure cards are already open or when all 50 delivery slots are taken. A bare name with no message
-(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. Recently heard records the rule
+(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. A click on a notice hides it, and a
+drag across its words selects them without hiding it. Recently heard keeps the words and records the rule
 `unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
 ignored, as before.
 
@@ -1864,7 +1870,10 @@ decide what operator reply text is stored and for how long.
 | Keep replies for (days) | `voice.spokenReplies.replyRetentionDays` | whole days, 1 to 30 | 7 |
 
 A typed request is cued when its start or final line was handed to a listener. **All operator
-requests** includes a dispatch's first prompt. The group also lists **Muted replies** with
+requests** includes a dispatch's first prompt. A reply you send from a Reply inherits the scope of
+the Reply it answers: its answer is in scope whenever that Reply's own request is under the current
+setting, so the answer to a typed inbox reply files under the default, and so on down a chain of
+replies. A Reply deleted at its cap passes nothing on. The group also lists **Muted replies** with
 **Unmute** for each agent.
 
 **On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
@@ -1878,6 +1887,16 @@ first.". **Mute Finch's replies** hides that agent's Replies from the section an
 figure without marking them read; filing continues. Report mutes never hide Replies. A Reply opens
 and plays after its session exits. Replies raise no notification: the spoken line already named
 the inbox.
+
+**Answering a Reply.** A Reply is answered the way a report is (see
+[Answering a Reply](attention-and-alerts.md#answering-a-reply)). While its agent can take a message,
+**Send reply** delivers your words through its outbox as your own request, naming and restating
+the Reply, and removes the Reply at once; the agent's answer files as a fresh Reply. Once a
+standard session has ended, **Start a follow-up task** files and dispatches a task in the recorded
+repository with your words and the written reply, and **Retry** dispatches it again after a failed
+dispatch. A resident that is not running is named in text. The Reply records the follow-up task
+and the request its reply became (`follow_up_task_id`, `reply_request_id`), so both survive a
+restart.
 
 **Report replacement.** When a session posts a report while it has exactly one open operator
 request from the last day, the report is bound to that request. A bound request files no Reply,
@@ -1901,10 +1920,13 @@ a second later the write-ahead log is checkpointed and truncated, so the deleted
 database files too. Another connection's read blocks that checkpoint; it is tried again every 30
 seconds until it succeeds, and the daemon schedules one at every start, so a checkpoint the
 previous daemon could not finish is not lost. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
+The sweep deletes only the `voice_replies` row. A Send reply restates the written reply in the
+agent's conversation, and a follow-up task copies it into the task's intent; those copies belong
+to the conversation and the task, so they outlive the cap.
 
 | Content | Stored | Passes through | Never reaches |
 | --- | --- | --- | --- |
-| Written reply | `voice_replies`, until the cap | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
+| Written reply | `voice_replies`, until the cap. Copies outlive it: the restated reply a Send reply delivers stays in the agent's conversation, and a follow-up task's intent stays with the task | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
 | Spoken version | `voice_replies`, until the cap | synthesis on a final line or Play | the dashboard, logs, telemetry, `voice_announcements` |
 | Audio | nowhere | the listener | disk, logs |
 
@@ -2833,7 +2855,10 @@ bare name, lone noise words, a name glued on as the sixth word and a mention tha
 [`e2e/specs/voice-local-holds.spec.ts`](../e2e/specs/voice-local-holds.spec.ts) covers Push-to-talk.
 It checks the reported messages after a released hold, the **Who is this for?** picker, and the
 **Not sent** notices with no recipient, a bare name and full cards. The same words in Always-on
-are ignored. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
+are ignored.
+[`e2e/specs/voice-notice-dismiss.spec.ts`](../e2e/specs/voice-notice-dismiss.spec.ts) covers dismissing those
+notices on a click, on the dashboard, the pill and the tray popover, while a drag selects their words and a countdown
+or **Who is this for?** card beside them ignores a click. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
 until it is said with commas (“Uh, Stevie, check the build.”).
 [`e2e/specs/voice-hold-without-capture.spec.ts`](../e2e/specs/voice-hold-without-capture.spec.ts) covers a dedicated hold during
 a call and a hold whose grant is revoked while the key is down.
@@ -3487,7 +3512,7 @@ use addressed speech for messages while filling plans by hand. It starts on.
 
 ### Act on an inbox card by voice
 
-An open report or Stuck row lists its available phrases at the foot of the card. For example,
+An open report, Reply or Stuck row lists its available phrases at the foot of the card. For example,
 “Steve, mark read” marks Steve's open unread report, including one posted during an earlier
 session of the same task. With his reports closed, the command marks his current session’s
 only unread report. For a resident it uses the resident’s reports across runs. When the
@@ -3497,7 +3522,9 @@ keyboard focus. If several open cards offer the same command, focus the one you 
 A named inbox command that needs a visible control gives an unavailable notice when no
 matching card is open, including when the inbox is closed.
 Say “reply, …” with a card
-focused to use its reply, follow-up, or message control. A dictated reply or follow-up keeps
+focused to use its reply, follow-up, or message control. On a Reply card (`voice-inbox-replies`)
+“reply, …” or “Steve, …” sends a reply while Steve can take one, and “Steve, follow up, …” starts a
+follow-up task once its session has ended, each through the card's own button. A dictated reply or follow-up keeps
 any different text you have typed in the report. The cancel window applies to
 inbox actions. The voice card confirms the action after the dashboard invokes the button.
 If the card closes or the control disappears before then, the voice card reports that the

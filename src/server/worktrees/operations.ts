@@ -531,11 +531,12 @@ export class WorktreeOperationsService {
     }
     const running = new Map(this.manager.claims.list().map((claim) => [claim.slotId, claim]));
     const leaseOwned = leaseOwnedSlotState();
-    // A slot the rebuild would refuse for a mounted volume needs its operator, not a promise.
+    // A slot the rebuild would refuse for a mounted volume needs its operator, not a promise:
+    // a maintenance rebuild, or a task slot's once its archive is captured, which refuses too.
     const mountBlocked = leaseOwned
       ? await this.manager.rebuildsBlockedByMounts(shown
         .flatMap((pool) => pool.slots.slice(0, WORKTREE_INVENTORY_LIMITS.slotsPerRepository))
-        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)) === "rebuild")
+        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)) !== "operator")
         .map((entry) => entry.slot.path))
       : new Set<string>();
     const repositories: WorktreeRepositoryView[] = [];

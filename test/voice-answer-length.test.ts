@@ -60,6 +60,9 @@ test("each normalization row is spoken as words, and paths, links, code and cred
   assert.equal(normalizeSpokenSymbols("Ran 84 — all green."), "Ran 84, all green.");
   for (const name of ["CI/CD", "TCP/IP", "I/O", "Pass/Fail"]) assert.equal(normalizeSpokenSymbols(`The ${name} step ran.`), `The ${name} step ran.`, name);
   assert.equal(normalizeSpokenSymbols("Use and/or here."), "Use and or or here.");
+  // Only recognized alternatives: an arbitrary pair of words is a path or a name, and stays.
+  for (const kept of ["Use docs/readme for guidance.", "See src/app next.", "The client/api split."]) assert.equal(normalizeSpokenSymbols(kept), kept, kept);
+  assert.equal(normalizeSpokenSymbols("It went fail/pass."), "It went fail or pass.");
   // A slash with another slash or a dot in the token is a path: never rewritten.
   assert.equal(normalizeSpokenSymbols("Edit src/server/db.ts now."), "Edit src/server/db.ts now.");
   assert.equal(normalizeSpokenSymbols("Open a/b.ts now."), "Open a/b.ts now.");
@@ -77,6 +80,7 @@ test("each normalization row is spoken as words, and paths, links, code and cred
     // Left as written by normalization, so they fall back rather than say something else.
     "The CI/CD pipeline is green.",
     "It takes 10–20 seconds.",
+    "Use docs/readme for guidance.",
   ]) assert.equal(speakableAnswer(`It is done. ${unsafe}`, level), null, unsafe);
 });
 
@@ -93,10 +97,11 @@ test("a spoken answer falls back when over budget, unsafe, too long or for a Bri
 });
 
 test("in detail raises one message to Detailed in command position only, and never shortens Extended", () => {
-  for (const text of ["In detail: what failed?", "What failed? In detail.", "Finch, in detail, what changed?", "in more detail, why?", "Why did CI fail, in detail"]) {
+  for (const text of ["In detail: what failed?", "What failed? In detail.", "Finch, in detail, what changed?", "in more detail, why?", "Why did CI fail, in detail",
+    "Finch, in detail what failed?", "In detail how does the scan work?"]) {
     assert.equal(inDetailCommand(text), true, text);
   }
-  for (const text of ["Explain the change in detail", "What does \"in detail\" mean?", "> in detail\nwhat failed?", "```\nin detail\n```\nWhat failed?", "Tell me about it"]) {
+  for (const text of ["Explain the change in detail", "In detail the change looked fine", "What does \"in detail\" mean?", "> in detail\nwhat failed?", "```\nin detail\n```\nWhat failed?", "Tell me about it"]) {
     assert.equal(inDetailCommand(text), false, text);
   }
   assert.equal(effectiveAnswerLevel("brief", true), "detailed");

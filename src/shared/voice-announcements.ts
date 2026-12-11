@@ -158,9 +158,17 @@ export function boundedSpokenAnswer(text: string, level: SpokenAnswerLevel): str
  *
  * A rule rewrites only where the spoken form keeps the meaning; anywhere else the symbol stays and
  * the sentence fails safe, so the answer falls back to the takeaway. A dash between numbers is a
- * range ("10–20 seconds"), never a pause. A slash joins alternatives only between lowercase words
- * of two letters or more: "CI/CD", "TCP/IP" and "I/O" are names, and stay as written.
+ * range ("10–20 seconds"), never a pause. A slash is read as "or" only in a recognized pair of
+ * alternatives (`SLASH_ALTERNATIVES`): "CI/CD" and "TCP/IP" are names and "docs/readme" is a path,
+ * so they stay as written.
  */
+/** The slash pairs read as alternatives ("pass/fail" is "pass or fail"), in either order, any case. */
+const SLASH_ALTERNATIVES = new Set([
+  "and/or", "either/or", "pass/fail", "yes/no", "on/off", "true/false", "read/write", "start/stop", "open/closed",
+  "enable/disable", "enabled/disabled", "success/failure", "input/output", "before/after", "push/pull", "up/down",
+  "in/out", "his/her", "he/she", "win/loss",
+].flatMap(pair => [pair, pair.split("/").reverse().join("/")]));
+
 export function normalizeSpokenSymbols(text: string): string {
   return text
     .replace(/#(?=\d)/gu, "number ")
@@ -169,7 +177,8 @@ export function normalizeSpokenSymbols(text: string): string {
     .replace(/(?<=\d)\s?%/gu, " percent")
     .replace(/\s*(?:…|\.{3,})/gu, ".")
     // A sentence's own closing stop may follow ("pass/fail."); a dot inside the token ("a/b.ts") may not.
-    .replace(/(?<![\p{L}\p{N}_./\\-])(\p{Ll}{2,})\/(\p{Ll}{2,})(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}_])/gu, "$1 or $2")
+    .replace(/(?<![\p{L}\p{N}_./\\-])(\p{L}+)\/(\p{L}+)(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}_])/gu,
+      (pair, first: string, second: string) => SLASH_ALTERNATIVES.has(pair.toLowerCase()) && pair === pair.toLowerCase() ? `${first} or ${second}` : pair)
     .replace(/(?<=[\p{L}\p{N}])\s*&\s*(?=[\p{L}\p{N}])/gu, " and ");
 }
 

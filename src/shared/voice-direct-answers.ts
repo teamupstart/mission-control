@@ -79,7 +79,8 @@ export function explicitAnswerCommand(text: string): boolean {
 
 const IN_DETAIL = String.raw`in\s+(?:more\s+)?detail`;
 // The first line may open with whom it addresses ("Finch, in detail, ..."): up to three words and a comma.
-const DETAIL_LEADING = new RegExp(String.raw`^(?:[\p{L}\p{N}'’-]+(?:\s+[\p{L}\p{N}'’-]+){0,2}\s*,\s*)?${IN_DETAIL}(?:\s*[:,.!;–—-]|\s*$)`, "iu");
+const DETAIL_LEADING = new RegExp(String.raw`^(?:[\p{L}\p{N}'’-]+(?:\s+[\p{L}\p{N}'’-]+){0,2}\s*,\s*)?${IN_DETAIL}` +
+  String.raw`(?:\s*[:,.!;–—-]|\s*$|\s+(?=(?:who|what|when|where|why|how|did|do|does|is|are|can|could|will|would)\b))`, "iu");
 const DETAIL_TRAILING = new RegExp(String.raw`(?:^|[.!?;:]\s+|,\s+)${IN_DETAIL}[\s.!]*$`, "iu");
 
 /**

@@ -1929,10 +1929,10 @@ addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken re
 
 The control is disabled, and says so, while **Direct answers** is off. The length is chosen for
 a message when it is queued, from the setting then, and recorded with its delivery
-(`operator_request_deliveries.answer_level`). Changing the setting applies to later messages.
+(`operator_request_deliveries.answer_level`, schema 127). Changing the setting applies to later messages.
 
 **"In detail" for one message.** Say or type "in detail" as the opening or closing instruction:
-"Finch, in detail: what did you change?", "What failed? In detail." That message gets the
+"Finch, in detail: what did you change?", "In detail what failed?", "What failed? In detail." That message gets the
 Detailed answer even when the setting is Brief, and Extended stays Extended. It never shortens an
 answer, and it does not by itself make a message one that is answered aloud: the message must
 already be a direct-answer candidate, as an addressed question or an explicit "answer aloud" is.
@@ -1951,7 +1951,7 @@ blocked, never a success that did not happen. Mission Control adds no outcome wo
 | An em or en dash beside a word (not between two numbers: "10–20" is a range) | a pause (a comma) |
 | `%` after a number | "percent" |
 | `…` or `...` | a full stop |
-| `/` between two lowercase words ("pass/fail"; not "CI/CD", "TCP/IP" or "I/O") | "or" |
+| `/` in a recognized pair of alternatives ("pass/fail", "and/or", "yes/no", "on/off"; not "CI/CD", "TCP/IP" or a path such as "docs/readme") | "or" |
 | `&` between words | "and" |
 
 Paths, links, code, credentials, long digit runs, numeric ranges and acronym pairs are left as

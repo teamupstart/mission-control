@@ -53,6 +53,9 @@ import { speakerStore, type SpeakerStore } from "./voice/speakers.ts";
  * the feature off never stretches retention. Text is never logged.
  */
 
+/** Play's refusal when only a long spoken answer was stored and the listener cannot play it in parts. */
+export const LONG_ANSWER_UNPLAYABLE = "This listener cannot play long spoken answers.";
+
 /** How long past the final line's two-minute freshness an awaiting row waits for its outcome. */
 export const REPLY_OUTCOME_MARGIN_MS = 60_000;
 const SWEEP_EVERY_MS = 60 * 60_000;
@@ -312,18 +315,19 @@ export class ReplyManager {
    * and the answer says how the line speaks and when the row files. A request out of scope, or one
    * a report stands in for, files nothing and its line says the reply is in the conversation.
    */
-  confirm(sessionId: string, requestId: string, final: WrittenFinal, _evidence: WrittenFinalEvidence, queuedLine: string): ReplyFiling | null {
+  confirm(sessionId: string, requestId: string, final: WrittenFinal, _evidence: WrittenFinalEvidence, queuedLine: string,
+    queuedAnswer: string | null = null): ReplyFiling | null {
     if (!this.enabled) return null;
     const inert = { ...INERT, cue: REPLY_IN_CONVERSATION };
     try {
-      return this.track(sessionId, requestId, final, queuedLine) ?? inert;
+      return this.track(sessionId, requestId, final, queuedLine, queuedAnswer) ?? inert;
     } catch (error) {
       console.warn("[voice-replies] confirm failed:", error instanceof Error ? error.message : String(error));
       return inert;
     }
   }
 
-  private track(sessionId: string, requestId: string, final: WrittenFinal, queuedLine: string): ReplyFiling | null {
+  private track(sessionId: string, requestId: string, final: WrittenFinal, queuedLine: string, queuedAnswer: string | null): ReplyFiling | null {
     const d = openDb();
     const delivery = d.prepare("SELECT channel FROM operator_request_deliveries WHERE request_id = ? AND session_id = ?")
       .get(requestId, sessionId) as { channel: "voice" | "typed" } | undefined;
@@ -358,7 +362,10 @@ export class ReplyManager {
     // `covers` attests the takeaway it was staged with. Phase 1 keeps the first takeaway it was
     // given, which may predate this row (staged while the preview was off): the attestation counts
     // only when the line queued is that takeaway's.
-    const attested = stored.takeaway !== null && directAnswerLine(stored.takeaway) === queuedLine;
+    // A stored spoken answer is attested only when it is the one the line will speak: one staged again
+    // after the preview turned on can differ from the first, which is what memory keeps.
+    const attested = stored.takeaway !== null && directAnswerLine(stored.takeaway) === queuedLine
+      && (stored.spoken_answer === null || stored.spoken_answer === queuedAnswer);
     const versions = { takeaway: stored.takeaway, spokenAnswer: stored.spoken_answer, covers: !!stored.covers && attested };
     // Read at every render, so a Replies mute made while the line waits changes where it points.
     const muted = () => this.replyMuted(speaker.sourceKey);
@@ -512,7 +519,10 @@ export class ReplyManager {
   playUnavailable(requestId: string): string | null | undefined {
     const row = this.enabled ? readRow(requestId) : undefined;
     if (row?.state !== "filed") return undefined;
-    if (!replyPlaybackVersion(versionsOf(row), { long: this.longPlayback() })) return NO_SPOKEN_VERSION;
+    if (!replyPlaybackVersion(versionsOf(row), { long: this.longPlayback() })) {
+      // Only a long answer can be said, and this listener cannot play one in parts: that, not "none was written".
+      return replyPlaybackVersion(versionsOf(row), { long: answerLengthEnabled() }) ? LONG_ANSWER_UNPLAYABLE : NO_SPOKEN_VERSION;
+    }
     if (row.speaker_key && this.speakers.muted(row.speaker_key)) return "This speaker is muted.";
     return row.voice_id ? this.options.speakerUnavailable?.(row.voice_id) ?? null : "This voice is unavailable.";
   }

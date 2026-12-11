@@ -6,7 +6,7 @@ import { toMessage } from "../src/server/harness/claude/transcript.ts";
 import type { AnnouncementJob, AnnouncementOutcome } from "../src/server/voice/speech.ts";
 import type { SpokenAnswerLevel, VoiceConfig } from "../src/shared/voice.ts";
 import { DIRECT_ANSWER_FALLBACK, parseRequestLine } from "../src/shared/voice-direct-answers.ts";
-import { REPLY_IN_INBOX, REPLY_MORE_IN_INBOX } from "../src/shared/voice-replies.ts";
+import { NO_SPOKEN_VERSION, REPLY_IN_INBOX, REPLY_MORE_IN_INBOX } from "../src/shared/voice-replies.ts";
 
 // Spoken answer length (`voice-answer-length`, Phase 3) through the real confirmation point: the
 // level recorded at delivery, the spoken answer staged beside the takeaway, the fallback order,
@@ -18,7 +18,7 @@ const { setVoiceConfig } = await import("../src/server/voice/config.ts");
 const { voiceStateStore } = await import("../src/server/voice/state.ts");
 const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
 const { markOperatorRequest, operatorAnswerLevel } = await import("../src/server/voice/direct-answer-policy.ts");
-const { ReplyManager } = await import("../src/server/voice-replies.ts");
+const { LONG_ANSWER_UNPLAYABLE, ReplyManager } = await import("../src/server/voice-replies.ts");
 const { Registry } = await import("../src/server/registry.ts");
 
 const SPOKEN_ANSWER = "Finch fixed the flaky scan test. The cause was a race between two writes. It now waits for the first one. CI is green on the branch.";
@@ -68,6 +68,8 @@ interface Request {
   level?: SpokenAnswerLevel | null;
   takeaway?: string;
   spokenAnswer?: string;
+  /** The spoken answer the Replies owner stores, when it differs from the one speech keeps in memory. */
+  storedAnswer?: string;
   covers?: boolean;
   written?: string;
 }
@@ -75,7 +77,7 @@ interface Request {
 /** Deliver, stage and confirm one operator request, as the outbox, `spoken_reply` and the scan do. */
 function request(f: Fixture, id: string, options: Request = {}) {
   const { kind = "information", policy = "questions", level = "detailed", takeaway = TAKEAWAY, spokenAnswer = SPOKEN_ANSWER,
-    covers, written = "Fixed the flaky scan test; CI is green on the branch." } = options;
+    storedAnswer = spokenAnswer, covers, written = "Fixed the flaky scan test; CI is green on the branch." } = options;
   createPendingTurn({ noteKey: f.sessionId, id, text: "Why did CI fail?", now: Date.now(),
     operatorTarget: { sessionId: f.sessionId, answerPolicy: policy, answerLevel: level } });
   const turn = claimNextPendingTurn(f.sessionId, Date.now())!;
@@ -84,7 +86,7 @@ function request(f: Fixture, id: string, options: Request = {}) {
   openDb().prepare("UPDATE operator_request_deliveries SET channel = 'voice' WHERE request_id = ?").run(id);
   const reply = { requestId: id, kind, final: true, takeaway, ...(spokenAnswer && { spokenAnswer }), ...(covers && { covers }) } as const;
   const receipt = stageWrittenReply(f.sessionId, f.identity, reply)?.receipt;
-  f.replies.stage(f.sessionId, id, { takeaway, covers, spokenAnswer, level });
+  f.replies.stage(f.sessionId, id, { takeaway, covers, spokenAnswer: storedAnswer, level });
   const native = toMessage({ type: "assistant", uuid: id + "-final", message: { role: "assistant",
     content: written + (receipt ? "\n\n[mission-control:final receipt=" + receipt + "]" : ""), stop_reason: "end_turn" } })!;
   assert.equal(bindWrittenReply(f.identity, native), id);
@@ -181,4 +183,27 @@ test("with filing on, a complete spoken answer played to the end files nothing; 
   const row = openDb().prepare("SELECT spoken_answer, spoken_level FROM voice_replies WHERE request_id = 'uncovered'").get() as { spoken_answer: string; spoken_level: string };
   assert.deepEqual({ ...row }, { spoken_answer: SPOKEN_ANSWER, spoken_level: "detailed" });
   assert.notEqual(REPLY_IN_INBOX, "");
+});
+
+test("covers attests only the spoken answer the line speaks: a different stored answer files the reply", async t => {
+  const f = await fixture(t, { filing: true });
+  // Speech kept the first answer it was given; the Replies row holds a later, different one, as
+  // when the agent stages again after Replies in the inbox turned on.
+  const job = request(f, "restaged", { covers: true, storedAnswer: "Finch fixed it. Nothing else changed. CI is green.",
+    written: "Fixed the flaky scan test. CI is green on the branch." })!;
+  assert.deepEqual(play(job, "finished"), { line: `${SPOKEN_ANSWER} ${REPLY_MORE_IN_INBOX}`, budget: "detailed" },
+    "not attested, so the rest is in the inbox");
+  assert.equal(filed("restaged"), "filed", "finished, but what played is not what was attested");
+});
+
+test("Play says when only a long answer was stored and this listener cannot play it in parts", async t => {
+  const f = await fixture(t, { filing: true });
+  play(request(f, "long-only", { takeaway: "See https://ci.example.com." })!, "stopped");
+  assert.equal(filed("long-only"), "filed");
+  f.parts.value = false;
+  assert.equal(f.replies.playUnavailable("long-only"), LONG_ANSWER_UNPLAYABLE, "not 'No spoken version was written.'");
+  f.parts.value = true;
+  assert.equal(f.replies.playUnavailable("long-only"), null);
+  setFlags({ "voice-answer-length": false });
+  assert.equal(f.replies.playUnavailable("long-only"), NO_SPOKEN_VERSION, "with the preview off no stored version may be said");
 });

@@ -431,7 +431,10 @@ let db: DatabaseSync | undefined;
 // 126: voice replies in the inbox (`voice_replies`, `reply_mutes`), two new empty tables written only
 //      while the `voice-inbox-replies` flag is on, and the nullable `reports.request_id` a report
 //      binds to the one open operator request it answers. No backfill: nothing was filed before.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 126;
+// 127: spoken answer length (`voice-answer-length`): nullable `pending_turns.answer_level` and
+//      `operator_request_deliveries.answer_level`, the length a direct-answer candidate was given
+//      when queued. No backfill: a row without it reads as Brief.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 127;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

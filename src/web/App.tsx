@@ -6186,7 +6186,9 @@ export function App(): React.JSX.Element {
                   }}
                   files={files}
                   // The review stays pending; "to review" brings the operator back to decide.
-                  onOpenPath={openSessionPath}
+                  // Fleet-aware, like the Inbox: the modal also opens over Sitrep and other pages,
+                  // and a Fleet filter could otherwise hide the session the file opens in.
+                  onOpenPath={openSessionPathOnFleet}
                 />
               )}
 

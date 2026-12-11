@@ -4,6 +4,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { checkoutFragmentPath, checkoutLinkTarget } from "../src/web/lib/workspaceLinks.ts";
 import { checkoutLinksAsFragments, validateStaticReportHtml } from "../src/server/archives/html.ts";
+import { CHECKOUT_FRAGMENT_PREFIX, checkoutFragmentHref, checkoutPathHref } from "../src/shared/checkout-links.ts";
+import { htmlPreviewSource } from "../src/web/lib/htmlPreview.ts";
 import { useCheckoutLinks, type OpenCheckoutPath } from "../src/web/lib/checkoutLinks.ts";
 import type { WorkspaceLinkHandler } from "../src/web/components/Markdown.tsx";
 import { PlanView } from "../src/web/components/PlanView.tsx";
@@ -39,6 +41,10 @@ test("links that are not checkout files are never claimed", () => {
     `${MOCKUP}.bak`,
     `see ${MOCKUP}`,
     "docs/%E0%A4%A.html",
+    // A URL whose segments normalize onto a listed path is still a URL.
+    "https://example.com/../../docs/plan.md",
+    "https%3A%2F%2Fexample.com%2F..%2F..%2Fdocs%2Fplan.md",
+    "notes:../docs/plan.md",
   ]) {
     assert.equal(checkoutLinkTarget(href, PATHS), null, href);
   }
@@ -60,6 +66,24 @@ test("a managed plan's #checkout: fragment names a checkout file, and nothing ou
   // Claimed only when the listing holds the file.
   assert.deepEqual(checkoutLinkTarget(`#checkout:${MOCKUP}`, PATHS), { path: MOCKUP, line: null, column: null });
   assert.equal(checkoutLinkTarget("#checkout:docs/mockups/missing.html", PATHS), null);
+  // A listed name that really ends in `:12` wins over reading that as a line, and the
+  // explicit line form still opens the file at that line.
+  const colon = new Set(["docs/report.md:12", "docs/plan.md"]);
+  assert.deepEqual(checkoutLinkTarget("#checkout:docs/report.md%3A12", colon), { path: "docs/report.md:12", line: null, column: null });
+  assert.deepEqual(checkoutLinkTarget("#checkout:docs/plan.md:12", colon), { path: "docs/plan.md", line: 12, column: null });
+  assert.deepEqual(checkoutLinkTarget("#checkout:docs/plan.md%3A12", colon), { path: "docs/plan.md", line: 12, column: null });
+});
+
+test("the #checkout: format has one definition the server, the dashboard and the bridge share", () => {
+  assert.equal(CHECKOUT_FRAGMENT_PREFIX, "#checkout:");
+  for (const path of [MOCKUP, "docs/My Plan.md", "docs/a#b.html", "docs/100%.md", "docs/report.md:12", "notes?.md"]) {
+    const href = checkoutFragmentHref(path);
+    assert.equal(href, `${CHECKOUT_FRAGMENT_PREFIX}${checkoutPathHref(path)}`);
+    assert.deepEqual(checkoutLinkTarget(href, new Set([path])), { path, line: null, column: null }, path);
+  }
+  // The bridge script carries the shared prefix (its pinned CSP hash is checked in
+  // test/html-preview.test.ts, so a changed prefix fails there).
+  assert.ok(htmlPreviewSource("<p>x</p>").includes(`!href.startsWith("${CHECKOUT_FRAGMENT_PREFIX}")`));
 });
 
 test("plan save and archive validation accept the #checkout: form and still refuse a bare relative link", () => {
@@ -82,7 +106,8 @@ test("plan save stores a plain checkout link as a #checkout: fragment, and leave
     `<a href="https://example.com/${MOCKUP}">Web</a>`,
     `<a href="#section">Anchor</a>`,
   ].join("");
-  const { html, rewritten } = checkoutLinksAsFragments(page, bundle);
+  const held = new Set([MOCKUP, "docs/My Plan.md", "phases.htm", "outside/x.html"]);
+  const { html, rewritten } = checkoutLinksAsFragments(page, bundle, (path) => held.has(path) && path !== "phases.htm");
   assert.deepEqual(rewritten, ["docs/My Plan.md", MOCKUP]);
   assert.equal(html, [
     `<a href="#checkout:${MOCKUP}">A</a>`,
@@ -104,6 +129,14 @@ test("plan save stores a plain checkout link as a #checkout: fragment, and leave
   // And the stored fragment names the same file the dashboard opens.
   assert.deepEqual(checkoutFragmentPath(`#checkout:${MOCKUP}`)?.path, MOCKUP);
   assert.deepEqual(checkoutFragmentPath("#checkout:docs/My%20Plan.md")?.path, "docs/My Plan.md");
+  // A link is rewritten only when the checkout holds the file it names, so a misspelled
+  // checkout path is refused at save exactly as a misspelled bundle name is.
+  const typo = checkoutLinksAsFragments(`<a href="docs/mockups/pacement.html">Typo</a><a href="docs/plan.md:12">Line</a>`, bundle, (path) => path === "docs/plan.md");
+  assert.equal(typo.html, `<a href="docs/mockups/pacement.html">Typo</a><a href="#checkout:docs/plan.md%3A12">Line</a>`);
+  assert.deepEqual(typo.rewritten, ["docs/plan.md:12"]);
+  assert.equal(validateStaticReportHtml(typo.html, bundle, true).ok, false);
+  assert.deepEqual(checkoutLinkTarget("#checkout:docs/plan.md%3A12", new Set(["docs/plan.md"])), { path: "docs/plan.md", line: 12, column: null });
+  assert.equal(checkoutLinksAsFragments(`<a href="${MOCKUP}">A</a>`, bundle).rewritten.length, 0);
   // A bare name is a checkout root file only when the checkout holds it: README.md is linked,
   // the bundle typo still is not, and without a checkout answer nothing bare is rewritten.
   const root = checkoutLinksAsFragments(
@@ -158,7 +191,15 @@ test("without a listing or an opener the Markdown stays unlinked", () => {
   assert.deepEqual(linksFor(PATHS, undefined), { onLinkClick: undefined, filePaths: null });
 });
 
-const PLAN = `## The mock-ups\n\n- [Intent view](${MOCKUP})\n- [Design notes](https://example.com/notes)\n\nSee \`docs/plan.md\` for the rest.`;
+const PLAN = `## The mock-ups\n\n- [Intent view](${MOCKUP})\n- [Design notes](https://example.com/notes)\n- [Client notes](http-client.md)\n- [Shouted](HTTPS://example.com/loud)\n\nSee \`docs/plan.md\` for the rest.`;
+
+/** Only an http(s) scheme leaves in a new tab: a relative `http-client.md` stays in the dashboard. */
+function assertWebLinksOnly(html: string): void {
+  assert.match(html, /<a href="https:\/\/example\.com\/notes" target="_blank" rel="noreferrer noopener"[^>]*>Design notes<\/a>/);
+  assert.match(html, /<a href="HTTPS:\/\/example\.com\/loud" target="_blank" rel="noreferrer noopener"[^>]*>Shouted<\/a>/);
+  assert.match(html, /<a href="http-client\.md"[^>]*>Client notes<\/a>/);
+  assert.doesNotMatch(html, /<a href="http-client\.md"[^>]*target=/);
+}
 
 test("a plan body with a session links its mock-ups and bare checkout paths to Files", () => {
   const html = renderToStaticMarkup(createElement(PlanView, { markdown: PLAN, paths: PATHS, onOpenPath: () => undefined }));
@@ -166,11 +207,11 @@ test("a plan body with a session links its mock-ups and bare checkout paths to F
   // The bare path in backticks is marked up as a workspace link, as it is in a question.
   assert.match(html, /<a class="workspace-path" href="docs\/plan\.md"/);
   // A web link is never claimed and still leaves in a new tab, as it does with no session.
-  assert.match(html, /<a href="https:\/\/example\.com\/notes" target="_blank" rel="noreferrer noopener"[^>]*>Design notes<\/a>/);
+  assertWebLinksOnly(html);
 });
 
 test("a plan body with no session renders as it always did", () => {
   const html = renderToStaticMarkup(createElement(PlanView, { markdown: PLAN }));
   assert.doesNotMatch(html, /workspace-path/);
-  assert.match(html, /<a href="https:\/\/example\.com\/notes" target="_blank" rel="noreferrer noopener"[^>]*>Design notes<\/a>/);
+  assertWebLinksOnly(html);
 });

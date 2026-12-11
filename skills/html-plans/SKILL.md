@@ -40,10 +40,11 @@ apply only to plans owned by this Mission Control workflow.
    authoritative. Inline CSS, SVG, and data images; no scripts or external requests. Keep
    headings, tables, and diagrams consistent, support light/dark via `prefers-color-scheme`
    and contain wide content. To link a file in the checkout, such as a mock-up in
-   `docs/mockups/`, use its checkout-relative path: `[label](docs/mockups/x.html)` in the
-   Markdown and `<a href="docs/mockups/x.html">` in the HTML. `save_plan` stores the HTML link
-   as `#checkout:docs/mockups/x.html` so archives stay valid, and the plan reader previews the
-   file from either document. Any other relative link must name a bundle file.
+   `docs/mockups/`, write the file first, then use its checkout-relative path:
+   `[label](docs/mockups/x.html)` in the Markdown and `<a href="docs/mockups/x.html">` in the
+   HTML. `save_plan` stores the HTML link as `#checkout:docs/mockups/x.html` so archives stay
+   valid, and refuses a link to a checkout file that does not exist. Any other relative link
+   must name a bundle file.
 3. Call `save_plan` with `repoSlot`, a new UUID `requestId`, a kebab-case `slug`,
    `expectedRevision: 0`, and `files: [{name, content}, ...]`. Each Markdown source needs its
    same-name HTML rendering, including the phased index and phase files. Use flat filenames.
@@ -55,7 +56,9 @@ apply only to plans owned by this Mission Control workflow.
    request UUID. Retry the identical request UUID after an interrupted save. Conflicts require
    reconciling operator edits, never forcing an overwrite. A plan keeps its creation policy.
 5. Open and link the returned `preview` URL for every review. It identifies the exact revision
-   and its Markdown source. Use `read_plan` for retained text. Excluded HTML remains beneath
+   and its Markdown source. It carries no session, so it shows checkout links without opening
+   them; the reader previews a linked checkout file only when the plan is opened from the
+   session's Files tab. Use `read_plan` for retained text. Excluded HTML remains beneath
    the configured Mission state home, normally `~/.mission-control/plans/`, even after checkout
    cleanup. Do not copy excluded HTML into a normal checkout path or stage it manually.
 6. For final local approval, call `request_plan_decisions` with `managedPlan: {repoSlot,

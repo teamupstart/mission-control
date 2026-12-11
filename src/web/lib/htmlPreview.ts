@@ -1,3 +1,4 @@
+import { CHECKOUT_FRAGMENT_PREFIX } from "@shared/checkout-links.ts";
 import { workspaceAssetPath } from "./workspaceLinks.ts";
 
 /**
@@ -168,7 +169,7 @@ const PREVIEW_COMMENT_STYLE = `html.mission-comment-mode,html.mission-comment-mo
  * companion artifact, leaving every unclaimed link inert.
  */
 const PREVIEW_LINK_MESSAGE = "mission:file-preview-link";
-const PREVIEW_LINK_SCRIPT = `document.addEventListener("click",event=>{const origin=event.composedPath()[0];const anchor=origin instanceof Element?origin.closest("a[href]"):null;if(!anchor)return;const href=anchor.getAttribute("href");if(!href)return;event.preventDefault();if(href.startsWith("#")&&!href.startsWith("#checkout:")){const raw=href.slice(1);if(!raw){scrollTo({top:0});return}let id=raw;try{id=decodeURIComponent(raw)}catch{}(document.getElementById(id)||[...document.getElementsByName(id)].find(target=>target instanceof HTMLAnchorElement))?.scrollIntoView();return}parent.postMessage({type:"${PREVIEW_LINK_MESSAGE}",href},"*")},true)`;
+const PREVIEW_LINK_SCRIPT = `document.addEventListener("click",event=>{const origin=event.composedPath()[0];const anchor=origin instanceof Element?origin.closest("a[href]"):null;if(!anchor)return;const href=anchor.getAttribute("href");if(!href)return;event.preventDefault();if(href.startsWith("#")&&!href.startsWith("${CHECKOUT_FRAGMENT_PREFIX}")){const raw=href.slice(1);if(!raw){scrollTo({top:0});return}let id=raw;try{id=decodeURIComponent(raw)}catch{}(document.getElementById(id)||[...document.getElementsByName(id)].find(target=>target instanceof HTMLAnchorElement))?.scrollIntoView();return}parent.postMessage({type:"${PREVIEW_LINK_MESSAGE}",href},"*")},true)`;
 const PREVIEW_LINK_SCRIPT_HASH = "QhUeP8U27uuSO9D4Fhbiti7i5RIzIM/YpVIS0LYXvP0=";
 
 /**

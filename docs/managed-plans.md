@@ -148,12 +148,16 @@ name wins. The plan's HTML can link a checkout file the same plain way, as
 fragment `#checkout:docs/mockups/x.html`, because an archive re-checks its page against the files
 it holds and accepts a fragment unchanged; an archived copy is a harmless dead anchor. Save
 rewrites only an `<a href>` inside the checkout that is not a bundle file, dropping its query
-and fragment. A path with a directory in it is always rewritten. A bare name such as
-`README.md` is rewritten when the checkout holds that file at its root. Any other bare name,
-such as `phases.htm`, is still refused as a mistyped bundle file, and `../`, absolute paths and
-other schemes are refused as before. An
-agent may also write the fragment form directly. The reader, and the Files and conversation
-previews of an HTML page, open the file a `#checkout:` link names. The `request_plan_decisions` form that
+and fragment, and only when the checkout holds that file (for `docs/x.md:12`, the file before
+the `:line`), so `README.md` links the root file. A link to a file the checkout does not hold,
+such as a mistyped `phases.htm` or `docs/mockups/pacement.html`, is still refused at save, and
+`../`, absolute paths and other schemes are refused as before. The revision records which links
+it rewrote, so retrying an interrupted save rebuilds the same bytes even if those files have
+since changed; the request's identity is the request as sent. An agent may also write the
+fragment form directly. The reader, and the Files and conversation previews of an HTML page,
+open the file a `#checkout:` link names. The reader holds a link clicked before the session's
+file list arrives and follows it once the list loads, reports a list that could not load with a
+**Retry** button, and says when a `#checkout:` link names a file the checkout does not hold. The `request_plan_decisions` form that
 reviews a plan links its mock-ups to the session's Files tab in the same way. Guarded file endpoints
 serve attachments; the session-file API remains checkout-confined.
 

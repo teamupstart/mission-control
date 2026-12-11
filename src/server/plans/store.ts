@@ -1,4 +1,4 @@
-import { mkdirSync, lstatSync, realpathSync, existsSync } from "node:fs";
+import { mkdirSync, lstatSync, realpathSync, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -39,7 +39,9 @@ interface SavePlanHooks {
   beforeCheckoutRename?: (name: string) => void;
   beforeRetainedPublish?: () => void;
 }
-const IntentSchema = z.object({ writes: z.array(z.object({ name: z.string(), before: z.string().nullable() }).strict()), manifest: PlanManifestSchema }).strict();
+// `checkoutLinks` freezes which plain links save stored as `#checkout:` fragments, so a retry
+// rebuilds the same bytes even after the checkout files they name have changed.
+const IntentSchema = z.object({ writes: z.array(z.object({ name: z.string(), before: z.string().nullable() }).strict()), manifest: PlanManifestSchema, checkoutLinks: z.array(z.string()).optional() }).strict();
 const queues = new Map<string, Promise<unknown>>();
 async function exclusive<T>(key: string, action: () => Promise<T>): Promise<T> {
   const previous = queues.get(key) ?? Promise.resolve();
@@ -193,27 +195,33 @@ export async function authorizePlan(authority: PlanAuthority, id: string): Promi
 /**
  * The save request with each HTML page's plain links to checkout files stored as `#checkout:`
  * fragments (`checkoutLinksAsFragments`), so a plan can link its mock-ups as ordinary relative
- * paths while its pages stay bundle-only for validation and archiving. A bare name is linked
- * when `checkout` holds that file at its root. Deterministic for a given checkout, so a retried
- * request hashes the same; Markdown and CSS are untouched.
+ * paths while its pages stay bundle-only for validation and archiving, and the paths it linked.
+ * A link is rewritten when `linked` says the checkout holds that file; Markdown and CSS are
+ * untouched.
  */
-function withCheckoutLinksAsFragments(input: SavePlanInput, checkout: string): SavePlanInput {
+function withCheckoutLinksAsFragments(
+  input: SavePlanInput,
+  linked: (path: string) => boolean,
+): { input: SavePlanInput; checkoutLinks: string[] } {
   const bundle = new Set(input.files.map((file) => file.name));
-  // Only ever a single path segment (the caller passes bare names), so it cannot leave the
-  // checkout; whether it is listed is the dashboard's question when the link is clicked.
-  const rootFileExists = (name: string): boolean => {
-    try {
-      return lstatSync(path.join(checkout, name)).isFile();
-    } catch {
-      return false;
-    }
-  };
-  return {
-    ...input,
-    files: input.files.map((file) => /\.(html|svg)$/.test(file.name)
-      ? { ...file, content: checkoutLinksAsFragments(file.content, bundle, rootFileExists).html }
-      : file),
-  };
+  const checkoutLinks = new Set<string>();
+  const files = input.files.map((file) => {
+    if (!/\.(html|svg)$/.test(file.name)) return file;
+    const result = checkoutLinksAsFragments(file.content, bundle, linked);
+    for (const linkedPath of result.rewritten) checkoutLinks.add(linkedPath);
+    return { ...file, content: result.html };
+  });
+  return { input: { ...input, files }, checkoutLinks: [...checkoutLinks].sort() };
+}
+
+/** Whether `checkout` holds a regular file at `relative`, resolved inside the checkout. */
+function checkoutHoldsFile(checkout: string, relative: string): boolean {
+  try {
+    const resolved = realpathSync(path.join(checkout, relative));
+    return resolved.startsWith(`${checkout}${path.sep}`) && statSync(resolved).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function validateFiles(input: SavePlanInput): void {
@@ -289,21 +297,31 @@ const PLAN_TRACKED_CHECK_TIMEOUT_MS = 30_000;
 /** Saves never approve, publish, stage Git, or satisfy task dependencies. */
 export async function savePlan(authority: PlanAuthority, request: SavePlanInput, hooks: SavePlanHooks = {}): Promise<ManagedPlanRevision> {
   authority = { ...authority, checkout: realpathSync(authority.checkout) };
-  const input = withCheckoutLinksAsFragments(SavePlanInputSchema.parse(request), authority.checkout);
-  validateFiles(input);
+  const parsed = SavePlanInputSchema.parse(request);
+  const checkout = authority.checkout;
+  const live = withCheckoutLinksAsFragments(parsed, (relative) => checkoutHoldsFile(checkout, relative));
+  const input = live.input;
   const context = await planContext(authority);
   if (await resolveRepoRoot(authority.checkout) !== context.repoRoot) throw new PlanStoreError("Checkout does not belong to the authorized repository", 403);
   return exclusive(context.repoKey, async () => {
     authority.assertCurrent?.();
     const db = openDb();
-    const requestHash = digest(JSON.stringify({ ...input, files: [...input.files].sort((a, b) => a.name.localeCompare(b.name)), repoKey: context.repoKey, sessionId: authority.sessionId, episodeId: authority.episodeId }));
+    // The request as the agent sent it, before any checkout link is rewritten, so its identity
+    // does not depend on which checkout files exist when it is retried.
+    const requestHash = digest(JSON.stringify({ ...parsed, files: [...parsed.files].sort((a, b) => a.name.localeCompare(b.name)), repoKey: context.repoKey, sessionId: authority.sessionId, episodeId: authority.episodeId }));
     const replay = db.prepare("SELECT * FROM managed_plan_revisions WHERE request_id = ?").get(input.requestId) as unknown as RevisionRow | undefined;
     if (replay) {
       if (replay.request_hash !== requestHash) throw new PlanStoreError("Save request identity was reused with different content or attribution");
       assertWriteAuthority(authority, replay);
-      if (replay.status === "staging") stageRevision(row(replay.plan_id), replay, input.files, hooks.beforeRetainedPublish);
+      if (replay.status === "staging") {
+        // Rebuild the bytes the first attempt recorded, from its own link decisions.
+        const recorded = replay.intent === "{}" ? [] : IntentSchema.parse(JSON.parse(replay.intent)).checkoutLinks ?? [];
+        const frozen = withCheckoutLinksAsFragments(parsed, (relative) => recorded.includes(relative)).input;
+        stageRevision(row(replay.plan_id), replay, frozen.files, hooks.beforeRetainedPublish);
+      }
       return finish(row(replay.plan_id), replay, authority, hooks);
     }
+    validateFiles(input);
     let plan: PlanRow;
     if (input.planId) {
       plan = row(input.planId);
@@ -364,7 +382,7 @@ export async function savePlan(authority: PlanAuthority, request: SavePlanInput,
     db.exec("BEGIN IMMEDIATE");
     try {
       if (!input.planId) db.prepare("INSERT INTO managed_plans (id, repo_root, repo_key, store_path, slug, policy, session_id, task_id, episode_id, repo_slot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(plan.id, plan.repo_root, plan.repo_key, plan.store_path, plan.slug, plan.policy, authority.sessionId, authority.taskId, authority.episodeId, authority.repoSlot);
-      db.prepare("INSERT INTO managed_plan_revisions VALUES (?, ?, ?, ?, ?, 'staging', ?, ?, ?, ?, ?, ?)").run(plan.id, manifest.revision, input.requestId, requestHash, digest(manifestBytes), realpathSync(authority.checkout), JSON.stringify({ writes: intent, manifest }), authority.sessionId, authority.taskId, authority.episodeId, authority.repoSlot);
+      db.prepare("INSERT INTO managed_plan_revisions VALUES (?, ?, ?, ?, ?, 'staging', ?, ?, ?, ?, ?, ?)").run(plan.id, manifest.revision, input.requestId, requestHash, digest(manifestBytes), realpathSync(authority.checkout), JSON.stringify({ writes: intent, manifest, checkoutLinks: live.checkoutLinks }), authority.sessionId, authority.taskId, authority.episodeId, authority.repoSlot);
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     const saved = revisionRow(plan.id, manifest.revision);

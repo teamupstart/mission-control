@@ -1,5 +1,6 @@
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { ARCHIVE_TEXT_LIMITS } from "@shared/archives.ts";
+import { checkoutFragmentHref } from "@shared/checkout-links.ts";
 
 /**
  * Static-HTML validation and visible-text extraction for an archived report page.
@@ -428,10 +429,10 @@ export function unlinkMissingCompanions(
  * checkout file (`checkoutFragmentPath` in the dashboard). In an archive it is a dead anchor.
  *
  * Only a clickable `<a href>` whose whole value is one relative reference staying inside the
- * plan's directory is rewritten, without its query or fragment. A path with a directory in it is
- * always a checkout path, since bundle names are flat. A bare name is rewritten only when
- * `rootFileExists` says the checkout holds it (`README.md`); otherwise it is taken for a
- * misspelled bundle file and still refused. Every other attribute, a link
+ * plan's directory is rewritten, without its query or fragment, and only when `checkoutFileExists`
+ * says the checkout holds that file (or, for `docs/x.md:12`, the file before the `:line`). Anything
+ * else is taken for a misspelled bundle file or checkout path and still refused, so the typo is
+ * reported at save rather than becoming a link that opens nothing. Every other attribute, a link
  * that climbs out (`../`), an absolute path and every scheme keep their bytes, so the validator
  * still refuses what it refused before. Only the attribute's text changes, located by its source
  * offsets as `unlinkMissingCompanions` does.
@@ -439,7 +440,7 @@ export function unlinkMissingCompanions(
 export function checkoutLinksAsFragments(
   html: string,
   targets: ReadonlySet<string>,
-  rootFileExists: (name: string) => boolean = () => false,
+  checkoutFileExists: (path: string) => boolean = () => false,
 ): { html: string; rewritten: string[] } {
   let document: DefaultTreeAdapterTypes.Document;
   try {
@@ -447,6 +448,11 @@ export function checkoutLinksAsFragments(
   } catch {
     return { html, rewritten: [] };
   }
+  const exists = (path: string): boolean => {
+    if (checkoutFileExists(path)) return true;
+    const located = path.match(/^(.+?):\d+(?::\d+)?$/);
+    return Boolean(located && checkoutFileExists(located[1]!));
+  };
   const spans: Array<{ start: number; end: number; replacement: string }> = [];
   const rewritten = new Set<string>();
   walk(document, (node) => {
@@ -458,16 +464,15 @@ export function checkoutLinksAsFragments(
       const value = attr.value.trim();
       if (!value || value.startsWith("#") || value.startsWith("//") || SCHEME_RE.test(value)) continue;
       const path = resolveInsideReport(value);
-      // A name with no directory is ambiguous: a file at the checkout root (`README.md`), or a
-      // bundle file the plan misspelled or forgot. The checkout answers which - a root file that
-      // exists is linked, anything else stays refused so the typo is reported at save.
-      if (!path || targets.has(path) || (!path.includes("/") && !rootFileExists(path))) continue;
+      // The checkout answers whether this is a link to one of its files: a file that exists is
+      // linked, and anything else - a misspelled bundle name or checkout path - stays refused.
+      if (!path || targets.has(path) || !exists(path)) continue;
       const location = node.sourceCodeLocation?.attrs?.[attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name]
         ?? node.sourceCodeLocation?.attrs?.[attr.name];
       if (!location) continue;
       const source = html.slice(location.startOffset, location.endOffset);
       const written = source.slice(0, source.indexOf("=") < 0 ? source.length : source.indexOf("=")).trimEnd();
-      const href = `#checkout:${path.split("/").map(encodeURIComponent).join("/")}`;
+      const href = checkoutFragmentHref(path);
       spans.push({
         start: location.startOffset,
         end: location.endOffset,

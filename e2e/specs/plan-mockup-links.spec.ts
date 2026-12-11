@@ -44,6 +44,8 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown): Promi
 const PLACEMENT = "docs/mockups/editable-intent/placement-options.html";
 const INTENT = "docs/mockups/editable-intent/intent-view.html";
 const CARDS = "docs/mockups/editable-intent/inbox-cards.html";
+/** Linked in the fragment form, which save keeps as written, but never written to the checkout. */
+const GONE = "docs/mockups/editable-intent/gone.html";
 
 /** The form's plan, with each spelling an agent writes for a checkout link, and two that are not. */
 const PLAN = [
@@ -187,7 +189,7 @@ test("a managed plan opened from Files previews the checkout mock-ups its HTML a
   test.setTimeout(150_000);
   const session = await dispatch(daemon);
   writeMockups(session.cwd!);
-  const saved = await fetch(`${daemon.baseURL}/mcp/plans/save`, {
+  const save = (planHtml: string) => fetch(`${daemon.baseURL}/mcp/plans/save`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": token(daemon) },
     body: JSON.stringify({
@@ -195,12 +197,17 @@ test("a managed plan opened from Files previews the checkout mock-ups its HTML a
       requestId: crypto.randomUUID(), expectedRevision: 0,
       files: [
         { name: "plan.md", content: `# Editable intent\n\n- [The Intent view](./${INTENT}#editing)\n- [Placement options](${PLACEMENT})\n- [Phases](phases.md)` },
-        { name: "plan.html", content: `<!doctype html><h1>Editable intent</h1><a href="./${CARDS}">Inbox cards</a> <a href="#checkout:${INTENT}">Intent view</a> <a href="README.md">Readme</a> <a href="phases.html">Phases page</a>` },
+        { name: "plan.html", content: planHtml },
         { name: "phases.md", content: "# Phases" },
         { name: "phases.html", content: "<h1>Phases</h1>" },
       ],
     }),
   });
+  // A plain link to a checkout file that does not exist is a typo, refused at save.
+  const typo = await save(`<!doctype html><h1>Editable intent</h1><a href="docs/mockups/editable-intent/pacement.html">Typo</a>`);
+  expect(typo.status).toBe(400);
+  expect(await typo.text()).toContain("pacement.html");
+  const saved = await save(`<!doctype html><h1>Editable intent</h1><a href="./${CARDS}">Inbox cards</a> <a href="#checkout:${INTENT}">Intent view</a> <a href="README.md">Readme</a> <a href="phases.html">Phases page</a> <a href="#checkout:${GONE}">Gone</a>`);
   expect(saved.status, await saved.clone().text()).toBe(200);
   // The plain link saved, stored as the fragment the archive accepts; the explicit one is kept.
   const { manifest } = await saved.json() as { manifest: { planId: string } };
@@ -237,6 +244,9 @@ test("a managed plan opened from Files previews the checkout mock-ups its HTML a
   await planPage.getByRole("link", { name: "Readme" }).click();
   await expect(reader.getByRole("region", { name: "Checkout file README.md" }).locator("article")).toBeVisible();
   await reader.getByRole("button", { name: "Back to the plan" }).click();
+  // A fragment link to a file the checkout does not hold says so instead of doing nothing.
+  await planPage.getByRole("link", { name: "Gone" }).click();
+  await expect(reader.getByRole("status").filter({ hasText: `${GONE} is not in this session's checkout.` })).toBeVisible();
   // A bundle link in the HTML still navigates the bundle.
   await planPage.getByRole("link", { name: "Phases page" }).click();
   await expect(reader.frameLocator('iframe[title="Plan preview: phases.html"]').getByRole("heading", { name: "Phases" })).toBeVisible();
@@ -261,4 +271,37 @@ test("a managed plan opened from Files previews the checkout mock-ups its HTML a
   await article.getByRole("link", { name: "Phases" }).click();
   await expect(article.getByRole("heading", { name: "Phases" })).toBeVisible();
   await reader.close();
+
+  // The reader's checkout list fails once, then answers late after Retry. The failure is shown
+  // with Retry, and a link clicked while the list is still loading opens once it arrives.
+  let listings = 0;
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.context().route(`**/api/sessions/${encodeURIComponent(session.id)}/files`, async (route) => {
+    let fromReader = false;
+    try { fromReader = route.request().frame().url().includes("plan="); } catch { /* a worker request */ }
+    if (!fromReader) return route.fallback();
+    listings += 1;
+    if (listings === 1) {
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "listing unavailable" }) });
+    }
+    await held;
+    return route.fallback();
+  });
+  const reopened = page.waitForEvent("popup");
+  await link.click();
+  const retried = await reopened;
+  const failure = retried.getByRole("alert").filter({ hasText: "Could not list this session's checkout files" });
+  await expect(failure).toContainText("listing unavailable");
+  await failure.getByRole("button", { name: "Retry" }).click();
+  await expect(failure).toHaveCount(0);
+  await retried.getByRole("navigation", { name: "Plan revision files" }).getByRole("button", { name: "plan.md", exact: true }).click();
+  await retried.locator("article").getByRole("link", { name: "Placement options" }).click();
+  // Still loading: the click is held rather than sent off to the raw path.
+  await expect(retried.locator("article").getByRole("heading", { name: "Editable intent" })).toBeVisible();
+  release();
+  await expect(retried.frameLocator(`iframe[title="Checkout preview: ${PLACEMENT}"]`).getByRole("heading", { name: "Placement options" })).toBeVisible();
+  expect(listings).toBe(2);
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+  await retried.close();
 });

@@ -66,11 +66,19 @@ test("Echo's answer on Hear the answer is written only with Speak replies aloud 
   await setupCards(page, daemon, 1);
   await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true });
   const speaker = await beSpeaker(daemon);
-  /** Say a line through the fixture listener; the daemon must take it, or the spec says why not. */
+  /**
+   * Say a line through the fixture listener once it holds capture. On a slow runner capture can
+   * still be settling after a settings change, and the daemon refuses a line it cannot take
+   * (`{ accepted: false }`) without routing it, so a refused line is said again.
+   */
   const say = async (text: string) => {
-    const response = await speaker.say(text);
-    const body = await response.text();
-    expect(response.ok && (JSON.parse(body) as { accepted?: unknown }).accepted === true, `the daemon refused ${JSON.stringify(text)}: ${response.status} ${body}`).toBe(true);
+    await expect.poll(async () => {
+      if (!(await speaker.poll()).capture) return "the listener does not hold capture";
+      const response = await speaker.say(text);
+      const body = await response.text();
+      const accepted = response.ok && (JSON.parse(body) as { accepted?: unknown }).accepted === true;
+      return accepted ? "accepted" : `refused: ${response.status} ${body}`;
+    }, { timeout: 30_000, message: `the daemon takes ${JSON.stringify(text)}` }).toBe("accepted");
   };
   try {
     await test.step("Direct answers is on, the Mission Control voices are downloaded, and Speak replies aloud is turned off", async () => {

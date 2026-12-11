@@ -284,7 +284,9 @@ export class CopilotSupervisor {
     this.waitingForIdle = null;
     const work = this.serial(async () => {
       // Checked again once it is this action's turn: work queued ahead of it may have let the
-      // session start a turn, the flag change back, or another run replace this one.
+      // session start a turn, the flag change back, or another run replace this one. A daemon
+      // that stopped supervising meanwhile leaves the run as it is.
+      if (this.stopped) return;
       if (action === "complete" ? this.deps.enabled() : !this.deps.enabled()) return;
       if (liveSystemResidentRunId(this.profileId) !== live) return;
       if (!this.liveRunIdle()) {

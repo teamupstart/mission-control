@@ -525,6 +525,22 @@ test("an idle action checks again on its turn: a flag turned back on keeps the r
   assert.equal(s.completed.length, 0);
 });
 
+test("an idle action queued before stop() ends nothing once supervision has stopped", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  const internals = s.supervisor as unknown as { waitingForIdle: "complete" | "restart" | null; tryIdleAction(): void };
+  setFlag(false);
+  internals.waitingForIdle = "complete";
+  internals.tryIdleAction();
+  await s.supervisor.stop();
+  setFlag(true);
+  assert.equal(liveRuns()[0]?.id, run.id);
+  assert.equal(s.completed.length, 0);
+});
+
 test("two restarts of the same run leave its first replacement running", async () => {
   const h = harness();
   const s = supervise(h);

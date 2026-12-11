@@ -1384,7 +1384,7 @@ test("the by-hand recovery for a stale build starts with the user-scope uninstal
       r.claude.update({ failures: failure });
       const result = await r.run("setup");
       assert.equal(result.code, 1);
-      const steps = result.out.split("To finish by hand, run:\n")[1]!.split("\n").slice(0, 3).map((l) => l.trim());
+      const steps = result.out.split("To finish by hand, run:\n")[1]!.split("\n").slice(0, 3).map((l) => l.trim().replace(/^&& /, "").replace(/ \\$/, ""));
       assert.equal(steps[0], bin(r) + " plugin uninstall " + MOD_ID + " --scope user");
       assert.ok(steps[1]!.startsWith(bin(r) + " plugin marketplace add "));
       assert.equal(steps[2], bin(r) + " plugin install " + MOD_ID + " --scope user");
@@ -1762,7 +1762,7 @@ test("a v1 uninstall that fails stops setup before v2 is installed, so at most o
     const result = await r.run("setup");
     assert.equal(result.code, 1, result.out + result.err);
     assert.match(result.out, /FAIL {2}mod: .*cannot uninstall v1/);
-    assert.match(result.out, new RegExp("To finish by hand, run:\\n\\s+\\S+ plugin uninstall " + V1_ID.replace(/[.@]/g, "\\$&") + " --scope user\\n"), "the hand route starts by removing v1");
+    assert.match(result.out, new RegExp("To finish by hand, run:\\n\\s+\\S+ plugin uninstall " + V1_ID.replace(/[.@]/g, "\\$&") + " --scope user \\\\\\n\\s+&& "), "the hand route starts by removing v1");
     const installs = r.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "install");
     assert.deepEqual(installs, [], "v2 is not installed while v1 could not be removed");
     assert.deepEqual(r.claude.state().plugins.map((p) => p.id), [V1_ID]);
@@ -1808,6 +1808,42 @@ test("when the plugin listing cannot be read, setup prints no by-hand install ro
     assert.equal(existsSync(join(r.state, "mod", "mission-controller")), false, "v2 was not published");
     assert.doesNotMatch(result.out, /To finish by hand|plugin install /);
     assert.equal(r.claude.invocations().filter((i) => i.argv[1] === "install").length, 0);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("the by-hand route is one chain, so a failed v1 uninstall stops it before v2 is installed", async () => {
+  const r = await rig();
+  try {
+    r.claude.setInstalledVersion("2.2.0", V1_ID);
+    r.claude.update({ failures: { uninstall: { exitCode: 1, stderr: "cannot uninstall v1", times: 1 } } });
+    const result = await r.run("setup");
+    const route = result.out.slice(result.out.indexOf("To finish by hand, run:"));
+    assert.match(route, /plugin uninstall \S+ --scope user \\\n\s+&& \S+ plugin marketplace add [^\n]*\\\n\s+&& \S+ plugin install /);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a same-version rebuild that repairs a load error is judged on the listing taken after publishing", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    writeModBuild(r.source, "2.2.0", 'fetch("/api/health"); fetch("/dispatch/inbox"); /* repaired */');
+    let lists = 0;
+    const exec = async (file: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number }) => {
+      const real = await realExec(file, args, options);
+      if (args[1] !== "list" || args[2] !== "--json") return real;
+      lists += 1;
+      // The first listing predates the publish and shows the old load error; later ones show it repaired.
+      if (lists > 1) return real;
+      const rows = (JSON.parse(real.stdout) as Array<Record<string, unknown>>).map((row) => (row.id === MOD_ID ? { ...row, errors: ["hooks failed to load"] } : row));
+      return { ...real, stdout: JSON.stringify(rows) };
+    };
+    const result = await runModStep({ live: false, deps: { env: r.env, exec } });
+    assert.equal(result.status, "ok", result.message);
+    assert.match(result.message, /already installed/);
   } finally {
     await r.cleanup();
   }

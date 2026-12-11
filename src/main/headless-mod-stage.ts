@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { MOD_PLUGIN_NAMES } from "@shared/mod-plugins.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
-import { publishedIsCurrent, stageMod } from "../server/mod-stage.ts";
+import { publishedIsCurrent, refuseCheckoutDestination, stageMod, withModLock } from "../server/mod-stage.ts";
 
 /**
  * Phase 16 (spec 7.10a): at app start, with the `headless-mode` flag on, publish the bundled mod
@@ -48,17 +48,22 @@ export type StageAtStartOutcome = "flag-off" | "current" | "staged" | "deferred"
 export async function stageModAtStart(ports: StageAtStartPorts): Promise<StageAtStartOutcome> {
   try {
     if (!(await readFlagWithRetry(ports))) return "flag-off";
-    // A marketplace that still carries the retired v1 plugin is what an installed v1 loads from, in place.
-    // Replacing it here would take v1 away before `mctl setup` has installed v2 (and from any project or
-    // local scope install), so the swap waits for setup, which migrates in one run.
-    if (existsSync(join(ports.dest, MOD_PLUGIN_NAMES.v1))) {
-      ports.log("left the staged v1 mod in place; run `mctl setup` to move to the v2 mod");
-      return "deferred";
-    }
-    if (await (ports.isCurrent ?? publishedIsCurrent)(ports.source, ports.dest)) return "current";
-    const staged = await (ports.stage ?? stageMod)({ source: ports.source, dest: ports.dest });
-    ports.log(`staged the headless-mode mod ${staged.version} at ${staged.dest}`);
-    return "staged";
+    await refuseCheckoutDestination(ports.dest);
+    // The check and the publish are one step under the mod lock `mctl setup` holds while it swaps, so the
+    // check sees either the v1 setup restored or the v2 it published, never the gap between them.
+    return await withModLock(ports.dest, async (): Promise<StageAtStartOutcome> => {
+      // A marketplace that still carries the retired v1 plugin is what an installed v1 loads from, in place.
+      // Replacing it here would take v1 away before `mctl setup` has installed v2 (and from any project or
+      // local scope install), so the swap waits for setup, which migrates in one run.
+      if (existsSync(join(ports.dest, MOD_PLUGIN_NAMES.v1))) {
+        ports.log("left the staged v1 mod in place; run `mctl setup` to move to the v2 mod");
+        return "deferred";
+      }
+      if (await (ports.isCurrent ?? publishedIsCurrent)(ports.source, ports.dest)) return "current";
+      const staged = await (ports.stage ?? stageMod)({ source: ports.source, dest: ports.dest, locked: true });
+      ports.log(`staged the headless-mode mod ${staged.version} at ${staged.dest}`);
+      return "staged";
+    });
   } catch (error) {
     // Nothing here is worth stopping the app for: the mod is staged again at the next start or by `mctl setup`.
     ports.log(`could not stage the headless-mode mod: ${error instanceof Error ? error.message : String(error)}`);

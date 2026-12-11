@@ -38,7 +38,8 @@ function installFailure(cause: string, stateDir: string, claude: string, replaci
     // A v2 that is installed and current is not touched, by hand any more than by setup.
     ...(v2Current ? [] : [add, install]),
   ];
-  return failed(cause + "\nTo finish by hand, run:\n  " + steps.join("\n  "));
+  // Chained, so a step that fails stops the rest: v2 is never installed beside a v1 that did not come off.
+  return failed(cause + "\nTo finish by hand, run:\n  " + steps.join(" \\\n    && "));
 }
 
 function describe(result: { code: number; stdout: string; stderr: string }): string {
@@ -112,6 +113,7 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
   if ("error" in before) return failed(before.error + "\nWhether the retired v1 mod is installed could not be read, so setup stopped before changing anything. Run `mctl setup` again once `claude plugin list` works; to check by hand, `" + bin + " plugin list` must not show " + otherId + " at user scope before you install " + pluginId + ".");
 
   let staged: string;
+  let published = false;
   // The verdict on the copy about to be published. It is kept for the closing doctor step only once
   // the publish has succeeded: until then the published mod may still be the old build, or absent.
   let certified: DoctorCheck | null = null;
@@ -119,7 +121,9 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
     if (await publishedIsCurrent(deps.modSource, modDir)) {
       // Already published and certified when it was staged: nothing to copy, validate or swap.
       staged = await readModVersion(modDir);
-    } else staged = (
+    } else {
+      published = true;
+      staged = (
       await stageMod({
         source: deps.modSource,
         dest: modDir,
@@ -137,12 +141,18 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
         },
       })
     ).version;
+    }
   } catch (error) {
     return failed("could not stage the mod; the mod already installed was left as it was: " + (error instanceof Error ? error.message : String(error)));
   }
 
   if (deps.runCache && certified) deps.runCache.modCalls = certified;
-  const installed = before.mod;
+  // v1 is detected from the listing taken before anything was published. v2's own load status is read
+  // again now: the swap can repair a same-version plugin that loads in place, so the earlier errors are stale.
+  // Only a listing that showed load errors can have gone stale; any other run needs no second look.
+  const fresh = published && (before.mod?.errors.length ?? 0) > 0 ? await readInstalledMod(claude, deps) : before;
+  const current: InstalledListing = "error" in fresh ? before : fresh;
+  const installed = current.mod;
   const other = before.mods[RETIRED_MOD];
   // From here on, a failure leaves a user-scope v1 installed until its uninstall below succeeds.
   retiredLeft = other?.scope === "user";
@@ -165,7 +175,7 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
     if (hadRetired) {
       return { id, status: "ok", message: "the mod " + pluginId + " " + staged + " is already installed (claude " + claude.version + ")" + gone };
     }
-    if (deps.runCache) deps.runCache.installed = before;
+    if (deps.runCache) deps.runCache.installed = current;
     return { id, status: "ok", message: "the mod " + pluginId + " " + staged + " is already installed (claude " + claude.version + ")" };
   }
 

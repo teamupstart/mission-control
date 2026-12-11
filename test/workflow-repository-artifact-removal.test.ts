@@ -31,6 +31,7 @@ import { manifestSchema } from "../src/server/workflows/repository-artifact/form
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
 import { captureStableWorkflowContext } from "../src/server/workflows/context.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { holdInheritedLock } from "./helpers/inherited-lock.ts";
 import {
   nativeAddon,
   interceptRemovalIO,
@@ -239,7 +240,7 @@ test("a second missing file occupied during in-place repair survives EEXIST and 
   renameSync(join(published, "manifest.json"), join(f.root, "preserved-file"));
   assert.ok(f.activate(await f.service.promote(candidate, id)));
   assert.ok(await f.service.verify(holder, signal));
-  await t.waitFor(() => assert.equal(f.service.status().bytes, charge), SETTLED);
+  assert.equal(await f.settledBytes(), charge);
 });
 
 test("restart completes an interrupted in-place repair from the sealed candidate", async t => {
@@ -380,7 +381,7 @@ test("rollback replay transfers the displaced inode charge and releases it once"
   assert.equal(f.service.status().bytes, charge);
   assert.ok(await f.service.verify(holder, signal));
   await f.service.release(holder.submissionId);
-  await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
+  assert.equal(await f.settledBytes(), 0);
 });
 
 test("a legacy rollback file substituted after authentication stays intact and charged through restart", async t => {
@@ -607,7 +608,7 @@ test("cleanup refreshes its inventory after in-place repair and release of the l
     await f.service.release(repaired.submissionId);
     schedule.mock.restore();
   } finally { resume.resolve(); }
-  await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
+  assert.equal(await f.settledBytes(), 0);
   assert.equal(existsSync(published), false);
 });
 
@@ -648,9 +649,9 @@ test("a same-digest claim activated during cleanup inspection keeps the original
     assert.equal(lstatSync(source, { bigint: true }).ino, original);
     assert.ok(await f.service.verify(next, signal));
     assert.ok(charged > baseline);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, charged), SETTLED);
+    assert.equal(await f.settledBytes(), charged);
     await f.service.release(next.submissionId);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, baseline), SETTLED);
+    assert.equal(await f.settledBytes(), baseline);
     assert.equal(existsSync(source), false);
   } finally {
     resume.resolve();
@@ -1305,13 +1306,13 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     assert.ok(f.activate(replacement));
     assert.equal(f.service.activeSnapshot(shared.submissionId)?.digest, replacement.digest);
     assert.ok(await f.service.verify(shared, signal));
-    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes), SETTLED);
+    assert.equal(await f.settledBytes(), base + 2 * bytes);
     const old = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND superseded=1").get(first.digest)!;
     assert.equal(old.device, String(original.dev));
     assert.equal(old.inode, String(original.ino));
     assert.equal(old.byte_count, bytes);
     const duplicate = await f.service.promote(await f.prepare(), f.submission());
-    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes), SETTLED);
+    assert.equal(await f.settledBytes(), base + 2 * bytes);
     await f.service.release(duplicate.submissionId);
     await f.service.release(replacement.submissionId);
     assert.equal((await f.service.reconcile()).deleted, 0);
@@ -1327,6 +1328,32 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     assert.equal(f.service.status().bytes, base);
   });
 }
+
+test("a background disposal waits out a removal slot lock that a spawned child briefly inherited", async t => {
+  const f = fixture(t);
+  assert.ok(f.activate(await f.service.promote(await f.prepare(), f.submission())));
+  // A first same-digest disposal creates the removal namespace this test then holds.
+  await f.service.promote(await f.prepare(), f.submission());
+  const charge = await f.settledBytes();
+  const removals = f.db.prepare("SELECT count(*) AS n FROM workflow_repository_digest_removals");
+  assert.equal(removals.get()!.n, 0);
+  const guard = join(f.root, "removals"), guardInode = lstatSync(guard).ino;
+  const release = await holdInheritedLock(guard);
+  try {
+    // Release only after finalize has tried the held lock, through whichever entry point it uses.
+    const planFiles = nativePlanFiles(), attempted = deferred(), onGuard = (fd: number) => fstatSync(fd).ino === guardInode;
+    interceptRemovalIO(t, {
+      openRemovalSlots: (fd: number) => { try { return planFiles.openRemovalSlots(fd); } finally { if (onGuard(fd)) attempted.resolve(); } },
+      openRemovalSlotsAsync: (fd: number) => { const opening = planFiles.openRemovalSlotsAsync(fd); if (onGuard(fd)) attempted.resolve(); return opening; },
+    });
+    await f.service.promote(await f.prepare(), f.submission());
+    await attempted.promise;
+    assert.equal(removals.get()!.n, 1);
+    await release();
+  } finally { await release(); }
+  assert.equal(await f.settledBytes(), charge);
+  assert.equal(removals.get()!.n, 0);
+});
 
 test("recapture before inspection keeps a missing legacy publication charged without an inode or removal receipt", async t => {
   const f = fixture(t);

@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
+import { syncOverlaySkillsFolder } from "../../skills/overlay-skills.ts";
 import { geminiCliHome } from "./settings-path.ts";
 
 // A launch's private `GEMINI_CLI_HOME`: the channel that carries the operator's standing
@@ -39,6 +40,16 @@ import { geminiCliHome } from "./settings-path.ts";
 // What does not flow back: a file Gemini replaces by renaming a new one over it (its project
 // registry, its own settings edits) lands in the overlay and is discarded with it. Chats are
 // found by their `.project_root` marker, not by that registry, so none goes missing.
+//
+// A launch that carries a session skill folder (`session-scoped-skills`, `SessionSkillsSpec`
+// `home-overlay`) gets a REAL `.gemini/skills` in place of the link to the operator's: Gemini
+// 0.72.1 reads `SKILL.md` and `*/SKILL.md` under each skills root and nothing deeper, so the
+// session's copies can only reach it as entries of a root it already reads. That folder holds a
+// link to each of the operator's own entries and one to each of the folder's `mission-<id>`
+// copies (`skills/overlay-skills.ts`), and a skills change refreshes it for a running terminal
+// session before `/skills reload` is typed. Something the operator adds to `~/.gemini/skills` by
+// hand appears at the next skills change or launch; a skill Gemini installs while the session
+// runs lands in the overlay and is discarded with it. `.agents` stays linked to the operator's.
 
 /** The overlay's directory inside a launch's disposable state home. */
 export const GEMINI_HOME_OVERLAY_DIR = "gemini-home";
@@ -138,6 +149,12 @@ export function prepareGeminiHomeOverlay(input: {
   isolateMcp?: boolean;
   /** Gemini CLI's own compression point, as a fraction of the model's window. */
   compressionThreshold?: number | null;
+  /**
+   * This session's skill folder (`skills/session-bundle.ts`, Gemini's layout root), whose
+   * `mission-<id>` copies join the operator's entries in a real `.gemini/skills`. Absent or null
+   * links the operator's folder whole, as before.
+   */
+  sessionSkills?: string | null;
   baseEnv?: NodeJS.ProcessEnv;
 }): { home: string; env: { GEMINI_CLI_HOME: string } } {
   const operatorHome = operatorGeminiHome(input.baseEnv);
@@ -162,6 +179,7 @@ export function prepareGeminiHomeOverlay(input: {
     if (standing && entry === contextFile) continue;
     if (settings && entry === "settings.json") continue;
     if (isolate && entry === "extensions") continue;
+    if (entry === "skills") continue;
     link(join(operatorDir, entry), join(dir, entry));
   }
   // What an earlier launch from this state home left that this one must not carry: its
@@ -171,8 +189,21 @@ export function prepareGeminiHomeOverlay(input: {
   if (!settings && !existsSync(settingsPath)) rmSync(join(dir, "settings.json"), { force: true });
   // Both skill directories Gemini reads, linked even when absent at launch: enabling skills later
   // creates them in the operator's home, and `/skills reload` must find them through this one.
-  // Gemini also reads `<home>/.agents/skills`, the directory Codex shares.
-  link(join(operatorDir, "skills"), join(dir, "skills"));
+  // Gemini also reads `<home>/.agents/skills`, the directory Codex shares. With a session skill
+  // folder, `.gemini/skills` is instead a real folder mirroring the operator's, plus its copies.
+  if (input.sessionSkills) {
+    syncOverlaySkillsFolder(join(dir, "skills"), join(operatorDir, "skills"), input.sessionSkills);
+  } else {
+    // An earlier launch from this state home may have made the real folder: it is the overlay's
+    // own, holding links, and this launch carries no copies for it to show.
+    try {
+      const stat = lstatSync(join(dir, "skills"));
+      if (stat.isDirectory() && !stat.isSymbolicLink()) rmSync(join(dir, "skills"), { recursive: true, force: true });
+    } catch {
+      // Absent: linked below.
+    }
+    link(join(operatorDir, "skills"), join(dir, "skills"));
+  }
   link(join(operatorHome, ".agents"), join(home, ".agents"));
   if (standing) {
     const operatorMemory = existsSync(join(operatorDir, contextFile))
@@ -202,4 +233,25 @@ export function prepareGeminiHomeOverlay(input: {
     writeGenerated(join(dir, "settings.json"), `${JSON.stringify(copy, null, 2)}\n`);
   }
   return { home, env: { GEMINI_CLI_HOME: home } };
+}
+
+/**
+ * A skills change for a running terminal session launched from `stateHome`: bring its overlay's
+ * `.gemini/skills` in line with the operator's folder and `sessionSkills`, so the `/skills
+ * reload` the reload loop types next finds both. False when that launch built no such folder.
+ */
+export function refreshGeminiOverlaySkills(
+  stateHome: string,
+  sessionSkills: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const folder = join(stateHome, GEMINI_HOME_OVERLAY_DIR, ".gemini", "skills");
+  try {
+    const stat = lstatSync(folder);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  syncOverlaySkillsFolder(folder, join(operatorGeminiHome(baseEnv), ".gemini", "skills"), sessionSkills);
+  return true;
 }

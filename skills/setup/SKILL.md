@@ -201,9 +201,10 @@ rules are in [references/agents-md.md](references/agents-md.md).
      exception to word for word is a title or opening sentence that names `CLAUDE.md` or a
      single agent as the reader: name `AGENTS.md` and coding agents instead, and show the
      change in the summary.
-  2. *Keep.* `CLAUDE.md` stays as it is. A short new `AGENTS.md` says what the repository
-     is, tells agents to read `CLAUDE.md` for the guidance it already holds, and adds only
-     what `CLAUDE.md` lacks, so nothing is written twice.
+  2. *Keep.* `CLAUDE.md` stays as it is, except for the memory pointer line from step 7. A
+     short new `AGENTS.md` says what the repository is, tells agents to read `CLAUDE.md`
+     for the guidance it already holds, and adds only what `CLAUDE.md` lacks, so nothing
+     is written twice.
 
   Then refine the resulting `AGENTS.md` as above.
 - **Other agents' rule files** (`.cursorrules`, `.cursor/rules/`, memory-bank notes and the

@@ -44,7 +44,7 @@ to instead of copying.
 | Ecosystem | Manifest | Framework evidence |
 |---|---|---|
 | Python | `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `poetry.lock`, `uv.lock` | `django`, `fastapi`, `flask` in the dependencies |
-| JVM | `build.gradle(.kts)`, `gradle/libs.versions.toml`, `pom.xml` | `spring-boot`, `ktor`, `micronaut`, or a server's plugin SPI (for example `keycloak-server-spi`) |
+| JVM | `build.gradle(.kts)`, `gradle/libs.versions.toml`, `pom.xml` | `spring-boot`, `ktor`, `micronaut` |
 | JavaScript and TypeScript | `package.json`, with the lockfile naming the package manager (`package-lock.json` npm, `yarn.lock` yarn, `pnpm-lock.yaml` pnpm, `bun.lock` bun) and `tsconfig.json` for TypeScript | `next`, `react`, `vue`, `express`, `@nestjs/core` |
 | Go | `go.mod` | `gin`, `echo`, `chi`, `google.golang.org/grpc` |
 | Rust | `Cargo.toml` | `axum`, `actix-web`, `tonic` |

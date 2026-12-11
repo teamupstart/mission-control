@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { VoiceInboxEvent } from "../src/shared/voice-answers.ts";
 import type { VoiceReplyItem } from "../src/shared/voice-replies.ts";
-import { act, app, applyFeatureFlagIntent, cards, post, queued, registry, replies, reports, say } from "./helpers/voice-http.ts";
+import { act, app, applyFeatureFlagIntent, cards, pending, post, queued, registry, replies, reports, say } from "./helpers/voice-http.ts";
 import { mockCaptureClock, put } from "./helpers/voice-question.ts";
 
 // The Replies routes and "{name}, mark read" on a Reply (`voice-inbox-replies`), over the daemon's
@@ -185,4 +185,19 @@ test("reply, ... and {name}, follow up, ... press a focused Reply card's own rep
   assert.deepEqual(await speak("Steve, follow up, pin the clock"), [["ended-reply", "follow-up", "pin the clock"]]);
   assert.deepEqual(await speak("reply, pin the clock"), [["ended-reply", "follow-up", "pin the clock"]]);
   assert.ok(replies.get("live-reply") && replies.get("ended-reply"), "every write belongs to the card's own button");
+});
+
+test("a Send reply recalled from the outbox and sent again from the composer keeps the Reply's scope on its new request", async t => {
+  enableReplies(t);
+  seed("recalled");
+  const sent = await (await post("/api/voice/replies/recalled/reply", { text: "Ship it after the retry." })).json() as { pendingTurn: { id: string } };
+  const turn = registry.getSession("sdk:Steve")!.pendingTurns.find(row => row.id === sent.pendingTurn.id)!;
+  assert.ok(pending.recall("sdk:Steve", turn.id, turn.revision), "the queued reply is recalled before delivery");
+  const resend = await post("/api/sessions/" + encodeURIComponent("sdk:Steve") + "/send",
+    { text: "Ship it after the retry, and tag the release.", submit: true, recalledTurnId: turn.id });
+  assert.equal(resend.status, 200, await resend.clone().text());
+  const again = await resend.json() as { pendingTurn: { id: string } };
+  assert.notEqual(again.pendingTurn.id, turn.id, "the outbox assigned a new request id");
+  const row = openDb().prepare("SELECT reply_request_id FROM voice_replies WHERE request_id = 'recalled'").get() as { reply_request_id: string };
+  assert.equal(row.reply_request_id, again.pendingTurn.id, "the Reply now names the request its answer will come from");
 });

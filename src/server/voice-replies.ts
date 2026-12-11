@@ -620,6 +620,17 @@ export class ReplyManager {
   }
 
   /**
+   * The operator recalled the queued reply a Send reply became and sent it again from the
+   * composer, under a new request id. The Reply now names that one, so its answer still inherits
+   * the Reply's scope. A recall is only possible before delivery, so no answer to the old id exists.
+   */
+  replyRequestResent(recalledRequestId: string, requestId: string): void {
+    if (recalledRequestId === requestId) return;
+    this.guard("resend", () => openDb().prepare("UPDATE voice_replies SET reply_request_id = ? WHERE reply_request_id = ?")
+      .run(requestId, recalledRequestId));
+  }
+
+  /**
    * Start a follow-up task for a Reply whose agent has ended: a new task in the Reply's recorded
    * repository, with the operator's words and the written reply as its intent. The report rules,
    * on the same state machine: words required, created once, dispatched, Retry on a failed

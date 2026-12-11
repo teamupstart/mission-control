@@ -6728,6 +6728,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand);
     // As the spoken deliverer does: queued speech can convert an open question now, not at its next poll.
     if (result.pendingTurn?.spokenWords !== undefined) reviews.tryFileForQueuedSpeech(sessionId);
+    // A reply sent from a Reply, recalled and sent again, is still that Reply's answer: its new
+    // request inherits the Reply's scope as the recalled one would have.
+    if (result.ok && result.pendingTurn) replies?.replyRequestResent(data.recalledTurnId, result.pendingTurn.id);
     return result;
   }
 

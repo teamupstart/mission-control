@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
+import type { ReviewCredentials } from "./contracts.ts";
 
 const credentialKeys = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
@@ -22,6 +24,79 @@ export function credentialRepair(provider: Provider): string {
     : "Sign in to Codex or configure OPENAI_API_KEY for the daemon, then retry.";
 }
 
+const providerName = { claude: "Claude", codex: "Codex" } as const;
+
+/** The provider refused a credential this review copied, and a fresh resolution returned the same one. */
+function rejectedCredentialRepair(provider: Provider, source: CredentialSource): string {
+  const name = providerName[provider];
+  if (source !== "login") {
+    return `${name} rejected the ${source.join(" and ")} configured for the daemon. `
+      + "Configure a valid credential for the daemon, then retry.";
+  }
+  return `${name} rejected the login this review copied, and a fresh read of the ${name} login returned the same rejected credential. `
+    + (provider === "claude" ? "Open Claude Code and sign in again with /login, then retry." : "Run codex login, then retry.");
+}
+
+/** The login is valid but lapses before the review can finish; its own CLI refreshes it when it next runs. */
+export function expiringLoginRepair(provider: Provider): string {
+  return provider === "claude"
+    ? "The Claude login has expired or expires before this review's deadline, so the review did not start. Open Claude Code so it refreshes the login, or sign in again with /login, then retry."
+    : "The Codex login has expired or expires before this review's deadline, so the review did not start. Open Codex so it refreshes the login, or run codex login, then retry.";
+}
+
+/** The provider refused both the copy this review started with and a fresh copy read after it. */
+export function credentialRejectedTwiceRepair(provider: Provider): string {
+  return `${providerName[provider]} also rejected a fresh copy of its credential, read after the first copy was rejected. ${credentialRepair(provider)}`;
+}
+
+/** Where a copied credential came from: the CLI's stored login, or these daemon environment keys. */
+type CredentialSource = "login" | readonly string[];
+
+/** How many fresh reads one review may retry with after its provider refuses a copy. */
+export const REVIEW_CREDENTIAL_RETRIES = 1;
+
+/**
+ * Credentials held as digests only. A copy the provider refused is never sent again, so a retry
+ * runs only with a credential that changed.
+ */
+export class ReviewCredentialMemory implements ReviewCredentials {
+  private copied: { digest: string; source: CredentialSource } | undefined;
+  private readonly rejected = new Set<string>();
+  private retries = 0;
+  private refusedSinceRetry = false;
+  /** The provider's scrubbed diagnostic for the first refusal. */
+  refusal: string | undefined;
+
+  /** Record the credential handed to the provider, or refuse one the provider already rejected. */
+  copy(credential: string, source: CredentialSource, provider: Provider): void {
+    const digest = createHash("sha256").update(credential).digest("hex");
+    if (this.rejected.has(digest)) {
+      throw new ProviderFailure([rejectedCredentialRepair(provider, source), this.refusal].filter(Boolean).join(" "), null, "authentication");
+    }
+    this.copied = { digest, source };
+  }
+
+  /** The provider refused the credential this review last copied. */
+  reject(diagnostic: string): void {
+    if (!this.copied) return;
+    this.rejected.add(this.copied.digest);
+    this.refusal ??= diagnostic;
+    this.copied = undefined;
+    this.refusedSinceRetry = true;
+  }
+
+  takeRetry(): boolean {
+    if (!this.refusedSinceRetry || this.retries >= REVIEW_CREDENTIAL_RETRIES) return false;
+    this.retries++;
+    this.refusedSinceRetry = false;
+    return true;
+  }
+
+  get refusedAfterRetry(): boolean {
+    return this.retries > 0 && this.refusedSinceRetry;
+  }
+}
+
 async function readClaudeLogin() {
   const account = userInfo();
   if (process.platform !== "darwin" || homedir() !== account.homedir ||
@@ -36,32 +111,61 @@ const token = z.string().min(1);
 const claudeLogin = z.object({ claudeAiOauth: z.object({ accessToken: token, expiresAt: z.number().optional() }) });
 const codexLogin = z.object({ tokens: z.object({ access_token: token, id_token: token, account_id: token }) });
 
-/** Resolve once per attempt. The original login remains owned and refreshed by its CLI. */
-export async function repositoryProviderEnvironment(provider: Provider, privateHome: string, options = {
-  env: process.env, readClaudeLogin,
+const DEFAULT_SOURCES = {
+  env: process.env as Record<string, string | undefined>, readClaudeLogin,
   readCodexLogin: () => readFile(join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json"), "utf8"),
-}): Promise<Record<string, string>> {
+};
+
+/** What one review workload asks of the credential read: its ledger and the deadline it must last until. */
+export interface ReviewCredentialRequest {
+  credentials?: ReviewCredentials;
+  deadline?: number;
+}
+
+/**
+ * Read the credential fresh for each review workload. Only the access token is copied: the
+ * original login, with its refresh token, remains owned and refreshed by its CLI.
+ */
+export async function repositoryProviderEnvironment(
+  provider: Provider, privateHome: string, review: ReviewCredentialRequest = {}, options = DEFAULT_SOURCES,
+): Promise<Record<string, string>> {
+  const { credentials } = review;
   const env: Record<string, string> = {};
   for (const key of repositoryCredentialKeys(provider)) if (options.env[key]?.trim()) env[key] = options.env[key]!;
-  if (Object.keys(env).length) return env;
-  let tokens: z.infer<typeof codexLogin>["tokens"];
+  if (Object.keys(env).length) {
+    credentials?.copy(JSON.stringify(env), Object.keys(env), provider);
+    return env;
+  }
+  // A copy cannot be refreshed, so it must outlast the review rather than lapse partway through.
+  const lastsUntil = Math.max(review.deadline ?? 0, Date.now());
+  let expiring = false;
+  const requireUsable = (expiresAtMs: number | undefined) => {
+    if (expiresAtMs !== undefined && expiresAtMs <= lastsUntil) {
+      expiring = true;
+      throw Error();
+    }
+  };
+  let accessToken: string;
+  let tokens: z.infer<typeof codexLogin>["tokens"] | undefined;
   try {
     if (provider === "claude") {
       const raw = await options.readClaudeLogin();
       const { claudeAiOauth } = claudeLogin.parse(JSON.parse(raw ?? "null"));
-      if (claudeAiOauth.expiresAt !== undefined && claudeAiOauth.expiresAt <= Date.now()) throw Error();
-      return { CLAUDE_CODE_OAUTH_TOKEN: claudeAiOauth.accessToken };
-    }
-    tokens = codexLogin.parse(JSON.parse(await options.readCodexLogin())).tokens;
-    const payload = tokens.access_token.split(".")[1];
-    if (payload) {
-      const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
-      if (typeof claims.exp === "number" && claims.exp * 1000 <= Date.now()) throw Error();
+      requireUsable(claudeAiOauth.expiresAt);
+      accessToken = claudeAiOauth.accessToken;
+    } else {
+      tokens = codexLogin.parse(JSON.parse(await options.readCodexLogin())).tokens;
+      const payload = tokens.access_token.split(".")[1];
+      const claims = payload ? JSON.parse(Buffer.from(payload, "base64url").toString()) : {};
+      requireUsable(typeof claims.exp === "number" ? claims.exp * 1000 : undefined);
+      accessToken = tokens.access_token;
     }
   } catch {
-    // Lookup failures can contain the entire token bundle. Only this fixed diagnostic escapes.
-    throw new ProviderFailure(credentialRepair(provider), null, "authentication");
+    // Lookup failures can contain the entire token bundle. Only these fixed diagnostics escape.
+    throw new ProviderFailure(expiring ? expiringLoginRepair(provider) : credentialRepair(provider), null, "authentication");
   }
+  credentials?.copy(accessToken, "login", provider);
+  if (!tokens) return { CLAUDE_CODE_OAUTH_TOKEN: accessToken };
   await writeFile(join(privateHome, "auth.json"), JSON.stringify({
     auth_mode: "chatgpt",
     tokens: { ...tokens, refresh_token: "" },

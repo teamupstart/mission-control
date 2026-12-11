@@ -198,6 +198,66 @@ test("with no listener the lines are typed, routed the same way, and progress re
   });
 });
 
+test("a resident named Echo never answers to it: practice still takes Echo and Nova, and only the practice agent is Echo on the roster", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  // A resident's profile name is its own, but a practice call sign is never listed for it.
+  const created = await fetch(`${daemon.baseURL}/api/residents/profiles`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ settings: { identity: { name: "Echo", description: "Watches the release" }, persona: { personaId: "builtin:code-risk-reviewer" } } }),
+  });
+  expect(created.ok, await created.clone().text()).toBe(true);
+  await openFromPalette(page);
+  await expect.poll(async () => (await practiceTasks(daemon)).map((task) => task.callSign).sort(), { timeout: 30_000 }).toEqual(["Echo", "Nova"]);
+  await practiceReady(page, daemon);
+  const { state } = await (await fetch(`${daemon.baseURL}/api/voice/mute`)).json() as { state: { roster: { name: string; kind: string }[] } };
+  expect(state.roster.filter((row) => row.name === "Echo").map((row) => row.kind)).toEqual(["session"]);
+  await expect(page.getByRole("list", { name: "What to say" })).toContainText("Echo, hello");
+  await evidence(page, "9-echo-not-the-residents");
+  await page.getByRole("button", { name: "Exit practice" }).click();
+  await expect.poll(async () => (await practiceTasks(daemon)).every((task) => ["done", "cancelled"].includes(task.status)),
+    { timeout: 30_000 }).toBe(true);
+});
+
+test("an agent that kept Echo from before is named on the practice page, practice still takes Echo, and New call sign renames it only when pressed", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon, 1);
+  const created = await fetch(`${daemon.baseURL}/api/tasks`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ repoRoot: daemon.repo, intent: "Named before the reservation", title: "Old Echo", kind: "ship", workflowId: null, backlog: true, callSign: "Marlowe" }),
+  });
+  expect(created.ok, await created.clone().text()).toBe(true);
+  const task = await created.json() as Task;
+  await daemon.shutdown();
+  // The row a build from before the reservation could have written.
+  withDaemonDb(daemon, (db) => { db.prepare("UPDATE tasks SET call_sign = 'Echo' WHERE id = ?").run(task.id); });
+  await daemon.restart();
+  await page.reload();
+  await expectDashboardReady(page);
+  const callSignOf = async () => ((await (await fetch(`${daemon.baseURL}/api/tasks`)).json()) as Task[]).find((t) => t.id === task.id)?.callSign;
+
+  await openFromPalette(page);
+  await expect.poll(async () => (await practiceTasks(daemon)).map((entry) => entry.callSign).sort(), { timeout: 30_000 }).toEqual(["Echo", "Nova"]);
+  await practiceReady(page, daemon);
+  const { state } = await (await fetch(`${daemon.baseURL}/api/voice/mute`)).json() as { state: { roster: { name: string; taskId?: string }[] } };
+  const practiceIds = (await practiceTasks(daemon)).map((entry) => entry.id);
+  expect(state.roster.filter((row) => row.name === "Echo").map((row) => practiceIds.includes(row.taskId ?? ""))).toEqual([true]);
+  expect(await callSignOf(), "starting practice renamed nothing").toBe("Echo");
+
+  const notice = page.getByRole("region", { name: "Agents holding a practice name" });
+  await expect(notice).toContainText("“Old Echo” was named Echo before Echo was kept for voice practice. It keeps working, but it does not answer to Echo until you give it a new call sign.");
+  await evidence(page, "10-old-echo-explained");
+  await notice.getByRole("button", { name: "New call sign for “Old Echo”" }).click();
+  await expect(notice.getByRole("status")).toContainText(/^“Old Echo” now answers to \w+\.$/);
+  const renamed = await callSignOf();
+  expect(["Echo", "Nova", undefined]).not.toContain(renamed);
+  await expect(notice.getByRole("status")).toHaveText(`“Old Echo” now answers to ${renamed}.`);
+  await evidence(page, "11-old-echo-renamed");
+  await page.getByRole("button", { name: "Exit practice" }).click();
+  await expect.poll(async () => (await practiceTasks(daemon)).every((entry) => ["done", "cancelled"].includes(entry.status)),
+    { timeout: 30_000 }).toBe(true);
+});
+
 /** Start the page at `step` by saving every earlier step as passed, as a returning operator would have. */
 async function resumeAt(page: Page, step: string): Promise<void> {
   const steps = ["address", "cancel", "focus", "reply", "resend", "heard", "separator", "question", "settings"];

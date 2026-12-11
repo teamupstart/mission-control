@@ -277,9 +277,13 @@ export type SessionSkillsDelivery =
       folderTrust: "claude-project-trust" | null;
     }
   | {
-      /** The embedded driver passes the bundle root through a launch option of its SDK. */
+      /**
+       * The embedded driver passes the bundle root through a launch option of its SDK: Claude's
+       * `additionalDirectories` (a folder whose `.claude/skills` loads), Pi's resource-loader
+       * `additionalSkillPaths` (a folder whose skills load).
+       */
       kind: "sdk-option";
-      option: "additionalDirectories";
+      option: "additionalDirectories" | "additionalSkillPaths";
       liveReload: boolean;
     }
   | {
@@ -292,12 +296,15 @@ export type SessionSkillsDelivery =
     }
   | {
       /**
-       * The launch runs with a private home folder for the harness: the bundle root, which
-       * links back to every entry of the operator's own home and holds the copies in its
-       * skills folder. Named here, built by the daemon (`src/server/skills/delivery.ts`).
+       * The launch runs from a private copy of the harness's home, whose skills folder is a real
+       * folder: a link to each of the operator's own entries plus the bundle's skills. `overlay`
+       * names the home (`src/server/skills/delivery.ts` resolves it). `codex-home` is the bundle
+       * root itself, linking back to every entry of the operator's Codex home and holding the
+       * copies in its skills folder; `gemini-cli-home` is refreshed by a skills change for every
+       * running session it can reach.
        */
       kind: "home-overlay";
-      overlay: "codex-home";
+      overlay: "codex-home" | "gemini-cli-home";
       liveReload: boolean;
     };
 
@@ -1208,7 +1215,21 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // makes its transcript an attributable idle source for the verified command.
     skillSelection: null,
     mcpSelection: null, // No MCP client.
-    sessionSkills: null,
+    // The terminal (0.85.1) takes a repeatable `--skill <path>`, and a folder loads every skill
+    // beneath it (`dist/core/skills.js` `loadSkills`); `/reload` re-runs the loader with the
+    // same paths. The SDK (pinned 1.8.0) takes the same folders as the resource loader's
+    // `additionalSkillPaths`, which `AgentSession.reload()` re-merges - but Mission Control's
+    // driver has no reload to call: the reload loop delivers `/reload` as a turn, and an SDK
+    // `prompt()` runs only extension commands. So an embedded Pi session reads its folder at
+    // launch, relaunch and restore. Pi also reads `~/.agents/skills`, Codex's folder.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "launch-args", args: (root) => ["--skill", root], liveReload: true, folderTrust: null },
+        sdk: { kind: "sdk-option", option: "additionalSkillPaths", liveReload: false },
+      },
+      layout: { root: ["pi"], skills: [] },
+      readsGlobalSkillsOf: ["pi", "codex"],
+    },
     skills: {
       reloadCommand: "/reload",
       reloadIdleSource: "transcript",
@@ -1352,7 +1373,22 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // naming the skill, and `reference` the bare name. Gemini also reads `~/.agents/skills`,
     // Codex's directory, and lets that alias win a name clash, so a skill installed for both
     // loads once.
-    sessionSkills: null,
+    //
+    // Session skills ride the launch's private `GEMINI_CLI_HOME` (`home-overlay.ts`), which both
+    // runtimes already run from when they carry anything else of Mission's. Gemini reads skills
+    // one level deep (`SKILL.md` and `*/SKILL.md`) from `<home>/.gemini/skills` and
+    // `<home>/.agents/skills`, so the overlay's `.gemini/skills` becomes a real folder: a link to
+    // each of the operator's entries and one to each of the bundle's skills, refreshed on every
+    // skills change. `.agents` stays linked to the operator's own. The terminal re-reads it on
+    // `/skills reload`; ACP has no such command and reads it at its next launch.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "home-overlay", overlay: "gemini-cli-home", liveReload: true },
+        sdk: { kind: "home-overlay", overlay: "gemini-cli-home", liveReload: false },
+      },
+      layout: { root: ["gemini"], skills: [] },
+      readsGlobalSkillsOf: ["gemini", "codex"],
+    },
     skills: {
       reloadCommand: "/skills reload",
       // Terminal only: `gemini --acp` 0.72.1 advertises no `/skills` command (its

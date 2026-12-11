@@ -31,6 +31,7 @@ import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
 import { SnoozedInboxRow, SnoozedStuckInboxRow } from "./ReviewSnooze.tsx";
 import { ReportCard } from "./ReportCard.tsx";
+import { ReplyCard, type InboxReplyControls } from "./ReplyCard.tsx";
 import { reportAuthorLabel, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
@@ -95,6 +96,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalizations",
   launch_failure: "Did not start",
+  voice_replies: "Replies",
   agent_reports: "Reports",
 };
 
@@ -163,6 +165,7 @@ export function AttentionInbox({
   onOpenPipelineCommission = () => undefined,
   onShowLaunchFailure,
   reports,
+  replies,
   held = false,
   onOpenRun = (runId) => {
     window.location.hash = `#/runs/${encodeURIComponent(runId)}`;
@@ -213,6 +216,11 @@ export function AttentionInbox({
    */
   reports: InboxReportControls;
   /**
+   * The Replies section's actions (`voice-inbox-replies`). Absent while the feature is off, when
+   * the fold holds no Replies either.
+   */
+  replies?: InboxReplyControls;
+  /**
    * The operator's dismissals are not known yet (still loading, or unreadable), so every row
    * that can be dismissed is held back. Reports and control requests remain available. The heading then says the
    * answers are held rather than claiming there is nothing to answer.
@@ -233,7 +241,7 @@ export function AttentionInbox({
    */
   files?: SessionFilesController;
   /** Open one checkout file in the session's Files tab. The inbox closes first, like every deep link. */
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
 }): React.JSX.Element {
@@ -293,9 +301,9 @@ export function AttentionInbox({
   const pathsLinkable = Boolean(onOpenPath);
   const openPathAndLeave = useMemo(
     () => pathsLinkable
-      ? (sessionId: string, path: string) => {
+      ? (sessionId: string, path: string, line?: number | null) => {
           closeRef.current();
-          openPathRef.current?.(sessionId, path);
+          openPathRef.current?.(sessionId, path, line);
         }
       : undefined,
     [pathsLinkable],
@@ -372,6 +380,7 @@ export function AttentionInbox({
         initialQuestionId={initialQuestionId}
         questionTitleRef={questionTitle}
         reports={reports}
+        replies={replies}
         onMarkRead={markRead}
         onMute={mute}
         readRefused={readRefused}
@@ -441,7 +450,9 @@ export function AttentionInbox({
               lists four kinds of obligation over a panel holding five reads as a panel showing
               you less than it has. */}
           <span className="dim">
-            {" · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
+            {replies
+              ? " · answers, decisions, halts, stuck sessions, stuck finalizations, replies and reports"
+              : " · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
@@ -509,7 +520,7 @@ function splitHeading(entry: InboxSplitEntry): string {
     case "snoozed":
       return "Snoozed";
     case "read":
-      return SECTION_TITLES.agent_reports;
+      return entry.type === "item" && entry.item.kind === "voice_replies" ? SECTION_TITLES.voice_replies : SECTION_TITLES.agent_reports;
     case "notice":
       return SECTION_TITLES.launch_failure;
     case "answer":
@@ -548,12 +559,15 @@ function InboxReviewCards({
   initialQuestionId?: string;
   questionTitleRef: Ref<HTMLHeadingElement>;
   files?: SessionFilesController;
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
 }): React.JSX.Element {
   const checkoutPaths = useWorkspacePaths(files, session.id, Boolean(session.cwd && onOpenPath));
   const sessionId = session.id;
   // Stable while the handler and session are, for `Markdown`'s memo - see `openPathAndLeave`.
-  const openSessionFile = useCallback((path: string) => onOpenPath?.(sessionId, path), [onOpenPath, sessionId]);
+  const openSessionFile = useCallback(
+    (path: string, line?: number | null) => onOpenPath?.(sessionId, path, line),
+    [onOpenPath, sessionId],
+  );
   const openPath = onOpenPath ? openSessionFile : undefined;
   // No `onMovedToChat`: a question moved to chat is settled like any other submit, so the inbox
   // moves on to the next item instead of leaving for the conversation, and closes only when
@@ -619,6 +633,7 @@ function inboxSubject(item: AttentionItem): string {
     case "pipeline_halt":
       return item.run.slug;
     case "agent_reports":
+    case "voice_replies":
       return item.authorName;
     case "launch_failure": {
       const latest = latestLaunchFailure(item.group);
@@ -670,6 +685,7 @@ function InboxItem({
   initialQuestionId,
   questionTitleRef,
   reports,
+  replies,
   onMarkRead,
   onMute,
   readRefused,
@@ -692,6 +708,7 @@ function InboxItem({
   initialQuestionId?: string;
   questionTitleRef: Ref<HTMLHeadingElement>;
   reports: InboxReportControls;
+  replies?: InboxReplyControls;
   onMarkRead: (report: ReportItem) => void;
   onMute: (report: ReportItem) => void;
   readRefused: ReadonlyMap<string, string>;
@@ -707,7 +724,7 @@ function InboxItem({
   onDismiss: () => void;
   onReplyBox?: (sessionId: string, present: boolean) => void;
   files?: SessionFilesController;
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
@@ -947,6 +964,20 @@ function InboxItem({
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
       // the failure itself and the board and `did not start` clear with it.
       return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} onLeave={onLeave} />;
+    case "voice_replies":
+      // No Dismiss: Mark read is a Reply's dismissal. Listed only while `replies` is wired.
+      return (
+        <section className="inbox-item inbox-reports inbox-replies" aria-label={`Replies from ${item.authorName}`}>
+          <div className="inbox-head">
+            <span className="inbox-glyph" aria-hidden>
+              ↩
+            </span>
+            {subject}
+            <span className="dim"> · {item.replies.length} to read</span>
+          </div>
+          {replies && item.replies.map((reply) => <ReplyCard key={reply.id} reply={reply} controls={replies} />)}
+        </section>
+      );
     case "agent_reports":
       // No Dismiss: Mark read is a report's dismissal, and a report waits to be read rather
       // than to be answered.

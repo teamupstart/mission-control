@@ -8,7 +8,7 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
 test.beforeEach(async ({ daemon, dashboard: page }) => {
   await setupCards(page, daemon);
-  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Steve", description: "Builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } })).ok()).toBe(true);
 });

@@ -9,9 +9,10 @@ obligation:
    **Open dossier**. Nothing else in that run moves until it is answered.
 2. **Questions from agents** - every pending [review](sessions.md#review-channel-mcp), grouped by the
    session that raised it and **answered right here**: the same card the per-session review
-   modal draws, diff/plan/question and option menus included. A checkout path in a question links
-   here exactly as it does in that modal: clicking it closes the inbox and opens the file in the
-   session's Files tab, and the question stays pending. A member of an ensemble carries
+   modal draws, diff/plan/question and option menus included. A checkout path in a question, or a
+   link to a mock-up in a plan or decisions form, links here exactly as it does in that modal:
+   clicking it closes the inbox and opens the file in the session's Files tab, previewed when it is
+   an HTML page or an image, and the question stays pending. A member of an ensemble carries
    its run context on the header line - *Best of N "Fix the parser" - candidate 3 of 5* - so
    whoever answers can tell they are steering one competitor of a comparison.
 3. **Session control requests** - each request shows who asked and why.
@@ -79,6 +80,17 @@ request closes it unanswered with the reason `merged`.
 A plan the agent [revised](sessions.md#revising-a-filed-plan) replaces its earlier card rather
 than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so on), and
 **Earlier version** beside the tag shows the form it replaced, read-only.
+
+With the `editable-intent` preview on, an [intent card](sessions.md#intent-cards-preview) is filed
+by Mission Control, not by the agent: **Change this session's intent?** when the classifier reads
+your message in a judged session as replacing the intent or cannot tell, or **The session proposes
+a new intent** when the session asked. It is listed among that session's questions and counts in
+**to answer**. The card holds the session's completion like an open question (prompted
+completion, workflow resumption and evidence preparation wait, and a manual workflow submission
+and Foreman's completion claim are refused) while the session keeps working. Foreman never
+answers it, and neither does a session acting through session control; only you, or `mctl`,
+decide it. It offers no **Remind me later**. A card that went stale, or one closed by your edit in
+the Intent tab, leaves the inbox as superseded.
 
 ### One name for an agent
 
@@ -256,6 +268,49 @@ section and the **to read** figure as they were. A mute stops only later notific
 
 **Mute** has the spoken form "Steve, mute reports". **Mark all read** names no agent, so it is
 click-only.
+
+### Replies (preview)
+
+With the **Voice replies in the inbox** preview (`voice-inbox-replies`) on, the written reply to a
+voice request that was not fully spoken is filed under **Replies**, directly before **Reports**.
+Like reports, Replies are something to read: one row per agent, agents in the order of their
+oldest Reply, each counted in the neutral **to read** figure and never in **need you**. In the
+split inbox each Reply is its own entry under the **To read** tab. Opening one shows the written
+reply with **Mark read**, the answer its agent can take now, **Play** and **Mute <name>'s
+replies**. Mark read, a sent reply or a dispatched follow-up task is how a Reply leaves; it has no
+Dismiss. A Replies mute hides that agent's Replies without marking them read, and a report mute
+never hides a Reply. Under the inbox categories preview they are their own **Replies** category.
+Replies raise no notification. See [Replies in the inbox](voice.md#replies-in-the-inbox-preview)
+for when a reply files, Play, and how long its text is kept.
+
+#### Answering a Reply
+
+A Reply offers the same answers a report does, by the same rule and in the same box (see
+[Answering a report](#answering-a-report)):
+
+- **The agent is running.** **Send reply**, or **Cmd+Enter** in the reply box. Your words go
+  through the session's outbox as your own request, exactly like one typed in the composer:
+  queued behind a busy turn, echoed and captured the same way. The message names and restates
+  the Reply ("Reply to your answer, filed 12 minutes ago", the written reply, then what you
+  wrote). The outbox accepting it removes the Reply from the inbox at once, in every window. A
+  session that cannot take the message refuses it, and the Reply stays. A resident's reply goes
+  to whichever run of that resident is up now. The agent's answer to your reply is filed as a
+  fresh Reply under the normal rules: it is in scope whenever the Reply it answers was, so under
+  the default **Which requests** it files even though you typed it.
+- **A resident that is not running.** The card says "Steve isn't running" and that you can launch
+  it again from the Residents drawer, as text.
+- **A standard session that has ended.** **Start a follow-up task**, with the report rules: your
+  words are required, the task is filed once in the repository the Reply recorded with your words
+  followed by the written reply as its intent, and it is dispatched. A dispatched follow-up
+  removes the Reply. A failed dispatch leaves "Follow-up task created but not started" with
+  **Retry**, which dispatches that same task. A follow-up task you cancel, or one deleted before
+  it started, brings the Reply back with the instructions box, unless the Reply has passed its
+  retention cap; the task is never deleted with the Reply.
+- **A session that is still running but cannot take a message**, or **a Reply that recorded no
+  repository**: a line says so.
+
+`POST /api/voice/replies/:id/reply` and `POST /api/voice/replies/:id/follow-up` are the routes
+behind them; both act only for the operator and answer 404 while the preview is off.
 
 ### Stuck rows
 

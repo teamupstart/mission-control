@@ -89,6 +89,7 @@ import { createDaemonRetentionObserver, subscribeNativeLeaseReturns } from "./ta
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
+import { bindIntentNoticeOutbox } from "./intent/notice.ts";
 import { AfterWorkSkills, wireAfterWorkSkills } from "./shaping/after-work.ts";
 import { runtimePromptInjector } from "./sdk/deliver.ts";
 import { startAgentsShadow } from "./discovery/agents-shadow.ts";
@@ -106,6 +107,7 @@ import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
+import { refinerIntentHooks } from "./intent/proposals.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
 import { startAchievementTracker } from "./achievements/tracker.ts";
 import { achievementAwayAlerts } from "./achievements/digest.ts";
@@ -158,6 +160,7 @@ import { nativeWorktreeOwnerReferenced } from "./worktrees/owners.ts";
 import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderModelCatalog } from "./harness/model-catalog-service.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
+import { ReplyManager } from "./voice-replies.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -420,9 +423,18 @@ const inboxAnnouncer = new InboxAnnouncer({
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
+// Voice replies in the inbox, behind their preview: the one owner of `voice_replies` and
+// `reply_mutes`. Constructed before the scan that confirms finals, because it files them. Its
+// constructor files any reply a previous daemon left waiting for its line's outcome, then deletes
+// what passed the retention cap, before anything can read either table.
+const replies = new ReplyManager(registry, {
+  speech: () => voiceStateStore.speech,
+  speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
+  speechParts: () => voiceStateStore.speechParts(),
+});
 const directAnswerScan = setInterval(() => {
   try {
-    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => admitWrittenAnswer(registry, sessionId, requestId, evidence, final));
+    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => admitWrittenAnswer(registry, sessionId, requestId, evidence, final, replies));
   } catch (error) {
     console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
   }
@@ -456,7 +468,11 @@ pauses.start();
 const sdkSessions: SdkSupervisor = new SdkSupervisor(registry, { pause: pauses });
 const pendingTurns = new PendingTurnManager(registry, sdkSessions, {
   unseenReports: session => unseenReportsNote(reports.openReportsBy(reports.authorFor(session).key)),
+  // Bound lazily: the resident loop is built below, and no turn is claimed before startup ends.
+  prefaceTurn: (session, turnId) => residentLoop.prefaceHumanTurn(session, turnId),
 });
+// Intent notices queue through this outbox, behind a busy session's current turn.
+bindIntentNoticeOutbox(pendingTurns);
 // The portable archive library and its disposable index. CONSTRUCTED here, above `TaskManager`,
 // and that ordering is load-bearing rather than tidy: the TaskManager constructor's startup
 // reconciliation reclaims the worktree of every task whose agent did not survive the restart,
@@ -865,7 +881,8 @@ const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // never looked at again. See `retro-worthiness.ts` for why the steady-state cost is a stat.
 const stopRetroWorthiness = startRetroWorthinessPoller(registry);
 const stopUsage = startUsagePoller(registry);
-const stopGoalRefiner = startGoalRefiner(registry);
+// The refiner files intent cards for judged sessions while `editable-intent` is on.
+const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {
@@ -1033,7 +1050,7 @@ fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId))
 // Agent reports. The one owner of the `reports` table; it hands every report still waiting to be
 // read to the registry now, so the first snapshot after a restart carries them. It reads session
 // events only to stamp how a new report is announced; a session leaving never clears a report.
-const reports = new ReportManager(registry, { announcements: inboxAnnouncer });
+const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 onArchivesPruned = (keys) => {
   void reports.reconcilePublishedArchives((key) => archives.archivePresent(key), keys).catch((error: unknown) => {
     console.warn("[mission-control] could not reconcile reports for pruned archives:", error);
@@ -1094,6 +1111,7 @@ const app = buildApp({
   fileComments,
   fileCommentWalkthrough,
   reports,
+  replies,
   settingsBackups,
   databaseBackups,
   storageHealth,
@@ -1451,6 +1469,7 @@ async function shutdown(): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
   await pauses.stop();

@@ -954,6 +954,12 @@ export interface SdkLaunchOptions {
   permissionMode: PermissionMode | null;
   /** Rendered from `mission-mcp.ts`'s single descriptor, or null to register nothing. */
   mcp: MissionMcpDescriptor | null;
+  /**
+   * Mission tools this launch allows without a permission prompt, beyond the operator input
+   * tools every SDK launch allows: the intent tools while `editable-intent` is on
+   * (`intentMissionMcpTools`). Omitted: none.
+   */
+  preapprovedMissionTools?: readonly string[];
   /** Task-backed extension harnesses must retain healthy Mission tools through replacement. */
   missionToolsRequired?: boolean;
   /** Private MCP caller binding for an installed extension running inside the daemon. */
@@ -1475,11 +1481,12 @@ interface HarnessDaemonSlots {
   resumeTools: (context: import("./resume-tools.ts").ResumeToolsContext) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /**
    * A resume that carries no Mission tools but has a stored out-of-band standing-instructions
-   * snapshot to put back, for a harness whose channel for it is launch-scoped (Gemini CLI's
-   * private home). Absent: such a resume carries nothing, as before.
+   * snapshot to put back, or a session skill folder to carry (`sessionSkillsDir`), for a harness
+   * whose channel for them is launch-scoped (Gemini CLI's private home). Absent: such a resume
+   * carries nothing, as before.
    */
   resumeStandingInstructions?: (
-    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions">,
+    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions" | "sessionSkillsDir">,
   ) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /** Matches this harness's key in `HARNESSES`. */
   id: AgentType;

@@ -8,6 +8,7 @@ import { readCatalog, type Catalog } from "./catalog.ts";
 import { heldSkillsDirs, reconcileSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
 import type { ReconcileResult } from "./reconcile.ts";
 import { updateLiveBundles } from "./session-bundle.ts";
+import { refreshSessionSkillOverlays } from "./session-overlays.ts";
 
 // The skills config, mirroring foreman/config.ts: a schema-validated blob over the
 // `app_config` KV, so a new key needs no migration.
@@ -230,7 +231,11 @@ export function applySkillsConfig(patch: SkillsConfigPatch, now = Date.now()): S
 function syncLiveBundles(cfg: SkillsConfig, catalog: Catalog, result: ReconcileResult, now: number): boolean {
   try {
     const bundles = updateLiveBundles(cfg, catalog, cfg.generation + 1, now);
-    if (bundles.problems.length > 0) result.problems = [...result.problems, ...bundles.problems];
+    // A session whose harness links its copies into a private home sees them only once that
+    // home is refreshed. Its reload is owed by the generation either change already bumps.
+    const overlays = refreshSessionSkillOverlays(now);
+    const problems = [...bundles.problems, ...overlays];
+    if (problems.length > 0) result.problems = [...result.problems, ...problems];
     return bundles.changed;
   } catch (err) {
     result.problems = [...result.problems, `couldn't update session skill folders: ${err instanceof Error ? err.message : String(err)}`];

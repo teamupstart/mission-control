@@ -8,11 +8,15 @@ import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
 import { RecentlyHeard } from "./components/RecentlyHeard.tsx";
+import { HeldReplies } from "./components/HeldReplies.tsx";
 import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/VoiceFloatingSurface.tsx";
 import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
 import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
@@ -57,7 +61,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -226,7 +230,7 @@ import { isBuiltinResidentProfileId } from "@shared/residents.ts";
 import { pinnedResidentSessions, residentMarksBySession, residentMarkTitle, residentReplacementsBySession } from "./residents/marker.ts";
 import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesResidentDrawerFilter, residentDrawerEntries, residentDrawerGroups, residentEntryAmber } from "./residents/ResidentsDrawer.tsx";
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
-import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields } from "./residents/loop-presentation.ts";
+import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
 import { PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
@@ -416,6 +420,8 @@ export function App(): React.JSX.Element {
     reviews,
     reports,
     reportMutes,
+    voiceReplies,
+    replyMutes,
     tasks,
     personas,
     sessionActions,
@@ -466,6 +472,9 @@ export function App(): React.JSX.Element {
   const { route: requestedRoute, navigate, replace, pendingRoute, confirmPending, cancelPending } =
     useWorkflowRoute(workflowDirty);
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
+  // Voice replies in the inbox: effective only with Voice addressing and spoken announcements on.
+  const repliesOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags)
+    && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
   // Voice practice rides the same flag: it exists only while voice does.
   const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
@@ -506,6 +515,12 @@ export function App(): React.JSX.Element {
   const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || route.page === "voice-practice"));
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
+  // Muted Reply speakers: left out of the Replies section and the to read figure, never read.
+  const mutedReplySpeakers = useMemo(() => new Set(replyMutes.map((mute) => mute.sourceKey)), [replyMutes]);
+  const inboxReplies = useMemo(
+    () => (repliesOn ? { voiceReplies, mutedReplySpeakers } : {}),
+    [repliesOn, voiceReplies, mutedReplySpeakers],
+  );
   const alertScope = useMemo(
     () => ({
       sessions, tasks, reviews, stalls: reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns,
@@ -596,6 +611,7 @@ export function App(): React.JSX.Element {
   // opening Inbox on their item instead of the review modal. This is the one switch the modal's
   // retirement removes.
   const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
+  const editableIntent = resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, featureFlags);
   /** Open Inbox on one session's item: a session-targeted open (`initialSplitKey`). */
   const openInboxOn = useCallback((sessionId: string, reviewId?: string) => {
     setInbox({ focusSessionId: sessionId, sessionTargeted: true, ...(reviewId ? { focusItemId: reviewId } : {}) });
@@ -603,8 +619,10 @@ export function App(): React.JSX.Element {
   /** Where a per-session entry point goes: Inbox on its item under the preview, else the review modal. */
   const openSessionAsks = useCallback((sessionId: string, reviewId?: string) => {
     if (inboxTitleBar) openInboxOn(sessionId, reviewId);
-    else setReviewSessionId(sessionId);
-  }, [inboxTitleBar, openInboxOn, setReviewSessionId]);
+    // The modal opens on the named item when there is one (an intent card's Review link), and on
+    // every pending ask for the session otherwise.
+    else setReviewRequest(reviewId ? { sessionId, questionId: reviewId } : { sessionId });
+  }, [inboxTitleBar, openInboxOn]);
   // The agent report open on screen in the inbox, if any. Held here rather than in a card so there
   // is one answer to "which report is open", which a later voice layer binds "reply" and "mark
   // read" to. Opening a report records that it was opened (once) and never marks it read.
@@ -697,6 +715,37 @@ export function App(): React.JSX.Element {
       },
     };
   }, [openReportId, recordReportOpened, refreshPinned]);
+  // The Replies section's controls. Which Reply is playing is the daemon's speech job, so every
+  // window draws Stop on the same card; Play's disabled reason is asked again as voice state moves.
+  // Reply and follow-up follow the report card's rule, read from the live sessions and resident
+  // runs, and an accepted send clears the card's draft; the daemon removes the row from every window.
+  const playingReplyJob = voice?.speech.job?.purpose === "reply" ? voice.speech.job : null;
+  const replyControls = useMemo<InboxReplyControls>(() => {
+    const result = (outcome: { ok: boolean; error?: string; reason?: string }, fallback: string) =>
+      outcome.ok ? null : outcome.reason ?? outcome.error ?? fallback;
+    const sent = (reply: VoiceReplyItem, text: string, refused: string | null) => {
+      if (refused === null) clearReportDraft(replyDraftKey(reply), text);
+      return refused;
+    };
+    return {
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      onReply: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
+      onFollowUp: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.followUpVoiceReply(reply.id, text), "Could not start the follow-up task")),
+      onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
+      onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
+        ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
+        : result(await api.playVoiceReply(reply.id), "Could not play this reply"),
+      onMute: async (reply: VoiceReplyItem) => result(await api.muteVoiceReplies(reply.author.key), "Could not mute these replies"),
+      playing: (reply: VoiceReplyItem) => (playingReplyJob?.cardId === reply.id ? playingReplyJob : null),
+      voiceRevision: voice,
+      playUnavailable: async (reply: VoiceReplyItem) => {
+        const read = await api.voiceReplyPlayback(reply.id);
+        return read.ok ? read.unavailable : null;
+      },
+    };
+  }, [playingReplyJob, voice, sessions, residentRuns]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -1057,6 +1106,7 @@ export function App(): React.JSX.Element {
     [openSettingsAnchor, refreshSetup],
   );
   const [scoutsTabRequest, setScoutsTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
+  const [intentTabRequest, setIntentTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [workflowsTabRequest, setWorkflowsTabRequest] = useState<{
     sessionId: string;
     nonce: number;
@@ -2548,6 +2598,15 @@ export function App(): React.JSX.Element {
   );
   // The fleet as filtered at the last render, for a voice focus deciding whether its target shows.
   const voiceFocusFleet = useRef<readonly Session[]>([]);
+  /**
+   * Open a resident from the dock (Open, Talk to it). The dock serves Board placement, where the
+   * detail shows a session only while the fleet filter admits it, so a filter that hides the
+   * resident is cleared first, as a voice focus and an inbox deep link clear it.
+   */
+  const openSessionFromDock = useCallback((sessionId: string): void => {
+    if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
+    openSessionOnFleet(sessionId);
+  }, [openSessionOnFleet]);
   const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
     && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
@@ -2966,11 +3025,11 @@ export function App(): React.JSX.Element {
    * whose memo compares the link handler by identity, so a new one per App render re-parsed
    * every open question on every SSE frame.
    */
-  const openSessionPathOnFleet = useCallback((sessionId: string, path: string): void => {
+  const openSessionPathOnFleet = useCallback((sessionId: string, path: string, line?: number | null): void => {
     navigate({ page: "fleet" }, (allowed) => {
       if (!allowed) return;
       setFilter("");
-      openSessionPath(sessionId, path);
+      openSessionPath(sessionId, path, line);
     });
   }, [navigate, openSessionPath]);
 
@@ -3222,6 +3281,7 @@ export function App(): React.JSX.Element {
             residentFields.push(
               RESIDENT_LOOP_CONTROLS_LABEL,
               ...residentLoopActions(mark).map(({ label }) => label),
+              residentMarkOnCall(mark) ? "Talk to it" : null,
               residentLoopFeedback.get(mark.runId)?.error ?? null,
             );
           }
@@ -3480,6 +3540,7 @@ export function App(): React.JSX.Element {
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
+            ...inboxReplies,
           },
     [
       sessions,
@@ -3499,6 +3560,7 @@ export function App(): React.JSX.Element {
       inboxCategories,
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
+      inboxReplies,
     ],
   );
   const attention = useMemo(
@@ -3512,16 +3574,17 @@ export function App(): React.JSX.Element {
             categories: inboxCategories,
             inboxRules: true,
             ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
+            ...inboxReplies,
           })
           : foldWhileDismissalsUnknown(
             alertSettings.reportsInInbox ? reports : undefined,
             sessions,
             mutedReportAuthors,
-            inboxLaunchFailures ? { launchFailureTasks: tasks } : undefined,
+            { ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}), ...inboxReplies },
           )
         : foldAttention(attentionInput),
     [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
-      inboxLaunchFailures, tasks],
+      inboxLaunchFailures, tasks, inboxReplies],
   );
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
@@ -3829,6 +3892,13 @@ export function App(): React.JSX.Element {
       request && request.sessionId !== detailId ? null : request,
     );
   }, [detailId]);
+  // The Intent tab's request is consumed the same way, and also when its preview turns off, so
+  // turning it back on does not replay a request made before.
+  useEffect(() => {
+    setIntentTabRequest((request) =>
+      request && (!editableIntent || request.sessionId !== detailId) ? null : request,
+    );
+  }, [detailId, editableIntent]);
 
   const modalSession = reviewSessionId ? sessions.find((s) => s.id === reviewSessionId) : null;
   const modalReviews = modalSession
@@ -4228,6 +4298,7 @@ export function App(): React.JSX.Element {
     conversationTabRequest,
     workflowsTabRequest,
     scoutsTabRequest,
+    intentTabRequest,
     archivesRevision,
     onOpenScout: (archiveKey, sessionId, producerId) => { navigate({ page: "scouts", archiveKey, filters: { session: sessionId, producer: producerId, kind: "scout" } }); },
     files,
@@ -4751,15 +4822,17 @@ export function App(): React.JSX.Element {
         // this a hold could only be ended with a pointer. Tab order inside the reader is
         // therefore body, then the band's controls, then the tab strip; Shift+Tab walks back to
         // the body. Only while a band is drawn, so every other reader tabs exactly as before.
+        // The Intent tab's controls (Edit, Accept intent as is, Diff, Revert) are walked the same
+        // way, so a keyboard reaches them before the strip moves on to the next tab.
         if ((chord === "Tab" || chord === "shift+Tab") && inReader) {
-          const band = target?.closest(".awaiting-band") ?? null;
+          const band = target?.closest(".awaiting-band, .intent-view") ?? null;
           const onBody = Boolean(target?.matches(".detail-body"));
-          const scope = band ?? (onBody && chord === "Tab" ? target?.closest(".cdetail")?.querySelector(".awaiting-band") : null);
+          const scope = band ?? (onBody && chord === "Tab" ? target?.closest(".cdetail")?.querySelector(".awaiting-band, .intent-view") : null);
           // A collapsed Details keeps its Markdown in the DOM, hidden: a link or button in it cannot
           // take focus, and stepping onto one would leave the keyboard stuck on the summary. Only
           // controls a person can see are on the path, so a closed Details offers its summary alone.
           const controls = scope
-            ? [...scope.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), summary")].filter((el) => {
+            ? [...scope.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), summary, textarea:not([disabled])")].filter((el) => {
                 const closed = el.closest("details:not([open])");
                 return !closed || (el.tagName === "SUMMARY" && el.parentElement === closed);
               })
@@ -5038,6 +5111,16 @@ export function App(): React.JSX.Element {
         setScoutsTabRequest((request) => ({ sessionId: sel.id, nonce: (request?.nonce ?? 0) + 1 }));
         return;
       }
+      // The Intent tab (`editable-intent` preview). Off, the key does nothing, as the
+      // keyboard registry's `featureFlag` promises.
+      if (chord === bindings.sessionIntent && editableIntent) {
+        const sel = selected;
+        if (!sel) return;
+        e.preventDefault();
+        if (layout === "board") setBoardOpen(true);
+        setIntentTabRequest((request) => ({ sessionId: sel.id, nonce: (request?.nonce ?? 0) + 1 }));
+        return;
+      }
       if (chord === bindings.sessionWorkflows) {
         const sel = selected;
         if (!sel) return;
@@ -5193,7 +5276,7 @@ export function App(): React.JSX.Element {
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, openInboxOn]);
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openInboxOn]);
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this
@@ -5439,7 +5522,8 @@ export function App(): React.JSX.Element {
         return result.state === "failed" || result.state === "refused" ? { ok: false, error: result.error } : { ok: true };
       },
     }} /></VoiceHintsContext.Provider>;
-  const history = <RecentlyHeard roster={voiceRoster} mode={voice?.mode ?? "off"} />;
+  const history = <><HeldReplies summary={voice?.callHold} roster={voiceRoster} mode={voice?.mode} />
+    <RecentlyHeard roster={voiceRoster} mode={voice?.mode ?? "off"} /></>;
 
   return (
     <OverlayHost value={overlays}>
@@ -5523,7 +5607,7 @@ export function App(): React.JSX.Element {
             profiles: residentProfiles,
             sessions,
             openRequest: residentsDockRequest,
-            onOpenSession: openSessionOnFleet,
+            onOpenSession: openSessionFromDock,
             onOpenLaunch: openResidentLaunch,
             onManage: () => navigate({ page: "residents" }),
             launcher: residentLauncher,
@@ -5793,9 +5877,11 @@ export function App(): React.JSX.Element {
               shapingSettings={shapingSettings}
               shapingSignIns={shapingSignIns}
               reportMutes={reportMutes}
+              replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
               sessions={sessions}
               residentProfiles={residentProfiles}
+              tasks={tasks}
               category={route.page === "settings" ? route.category : DEFAULT_SETTINGS_CATEGORY}
               onNavigate={(cat) => navigate({ page: "settings", category: cat })}
               // The return leg of the Workflows page's own "Workflow settings →" button:
@@ -5825,6 +5911,11 @@ export function App(): React.JSX.Element {
               onBrowseTours={() => openTourPicker()}
               onStartTour={(tourId) => {
                 startTour(tourId, captureFocusBookmark(document.activeElement));
+              }}
+              // The Intent changes list's way into a session: the fleet, that session, its Intent tab.
+              onOpenSessionIntent={(sessionId) => {
+                focusSession(sessionId);
+                setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
               onOpenForemanProfile={() => navigate({
                 page: "library",
@@ -6190,6 +6281,7 @@ export function App(): React.JSX.Element {
                   onComplete={setCompleteSessionId}
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}
+                  replies={repliesOn ? replyControls : undefined}
                   held={attentionHeld}
                   pinned={pinnedBand}
                   files={files}
@@ -6225,7 +6317,9 @@ export function App(): React.JSX.Element {
                   }}
                   files={files}
                   // The review stays pending; "to review" brings the operator back to decide.
-                  onOpenPath={openSessionPath}
+                  // Fleet-aware, like the Inbox: the modal also opens over Sitrep and other pages,
+                  // and a Fleet filter could otherwise hide the session the file opens in.
+                  onOpenPath={openSessionPathOnFleet}
                 />
               )}
 
@@ -6351,6 +6445,7 @@ export function App(): React.JSX.Element {
                 workflowRunsBySession={workflowRunsBySession}
                 onClose={() => setWorkflowBindingTarget(null)}
                 onRun={openWorkflowRun}
+                onOpenReview={openSessionAsks}
               />
             </>
           )}

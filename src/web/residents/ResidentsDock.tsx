@@ -1,4 +1,5 @@
 import { ResidentLoopControls, ResidentLoopStatusLine } from "./ResidentLoopControls.tsx";
+import { ResidentModeChip } from "./ResidentModeChip.tsx";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import type { Session } from "@shared/types.ts";
@@ -179,6 +180,7 @@ export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
                       <div className="residents-pop-card-head">
                         <ResidentChip mark={mark} title={residentMarkTitle(mark)} />
                         <span className="residents-pop-name"><span className="residents-pop-name-text">{mark.name}</span></span>
+                        <ResidentModeChip loop={run.settings.loop} />
                         <span className="residents-pop-state residents-pop-pill" style={{ "--tone": `var(--${state.tone})` } as CSSProperties}>
                           <span className="residents-pop-dot" aria-hidden />
                           {state.label}
@@ -201,7 +203,11 @@ export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
                       </div>
                       <ResidentLoopStatusLine loop={run} session={session} tags />
                       <div className="residents-pop-card-foot">
-                        <ResidentLoopControls mark={mark} />
+                        <ResidentLoopControls mark={mark} sessionId={session?.id ?? null} onTalk={() => {
+                          if (!session) return;
+                          setOpen(false);
+                          props.onOpenSession(session.id);
+                        }} />
                         <span className="residents-pop-spacer" aria-hidden />
                         {session && (mark.controlOtherSessions || session.sessionControlEnabled === true || session.sessionInspectionOnly === true) && (
                           <ResidentControlStatus session={session} name={mark.name} badge />

@@ -30,7 +30,7 @@ async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
-  await expect(flags.getByText("Give each Claude and Codex session Mission Control starts or resumes its enabled skills from a private folder of its own.", { exact: false })).toBeVisible();
+  await expect(flags.getByText("Give each Claude, Codex, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own.", { exact: false })).toBeVisible();
   const row = flags.getByRole("button", { name: /^Session-scoped skills:/ });
   await expect(row).toHaveAttribute("aria-pressed", "false");
   await row.click();

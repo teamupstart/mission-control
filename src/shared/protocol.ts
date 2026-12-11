@@ -8,6 +8,7 @@ import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MA
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
+import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
@@ -774,6 +775,12 @@ export const CreateReviewSchema = z
     message: "kind 'input' carries at most one decision",
     path: ["decisions"],
   })
+  // Reserved for intent cards, which Mission Control files itself (`fileIntentProposal`): a review
+  // carrying it is read as a card, so no caller may file one.
+  .refine((r) => !r.decisions?.some((d) => d.id === INTENT_PROPOSAL_DECISION), {
+    message: `decision id '${INTENT_PROPOSAL_DECISION}' is reserved for Mission Control's intent cards`,
+    path: ["decisions"],
+  })
   .superRefine((r, ctx) => {
     if (r.kind !== "input") return;
     const decision = r.decisions?.[0];
@@ -1136,6 +1143,15 @@ export const ResolveReviewSchema = z.object({
    * only beside `action: "answer"`.
    */
   approveFutureBundles: z.boolean().optional(),
+  /**
+   * An intent card's answer (docs/plans/editable-intent, plan section 4): the text in the card's
+   * box, which **Accept** applies. Checked against `INTENT_MAX` when parsed (declared further down).
+   */
+  intentText: z.string().refine((text) => text.length <= INTENT_MAX, "The intent is too long.").optional(),
+  /** "Stop asking about intent changes for this task", ticked on an intent card. Honoured with either answer. */
+  stopAskingIntent: z.boolean().optional(),
+  /** The request id of a desktop click armed for the card's session (contract C7). Labels the surface only. */
+  intentClick: z.uuid().optional(),
 }).transform((resolution) => ({
   ...resolution,
   response: resolution.action === "dismiss" ? null : resolution.response,
@@ -4052,6 +4068,7 @@ const WorktreeOwnerTargetSchema = z
 export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recover"), slotId: WorktreeStableIdSchema }).strict(),
   z.object({ action: z.literal("return"), slotId: WorktreeStableIdSchema }).strict(),
+  z.object({ action: z.literal("rebuildLayer"), slotId: WorktreeStableIdSchema }).strict(),
   z
     .object({
       action: z.literal("prune"),
@@ -6050,6 +6067,58 @@ export interface ForemanLeaseResult {
 
 /** Cap on an item's intent: it gets typed into a pane, so it can't be unbounded. */
 export const INTENT_MAX = 8000;
+
+/**
+ * `PUT /api/sessions/:id/intent` (docs/plans/editable-intent, plan section 2): replace a session's
+ * intent with `objective`, or revert the change `revertChangeId` names. Either is refused unless
+ * `expectedObjectiveVersion` is still the Goal's. `intentClick` is the request id of a desktop click
+ * armed for this session (contract C7); it labels the change `desktop` and authorizes nothing.
+ * `mctl` sends the same body, without `intentClick`, to `POST /dispatch/tasks/:taskId/intent`.
+ */
+const IntentEditBase = {
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  /**
+   * The id of the newest History row when the draft was opened, or null for none. Optional; when
+   * given, an edit is refused as stale unless it still names the newest row, which also catches a
+   * text change that kept the version and a rebound conversation that restarted at version 1.
+   */
+  expectedChangeId: z.number().int().positive().nullable().optional(),
+  intentClick: z.uuid().optional(),
+};
+export const IntentEditSchema = z.union([
+  z.strictObject({ objective: z.string().max(INTENT_MAX), ...IntentEditBase }),
+  z.strictObject({ revertChangeId: z.number().int().positive(), ...IntentEditBase }),
+]);
+export type IntentEdit = z.infer<typeof IntentEditSchema>;
+
+/**
+ * `PUT /api/tasks/:id/intent-stop-asking` (plan section 5): turn the task's stop-asking grant on or
+ * off. `sessionId` names the conversation whose History records the change; `intentClick` labels a
+ * desktop click (contract C7). `mctl` sends `{ enabled }` to `POST /dispatch/tasks/:taskId/intent-stop-asking`.
+ */
+export const IntentStopAskingSchema = z.strictObject({
+  enabled: z.boolean(),
+  sessionId: z.string().min(1).max(200),
+  intentClick: z.uuid().optional(),
+});
+export type IntentStopAskingRequest = z.infer<typeof IntentStopAskingSchema>;
+export const DispatchIntentStopAskingSchema = z.strictObject({ enabled: z.boolean() });
+
+/** The most a session's reason for proposing an intent change may hold. */
+export const INTENT_PROPOSAL_REASON_MAX = 2000;
+
+/** `POST /mcp/intent/read`: the calling session's own intent (`get_intent`). */
+export const McpIntentReadSchema = z.object({
+  env: EnvSchema,
+  sessionId: z.string().nullable().optional().default(null),
+  cwd: z.string().nullable().optional().default(null),
+});
+
+/** `POST /mcp/intent/propose`: the calling session proposes a new intent (`propose_intent_change`). */
+export const McpIntentProposeSchema = McpIntentReadSchema.extend({
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+  reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX),
+});
 
 /**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -
@@ -8617,6 +8686,7 @@ export const WorkflowCheckOutcomeSchema = z.object({
   timeoutMs: z.number().int().min(WORKFLOW_COMMAND_TIMEOUT_MIN_MS)
     .max(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).nullable().optional().default(null),
   note: z.string().min(1).max(WORKFLOW_EXECUTION_LIMITS.verdictSummary),
+  handBack: z.object({ ok: z.literal(false), reason: z.string().max(2_000) }).optional(),
 });
 
 export const ReadWorkflowCommandOutputSchema = z.object({

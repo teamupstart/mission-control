@@ -428,3 +428,13 @@ test("a call sign the recognizer splits into two words routes to it, never to a 
   // The resend grammar reads the recipient the same way.
   assert.deepEqual(decide("resend that to bug fix", ["Bugfix", "Buck"]), { kind: "resend", recipient: { kind: "one", target: bugfix, match: "exact" } });
 });
+
+test("a repeated call sign stays in the message, so a verb-like name keeps its verb", () => {
+  for (const [text, names, body] of [
+    ["Deploy, deploy to staging", ["Deploy"], "deploy to staging"],
+    ["Test test the build", ["Test"], "test the build"],
+    ["Steve Steve first one A", ["Steve"], "Steve first one A"],
+  ] as const) {
+    assert.deepEqual(route(text, [...names]), { kind: "addressed", target: agent(names[0]), match: "exact", text: body, pauseMs: null }, text);
+  }
+});

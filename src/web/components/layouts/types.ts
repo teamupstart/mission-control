@@ -164,6 +164,8 @@ export interface SessionViewProps {
    * carry one: the request is consumed by a mounted detail, not stored as a tab preference.
    */
   scoutsTabRequest?: { sessionId: string; nonce: number } | null;
+  /** One-shot request from the session-intent shortcut to reveal a session's Intent tab. */
+  intentTabRequest?: { sessionId: string; nonce: number } | null;
   archivesRevision?: number;
   onOpenScout?: (archiveKey: string, sessionId: string, producerId: string) => void;
   workflowsTabRequest: { sessionId: string; nonce: number } | null;

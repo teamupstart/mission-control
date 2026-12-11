@@ -56,16 +56,19 @@ export function voiceToken(daemon: VoiceDaemon): string {
 /**
  * Report the desktop shortcut's current state to the daemon without a native keyboard. `keyAt`
  * dates the key event; a repeat that keeps it is the same hold or release, not a new one.
+ * `callActive` is the desktop's reading that another app is using the microphone. `undelivered`
+ * says the desktop could not hand the held press to the listener's private hold pipe.
  */
 export async function reportVoiceHold(
-  daemon: VoiceDaemon, state: VoiceState, held: boolean, keyAt = voiceHostTimeUs(),
+  daemon: VoiceDaemon, state: VoiceState, held: boolean, keyAt = voiceHostTimeUs(), callActive = false, undelivered = false,
 ): Promise<void> {
   const response = await fetch(daemon.baseURL + "/voice/shell-report", {
     method: "POST", headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon) },
     body: JSON.stringify({
       registeredHotkey: state.configuredHotkey, pushToTalkSession: state.pushToTalkSession,
-      capabilities: { hotkey: { available: true } }, reportedAtHostUs: Math.max(keyAt, voiceHostTimeUs()), pushToTalk: held,
+      capabilities: { hotkey: { available: true } }, reportedAtHostUs: Math.max(keyAt, voiceHostTimeUs()), pushToTalk: held, callActive,
       ...(held ? { pushToTalkPressedAtHostUs: keyAt } : { pushToTalkReleasedAtHostUs: keyAt }),
+      ...(held && undelivered && { pushToTalkUndelivered: true }),
     }),
   });
   if (!response.ok) throw new VoiceShortcutReportError(response.status, await response.text());
@@ -89,8 +92,14 @@ function refusedWhileVoiceOff(error: unknown): boolean {
 }
 
 export interface VoiceShortcut {
-  /** Press (`true`) or release the shortcut, optionally under a newer Push-to-talk session. */
-  set(held: boolean, state?: VoiceState): Promise<void>;
+  /**
+   * Press (`true`) or release the shortcut, optionally under a newer Push-to-talk session.
+   * Resolves to the key event's host time, which dates a direct hold's press or release.
+   * `undelivered` reports a press the desktop could not hand to the listener, as the shell does.
+   */
+  set(held: boolean, state?: VoiceState, undelivered?: boolean): Promise<number>;
+  /** Report another app starting or stopping microphone input, keeping the key state. */
+  call(active: boolean): Promise<void>;
   /** Stop reporting. The daemon reads the shortcut as unconfirmed once the last report lapses. */
   stop(): void;
 }
@@ -101,12 +110,13 @@ export interface VoiceShortcut {
  * than `VOICE_SHELL_REPORT_LAPSE_MS`. Stop it in the test's teardown.
  */
 export async function beVoiceShortcut(daemon: VoiceDaemon, state: VoiceState): Promise<VoiceShortcut> {
-  let current = { state, held: false, keyAt: voiceHostTimeUs() };
+  let current = { state, held: false, keyAt: voiceHostTimeUs(), undelivered: false };
+  let callActive = false;
   let stopped = false;
   const timer = setInterval(() => {
     if (stopped) return;
-    const { state, held, keyAt } = current;
-    void reportVoiceHold(daemon, state, held, keyAt).catch((error: unknown) => {
+    const { state, held, keyAt, undelivered } = current;
+    void reportVoiceHold(daemon, state, held, keyAt, callActive, undelivered).catch((error: unknown) => {
       // Two refusals are expected: a spec may switch the `voice` flag off while the shortcut
       // stands, and a report still in flight at `stop()` can meet the daemon's teardown.
       if (stopped || refusedWhileVoiceOff(error)) return;
@@ -118,9 +128,14 @@ export async function beVoiceShortcut(daemon: VoiceDaemon, state: VoiceState): P
     });
   }, 5000);
   const shortcut: VoiceShortcut = {
-    async set(held, next = current.state) {
-      current = { state: next, held, keyAt: voiceHostTimeUs() };
-      await reportVoiceHold(daemon, next, held, current.keyAt);
+    async set(held, next = current.state, undelivered = false) {
+      current = { state: next, held, keyAt: voiceHostTimeUs(), undelivered: held && undelivered };
+      await reportVoiceHold(daemon, next, held, current.keyAt, callActive, current.undelivered);
+      return current.keyAt;
+    },
+    async call(active) {
+      callActive = active;
+      await reportVoiceHold(daemon, current.state, current.held, current.keyAt, callActive, current.undelivered);
     },
     stop() {
       stopped = true;
@@ -197,12 +212,15 @@ export function postAsListener(daemon: VoiceDaemon, path: string, body: unknown)
     headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId } });
 }
 
-/** Submit a short, released local hold under the grant already served to the fixture listener. */
-export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string) {
-  const press = voiceHostTimeUs();
+/**
+ * Submit a short, released local hold under the grant already served to the fixture listener.
+ * `keys` dates it by a press and release the shortcut reported; without it the hold is its own.
+ */
+export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string, keys?: { press: number; release: number }) {
   const capturedAt = Date.now();
-  await delay(100);
-  const release = voiceHostTimeUs();
+  const press = keys?.press ?? voiceHostTimeUs();
+  if (!keys) await delay(100);
+  const release = keys?.release ?? voiceHostTimeUs();
   const response = await fetch(daemon.baseURL + "/voice/utterances?revision=" + grant + ":" + press, {
     method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId,
@@ -496,7 +514,10 @@ export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
 }
 
 /** A supervised player that follows the same long poll as a real listener. */
-export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean; systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"] } = {}) {
+export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
+  systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"];
+  /** Advertise `audioParts` and play multi-part jobs as the macOS listener does: in order, one held job, `part-ended` between parts. */
+  audioParts?: boolean } = {}) {
   const supervisor = fixtureVoiceSupervisor("dev");
   const { instance } = supervisor;
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon),
@@ -513,7 +534,8 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
     body: JSON.stringify({ instance, state }), signal: AbortSignal.timeout(5000),
   }));
   const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO, speech: { audio: options.audio ?? true,
-    systemVoices: options.systemVoices ?? [{ id: "fixture", name: "Fixture", language: "en-US", quality: "enhanced" }] } }, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
+    systemVoices: options.systemVoices ?? [{ id: "fixture", name: "Fixture", language: "en-US", quality: "enhanced" }],
+    ...(options.audioParts && { audioParts: true }) } }, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
   try {
     if (!await supervise("started")) throw new Error("Fixture supervisor could not announce the listener.");
     if (!await hello()) throw new Error("Fixture listener hello was refused.");
@@ -537,6 +559,10 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   let lastAudio: Uint8Array | null = null;
   let audioCount = 0;
   let acceptedStarts = 0;
+  /** Every part of a multi-part job this player fetched, in order: the job, its part and its WAV. */
+  const parts: Array<{ id: string; part: number; audio: Uint8Array }> = [];
+  /** The multi-part job playing now, and the last of its parts that ended: a repeated directive never replays it. */
+  let partOf: { id: string; part: number; last: boolean } | null = null;
   const event = async (type: "started" | "ended", outcome?: "finished" | "stopped" | "failed") => {
     if (!current) throw new Error("Fixture has no speech job.");
     const id = current;
@@ -556,8 +582,15 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   };
   const end = async (outcome: "finished" | "stopped" | "failed" = "finished") => {
     playing = false;
+    // A multi-part job ends with its last part; any earlier part that finished hands over to the next.
+    if (outcome === "finished" && partOf && !partOf.last) {
+      const response = await post("/voice/speech/jobs/" + partOf.id + "/events", { type: "part-ended", part: partOf.part });
+      await response.body?.cancel();
+      return;
+    }
     await event("ended", outcome);
     current = null;
+    partOf = null;
   };
   async function follow() {
     let revision: string | undefined;
@@ -581,11 +614,19 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
       if ("stop" in speak) {
         if (!options.ignoreStop) await end("stopped");
       } else if (!playing && !options.delayStart) {
+        const part = speak.kind === "audio" ? speak.part : undefined;
+        // The directive for a part that already ended is repeated until the next part is ready.
+        if (part !== undefined && partOf?.id === speak.id && part <= partOf.part) continue;
         if (speak.kind === "audio") {
-          const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio", { headers, signal: controller.signal });
+          const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio" + (part === undefined ? "" : "?part=" + part),
+            { headers, signal: controller.signal });
           if (!audio.ok) continue; // Stop may have raced the audio fetch.
           lastAudio = new Uint8Array(await audio.arrayBuffer());
           audioCount++;
+          if (part !== undefined) {
+            parts.push({ id: speak.id, part, audio: lastAudio });
+            partOf = { id: speak.id, part, last: speak.last === true };
+          }
         }
         if (await start() && !options.holdPlayback) await end();
       }
@@ -596,6 +637,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   return {
     poll, start, end, get playing() { return playing; }, get capturing() { return capturing; },
     get lastAudio() { return lastAudio; }, get audioCount() { return audioCount; }, get acceptedStarts() { return acceptedStarts; },
+    get parts() { return parts; },
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {

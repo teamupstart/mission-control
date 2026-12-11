@@ -17,6 +17,7 @@ import {
 } from "../lib/voice-practice.ts";
 import { tourStageContent } from "../tour/content.ts";
 import { VOICE_PRACTICE_STEPS, type VoicePracticeStepId } from "../tour/tours/voice-practice.ts";
+import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -428,6 +429,7 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
           <p className="vp-status" role="status">Waiting for {names.absent} to stop…</p>
         )}
         <p className="vp-coach">{description}</p>
+        <PracticeNameHolders tasks={tasks} />
         {shown === "cancel" && cancelWindow && !cancelWindow.enabled && (
           <p className="vp-note">The cancel window is off in Settings &gt; Voice, so messages send at once and there is nothing to cancel. Turn it on, or skip this step.</p>
         )}

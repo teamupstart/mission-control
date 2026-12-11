@@ -63,8 +63,10 @@ export interface SessionSkillsLaunch {
   /** Argv for a `launch-args` runtime. */
   args: readonly string[];
   /**
-   * The folder an embedded runtime is handed: the bundle root for an `sdk-option` runtime, the
-   * bundle's skills folder for an `app-server-roots` one. Null otherwise.
+   * The folder an embedded runtime or a launch's private home is handed: the bundle root for an
+   * `sdk-option` runtime or the `gemini-cli-home` overlay, which links its skills into the
+   * launch's private home; the bundle's skills folder for an `app-server-roots` one. Null
+   * otherwise.
    */
   directory: string | null;
   /** Environment for a `home-overlay` runtime: the private home it runs with. Absent: none. */
@@ -172,12 +174,18 @@ export function prepareSessionSkills(
       case "app-server-roots":
         return { ...NOTHING, directory: join(root, ...spec.layout.skills), skills, problems };
       case "home-overlay":
-        // Named by the harness's capability; a second overlay becomes a second case here.
+        // Named by the harness's capability: Codex's private home is built here, from the bundle
+        // root itself; Gemini CLI's is built by its launch, which is handed the bundle root.
         switch (delivery.overlay) {
           case "codex-home":
             return { ...NOTHING, env: prepareCodexSessionHome(root), skills, problems };
+          case "gemini-cli-home":
+            return { ...NOTHING, directory: root, skills, problems };
         }
     }
+    // A runtime shape this phase does not launch: nothing carries the folder, so it must not stay.
+    discardSessionBundle(bundle.key);
+    return { ...NOTHING, problems };
   } catch (err) {
     const problem = `couldn't prepare session skills for this ${agent} launch: ${err instanceof Error ? err.message : String(err)}`;
     console.error("[skills]", problem);

@@ -544,9 +544,14 @@ compares retained parent entries and includes deletions; a boundary remains expl
 Each attempt allows 128 calls and 32 MiB of serialized successful results. Persona repository
 attempts have a 15-minute ceiling. Local Inspector repository access shares the Inspector
 Command deadline (20 minutes by default). Per-call defaults are 1 MiB, 100 items and 10 seconds.
-Blob/command buffering is also bounded at 1 MiB. A direct read of a larger blob returns `budget_exhausted`, even for a small
-requested window. Search skips oversized, binary and invalid UTF-8 blobs. Diffs report
-those paths as metadata. A missing allowed blob still fails the query. A result that
+The per-call byte limit applies to what a call returns, not to the size of the file it reads.
+The reader loads a blob up to 64 MiB, the largest object capture admits, then scrubs the
+whole text and cuts the requested line or byte window from it. A small window into a large
+file is served with the same coordinates, handles and paging as any other read. Other Git
+command output stays bounded at 1 MiB. A blob over 64 MiB returns `oversized`, which fails
+only that call: the review continues and still needs a usable query.
+Search skips oversized, binary and invalid UTF-8 blobs. Diffs report those paths as
+metadata. A missing allowed blob still fails the query. A result that
 cannot fit one item fails explicitly. Partial pages carry a
 limit and HMAC cursor bound to the snapshot, operation, normalized request and policy. Cursors
 cannot cross attempts. When a call times out after making progress, search resumes at the
@@ -655,6 +660,15 @@ reader tests run without provider binaries. `npm run smoke` verifies both built 
 
 ## Provider sign-in
 
-Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each attempt gets a private Codex home with access and identity tokens. Refresh and rotation stay with the original CLI. The repository MCP receives a scrubbed environment.
+Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each workload reads the login again and copies only its access token, with identity tokens for Codex, into a private home. Refresh and rotation stay with the original CLI, and the refresh token is never copied. A copy cannot be refreshed, so a login that expires before the review's deadline is not copied and the review does not start. The message says the login has expired or expires too soon, and asks you to open Claude Code (or Codex) so it refreshes the login, or to sign in again. The repository MCP receives a scrubbed environment.
+
+A copied access token can be revoked while a review runs, because another Claude Code or Codex process refreshed the login after the copy. The login itself is still healthy. When the provider refuses a copy after it started, the Local Inspector reads the login again and runs the review once more, in the same attempt and before the same deadline. Both workloads share the attempt's one execution, which is spent only if a provider returns. A retry that succeeds adds a **Local inspector login refreshed** line to the run timeline and raises no operator card. The review keeps a digest of each refused copy, never the token, and does not send a refused copy again:
+
+- If the fresh read returns the same rejected login, the stage blocks without a second launch. The message says the login this review copied was rejected and a fresh read returned the same credential, and asks you to open Claude Code and sign in again with `/login`, or run `codex login`.
+- If a daemon credential such as `ANTHROPIC_API_KEY` was refused, the message names that variable. Configure a valid one.
+- If the fresh read finds a login that has expired or expires before the deadline, the stage says so and asks you to open the provider's CLI so it refreshes the login.
+- If the fresh read finds no login, or the provider also refuses the fresh copy, the stage asks you to sign in or configure a daemon credential.
+
+Personas with read access do not retry yet. Their refusal asks you to sign in.
 
 If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.

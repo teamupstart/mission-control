@@ -181,7 +181,7 @@ async function launchResident(daemon: DaemonHandle, name: string): Promise<{ pro
     identity: { name }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: `launch-${name.toLowerCase().replace(/\W+/g, "-")}` });
   await expect.poll(() => liveResident(daemon)?.loop_state, { timeout: 60_000 }).toBe("waiting");

@@ -3,7 +3,7 @@ import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { beListener, beVoiceShortcut, enableVoice, type VoiceShortcut } from "../fixtures/voice.ts";
+import { beListener, beVoiceShortcut, enableVoice, listenerDirective, type VoiceShortcut } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
@@ -52,7 +52,7 @@ async function launchResident(daemon: DaemonHandle): Promise<ResidentProfile> {
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
     // A long cadence keeps the resident waiting between steps instead of iterating under the test.
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "launch-ptt-names" });
   await expect.poll(() => waitingResidents(daemon), { timeout: 60_000 }).toBe(1);
@@ -141,6 +141,8 @@ test("Always-on and a held Push-to-talk shortcut keep the session title with its
     const state = await voiceState(daemon);
     expect(state.pushToTalkSession, "the dedicated mode opens a shortcut session").toBeTruthy();
     shortcut = await beVoiceShortcut(daemon, state);
+    // A real listener polls its directive right after its hello; without one no hold can capture.
+    await listenerDirective(daemon);
     for (const [index, phase] of (["waiting", "held", "released"] as const).entries()) {
       const held = phase === "held";
       await shortcut.set(held);
@@ -216,6 +218,8 @@ test("the Residents drawer keeps a quoted reference name in Push-to-talk between
 
     await request(daemon, "/api/voice/config", { listeningMode: "push-to-talk" }, "PUT");
     shortcut = await beVoiceShortcut(daemon, await voiceState(daemon));
+    // A real listener polls its directive right after its hello; without one no hold can capture.
+    await listenerDirective(daemon);
     for (const held of [false, true, false]) {
       await shortcut.set(held);
       await expect(status).toContainText(held ? "Listening while held" : "Waiting for hotkey");

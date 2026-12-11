@@ -8686,6 +8686,7 @@ export const WorkflowCheckOutcomeSchema = z.object({
   timeoutMs: z.number().int().min(WORKFLOW_COMMAND_TIMEOUT_MIN_MS)
     .max(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).nullable().optional().default(null),
   note: z.string().min(1).max(WORKFLOW_EXECUTION_LIMITS.verdictSummary),
+  handBack: z.object({ ok: z.literal(false), reason: z.string().max(2_000) }).optional(),
 });
 
 export const ReadWorkflowCommandOutputSchema = z.object({

@@ -178,10 +178,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Copilot's docs lookup adds POST /mcp/copilot/docs/search and POST /mcp/copilot/docs/read,
   // which answer 404 with `copilot` off.
   // The bundled setup skill adds a `setup` entry to GET /api/skills's skill list (no new route).
+  // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
+  // Repository field resolves to, for the editor's hint (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 574);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "bd49df12b2164ae135476c5c589f1141f9472b3976618488e29fe3e764a0437b");
+    "aaacdb2c1e25eb5653b1b38c4734c3b75daa6ee70fb9e265484c257544edd8c5");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -431,13 +431,12 @@ test("a run that ends right after it starts counts as a failure rather than rela
   assert.equal(s.pending()[0]?.ms, COPILOT_RETRY_DELAYS_MS[0]);
 });
 
-test("a restart followed by the relaunch timer leaves exactly one run, and completes the old task", async () => {
+test("a restart completes the replaced run's task and leaves exactly one run", async () => {
   const h = harness();
   const s = supervise(h);
   s.supervisor.start();
   await settle();
   const first = liveRuns()[0]!;
-  // The run ends on its own, arming the relaunch, and an operator restart lands first.
   clock += COPILOT_SHORT_RUN_MS + 1;
   const restarted = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
   assert.deepEqual(restarted, { ok: true });
@@ -446,11 +445,84 @@ test("a restart followed by the relaunch timer leaves exactly one run, and compl
   assert.notEqual(liveRuns()[0]!.id, first.id);
   assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
   assert.equal(s.completed.length, 1, "the replaced run's task is completed, not left for the operator");
-  // Any timer still pending finds the live run and launches nothing.
-  for (const timer of s.pending()) { timer.cleared = true; timer.fn(); }
+});
+
+test("a restart while the relaunch timer is armed cancels it, so only one replacement starts", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  // The run ends on its own after a healthy stretch, which arms the relaunch.
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  h.residents.endRun(first.id);
+  await settle();
+  assert.equal(liveRuns().length, 0);
+  const armed = s.pending();
+  assert.equal(armed.length, 1);
+  assert.equal(armed[0]!.ms, COPILOT_RELAUNCH_DELAY_MS);
+  // An operator restart lands before the timer fires.
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.equal(armed[0]!.cleared, true, "the restart cancelled the armed relaunch");
+  assert.equal(s.pending().length, 0);
+  // Even a timer that fires late finds the live run and launches nothing.
+  armed[0]!.fn();
   await settle();
   assert.equal(liveRuns().length, 1);
   assert.equal(runs().length, 2);
+});
+
+test("a restart whose replacement is refused answers the refusal, and its retry stays scheduled", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  h.mode.current = "fail";
+  const restarted = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+  assert.equal(restarted.ok, false);
+  assert.match(!restarted.ok ? restarted.error : "", /not found on PATH/);
+  await settle();
+  assert.equal(liveRuns().length, 0);
+  assert.equal(s.pending()[0]?.ms, COPILOT_RETRY_DELAYS_MS[0], "the background retry is still scheduled");
+});
+
+test("a restart for a revision the profile has moved past ends nothing", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  const revision = store.getResidentProfile(COPILOT_PROFILE_ID)!.revision;
+  const refused = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id, expectedRevision: revision - 1 });
+  assert.equal(refused.ok, false);
+  assert.match(!refused.ok ? refused.error : "", /now at revision/);
+  assert.equal(liveRuns()[0]?.id, first.id);
+  assert.equal(s.completed.length, 0);
+  // Naming the current revision restarts it.
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id, expectedRevision: revision }), { ok: true });
+  await settle();
+  assert.notEqual(liveRuns()[0]?.id, first.id);
+});
+
+test("an idle action checks again on its turn: a flag turned back on keeps the run", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  const internals = s.supervisor as unknown as { waitingForIdle: "complete" | "restart" | null; tryIdleAction(): void };
+  // The run looked idle with the flag off, so its completion was queued...
+  setFlag(false);
+  internals.waitingForIdle = "complete";
+  internals.tryIdleAction();
+  // ...and the flag came back on before that completion's turn.
+  setFlag(true);
+  await settle();
+  assert.equal(liveRuns()[0]?.id, run.id);
+  assert.equal(s.completed.length, 0);
 });
 
 test("two restarts of the same run leave its first replacement running", async () => {

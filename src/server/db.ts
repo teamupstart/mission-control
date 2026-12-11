@@ -6949,31 +6949,41 @@ function migrateIntentProposals(d: DatabaseSync): void {
  *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
  *   version and Persona guidance) the live run launched with.
  *
- * Additive: an upgraded database gains two empty tables and a NULL column.
+ * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
  */
 function migrateSystemResidents(d: DatabaseSync): void {
-  d.exec(`
-    CREATE TABLE IF NOT EXISTS resident_profile_overrides (
-      profile_id     TEXT PRIMARY KEY NOT NULL,
-      overrides_json TEXT NOT NULL,
-      revision       INTEGER NOT NULL,
-      updated_at     INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS system_resident_supervision (
-      profile_id      TEXT PRIMARY KEY NOT NULL,
-      request_id      TEXT,
-      request_reason  TEXT,
-      failures        INTEGER NOT NULL DEFAULT 0,
-      stopped_reason  TEXT,
-      stopped_at      INTEGER,
-      run_id          TEXT,
-      run_digest_hash TEXT,
-      updated_at      INTEGER NOT NULL
-    );
-  `);
-  addColumn(d, "resident_runs", "system_live_slot", "TEXT");
-  d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
-    ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
+  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS resident_profile_overrides (
+        profile_id     TEXT PRIMARY KEY NOT NULL,
+        overrides_json TEXT NOT NULL,
+        revision       INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS system_resident_supervision (
+        profile_id      TEXT PRIMARY KEY NOT NULL,
+        request_id      TEXT,
+        request_reason  TEXT,
+        failures        INTEGER NOT NULL DEFAULT 0,
+        stopped_reason  TEXT,
+        stopped_at      INTEGER,
+        run_id          TEXT,
+        run_digest_hash TEXT,
+        updated_at      INTEGER NOT NULL
+      );
+    `);
+    addColumn(d, "resident_runs", "system_live_slot", "TEXT");
+    d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
+      ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 }
 
 /**

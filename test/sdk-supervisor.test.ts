@@ -417,7 +417,11 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.deepEqual(fake.calls[0]?.preapprovedMissionTools, copilotRequirementTools());
   await original.stopAll();
   // A restore re-derives the list from the run, so a resumed Copilot is no less limited.
-  const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const verified: string[][] = [];
+  const restored = new SdkSupervisor(new Registry(), {
+    ...MISSION_TEST_MCP_DEPS,
+    verifyMissionMcpTools: async (tools: readonly string[]) => { verified.push([...tools]); return { ok: true as const }; },
+  });
   t.after(() => restored.stopAll());
   await restored.restore();
   const resumed = fake.calls.find((call) => call.resume === "copilot-thread");
@@ -425,6 +429,8 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.deepEqual(resumed.builtinTools, []);
   assert.equal(resumed.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
   assert.deepEqual(resumed.preapprovedMissionTools, copilotRequirementTools());
+  // Its resume checks the bundle publishes Copilot's own tools too, not only the input tools.
+  assert.ok(verified.some((tools) => copilotRequirementTools().every((tool) => tools.includes(tool))), JSON.stringify(verified));
   await restored.stopAll();
 
   const before = fake.calls.length;

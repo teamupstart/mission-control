@@ -100,7 +100,10 @@ export function registerResidentLoopRoutes(app: Hono, deps: {
             if (sessionControlCallerRefusal(c) !== null) throw new ResidentLoopRefusal("Only the operator can restart this resident.");
             if (!deps.copilot) throw new ResidentLoopRefusal(SYSTEM_RESIDENT_LAUNCH_REFUSAL);
             liveRun(id);
-            const restarted = await deps.copilot.restartSystemResident(stored.run.profileId, "restart", { runId: id });
+            const restarted = await deps.copilot.restartSystemResident(stored.run.profileId, "restart", {
+              runId: id,
+              ...(body.data.expectedRevision !== undefined ? { expectedRevision: body.data.expectedRevision } : {}),
+            });
             if (!restarted.ok) throw new ResidentLoopRefusal(restarted.error);
             return c.json({ ok: true });
           }

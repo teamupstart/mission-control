@@ -1904,14 +1904,20 @@ export class SdkSupervisor {
     // completed - says nothing about the bundle a rebuild or a calmer boot will find, so the
     // row is DEFERRED: left `suspended` for the next restore rather than failed and evicted.
     if (capabilitiesFor(row.agent).missionTools?.mechanism === "mcp-client") {
-      const ask = "this session requires Mission Control's request_input and request_plan_decisions tools, but";
+      // A system resident also needs its own tools, which its standing instructions direct it to
+      // use. A harness it cannot run on is still a system resident here; its launch refuses below.
+      const systemResident = await residentBuiltinToolsForTask(row.agent, row.taskId).then((tools) => tools !== undefined, () => true);
+      const required = systemResident ? [...new Set([...OPERATOR_INPUT_TOOLS, ...copilotRequirementTools()])] : OPERATOR_INPUT_TOOLS;
+      const ask = systemResident
+        ? `this session requires Mission Control's ${required.join(", ")} tools, but`
+        : "this session requires Mission Control's request_input and request_plan_decisions tools, but";
       if (!mcp) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be resolved for the resume - rebuild with: npm run build`);
       }
       let published: Awaited<ReturnType<typeof verifyMissionMcpTools>>;
       try {
-        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(OPERATOR_INPUT_TOOLS, mcp);
+        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(required, mcp);
       } catch (error) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be checked: ${error instanceof Error ? error.message : String(error)}`);

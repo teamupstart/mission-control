@@ -1006,6 +1006,16 @@ export class ResidentManager {
     return this.answer(identity.id);
   }
 
+  /**
+   * A launch's answer once its settlement has finished: launched or failed, or still pending when
+   * no settlement is running in this daemon (one a restart interrupted). For a model-fallback move,
+   * which ends the run it replaces only once the replacement has launched.
+   */
+  async settledLaunch(runId: string): Promise<ResidentLaunchOutcome> {
+    await this.settling.get(runId)?.catch(() => {});
+    return this.answer(runId);
+  }
+
   /** Read the run back and answer by its launch state. */
   private answer(runId: string): ResidentLaunchOutcome {
     const stored = getResidentRun(runId);

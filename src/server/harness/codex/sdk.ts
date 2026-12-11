@@ -33,7 +33,7 @@ import type {
   SessionRequestAnswer,
 } from "../types.ts";
 import { AppServerClient } from "./app-server/client.ts";
-import { isProviderCapacityMessage, isTokenExhaustion, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import { isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import type {
   AskForApproval,
   ApprovalsReviewer,
@@ -1386,7 +1386,7 @@ const CODEX_USAGE_EXHAUSTED = new Set([
 
 /**
  * The usage exhaustion a Codex turn error describes, or null: a structured spend or usage limit,
- * or a message `isTokenExhaustion` reads as one and `isUsageExhaustion` narrows to the account.
+ * or a message `isUsageExhaustion` reads as the account out of usage.
  * A context-window overflow is never usage exhaustion.
  */
 export function codexExhaustionFailure(error: TurnError | null | undefined): SdkTurnFailure | null {
@@ -1394,7 +1394,7 @@ export function codexExhaustionFailure(error: TurnError | null | undefined): Sdk
   const said = error.message?.trim() ?? "";
   const info = typeof error.codexErrorInfo === "string" ? error.codexErrorInfo : null;
   if (info === "contextWindowExceeded") return null;
-  if ((info && CODEX_USAGE_EXHAUSTED.has(info)) || (said && isTokenExhaustion(said) && isUsageExhaustion(said))) {
+  if ((info && CODEX_USAGE_EXHAUSTED.has(info)) || (said && isUsageExhaustion(said))) {
     return { kind: "exhausted", message: said || "Codex usage limit reached." };
   }
   return null;

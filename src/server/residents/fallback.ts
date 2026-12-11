@@ -128,6 +128,8 @@ export interface ResidentFallbackLauncher {
   launch(profileId: string, input: LaunchResident, options?: { execution?: ResidentLaunchExecution }): Promise<ResidentLaunchOutcome>;
   /** Why the launch path would refuse this launch before reserving anything. See `ResidentManager.launchProblem`. */
   launchProblem(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number): string | null;
+  /** The launch's answer once it has settled. See `ResidentManager.settledLaunch`. */
+  settledLaunch(runId: string): Promise<ResidentLaunchOutcome>;
   endRun(runId: string): void;
 }
 
@@ -142,6 +144,8 @@ export interface ResidentFallbackDeps {
   residents: ResidentFallbackLauncher;
   /** Stop the replaced run's wakes with this reason, as Restart on new profile does. */
   pause(runId: string, reason: string): void;
+  /** Resume a run whose move did not launch, as the operator's Resume does. May refuse by throwing. */
+  resume(runId: string): void;
   /** Queue a message on a session, as the composer does. */
   submit(sessionId: string, text: string): void;
   /** Complete the replaced run's task with an outcome. Best effort. */
@@ -163,7 +167,10 @@ export class ResidentFallback {
   private readonly now: () => number;
   private subscriptions: Array<() => void> = [];
   private stopped = true;
-  /** The operator's last message to each session that no turn has answered yet. In memory only. */
+  /**
+   * The operator's last message to each resident session that no turn has answered yet. In
+   * memory only. Kept for resident sessions alone, and dropped when the session leaves.
+   */
   private readonly unanswered = new Map<string, string>();
   /** Relaunches in flight, by request id, so a second trigger joins the first. */
   private readonly inFlight = new Map<string, Promise<RelaunchOutcome>>();
@@ -185,12 +192,15 @@ export class ResidentFallback {
     if (!this.stopped) return;
     this.stopped = false;
     this.subscriptions.push(this.deps.registry.onTurnDelivered((event) => {
-      if (event.humanText !== undefined) this.unanswered.set(event.sessionId, event.humanText);
+      if (event.humanText === undefined) return;
+      if (this.deps.registry.getSession(event.sessionId)?.task?.kind !== "resident") return;
+      this.unanswered.set(event.sessionId, event.humanText);
     }));
     this.subscriptions.push(this.deps.registry.onDriverTurnDone((event) => this.turnDone(event)));
     this.subscriptions.push(this.deps.registry.subscribe((event) => {
       if (event.type === "resident_run_upsert") this.armReturnCheck(event.run.id);
       else if (event.type === "resident_run_remove") this.disarmReturnCheck(event.id);
+      else if (event.type === "session_remove") this.unanswered.delete(event.id);
       else if (event.type === "session_upsert" && event.session.task?.kind === "resident") {
         const run = residentRunForTask(event.session.task.id)?.run;
         if (run && this.returnDue.has(run.id)) void this.returnCheck(run.id);
@@ -199,9 +209,30 @@ export class ResidentFallback {
     // The daemon-start check: every open fallback run asks once whether its primary is back,
     // whatever its wake says, then arms its timer if it has no wake.
     for (const { run } of listOpenResidentRuns()) {
-      if (run.executionSlot !== "fallback" || run.launchState !== "launched") continue;
-      void this.returnCheck(run.id);
+      if (run.launchState !== "launched") continue;
+      // A move the last daemon paused this run for and never finished: replay it, which ends
+      // this run if its replacement launched and resumes it if that launch failed.
+      if (run.pauseReason === RESIDENT_FALLBACK_PAUSE_REASON || run.pauseReason === RESIDENT_RETURN_PAUSE_REASON) {
+        this.finishInterruptedMove(run);
+        continue;
+      }
+      if (run.executionSlot === "fallback") void this.returnCheck(run.id);
     }
+  }
+
+  private finishInterruptedMove(run: ResidentRun): void {
+    const toFallback = run.pauseReason === RESIDENT_FALLBACK_PAUSE_REASON;
+    const identity = residentRunIdentityByRequest(toFallback ? residentFallbackRequestId(run.id) : residentReturnRequestId(run.id));
+    // Paused before its launch reserved anything: nothing launched, so the run resumes.
+    if (!identity) {
+      try { this.deps.resume(run.id); } catch (error) {
+        console.error(`[residents] could not resume run ${run.id} after an interrupted move:`, error);
+      }
+      return;
+    }
+    const reason = getResidentRun(identity.id)?.run.fallbackReason ?? residentUsageLimitReason(run.settings.execution.agent);
+    const move = toFallback ? this.relaunchOnFallback(run.id, reason) : this.relaunchOnPrimary(run.id);
+    void move.catch((error: unknown) => console.error(`[residents] could not finish the interrupted move of run ${run.id}:`, error));
   }
 
   async stop(): Promise<void> {
@@ -318,28 +349,56 @@ export class ResidentFallback {
       // The probe awaited: re-read, so a run that ended or moved meanwhile is not ended twice.
       const current = getResidentRun(runId)?.run;
       if (!current || current.endedAt !== null) return { ok: false, refused: "The run has already ended." };
-      if (!residentRunIdentityByRequest(requestId)) {
-        // The replaced run stops waking at once, before the launch awaits.
-        this.deps.pause(run.id, plan.pauseReason);
-        this.deps.residents.endRun(run.id);
-      }
+      // The replaced run stops waking at once, before the launch awaits. It ends only once its
+      // replacement has launched; a launch that fails resumes it (`settleMove`).
+      if (!residentRunIdentityByRequest(requestId)) this.deps.pause(run.id, plan.pauseReason);
     }
     const outcome = await this.deps.residents.launch(run.profileId, request, { execution });
     const next = "result" in outcome ? outcome.result.run : null;
-    if (next && outcome.ok) {
-      if (plan.message && !this.requeued.has(next.id)) {
-        this.requeued.add(next.id);
-        void this.requeue(next.taskId, plan.message);
-      }
-      // The replaced session is done: its provider refused it, or the primary took over. Its
-      // task closes so the board does not keep two cards for one resident.
-      if (task && !isTerminalTask(task.status)) {
-        await this.deps.completeTask(task.id, plan.outcome(run)).catch((error: unknown) => {
-          console.error(`[residents] could not complete the replaced task ${task.id}:`, error);
-        });
-      }
+    if (next?.launchState === "pending") {
+      // Settled in the background, so a wake that asked for a return is not held by it.
+      void this.deps.residents.settledLaunch(next.id)
+        .then((settled) => this.settleMove(run, settled, plan))
+        .catch((error: unknown) => console.error(`[residents] could not settle the move of run ${run.id}:`, error));
+    } else {
+      await this.settleMove(run, outcome, plan);
     }
     return outcome;
+  }
+
+  /**
+   * Finish a move once its launch has an answer. Launched: end the replaced run, re-send the
+   * unanswered message and complete the replaced task. Failed, or refused before it reserved:
+   * resume the replaced run this move paused, so the resident keeps running where it was rather
+   * than stopping until someone relaunches it. Idempotent: a replay settles the same way.
+   */
+  private async settleMove(run: ResidentRun, outcome: ResidentLaunchOutcome, plan: Parameters<ResidentFallback["move"]>[2]): Promise<void> {
+    const next = "result" in outcome ? outcome.result.run : null;
+    if (next?.launchState === "pending") return;
+    if (next?.launchState !== "launched") {
+      const replaced = getResidentRun(run.id)?.run;
+      if (!replaced || replaced.endedAt !== null || replaced.pauseReason !== plan.pauseReason) return;
+      try {
+        this.deps.resume(run.id);
+      } catch (error) {
+        // The run stays open and paused, where the operator's Resume reaches it.
+        console.error(`[residents] could not resume run ${run.id} after its move did not launch:`, error);
+      }
+      return;
+    }
+    this.deps.residents.endRun(run.id);
+    if (plan.message && !this.requeued.has(next.id)) {
+      this.requeued.add(next.id);
+      void this.requeue(next.taskId, plan.message);
+    }
+    // The replaced session is done: its provider refused it, or the primary took over. Its
+    // task closes so the board does not keep two cards for one resident.
+    const task = this.deps.registry.getTask(run.taskId);
+    if (task && !isTerminalTask(task.status)) {
+      await this.deps.completeTask(task.id, plan.outcome(run)).catch((error: unknown) => {
+        console.error(`[residents] could not complete the replaced task ${task.id}:`, error);
+      });
+    }
   }
 
   /** Send the message again once the new run's session exists. */
@@ -398,8 +457,10 @@ export class ResidentFallback {
     if (!(await this.primaryAvailableAgain(run))) return false;
     // The availability probe awaited: a message or turn that arrived meanwhile has priority.
     if (!stillIdle()) return false;
+    // Handled only when the return launched or is launching: a failed return resumed this run,
+    // so the wake goes ahead on the fallback.
     const outcome = await this.relaunchOnPrimary(run.id);
-    return outcome.ok || residentRunIdentityByRequest(residentReturnRequestId(run.id)) !== null;
+    return outcome.ok;
   }
 
   /** The primary harness a fallback run's pinned revision names. */

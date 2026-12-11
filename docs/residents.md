@@ -848,10 +848,14 @@ Two things move a resident to its fallback, and the profile can turn off either:
   limit and moves nothing. The message you sent that the exhausted turn never answered is sent
   again, once, to the new conversation.
 
-A move ends the run it replaces only once the target can start. The launch path's own checks
-run first, then whether the target's harness is installed and signed in. When either refuses,
-the run stays as it was, still waking, with your message in its conversation, and the daemon
-logs why. A launch can still fail after that, for example when the task cannot be dispatched.
+A move ends the run it replaces only once the replacement has launched. The launch path's own
+checks run first, then whether the target's harness is installed and signed in. When either
+refuses, the run stays as it was, still waking, with your message in its conversation, and the
+daemon logs why. Otherwise the run is paused while its replacement launches. If that launch
+fails, for example because its task cannot be dispatched, the move resumes the run, its task
+stays open, and a return that fails lets the wake go ahead on the fallback. A daemon restart in
+the middle of a move finishes it at the next start: the paused run ends if its replacement
+launched and resumes if it did not.
 
 A conversation cannot move between harnesses, so a fallback run always starts a new
 conversation, as [Restart on new profile](#resident-profiles) does. Its new run pins the replaced run's

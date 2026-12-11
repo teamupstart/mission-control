@@ -194,10 +194,16 @@ function availability(probe: Probe): Availability {
 function harness(probe: Probe = { present: true, signedOut: false, blockedUntil: null, calls: 0 }) {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
+  /** Harnesses whose tasks the dispatcher refuses, after every check before it has passed. */
+  const refuseDispatch = new Set<string>();
   (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
     async dispatch(id) {
       await Promise.resolve();
       const task = registry.getTask(id)!;
+      if (refuseDispatch.has(task.agent)) {
+        registry.upsertTask({ ...task, status: "failed", error: `${task.agent} could not be dispatched`, updatedAt: Date.now() });
+        return;
+      }
       upsertSdkSession({
         id: `sdk-${id}`, agent: task.agent, agentSessionId: null, cwd: `/worktrees/${id}`, taskId: id,
         model: task.model, effort: task.effort, permissionMode: null, status: "starting", turnInProgress: true,
@@ -215,7 +221,7 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
   });
   residents.start();
   managers.push(residents);
-  return { registry, residents, probe };
+  return { registry, residents, probe, refuseDispatch };
 }
 
 type Harness = ReturnType<typeof harness>;
@@ -250,6 +256,7 @@ function sessionsView(h: Harness) {
     deliverHuman(sessionId: string, text: string) { for (const fn of delivered) fn({ sessionId, turnId: `t-${text}`, deliveredAt: 1, humanText: text }); },
     endTurn(sessionId: string, failure: { kind: "capacity" | "exhausted"; message: string } | null) { for (const fn of turnDone) fn({ sessionId, failure }); },
     emitSession(sessionId: string) { const session = getSession(sessionId)!; for (const fn of events) fn({ type: "session_upsert", session } as ServerEvent); },
+    removeSession(id: string) { for (const fn of events) fn({ type: "session_remove", id } as ServerEvent); },
   };
 }
 
@@ -260,6 +267,7 @@ function fallbackFor(h: Harness, view: ReturnType<typeof sessionsView>, enabled 
     registry: view.registry,
     residents: h.residents,
     pause: (runId, reason) => loopStore.pauseResident(runId, reason),
+    resume: (runId) => loopStore.resumeResident(runId, false, null, Date.now()),
     submit: (sessionId, text) => { submitted.push({ sessionId, text }); },
     completeTask: async (taskId, outcome) => { completed.push({ taskId, outcome }); },
     availability: availability(h.probe),
@@ -405,6 +413,67 @@ test("a move whose target cannot start is refused before it ends the run it woul
   const moved = await fallback.relaunchOnFallback(run.id, "Claude Code usage limit");
   assert.equal(moved.ok, true, JSON.stringify(moved));
   assert.notEqual(store.getResidentRun(run.id)!.run.endedAt, null);
+});
+
+test("a move whose launch fails after its checks resumes the run it paused, and completes nothing", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback, submitted, completed } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "req-dispatch-fails");
+  h.refuseDispatch.add("codex");
+
+  const outcome = await fallback.relaunchOnFallback(run.id, "Claude Code usage limit", "triage the backlog", Date.now());
+  assert.equal("result" in outcome && outcome.result.state, "failed", JSON.stringify(outcome));
+  const kept = await until(() => {
+    const stored = store.getResidentRun(run.id)?.run;
+    return stored?.pauseReason === null ? stored : null;
+  }, "the replaced run to resume");
+  assert.equal(kept.endedAt, null, "the run is still the resident's");
+  assert.notEqual(kept.loopState, "paused");
+  assert.equal(h.registry.getTask(run.taskId)!.status, "running", "its task stays open");
+  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
+  // A replay of the failed move settles the same way and leaves the run running.
+  const replay = await fallback.relaunchOnFallback(run.id, "Claude Code usage limit");
+  assert.equal("result" in replay && replay.result.state, "failed");
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+});
+
+test("a return whose launch fails resumes the fallback run, and the wake goes ahead on it", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const run = await onFallback(h, { name: "Return fails" });
+  h.refuseDispatch.add("claude");
+  assert.equal(await fallback.returnAtWake(run), false, "the wake is not reported as handled");
+  const kept = await until(() => {
+    const stored = store.getResidentRun(run.id)?.run;
+    return stored?.pauseReason === null ? stored : null;
+  }, "the fallback run to resume");
+  assert.equal(kept.endedAt, null);
+  assert.equal(kept.executionSlot, "fallback");
+});
+
+test("only a resident session's unanswered message is kept, and it is dropped when the session leaves", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback, submitted } = fallbackFor(h, view);
+  const unanswered = (fallback as unknown as { unanswered: Map<string, string> }).unanswered;
+  view.deliverHuman("terminal-session", "not a resident");
+  assert.equal(unanswered.size, 0, "a session that is not a resident's keeps nothing");
+
+  const run = await launched(h, profile(h).id, "req-session-leaves");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  view.deliverHuman(sessionId, "triage the backlog");
+  assert.deepEqual([...unanswered], [[sessionId, "triage the backlog"]]);
+  view.removeSession(sessionId);
+  assert.equal(unanswered.size, 0, "dropped with its session");
+  view.endTurn(sessionId, { kind: "exhausted", message: "You've hit your limit" });
+  await until(() => store.residentRunIdentityByRequest(residentFallbackRequestId(run.id)), "the move");
+  await delay(50);
+  assert.deepEqual(submitted, [], "nothing is re-sent for a session that left");
 });
 
 test("with the flag off, an exhausted turn ends like any other", async (t) => {

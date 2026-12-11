@@ -2,30 +2,28 @@ import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
 export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication" | "turn_limit";
 
-const TOKEN_EXHAUSTION_CODES = new Set([
-  "budget_exhausted",
-  "context_length_exceeded",
-  "credits_required",
-  "insufficient_quota",
-  "max_output_tokens",
-  "prompt_too_long",
-  "usage_limit_reached",
-]);
-
-/**
- * Codex currently exposes only a message on its failure events. Match explicit exhaustion
- * diagnostics, never a generic 429 or "rate limit", which may clear during the retry window.
- */
-export function isTokenExhaustion(message: string, code?: string | null): boolean {
-  if (code && TOKEN_EXHAUSTION_CODES.has(code.toLowerCase())) return true;
-  return /\b(?:context_length_exceeded|insufficient_quota|credits_required|max_output_tokens|prompt_too_long|usage_limit_reached)\b/i.test(message)
-    || /\b(?:context window|prompt|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i.test(message)
-    || /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i.test(message)
-    || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i.test(message);
-}
-
 /** Exhaustion codes that describe one conversation's context, which a new window refills. */
 const CONTEXT_EXHAUSTION_CODES = new Set(["context_length_exceeded", "max_output_tokens", "prompt_too_long"]);
+/** Exhaustion codes that describe the account: a plan's usage, credits, a quota or a budget. */
+const USAGE_EXHAUSTION_CODES = new Set(["budget_exhausted", "credits_required", "insufficient_quota", "usage_limit_reached"]);
+
+/** One conversation out of context. The other half of `isTokenExhaustion`. */
+const CONTEXT_EXHAUSTION_MESSAGES = [
+  /\b(?:context_length_exceeded|max_output_tokens|prompt_too_long)\b/i,
+  /\b(?:context window|prompt|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i,
+  /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i,
+];
+
+/**
+ * The account out of usage, in each provider's words. The one list both predicates read, so a
+ * phrase added here moves a resident to its fallback and fails a one-shot call alike. Never a
+ * bare "usage limit": the API's capacity notice says "(not your usage limit)".
+ */
+const USAGE_EXHAUSTION_MESSAGES = [
+  /\b(?:usage_limit_reached|insufficient_quota|credits_required)\b/i,
+  /\b(?:5-hour|five-hour|weekly|daily|session|opus|sonnet) limit reached\b/i,
+  /\b(?:usage limit reached|hit your (?:usage )?limit|out of (?:extra )?usage|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|spend(?:ing)? limit|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i,
+];
 
 /**
  * True when a provider says the ACCOUNT is out of usage - a plan's usage window, credits, a
@@ -38,10 +36,19 @@ const CONTEXT_EXHAUSTION_CODES = new Set(["context_length_exceeded", "max_output
 export function isUsageExhaustion(message: string, code?: string | null): boolean {
   const normalized = code?.toLowerCase() ?? null;
   if (normalized && CONTEXT_EXHAUSTION_CODES.has(normalized)) return false;
-  if (normalized && TOKEN_EXHAUSTION_CODES.has(normalized)) return true;
-  return /\b(?:usage_limit_reached|insufficient_quota|credits_required)\b/i.test(message)
-    || /\b(?:5-hour|five-hour|weekly|daily|session|opus|sonnet) limit reached\b/i.test(message)
-    || /\b(?:usage limit reached|usage limit|hit your (?:usage )?limit|out of (?:extra )?usage|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|spend(?:ing)? limit|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i.test(message);
+  if (normalized && USAGE_EXHAUSTION_CODES.has(normalized)) return true;
+  return USAGE_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message));
+}
+
+/**
+ * Codex currently exposes only a message on its failure events. Match explicit exhaustion
+ * diagnostics, never a generic 429 or "rate limit", which may clear during the retry window.
+ * The account's usage (`isUsageExhaustion`) or one conversation's context.
+ */
+export function isTokenExhaustion(message: string, code?: string | null): boolean {
+  const normalized = code?.toLowerCase() ?? null;
+  if (normalized && CONTEXT_EXHAUSTION_CODES.has(normalized)) return true;
+  return isUsageExhaustion(message, code) || CONTEXT_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message));
 }
 
 /**

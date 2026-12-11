@@ -422,6 +422,14 @@ export async function createPiSdk() {
         // The isolation this driver has to apply itself, since Pi runs in-process: a
         // MISSION_HOME here that equals the daemon's own would be the leak.
         toolStateHome: options.toolEnv.MISSION_HOME ?? null,
+        // The extra skill folders Pi's resource loader would read, and the skills each holds.
+        additionalSkillPaths: options.additionalSkillPaths ?? null,
+        additionalSkills: (options.additionalSkillPaths ?? []).map((path) => ({
+          path,
+          skills: existsSync(path)
+            ? readdirSync(path).filter((entry) => existsSync(join(path, entry, "SKILL.md"))).sort()
+            : [],
+        })),
       });
       const id = options.model ? `${options.model.provider}/${options.model.id}` : null;
       if (id && !models.includes(id)) {

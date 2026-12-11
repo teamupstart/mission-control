@@ -549,8 +549,8 @@ running. A resident ships nothing, so Mission Control handles its exit itself:
 
 1. **It reopens in place.** Once Mission Control has verified that the old agent process is gone,
    it reopens the same session and conversation. The resident carries on as it does after a clean
-   restart. If the old process cannot be verified gone, Mission Control checks again for about a
-   minute.
+   restart. If the old process cannot be verified gone, Mission Control keeps checking for one
+   minute from the first check, however many other sessions come and go meanwhile.
 2. **Otherwise it relaunches.** If the conversation cannot be reopened, or the old process is
    still unverified, Mission Control launches the profile again. The new run uses the profile's
    current revision with the same repositories and run instructions, as
@@ -568,7 +568,8 @@ Only an end nobody asked for is recovered. **Kill**, **Complete & close**, hiber
 handoff, **Restart on new profile** and a clean quit are never undone. A relaunched run starts
 without the desktop session-control grant, because only your Launch click can give one. A
 reopened run keeps the grant it had. If the profile was archived, or a launch is refused before
-it starts, the session stays in Session history.
+it starts, the session stays in Session history. So does a resident that has been reopened three
+times in ten minutes and goes away again: a fourth reopen or a relaunch would only repeat it.
 
 A run without a repository has no Git worktree, diff, pull request, repository reset or repository group.
 The Files panel browses its working directory directly, without Git or managed repository plans.

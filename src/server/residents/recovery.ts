@@ -7,9 +7,20 @@ import { claimEpisodeInPlaceReopen, episodeForTask, managedDeparture, managedEpi
 import { listOpenResidentRuns, residentRunIdentityByRequest, type StoredResidentRun } from "./store.ts";
 import type { ResidentLaunchOutcome } from "./manager.ts";
 
-/** How often a reopen waits for proof the old runtime has gone before it relaunches instead. */
-const DEFAULT_DEPARTURE_ATTEMPTS = 4;
+/**
+ * How long a reopen waits for proof the old runtime has gone, from the first check that could not
+ * confirm it, before it relaunches instead; and how often it checks again meanwhile. Measured in
+ * time, not in scans, because a scan runs on every `session_remove` in the fleet.
+ */
+const DEFAULT_DEPARTURE_WAIT_MS = 60_000;
 const DEFAULT_DEPARTURE_RETRY_MS = 15_000;
+/**
+ * A resident reopened this many times within the window that keeps going away again is not
+ * reopened or relaunched any more: a relaunch would flap the same way, and each relaunch is a new
+ * run with its own relaunch. It is left in Session history for the operator.
+ */
+const DEFAULT_REOPEN_LIMIT = 3;
+const DEFAULT_REOPEN_WINDOW_MS = 10 * 60_000;
 
 export interface ResidentRecoveryDeps {
   task(id: string): Task | undefined;
@@ -34,8 +45,11 @@ export interface ResidentRecoveryDeps {
   launch(profileId: string, input: LaunchResident): Promise<ResidentLaunchOutcome>;
   openRuns?: () => StoredResidentRun[];
   episodeForTask?: (task: Task) => ManagedEpisode | null;
-  departureAttempts?: number;
+  departureWaitMs?: number;
   departureRetryMs?: number;
+  reopenLimit?: number;
+  reopenWindowMs?: number;
+  now?: () => number;
   log?: (message: string) => void;
 }
 
@@ -65,32 +79,44 @@ export function residentReplacementRequest(task: Task, run: StoredResidentRun["r
  *
  * 1. **Reopen in place.** Once the previous runtime is verifiably gone, the same session and
  *    conversation are relaunched in the Agent SDK, as a daemon restart does, and the run carries
- *    on. Proof may lag a daemon's death, so the reopen waits a bounded number of checks for it.
+ *    on. Proof may lag a daemon's death, so the reopen waits for it up to a deadline measured
+ *    from the first unconfirmed check, with at most one retry timer per run.
  * 2. **Otherwise relaunch.** A fresh run of the same profile with the same repositories and run
  *    instructions, under a request id derived from the old run so it happens at most once, and
  *    the old episode is completed as Ended without shipping.
  *
  * A deliberate end - Kill, Complete, hibernation, handoff, Restart on new profile, shutdown -
- * is never touched: only a session the supervisor saw end unexpectedly is.
+ * is never touched: only a session the supervisor saw end unexpectedly is. A resident that keeps
+ * going away right after its reopens is left in Session history rather than looped.
  */
 export class ResidentRecovery {
-  private readonly attempts = new Map<string, number>();
-  private readonly retries = new Set<ReturnType<typeof setTimeout>>();
+  /** When each run's departure first could not be confirmed, for the wait's deadline. */
+  private readonly blockedSince = new Map<string, number>();
+  /** The one retry timer per run waiting on departure proof. */
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When each run was last reopened, within the window, for the reopen limit. */
+  private readonly reopens = new Map<string, number[]>();
   private readonly inFlight = new Set<string>();
   private scanning: Promise<void> | null = null;
   private rescan = false;
   private stopped = false;
   private readonly openRuns: () => StoredResidentRun[];
   private readonly episodeForTask: (task: Task) => ManagedEpisode | null;
-  private readonly departureAttempts: number;
+  private readonly departureWaitMs: number;
   private readonly departureRetryMs: number;
+  private readonly reopenLimit: number;
+  private readonly reopenWindowMs: number;
+  private readonly now: () => number;
   private readonly log: (message: string) => void;
 
   constructor(private readonly deps: ResidentRecoveryDeps) {
     this.openRuns = deps.openRuns ?? listOpenResidentRuns;
     this.episodeForTask = deps.episodeForTask ?? episodeForTask;
-    this.departureAttempts = deps.departureAttempts ?? DEFAULT_DEPARTURE_ATTEMPTS;
+    this.departureWaitMs = deps.departureWaitMs ?? DEFAULT_DEPARTURE_WAIT_MS;
     this.departureRetryMs = deps.departureRetryMs ?? DEFAULT_DEPARTURE_RETRY_MS;
+    this.reopenLimit = deps.reopenLimit ?? DEFAULT_REOPEN_LIMIT;
+    this.reopenWindowMs = deps.reopenWindowMs ?? DEFAULT_REOPEN_WINDOW_MS;
+    this.now = deps.now ?? Date.now;
     this.log = deps.log ?? ((message) => console.warn(`[residents] ${message}`));
   }
 
@@ -125,7 +151,7 @@ export class ResidentRecovery {
 
   stop(): void {
     this.stopped = true;
-    for (const timer of this.retries) clearTimeout(timer);
+    for (const timer of this.retries.values()) clearTimeout(timer);
     this.retries.clear();
   }
 
@@ -140,12 +166,21 @@ export class ResidentRecovery {
 
     const requestId = residentRecoveryRequestId(run.id);
     if (!residentRunIdentityByRequest(requestId)) {
+      const recent = this.recentReopens(run.id);
+      if (recent.length >= this.reopenLimit) {
+        // Reopened again and again, and gone again each time. Neither another reopen nor a
+        // relaunch would end that, so the operator gets the Session history card instead.
+        this.log(`resident run ${run.id} kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes; left in Session history`);
+        this.settle(run.id, episode.sessionId);
+        return;
+      }
       const blocker = await this.deps.departureBlocker(episode);
       if (blocker) {
-        const attempt = (this.attempts.get(run.id) ?? 0) + 1;
-        this.attempts.set(run.id, attempt);
-        if (attempt < this.departureAttempts) {
-          this.retryLater();
+        const now = this.now();
+        const since = this.blockedSince.get(run.id) ?? now;
+        this.blockedSince.set(run.id, since);
+        if (now - since < this.departureWaitMs) {
+          this.retryLater(run.id, Math.min(this.departureRetryMs, since + this.departureWaitMs - now));
           return;
         }
         this.log(`resident run ${run.id}: ${blocker}; relaunching instead of reopening`);
@@ -157,8 +192,7 @@ export class ResidentRecovery {
         // Refused before a run was reserved, so there is nothing for the operator to see but the
         // Session history card. Leave it there rather than retry the same refusal.
         this.log(`resident run ${run.id} could not be relaunched: ${outcome.error}`);
-        this.deps.settleUnexpectedEnd(episode.sessionId);
-        this.attempts.delete(run.id);
+        this.settle(run.id, episode.sessionId);
         return;
       }
     }
@@ -173,8 +207,29 @@ export class ResidentRecovery {
       });
       if (!result.ok) this.log(`resident run ${run.id}: the replaced episode was not completed: ${result.error}`);
     }
-    this.deps.settleUnexpectedEnd(episode.sessionId);
-    this.attempts.delete(run.id);
+    this.settle(run.id, episode.sessionId);
+  }
+
+  /** This run's unexpected end has been dealt with: forget its wait and its mark. */
+  private settle(runId: string, sessionId: string): void {
+    this.deps.settleUnexpectedEnd(sessionId);
+    this.clearWait(runId);
+  }
+
+  private clearWait(runId: string): void {
+    this.blockedSince.delete(runId);
+    const timer = this.retries.get(runId);
+    if (timer) clearTimeout(timer);
+    this.retries.delete(runId);
+  }
+
+  /** This run's reopens inside the window, oldest first; older ones are forgotten. */
+  private recentReopens(runId: string): number[] {
+    const cutoff = this.now() - this.reopenWindowMs;
+    const recent = (this.reopens.get(runId) ?? []).filter((at) => at > cutoff);
+    if (recent.length) this.reopens.set(runId, recent);
+    else this.reopens.delete(runId);
+    return recent;
   }
 
   /** True when the session is running again; false hands the episode back for a relaunch. */
@@ -187,7 +242,8 @@ export class ResidentRecovery {
       this.log(`resident run ${runId} could not be reopened: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
-    this.attempts.delete(runId);
+    this.clearWait(runId);
+    this.reopens.set(runId, [...this.recentReopens(runId), this.now()]);
     console.log(`[residents] reopened resident run ${runId} in ${episode.sessionId} after an unexpected exit`);
     // The session is running again whatever this does; a grant it cannot restore is its own failure.
     try {
@@ -198,13 +254,14 @@ export class ResidentRecovery {
     return true;
   }
 
-  private retryLater(): void {
-    if (this.stopped) return;
+  /** One timer per run: a scan that finds the run still blocked leaves the armed one alone. */
+  private retryLater(runId: string, delayMs: number): void {
+    if (this.stopped || this.retries.has(runId)) return;
     const timer = setTimeout(() => {
-      this.retries.delete(timer);
+      this.retries.delete(runId);
       void this.recover();
-    }, this.departureRetryMs);
+    }, Math.max(0, delayMs));
     timer.unref?.();
-    this.retries.add(timer);
+    this.retries.set(runId, timer);
   }
 }

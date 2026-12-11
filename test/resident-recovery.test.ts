@@ -107,23 +107,99 @@ test("a reopen that fails relaunches the profile once and completes the old epis
   assert.match(recorded.logs.join("\n"), /could not be reopened: its MCP server mcp-gateway needs a login/);
 });
 
-test("unconfirmed departure waits a bounded number of checks, then relaunches instead of reopening", async () => {
+/** Let every pending promise chain run, so a fired timer's scan finishes before asserting. */
+async function settled(): Promise<void> {
+  for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+test("unconfirmed departure waits until a deadline from the first check, then relaunches instead of reopening", async () => {
   seedEpisode();
   let checks = 0;
+  let now = 1_000_000;
   const { subject, recorded } = recovery({
-    departureAttempts: 3,
+    now: () => now,
+    departureWaitMs: 60_000,
+    departureRetryMs: 3_600_000,
     departureBlocker: async () => { checks++; return "Original runtime departure is unconfirmed"; },
   });
   await subject.recover();
-  assert.equal(checks, 1);
-  assert.deepEqual(recorded.launched, [], "the first unconfirmed check waits");
-  const deadline = Date.now() + 5_000;
-  while (recorded.completed.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  now += 59_999;
+  await subject.recover();
+  assert.equal(checks, 2);
+  assert.deepEqual(recorded.launched, [], "still inside the wait");
+  now += 1;
+  await subject.recover();
   subject.stop();
   assert.equal(checks, 3);
   assert.deepEqual(recorded.reopened, [], "never reopened while the old runtime might still be there");
-  assert.equal(recorded.launched.length, 1);
+  assert.equal(recorded.launched.length, 1, "the deadline, not a number of scans, ends the wait");
   assert.equal(recorded.completed.length, 1);
+});
+
+test("many scans while departure is unconfirmed neither spend the wait nor stack retry timers", async (t) => {
+  seedEpisode();
+  let checks = 0;
+  let now = 1_000_000;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { subject, recorded } = recovery({
+    now: () => now,
+    departureWaitMs: 60_000,
+    departureRetryMs: 15_000,
+    departureBlocker: async () => { checks++; return "Original runtime departure is unconfirmed"; },
+  });
+  // A reboot, then every other session in the fleet leaving: each one is a scan.
+  for (let i = 0; i < 10; i++) await subject.recover();
+  assert.equal(checks, 10);
+  assert.deepEqual(recorded.launched, [], "ten scans in the same instant are still inside the wait");
+  // One timer for the run, however many scans armed it: one more check when it fires.
+  now += 15_000;
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.equal(checks, 11, "exactly one retry timer fired");
+  assert.deepEqual(recorded.launched, []);
+  // Departure is proven before the deadline: the resident is reopened, not relaunched.
+  now += 15_000;
+  const proven = recovery({ now: () => now, departureBlocker: async () => null });
+  subject.stop();
+  await proven.subject.recover();
+  assert.deepEqual(proven.recorded.reopened, [SESSION]);
+  assert.deepEqual(proven.recorded.launched, []);
+  t.mock.timers.reset();
+});
+
+test("a resident that keeps going away after its reopens is left in Session history, not looped or relaunched", async () => {
+  let now = 1_000_000;
+  const { subject, recorded } = recovery({ now: () => now, reopenLimit: 3, reopenWindowMs: 600_000 });
+  for (let reopen = 1; reopen <= 3; reopen++) {
+    openDb().exec("DELETE FROM managed_episodes;");
+    seedEpisode();
+    await subject.recover();
+    assert.equal(recorded.reopened.length, reopen);
+    now += 60_000;
+  }
+  // Gone again a fourth time within ten minutes.
+  openDb().exec("DELETE FROM managed_episodes;");
+  seedEpisode();
+  await subject.recover();
+  assert.equal(recorded.reopened.length, 3, "not reopened again");
+  assert.deepEqual(recorded.launched, [], "not relaunched either: a relaunch would flap the same way");
+  assert.deepEqual(recorded.completed, []);
+  assert.equal(managedEpisode(EPISODE)?.state, "recoverable", "the operator gets the Session history card");
+  assert.deepEqual(recorded.settled, [SESSION], "and its mark is cleared, so it is not retried");
+  assert.match(recorded.logs.join("\n"), /kept exiting after 3 reopens in 10 minutes; left in Session history/);
+});
+
+test("reopens older than the window no longer count toward the limit", async () => {
+  let now = 1_000_000;
+  const { subject, recorded } = recovery({ now: () => now, reopenLimit: 2, reopenWindowMs: 600_000 });
+  for (let reopen = 0; reopen < 3; reopen++) {
+    openDb().exec("DELETE FROM managed_episodes;");
+    seedEpisode();
+    await subject.recover();
+    now += 400_000;
+  }
+  assert.equal(recorded.reopened.length, 3, "each reopen is more than ten minutes after the one before it");
+  assert.deepEqual(recorded.settled, []);
 });
 
 for (const [why, over] of [

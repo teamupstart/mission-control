@@ -1114,15 +1114,6 @@ export class ResidentManager {
   // ---- session control: the grant a desktop Launch click gives a run ----
 
   /**
-   * After SDK restore, watch every open run that recorded a complete grant. A run missing any of
-   * the four recorded fields - including every run from before they existed - stays ungranted.
-   *
-   * A run holding only a consumed click lost the in-memory watch that would have applied it when
-   * the previous daemon stopped, so nothing will ever apply it now. Its record is cleared, so a
-   * launch replay reads not granted rather than pending. Runs this daemon run launched or decided
-   * are its own watches' business and are left alone.
-   */
-  /**
    * A run's session was reopened after an unexpected exit, so its recorded grant is owed again:
    * watched like a restored one and decided on the reopened session's identity. Call it once the
    * session is registered. With the session absent, the decision reads it as gone and forgets the
@@ -1133,6 +1124,15 @@ export class ResidentManager {
     this.watchRestoredGrants();
   }
 
+  /**
+   * After SDK restore, watch every open run that recorded a complete grant. A run missing any of
+   * the four recorded fields - including every run from before they existed - stays ungranted.
+   *
+   * A run holding only a consumed click lost the in-memory watch that would have applied it when
+   * the previous daemon stopped, so nothing will ever apply it now. Its record is cleared, so a
+   * launch replay reads not granted rather than pending. Runs this daemon run launched or decided
+   * are its own watches' business and are left alone.
+   */
   private watchRestoredGrants(): void {
     for (const { run } of listOpenResidentRuns()) {
       if (run.launchState !== "launched") continue;

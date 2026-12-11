@@ -1660,7 +1660,10 @@ These rules hold across phases:
    `TaskManager.managedRuntimeDepartureBlocker` clears and `claimEpisodeInPlaceReopen` wins the
    episode. Otherwise it relaunches through `ResidentManager.launch` with
    `residentRecoveryRequestId(oldRunId)`, so it relaunches at most once, and then completes the
-   old episode. A relaunch never consumes a Launch click (rule 5). `prepareRestore` keeps the
+   old episode. The departure wait is a deadline per run with one retry timer, never a count of
+   scans, because a scan runs on every `session_remove`. A run reopened `DEFAULT_REOPEN_LIMIT`
+   times inside the window is left in Session history instead of reopened or relaunched. A
+   relaunch never consumes a Launch click (rule 5). `prepareRestore` keeps the
    guarded behaviour for every managed episode, so never add a resident branch there.
 
 Repo-less residents use the existing workspace section and resident creation capability.

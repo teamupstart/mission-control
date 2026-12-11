@@ -55,28 +55,34 @@ async function put(daemon: DaemonHandle, path: string, body: unknown): Promise<v
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
 }
 
-/** The voice mode and the speech job the daemon is playing, if any. */
-async function voiceState(daemon: DaemonHandle): Promise<{ mode: string; speech: { job: { state: string } | null } }> {
-  return (await (await fetch(`${daemon.baseURL}/api/voice/mute`)).json() as { state: { mode: string; speech: { job: { state: string } | null } } }).state;
-}
-const SPEECH_DONE = ["finished", "stopped", "failed", "timed-out"];
-
 /** Echo's delivered requests whose written answer the daemon has settled. */
 const settledAnswers = (daemon: DaemonHandle) => withDaemonDb(daemon, db => (db.prepare(`SELECT COUNT(*) AS n
   FROM operator_request_deliveries WHERE final_record_id IS NOT NULL AND reply_kind = 'information'`).get() as { n: number }).n);
 
-test("Echo's answer on Hear the answer is spoken in its voice, and with Speak replies aloud off it is only written", async ({ dashboard: page, daemon }) => {
+const playback = async (daemon: DaemonHandle) =>
+  (await (await fetch(`${daemon.baseURL}/api/voice/config`)).json() as { config: { speech: { playback: boolean } } }).config.speech.playback;
+
+test("Echo's answer on Hear the answer is written only with Speak replies aloud off, and spoken in its voice with it on", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon, 1);
   await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true });
   const speaker = await beSpeaker(daemon);
+  /** Say a line through the fixture listener; the daemon must take it, or the spec says why not. */
+  const say = async (text: string) => {
+    const response = await speaker.say(text);
+    const body = await response.text();
+    expect(response.ok && (JSON.parse(body) as { accepted?: unknown }).accepted === true, `the daemon refused ${JSON.stringify(text)}: ${response.status} ${body}`).toBe(true);
+  };
   try {
-    await test.step("Direct answers and Speak replies aloud are on, with the Mission Control voices downloaded", async () => {
+    await test.step("Direct answers is on, the Mission Control voices are downloaded, and Speak replies aloud is turned off", async () => {
       await openVoiceTab(page, "Spoken replies", daemon.baseURL);
       const replies = page.getByRole("region", { name: "Spoken replies" });
       await expect(replies.getByRole("checkbox", { name: "Direct answers" })).toBeChecked();
-      await expect(page.getByRole("checkbox", { name: "Speak replies aloud" })).toBeChecked();
       await replies.getByRole("button", { name: /^Download/ }).click();
       await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+      const aloud = page.getByRole("checkbox", { name: "Speak replies aloud" });
+      await expect(aloud).toBeChecked();
+      await aloud.uncheck();
+      await expect.poll(() => playback(daemon)).toBe(false);
     });
 
     await test.step("the practice page starts Echo", async () => {
@@ -87,36 +93,27 @@ test("Echo's answer on Hear the answer is spoken in its voice, and with Speak re
       }, { timeout: 60_000 }).toBe("running");
     });
 
-    await test.step("saying the step's line plays Echo's answer aloud", async () => {
-      expect((await speaker.say("Echo, what time is it on the moon? Answer aloud.")).ok).toBe(true);
-      await expect(page.getByLabel("Echo's reply")).toContainText("forty-two", { timeout: 30_000 });
-      await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 })
-        .toEqual({ voice: expect.stringMatching(/^supertonic-3\//), text: TAKEAWAY });
-      // The player fetches the audio before it reports the job started and ended. Turning playback
-      // off before then stops a job still in flight, which is not what this step is about.
-      await expect.poll(async () => {
-        const { job } = (await voiceState(daemon)).speech;
-        return !job || SPEECH_DONE.includes(job.state);
-      }, { timeout: 30_000 }).toBe(true);
-      await evidence(page, "1-answer-spoken");
+    await test.step("with Speak replies aloud off, Echo's answer is written and settled but not played", async () => {
+      await say("Echo, how far away is the moon? Answer aloud.");
+      await expect(page.getByLabel("Echo's reply")).toContainText("how far away is the moon", { timeout: 30_000 });
+      await expect.poll(() => settledAnswers(daemon), { timeout: 30_000 }).toBe(1);
+      await speaker.poll();
+      expect(speaker.audioCount).toBe(0);
+      await evidence(page, "1-answer-written-only");
     });
 
-    await test.step("with Speak replies aloud off, the next answer is written and settled but not played", async () => {
+    await test.step("with Speak replies aloud on, saying the step's line plays Echo's answer aloud", async () => {
       // In a second window, so the practice page (and the Echo it started) stays open.
       const settings = await page.context().newPage();
       await openVoiceTab(settings, "Spoken replies", daemon.baseURL);
-      await settings.getByRole("checkbox", { name: "Speak replies aloud" }).uncheck();
-      await expect.poll(async () => (await (await fetch(`${daemon.baseURL}/api/voice/config`)).json() as { config: { speech: { playback: boolean } } })
-        .config.speech.playback).toBe(false);
+      await settings.getByRole("checkbox", { name: "Speak replies aloud" }).check();
+      await expect.poll(() => playback(daemon)).toBe(true);
       await settings.close();
-      await expect.poll(async () => (await voiceState(daemon)).mode).toBe("listening");
-      const played = speaker.audioCount;
-      expect((await speaker.say("Echo, how far away is the moon? Answer aloud.")).ok).toBe(true);
-      await expect(page.getByLabel("Echo's reply")).toContainText("how far away is the moon", { timeout: 30_000 });
-      await expect.poll(() => settledAnswers(daemon), { timeout: 30_000 }).toBe(2);
-      await speaker.poll();
-      expect(speaker.audioCount).toBe(played);
-      await evidence(page, "2-answer-written-only");
+      await say("Echo, what time is it on the moon? Answer aloud.");
+      await expect(page.getByLabel("Echo's reply")).toContainText("forty-two", { timeout: 30_000 });
+      await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 })
+        .toEqual({ voice: expect.stringMatching(/^supertonic-3\//), text: TAKEAWAY });
+      await evidence(page, "2-answer-spoken");
     });
   } finally { await speaker.exit(); }
 });

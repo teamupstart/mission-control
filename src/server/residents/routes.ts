@@ -1,6 +1,5 @@
 import type { Hono } from "hono";
 import { ScheduleNextIterationRequestSchema } from "@shared/protocol.ts";
-import { taskHasRepository } from "@shared/task.ts";
 import { RESIDENT_RESTART_PAUSE_REASON, ResidentRestartRequestSchema, residentRestartRequestId } from "@shared/residents.ts";
 import { parseBody } from "../http-body.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
@@ -10,6 +9,7 @@ import type { Registry } from "../registry.ts";
 import type { ResidentManager } from "./manager.ts";
 import type { ResidentLoop } from "./loop.ts";
 import { ResidentLoopRefusal, liveRun } from "./loop-store.ts";
+import { residentReplacementRequest } from "./recovery.ts";
 import { getAvailableResidentProfile, getResidentRun, residentRunIdentityByRequest } from "./store.ts";
 import { ProposeResidentInstructionChangesSchema } from "@shared/resident-instructions.ts";
 import type { ResidentInstructionChanges } from "./instruction-changes.ts";
@@ -95,13 +95,7 @@ export function registerResidentLoopRoutes(app: Hono, deps: {
           if (!task) throw new ResidentLoopRefusal("The original task is unavailable.");
           // The replacement keeps the replaced run's whole repository set: its primary and every
           // repository attached beside it.
-          const repository = taskHasRepository(task);
-          const request = {
-            repoRoot: repository ? task.repoRoot : null,
-            ...(repository && task.extraRepos.length > 0 ? { additionalRepoRoots: task.extraRepos.map((entry) => entry.repoRoot) } : {}),
-            instructions: stored.run.runInstructions,
-            requestId: residentRestartRequestId(id),
-          };
+          const request = residentReplacementRequest(task, stored.run, residentRestartRequestId(id));
           if (residentRunIdentityByRequest(request.requestId)) {
             const replay = await deps.residents.launch(stored.run.profileId, request);
             return "result" in replay ? c.json(replay.result, replay.status) : c.json({ error: replay.error }, replay.status);

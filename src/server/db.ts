@@ -460,7 +460,10 @@ let checkpointer: WalCheckpointer | undefined;
 //      new empty tables written only while the `editable-intent` flag is on.
 // 132: run intent adoptions (`workflow_run_intent_adoptions`), a new empty append-only table
 //      written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 132;
+// 133: `sdk_sessions.ended_unexpectedly_at`, when a session's runtime went away without anybody
+//      asking, and its one-time backfill for resident episodes an older build left recoverable
+//      while their task still runs. Added and backfilled in one transaction.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 133;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4835,6 +4838,7 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  migrateSdkUnexpectedEnds(d);
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the
   // actual provider/model selected when each Persona attempt starts. Existing Phase 1/2
@@ -7152,6 +7156,35 @@ function hasColumn(d: DatabaseSync, table: string, column: string): boolean {
  * Add `legacy_posted` and run its backfill in one transaction. `addColumn` answers "added" only
  * once, so a column committed without its backfill would leave every legacy row NULL for good.
  */
+/**
+ * Schema 133: when this session's runtime went away without anybody asking
+ * (`markSdkSessionEndedUnexpectedly`), which is what lets resident recovery act on it after any
+ * number of restarts. Older builds recorded no such fact. On the upgrade itself, a resident whose
+ * episode an older build left recoverable while its task still runs is marked. Residents ship
+ * nothing, and that state is exactly the stranded one recovery exists to clear. Nothing else is
+ * backfilled.
+ *
+ * One transaction, so the column never commits without its backfill: the next start skips a
+ * column that already exists, and a backfill lost between the two would never run.
+ */
+function migrateSdkUnexpectedEnds(d: DatabaseSync): void {
+  try {
+    d.exec("BEGIN IMMEDIATE;");
+    if (addColumn(d, "sdk_sessions", "ended_unexpectedly_at", "INTEGER")) {
+      d.prepare(`UPDATE sdk_sessions SET ended_unexpectedly_at = ? WHERE status IN ('exited','failed') AND id IN (
+        SELECT e.session_id FROM managed_episodes e JOIN tasks t ON t.id = e.task_id AND t.session_id = e.session_id
+        WHERE e.state = 'recoverable' AND e.refusal IS NULL AND e.disposition IS NULL AND e.receipt IS NULL
+          AND t.kind = 'resident' AND t.status IN ('dispatching','running'))`).run(Date.now());
+    }
+    d.exec("COMMIT;");
+  } catch (err) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw err;
+  }
+}
+
 function migrateInspectorLegacyPosted(d: DatabaseSync): void {
   try {
     d.exec("BEGIN IMMEDIATE;");

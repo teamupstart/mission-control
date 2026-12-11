@@ -46147,6 +46147,51 @@ button.vi { cursor: pointer; }
   color: var(--idle);
   background: color-mix(in srgb, var(--idle) 14%, transparent);
 }
+/* The profile editor's model fallback (`ResidentFallbackFields`): one collapsed Advanced row at
+   the foot of the Harness, model and effort card. */
+.resident-fallback {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.resident-fallback > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.resident-fallback[open] > summary { margin-bottom: 4px; }
+.resident-fallback-summary { font-weight: 400; color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resident-fallback-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; }
+.resident-fallback-check input { margin-top: 2px; }
+.resident-fallback-check small { display: block; color: var(--dim); font-size: 11.5px; }
+.resident-fallback-warning { color: var(--attention); }
+/* A resident run on its fallback harness (`ResidentFallbackChip`): amber, as a run away from its
+   primary is a fact the operator should notice, never an alarm. */
+.resident-fallback-chip {
+  display: inline-block;
+  align-self: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 7px;
+  border-radius: 10px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--attention) 40%, transparent);
+}
 .resident-mode-chip.is-on-call {
   color: var(--hibernated);
   background: color-mix(in srgb, var(--hibernated) 12%, transparent);

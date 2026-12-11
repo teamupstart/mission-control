@@ -2062,6 +2062,7 @@ export class PendingTurnManager {
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,
+      ...(!author && { humanText: turn.operatorWords ?? turn.spokenWords ?? turn.text }),
       ...(turn.spokenWords !== undefined && { spoken: { generation } }),
     });
   }

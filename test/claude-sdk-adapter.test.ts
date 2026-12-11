@@ -1954,6 +1954,48 @@ test("a turn Claude ended at capacity reports the failure on turn_done; other AP
   query.end();
 });
 
+test("a turn Claude ended at its usage limit reports exhausted on turn_done; an overlong prompt does not", async () => {
+  const { deps, started } = fakeDeps();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts());
+  const { query } = await started;
+  // Recorded from Claude Code: the plan window is spent, so the turn closes on `blocking_limit`.
+  const limit = "You've hit your usage limit · resets 3pm (UTC)";
+  query.emit({
+    type: "assistant",
+    session_id: "agent-1",
+    parent_tool_use_id: null,
+    error: "rate_limit",
+    message: { role: "assistant", content: [{ type: "text", text: limit }] },
+  });
+  query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "blocking_limit", result: limit, session_id: "agent-1" });
+  const first = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
+  assert.deepEqual(first?.kind === "turn_done" && first.failure, {
+    kind: "exhausted",
+    message: `Claude success (blocking_limit): ${limit}`,
+  });
+
+  // `blocking_limit` is the usage-limit close itself, whatever Claude Code's words for the window.
+  for (const words of ["You've hit your limit · resets 3pm", "5-hour limit reached ∙ resets 11pm", "Weekly limit reached", "Request refused"]) {
+    assert.equal(await handle.sendIfIdle({ text: words }), "started");
+    query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "blocking_limit", result: words, session_id: "agent-1" });
+    const closed = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
+    assert.deepEqual(closed?.kind === "turn_done" && closed.failure, { kind: "exhausted", message: `Claude success (blocking_limit): ${words}` }, words);
+  }
+
+  // A spent budget is exhausted too.
+  assert.equal(await handle.sendIfIdle({ text: "again" }), "started");
+  query.emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "budget_exhausted", result: "Budget spent", session_id: "agent-1" });
+  const second = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
+  assert.equal(second?.kind === "turn_done" && second.failure?.kind, "exhausted");
+
+  // An overlong prompt is the conversation's problem, not the account's: no fallback answers it.
+  assert.equal(await handle.sendIfIdle({ text: "once more" }), "started");
+  query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", result: "Prompt is too long", session_id: "agent-1" });
+  const third = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
+  assert.equal(third?.kind === "turn_done" && third.failure, undefined);
+  query.end();
+});
+
 // A new adapter instance has no in-memory baseline. The Registry must still subtract
 // the committed conversation snapshot, including an auxiliary model that ran only once.
 test("resumed Claude adapters record only new spend across driver and database restarts", async () => {

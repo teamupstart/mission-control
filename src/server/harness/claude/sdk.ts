@@ -29,7 +29,7 @@ import type {
   SessionRequest,
   SessionRequestAnswer,
 } from "../types.ts";
-import { isProviderCapacityMessage } from "../../llm/provider-failure.ts";
+import { claudeProviderFailure, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { claudeEnvelopeModels, claudeEnvelopeTurnId } from "./envelope.ts";
 import type {
@@ -1249,7 +1249,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return;
       }
       this.turnActive = false;
-      const failure = this.turnFailure ?? claudeResultCapacityFailure(message);
+      const failure = this.turnFailure ?? claudeResultCapacityFailure(message) ?? claudeResultExhaustion(message);
       this.turnFailure = null;
       const cumulative = claudeTurnUsage(message, this.modelId);
       const usage = cumulative ? claudeUsageDelta(cumulative, this.cumulativeUsage) : null;
@@ -1428,6 +1428,24 @@ function claudeResultCapacityFailure(message: ClaudeSdkMessage): SdkTurnFailure 
   if (message.is_error !== true || typeof message.result !== "string") return null;
   const text = message.result.trim();
   return isProviderCapacityMessage(text) ? { kind: "capacity", message: text } : null;
+}
+
+/**
+ * The usage exhaustion an error `result` reports, or null. `blocking_limit` is Claude Code's own
+ * close of a turn whose plan window is spent, so it is exhaustion whatever its words say (they
+ * vary: "You've hit your limit", "5-hour limit reached", "Weekly limit reached"). Any other
+ * provider close is exhaustion when its code or words say the account is out of usage
+ * (`budget_exhausted`, a spend limit). An overlong prompt (`prompt_too_long`) never is: the
+ * fallback's model would refuse the same prompt.
+ */
+export function claudeResultExhaustion(message: ClaudeSdkMessage): SdkTurnFailure | null {
+  const failure = claudeProviderFailure(message as Record<string, unknown>);
+  if (!failure) return null;
+  const reason = typeof message.terminal_reason === "string" ? message.terminal_reason : null;
+  if (reason === "prompt_too_long") return null;
+  return reason === "blocking_limit" || isUsageExhaustion(failure.message, reason)
+    ? { kind: "exhausted", message: failure.message }
+    : null;
 }
 
 /**
@@ -1750,6 +1768,38 @@ interface ClaudeStartObservation {
   outcome: Promise<void>;
 }
 
+/** The length of Claude's shorter plan window: a limit reached in it has reset this long after. */
+export const CLAUDE_FIVE_HOUR_WINDOW_MS = 5 * 3_600_000;
+
+/**
+ * Until when the stored Claude plan windows block the account, in epoch ms, or null.
+ *
+ * Only a window that is used up blocks: the seven-day window always resets days ahead, so waiting
+ * for every stored window would hold a resident on its fallback for most of a week after a
+ * five-hour limit. A used-up window whose reset has already passed no longer blocks.
+ *
+ * `exhaustedAt` is when a turn closed on the usage limit. The stored reading changes only when a
+ * window's values do, so one no newer than that cannot have seen the limit, and may be absent or
+ * read below 100%. Trusting it alone would send the resident straight back to a spent account. So
+ * until a newer reading decides, the account stays blocked until the stored five-hour window's
+ * reset when that falls after the limit (the window it was hit in), else for a whole five-hour
+ * window from it.
+ */
+export function claudeUsageBlockedUntil(reading: RateLimits | null, now: number, exhaustedAt: number | null = null): number | null {
+  let until: number | null = null;
+  for (const window of [reading?.fiveHour, reading?.sevenDay]) {
+    if (!window || window.usedPercentage < 100) continue;
+    const resetsAt = window.resetsAt * 1000;
+    if (resetsAt > now && (until === null || resetsAt > until)) until = resetsAt;
+  }
+  if (exhaustedAt !== null && !(reading && reading.updatedAt > exhaustedAt)) {
+    const windowReset = reading?.fiveHour ? reading.fiveHour.resetsAt * 1000 : null;
+    const held = windowReset !== null && windowReset > exhaustedAt ? windowReset : exhaustedAt + CLAUDE_FIVE_HOUR_WINDOW_MS;
+    if (held > now && (until === null || held > until)) until = held;
+  }
+  return until;
+}
+
 /**
  * Refuse a resident's start, before its Claude Code process exists, when `claude auth status`
  * under the run's own environment says the login cannot be used. Runs ahead of the MCP check on
@@ -1777,6 +1827,12 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
   return {
     clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
+    async accountProblem(): Promise<string | null> {
+      if (!deps.authProblem) return null;
+      let executable: string;
+      try { executable = await deps.executable(); } catch { return null; }
+      return deps.authProblem(executable, deps.env()).catch(() => null);
+    },
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Every decision a Claude SDK session asks goes through `request_input` - with its
       // context and per-option tradeoffs - never the built-in `AskUserQuestion`. That needs

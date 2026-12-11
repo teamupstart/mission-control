@@ -455,7 +455,13 @@ let db: DatabaseSync | undefined;
 //      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
 // 131: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
 //      new empty tables written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 131;
+// 132: resident model fallback (`resident-model-fallback`): `resident_runs.execution_slot`, which
+//      of its profile's executions a run launched on (`primary` or `fallback`), and the nullable
+//      `resident_runs.fallback_reason` saying why it is on its fallback, and the nullable
+//      `resident_runs.usage_exhausted_at` (epoch ms) when a fallback run's primary reported its
+//      usage limit, which holds its return. Every existing run reads as `primary`, with neither.
+//      No backfill.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 132;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4690,6 +4696,13 @@ function migrate(d: DatabaseSync): void {
   // the standing task after. Zero on every existing run, which owes nothing until it compacts.
   addColumn(d, "resident_runs", "compaction_epoch", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "resident_runs", "reanchored_epoch", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 132: which execution a run launched on, and why it is its fallback. Every run before
+  // the model fallback existed launched on its primary.
+  addColumn(d, "resident_runs", "execution_slot", "TEXT NOT NULL DEFAULT 'primary'");
+  addColumn(d, "resident_runs", "fallback_reason", "TEXT");
+  // When the primary reported its usage limit, for a run that moved to its fallback because of it.
+  // Holds the return while no usage reading newer than it says the window has reset.
+  addColumn(d, "resident_runs", "usage_exhausted_at", "INTEGER");
   // A wake's exact text when it restated the standing task, and the compaction it restated
   // after. NULL on every other wake, whose text is still its marker and the loop prompt.
   addColumn(d, "resident_iterations", "wake_text", "TEXT");

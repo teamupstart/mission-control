@@ -118,25 +118,101 @@ export const ResidentInstructionsSectionSchema = z.object({
   markdown: z.string().max(RESIDENT_LIMITS.instructionsLength).default(""),
 });
 
+/** Refuse a reasoning effort the chosen harness does not offer. */
+function refineResidentEffort(value: { agent: ResidentAgent; effort: string | null }, ctx: z.RefinementCtx): void {
+  if (value.effort !== null && !supportsEffort(value.agent, value.effort as (typeof THINKING_LEVELS)[number])) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["effort"],
+      message: `reasoning effort ${value.effort} is not supported by ${value.agent}`,
+    });
+  }
+}
+
+/**
+ * What moves a run to its fallback. Persisted in profile revisions: append-only, never renamed.
+ *
+ * - `harness-unavailable`: at launch, the primary harness is not installed or, for Claude Code,
+ *   not signed in. The run launches on the fallback directly.
+ * - `provider-exhausted`: mid-run, the primary provider ends a turn because the account is out of
+ *   usage. The run ends and a new run starts on the fallback (`src/server/residents/fallback.ts`).
+ */
+export const RESIDENT_FALLBACK_TRIGGERS = ["harness-unavailable", "provider-exhausted"] as const;
+export type ResidentFallbackTrigger = (typeof RESIDENT_FALLBACK_TRIGGERS)[number];
+
+/**
+ * When a run on its fallback goes back to its primary. Persisted: append-only.
+ *
+ * - `next-wake`: at the first scheduled wake after the primary is available again (for Claude,
+ *   every stored usage window has reset and it is signed in), and only at an idle moment.
+ */
+export const RESIDENT_FALLBACK_RETURN_POLICIES = ["next-wake"] as const;
+export type ResidentFallbackReturnPolicy = (typeof RESIDENT_FALLBACK_RETURN_POLICIES)[number];
+
+/**
+ * A resident's model fallback: the second harness, model and effort a run moves to when its
+ * primary cannot run it, and the triggers that move it. Only read while the
+ * `resident-model-fallback` preview is on; off, a stored fallback is kept but ignored.
+ */
+export const ResidentExecutionFallbackSchema = z
+  .object({
+    agent: z.enum(RESIDENT_AGENTS),
+    model: ModelIdSchema.nullable().default(null),
+    effort: z.enum(THINKING_LEVELS).nullable().default(null),
+    triggers: z
+      .array(z.enum(RESIDENT_FALLBACK_TRIGGERS))
+      .max(RESIDENT_FALLBACK_TRIGGERS.length)
+      .min(1, "a fallback needs at least one trigger")
+      .default([...RESIDENT_FALLBACK_TRIGGERS])
+      .transform((triggers) => RESIDENT_FALLBACK_TRIGGERS.filter((trigger) => triggers.includes(trigger))),
+    returnPolicy: z.enum(RESIDENT_FALLBACK_RETURN_POLICIES).default("next-wake"),
+  })
+  .superRefine(refineResidentEffort);
+export type ResidentExecutionFallback = z.infer<typeof ResidentExecutionFallbackSchema>;
+
 /**
  * Which harness runs the resident, and with what model and effort. `null` follows the
  * harness's own default at launch.
+ *
+ * `fallback` is the model fallback (`ResidentExecutionFallbackSchema`), or null for none. A
+ * revision saved before it existed parses with null. Its harness must differ from the primary's:
+ * a fallback answers a harness or an account being unavailable, which the same harness would be.
  */
 export const ResidentExecutionSectionSchema = z
   .object({
     agent: z.enum(RESIDENT_AGENTS).default("claude"),
     model: ModelIdSchema.nullable().default(null),
     effort: z.enum(THINKING_LEVELS).nullable().default(null),
+    // Absent on every revision saved without one, so an older revision round-trips unchanged.
+    fallback: ResidentExecutionFallbackSchema.nullish(),
   })
   .superRefine((value, ctx) => {
-    if (value.effort !== null && !supportsEffort(value.agent, value.effort)) {
+    refineResidentEffort(value, ctx);
+    if (value.fallback && value.fallback.agent === value.agent) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["effort"],
-        message: `reasoning effort ${value.effort} is not supported by ${value.agent}`,
+        path: ["fallback", "agent"],
+        message: "the fallback must run on a different harness from the primary",
       });
     }
   });
+export type ResidentExecutionSection = z.infer<typeof ResidentExecutionSectionSchema>;
+
+/**
+ * Which of its profile's executions a run launched on. Persisted in
+ * `resident_runs.execution_slot`: append-only, never renamed. A run never changes slot; moving
+ * between them ends the run and launches another.
+ */
+export const RESIDENT_EXECUTION_SLOTS = ["primary", "fallback"] as const;
+export type ResidentExecutionSlot = (typeof RESIDENT_EXECUTION_SLOTS)[number];
+
+/** Whether a profile's fallback, if any, answers this trigger. */
+export function residentFallbackFor(
+  execution: Pick<ResidentExecutionSection, "fallback">,
+  trigger: ResidentFallbackTrigger,
+): ResidentExecutionFallback | null {
+  return execution.fallback?.triggers.includes(trigger) ? execution.fallback : null;
+}
 
 /** One repository path as a resident profile or launch request spells it. */
 const ResidentRepoPathSchema = z.string().trim().min(1).max(RESIDENT_LIMITS.pathLength);
@@ -345,6 +421,39 @@ export function newResidentMcpSettings(agent: AgentType, mcp = ResidentMcpInputS
 function graphemes(text: string): string[] {
   return [...new Intl.Segmenter("en-US", { granularity: "grapheme" }).segment(text)]
     .map((part) => part.segment);
+}
+
+/**
+ * The pinned revision as a run on its fallback reads it: the fallback's harness, model and
+ * effort in place of the primary's, and an MCP section that harness can launch.
+ *
+ * The profile chose its MCP servers for the primary harness, and a selected global server is
+ * named by the harness whose configuration holds it, so none of those carries over. The fallback
+ * keeps the profile's custom servers that apply to its harness (`customApplies`, which only the
+ * daemon can answer; without it every custom server is kept), inherits its own harness's
+ * defaults when the profile inherits the primary's, and imports all native sources only when the
+ * profile does and the fallback harness offers it. Every other section is the revision's own.
+ */
+export function residentFallbackSettings(
+  settings: ResidentProfileRevision,
+  customApplies: (serverId: string, agent: ResidentAgent) => boolean = () => true,
+): ResidentProfileRevision {
+  const fallback = settings.execution.fallback;
+  if (!fallback) return settings;
+  const control = HARNESS_CAPABILITIES[fallback.agent].mcpSelection;
+  const importsAll = settings.mcp.nativeSources === "all" && !!control?.allNativeSources;
+  const mcp: ResidentMcpSection = control === null
+    ? { ...settings.mcp, nativeSources: "pinned", inheritDefaults: true, selected: [] }
+    : {
+        ...settings.mcp,
+        nativeSources: importsAll ? "all" : "pinned",
+        selected: settings.mcp.selected.filter((ref) => ref.source === "custom" && customApplies(ref.id, fallback.agent)),
+      };
+  return {
+    ...settings,
+    execution: { agent: fallback.agent, model: fallback.model, effort: fallback.effort, fallback },
+    mcp,
+  };
 }
 
 /**
@@ -685,6 +794,18 @@ export interface ResidentRun extends ResidentLoopStatus {
   settings: ResidentProfileRevision;
   /** The session-control grant its Launch click gave it, if any. */
   control: ResidentRunControl;
+  /**
+   * Which execution it launched on. A `fallback` run's `settings` are already the fallback's
+   * (`residentFallbackSettings`), so a reader of `settings.execution` sees what actually runs.
+   */
+  executionSlot: ResidentExecutionSlot;
+  /** Why a fallback run is on its fallback, in a few words for its chip; null on its primary. */
+  fallbackReason: string | null;
+  /**
+   * When the primary reported its usage limit, for a run that moved to its fallback because of it;
+   * null otherwise. Its return waits while no usage reading newer than this says the window reset.
+   */
+  usageExhaustedAt: number | null;
   createdAt: number;
   endedAt: number | null;
 }
@@ -727,6 +848,13 @@ export interface ResidentRunSummary extends ResidentLoopStatus {
   personaName: string | null;
   /** The pinned revision's `RESIDENT_RUN_SUMMARY_SECTIONS`, never the profile's current one. */
   settings: ResidentRunSummarySettings;
+  /** Which execution it runs on; see `ResidentRun.executionSlot`. */
+  executionSlot: ResidentExecutionSlot;
+  /**
+   * What a fallback run runs on and why, for its Fallback chip; null on its primary. The model
+   * is the fallback's chosen one, null for its harness's default.
+   */
+  fallback: { agent: ResidentAgent; model: string | null; reason: string | null } | null;
   createdAt: number;
 }
 
@@ -744,6 +872,24 @@ export type ResidentRestartRequest = z.infer<typeof ResidentRestartRequestSchema
 export function residentRestartRequestId(runId: string): string {
   return `resident-restart:${runId}`;
 }
+
+/**
+ * The launch request id a model fallback's relaunch uses: one fallback run per replaced run, so a
+ * replayed relaunch - a second exhausted turn, a daemon restart mid-switch - answers with the
+ * same run instead of starting another.
+ */
+export function residentFallbackRequestId(runId: string): string {
+  return `resident-fallback:${runId}`;
+}
+
+/** The launch request id a fallback run's return to its primary uses: one per fallback run. */
+export function residentReturnRequestId(runId: string): string {
+  return `resident-return:${runId}`;
+}
+
+/** The pause reason a run ended by its move to the fallback, or back, records. Never reworded. */
+export const RESIDENT_FALLBACK_PAUSE_REASON = "Moved to its fallback";
+export const RESIDENT_RETURN_PAUSE_REASON = "Returned to its primary";
 
 /** Project a pinned revision to the sections a run summary carries. */
 export function residentRunSummarySettings(settings: ResidentProfileRevision): ResidentRunSummarySettings {
@@ -779,6 +925,10 @@ export function residentRunSummary(run: ResidentRun): ResidentRunSummary | null 
     nextWakeAt: run.nextWakeAt, consumedGeneration: run.consumedGeneration,
     pauseReason: run.pauseReason, wakeReason: run.wakeReason, runRequestedAt: run.runRequestedAt,
     settings: residentRunSummarySettings(run.settings),
+    executionSlot: run.executionSlot,
+    fallback: run.executionSlot === "fallback"
+      ? { agent: run.settings.execution.agent, model: run.settings.execution.model, reason: run.fallbackReason }
+      : null,
     createdAt: run.createdAt,
   };
 }

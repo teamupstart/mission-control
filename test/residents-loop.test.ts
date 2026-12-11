@@ -23,6 +23,15 @@ const loops: ResidentLoop[] = [];
 beforeEach(() => openDb().exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles; DELETE FROM sdk_sessions; DELETE FROM usage_ledger;"));
 afterEach(async () => { for (const loop of loops.splice(0)) await loop.stop(); });
 const flush = () => delay(15);
+/**
+ * Wait until `done` holds, for at most `ms`. For a restore that awaits several steps before its
+ * first observable effect: a fixed `flush` can elapse before the first step runs when the machine
+ * is loaded (several test files at once), which reads as the wake never happening.
+ */
+async function settled(done: () => boolean, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!done() && Date.now() < deadline) await delay(5);
+}
 
 test("an observation exception is contained and the next event can schedule normally", t => {
   const pending: Array<() => void> = [];
@@ -285,7 +294,7 @@ test("an overdue wake refreshes context after restore before deciding whether to
   f.patch({ meta: null });
   f.refreshContext(80);
   f.advance(301_000);
-  f.loop(); await flush();
+  f.loop(); await settled(() => f.calls.length >= 2);
   assert.equal(f.calls[0], "compact");
   assert.match(f.calls[1]!, /mission-resident:run:2/);
   assert.equal(f.run().iteration, 2);

@@ -24,6 +24,26 @@ export function isTokenExhaustion(message: string, code?: string | null): boolea
     || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i.test(message);
 }
 
+/** Exhaustion codes that describe one conversation's context, which a new window refills. */
+const CONTEXT_EXHAUSTION_CODES = new Set(["context_length_exceeded", "max_output_tokens", "prompt_too_long"]);
+
+/**
+ * True when a provider says the ACCOUNT is out of usage - a plan's usage window, credits, a
+ * quota or a spend limit - rather than one conversation being out of context.
+ *
+ * The narrower half of `isTokenExhaustion`. A resident falls back to another harness only for
+ * this: an overlong prompt is the conversation's problem, which compaction or a new conversation
+ * on the same harness answers, and switching providers for it would never return.
+ */
+export function isUsageExhaustion(message: string, code?: string | null): boolean {
+  const normalized = code?.toLowerCase() ?? null;
+  if (normalized && CONTEXT_EXHAUSTION_CODES.has(normalized)) return false;
+  if (normalized && TOKEN_EXHAUSTION_CODES.has(normalized)) return true;
+  return /\b(?:usage_limit_reached|insufficient_quota|credits_required)\b/i.test(message)
+    || /\b(?:5-hour|five-hour|weekly|daily|session|opus|sonnet) limit reached\b/i.test(message)
+    || /\b(?:usage limit reached|usage limit|hit your (?:usage )?limit|out of (?:extra )?usage|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|spend(?:ing)? limit|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i.test(message);
+}
+
 /**
  * True when a provider's error text says the MODEL is out of capacity, not the account.
  *

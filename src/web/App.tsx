@@ -3003,11 +3003,11 @@ export function App(): React.JSX.Element {
    * whose memo compares the link handler by identity, so a new one per App render re-parsed
    * every open question on every SSE frame.
    */
-  const openSessionPathOnFleet = useCallback((sessionId: string, path: string): void => {
+  const openSessionPathOnFleet = useCallback((sessionId: string, path: string, line?: number | null): void => {
     navigate({ page: "fleet" }, (allowed) => {
       if (!allowed) return;
       setFilter("");
-      openSessionPath(sessionId, path);
+      openSessionPath(sessionId, path, line);
     });
   }, [navigate, openSessionPath]);
 
@@ -6288,7 +6288,9 @@ export function App(): React.JSX.Element {
                   }}
                   files={files}
                   // The review stays pending; "to review" brings the operator back to decide.
-                  onOpenPath={openSessionPath}
+                  // Fleet-aware, like the Inbox: the modal also opens over Sitrep and other pages,
+                  // and a Fleet filter could otherwise hide the session the file opens in.
+                  onOpenPath={openSessionPathOnFleet}
                 />
               )}
 

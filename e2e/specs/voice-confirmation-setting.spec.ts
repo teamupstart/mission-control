@@ -481,6 +481,7 @@ test("a standalone relaunch keeps its feedback and retry ID while another card o
   await relaunch.click();
   // The accepted retry closes the stopped card at once, with the same request ID as the refused attempt.
   await expect(relaunch).toHaveCount(0);
+  await expect(card).toHaveCount(0);
   expect(launches).toHaveLength(2);
   expect(launches[1]).toBe(launches[0]);
   // Nothing of the closed card comes back behind a newer one.

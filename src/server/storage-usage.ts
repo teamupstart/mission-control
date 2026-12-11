@@ -283,12 +283,8 @@ function classifyDirectories(
     if (listing.traversal === "root-files-first" && !opening.directories.has(name) && !opening.files.has(name)) return {kind: "incomplete", directory: name};
   }
   // A rename away and back leaves the endpoint inode unchanged, but changes
-  // both the operand ctime and its parent's ctime. An in-place write changes the
-  // operand ctime too, so the daemon's own database, which it writes throughout
-  // the walk and never renames, is judged by inode alone; its size change during
-  // the walk is still compared in `accountRoot`.
-  const possiblyReplaced = (name: string) => !databaseFiles.has(name) &&
-    opening.rootChangedAt !== closing.rootChangedAt &&
+  // both the operand ctime and its parent's ctime.
+  const possiblyReplaced = (name: string) => opening.rootChangedAt !== closing.rootChangedAt &&
     opening.operandChangedAt.get(name) !== closing.operandChangedAt.get(name);
   for (const [name, inode] of opening.directories) {
     if (closing.directories.get(name) !== inode || possiblyReplaced(name)) return {kind: "unverified-total"};
@@ -340,7 +336,11 @@ function classifyDirectories(
       // proves it visited the replacement as a directory.
       if (!walkedParents.has(name)) ambiguousDirectory = true;
     } else {
-      if (closing.fileInodes.get(name) !== inode || possiblyReplaced(name)) return {kind: "unverified-total"};
+      // An in-place write changes the operand ctime too, so the daemon's own database
+      // files, which it writes throughout the walk and never renames, are judged by inode
+      // alone; their size change during the walk is still compared in `accountRoot`.
+      // Directories keep the ctime check whatever their name.
+      if (closing.fileInodes.get(name) !== inode || (!databaseFiles.has(name) && possiblyReplaced(name))) return {kind: "unverified-total"};
       measuredRootFiles.set(name, lines.get(name)!);
       directories.delete(name);
     }

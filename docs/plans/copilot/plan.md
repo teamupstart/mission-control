@@ -721,13 +721,21 @@ flowchart LR
 - If a live Copilot run exists, it is adopted. SDK restore resumes the same conversation, as for
   every resident (`docs/residents.md#restart-recovery`).
 - If none exists, the supervisor launches one through `ResidentManager.launch`, the only launch
-  path. There is no desktop click and therefore no session-control grant. The launch is
-  idempotent per daemon start, with a durable claim row so that a crash mid-launch cannot produce
-  two runs.
+  path. There is no desktop click and therefore no session-control grant.
+
+**One live run, enforced durably (Phase 2):**
+- A system resident's run carries `resident_runs.system_live_slot`, set to the profile id and
+  cleared when the run ends. A partial unique index on that column means SQLite refuses a second
+  live Copilot run, whichever path asks: start, relaunch, restart or fallback relaunch. `launch`
+  answers that refusal with the typed conflict `system_resident_live`.
+- Every launch attempt has its own request id, `copilot:<reason>:<uuid>`. The supervisor stores
+  it before calling `launch`, so a retry after a crash mid-launch replays the same attempt
+  instead of starting a second run. Ids are never derived from the daemon start, so any number of
+  launches in one daemon lifetime stay distinct.
 
 **When a run ends** (its task terminates or its session goes away, `manager.ts`):
-- The supervisor relaunches after 1 minute, unless another run of the profile is already live
-  (a fallback relaunch or a restart started one). The check runs inside the durable claim.
+- The supervisor relaunches after 1 minute. If a fallback relaunch or a restart already started a
+  run, that launch gets `system_resident_live`, which the supervisor treats as success.
 - A launch that fails retries at 5 and then 15 minutes.
 - A third consecutive failure stops relaunching and raises one **Copilot couldn't start** report
   with the reason, plus a **Try again** control on the console tab. That reuses the existing
@@ -863,8 +871,10 @@ shipped": Copilot's **default-on** proposal waits for Phase 0 and Phase 5.
 - Tip engine: each rule's predicate, the 2-per-day and 4-hour limits, learned and dismissed
   suppression, 14-day repeat window.
 - Overrides: merge order, upgrade keeps overrides, Reset to defaults, `isSystemResident`.
-- Supervisor: launch claim idempotency, relaunch back-off, the three-failure stop, flag-off
-  completion, digest-hash restart.
+- Supervisor: the `system_live_slot` guard refuses a second live run from every launch path;
+  per-attempt request ids replay after a crash between storing the id and `launch`; a restart
+  followed by the relaunch timer leaves exactly one run; relaunch back-off, the three-failure
+  stop, flag-off completion, digest-hash restart.
 - Authorization: Act tools refused on wake turns; Never tools refused by the gate (`copilot_tool_not_allowed`); `copilot_get_achievements`
   refused to any other agent; invisibility test asserts the single exception.
 - Fallback (Phase 0): harness-unavailable trigger, `token_exhausted` classification of SDK results,

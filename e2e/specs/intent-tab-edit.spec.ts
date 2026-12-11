@@ -338,6 +338,39 @@ test("a revert that would lift the handoff hold is not offered, and a save the s
   await expect(intent.getByRole("alert")).not.toContainText("was not changed");
   await expect(intent.locator(".intent-version")).toHaveText("v4");
   await dashboard.unroute(intentPath, dropAnswer);
+  await intent.getByRole("button", { name: "Cancel" }).click();
+
+  // Accept: a definite refusal says so; an answer that never comes back is reported as unknown.
+  const unclear = async (route: import("@playwright/test").Route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const body = (await response.json()) as { goal: Record<string, unknown> };
+    return route.fulfill({ response, json: { ...body, goal: { ...body.goal, relationship: "unclear" } } });
+  };
+  await dashboard.route(intentPath, unclear);
+  // Reopen the tab so it rereads through the route.
+  await tabs.nth(0).click();
+  await tabs.nth(1).click();
+  const acceptButton = intent.getByRole("button", { name: "Accept intent as is" });
+  await expect(acceptButton).toBeVisible();
+  const acceptPath = `**/api/sessions/${encodeURIComponent(sessionId)}/goal/accept`;
+  const refuseAccept = (route: import("@playwright/test").Route) =>
+    route.fulfill({ status: 409, json: { error: "Refused for this test." } });
+  await dashboard.route(acceptPath, refuseAccept);
+  await acceptButton.click();
+  await expect(intent.getByRole("alert")).toContainText("The intent was not accepted: Refused for this test.");
+  await dashboard.unroute(acceptPath, refuseAccept);
+  const dropAccept = async (route: import("@playwright/test").Route) => {
+    await route.fetch();
+    return route.abort();
+  };
+  await dashboard.route(acceptPath, dropAccept);
+  await acceptButton.click();
+  await expect(intent.getByRole("alert")).toContainText("may or may not have been accepted");
+  await expect(intent.getByRole("alert")).not.toContainText("was not accepted");
+  await expect(acceptButton).toBeEnabled();
+  await dashboard.unroute(acceptPath, dropAccept);
+  await dashboard.unroute(intentPath, unclear);
 });
 
 test("switching sessions shows the new session's intent and closes the other's Edit box", async ({ dashboard, daemon }) => {

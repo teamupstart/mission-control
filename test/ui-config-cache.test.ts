@@ -78,7 +78,7 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // Every Inbox category on, and the Reports seed not yet taken.
   assert.deepEqual(config.inbox.categories, {
     sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: true,
-    stuck: true, waitingOnYou: true, reports: true,
+    stuck: true, waitingOnYou: true, replies: true, reports: true,
   });
   assert.equal(config.inboxCategoriesSeeded, false);
   assert.equal(config.keybindingHints, true);
@@ -142,7 +142,7 @@ test("a written cache round-trips", () => {
     inbox: {
       categories: {
         sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
-        stuck: true, waitingOnYou: true, reports: false,
+        stuck: true, waitingOnYou: true, replies: true, reports: false,
       },
     },
     // Seeded, off its default, so only a copied field round-trips it.

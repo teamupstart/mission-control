@@ -14,6 +14,7 @@ import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } fro
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
+import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
@@ -199,6 +200,8 @@ import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import { noteAchievementActivity } from "./achievements/activity.ts";
+import { noteWorkEpisodeMerged } from "./outcome-ledger/merge-signal.ts";
+import { LESSON_RECORDED_BEFORE_APPROVAL_KEYS } from "./outcome-ledger/problems.ts";
 import {
   parseReviewEnvelope,
   REVIEW_MESSAGE_TURN_PREFIX,
@@ -419,7 +422,16 @@ let db: DatabaseSync | undefined;
 //      three new empty tables written only while the `outcome-ledger` flag is on.
 // 122: `retro_outcome_reports`, what each retro told the outcome ledger, a new empty table
 //      written only while the `outcome-ledger` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 122;
+// 123: a nullable `merge_commit_sha` beside `merged_at` in every table `markWorkEpisodeMerged`
+//      stamps, and the lesson rows recorded before approval keys marked as such.
+// 124: `worktree_slots.prepared_layer`, the paths a slot keeps between leases while the
+//      `lease-owned-slot-state` flag is on. Null, "unknown", on every existing slot.
+// 125: spoken replies held during a call (`voice_call_holds`, `voice_call_hold_state`), two new
+//      empty tables: the words of a line kept to play after the call, until cleared.
+// 126: voice replies in the inbox (`voice_replies`, `reply_mutes`), two new empty tables written only
+//      while the `voice-inbox-replies` flag is on, and the nullable `reports.request_id` a report
+//      binds to the one open operator request it answers. No backfill: nothing was filed before.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 126;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -645,6 +657,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
+  migrateLessonsBeforeApprovalKeys(d);
   if (databaseSchemaVersion(d) < 63) {
     const key = APP_CONFIG_ENTRIES.voice.key;
     const row = d.prepare("SELECT value FROM app_config WHERE key = ?").get(key) as { value: string } | undefined;
@@ -936,6 +949,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       pr_observed_state TEXT,
       pr_observed_at    INTEGER,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       prompted_at      INTEGER,
       awaiting_agent_rebind INTEGER NOT NULL DEFAULT 0,
       rebind_from_transcript_path TEXT,
@@ -975,6 +989,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       pr_state    TEXT,               -- open | merged, as of the last observation
       pr_head_sha TEXT,
       merged_at   INTEGER,
+      merge_commit_sha TEXT,
       updated_at  INTEGER NOT NULL,
       PRIMARY KEY (episode_id, repo_root)
     );
@@ -1001,6 +1016,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       needs_decision INTEGER NOT NULL DEFAULT 0, -- 1 when opened from a branch not built on the episode's own branch: the operator decides
       pr_state    TEXT,               -- open | merged | closed, as of the last observation
       merged_at   INTEGER,
+      merge_commit_sha TEXT,
       closed_at   INTEGER,
       resolved_at INTEGER,            -- an operator's stated completion released it
       recorded_at INTEGER NOT NULL,
@@ -1021,6 +1037,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       work_head_sha    TEXT,
       repo_changes     TEXT,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       bound_at         INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
@@ -1038,6 +1055,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       work_head_sha    TEXT,
       repo_changes     TEXT,
       merged_at        INTEGER,
+      merge_commit_sha TEXT,
       bound_at         INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL,
       ended_at         INTEGER,
@@ -2853,6 +2871,48 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_voice_announcements_claimed ON voice_announcements(claimed_at);
 
+    -- Voice replies in the inbox (schema 126, src/server/voice-replies.ts, the one writer). One row
+    -- per delivered operator request (request_id, unique in operator_request_deliveries), from
+    -- the agent's spoken versions at staging through filing and handling. It holds the written final
+    -- (at most 64 KiB) and the spoken versions, never audio. Every row is hard-deleted once its filing
+    -- time, or its staging time for a row never filed, is older than the retention setting, handled
+    -- or not; the sweep runs at startup, hourly and after a retention write, with the flag on or off.
+    -- reply_mutes holds the speakers whose Replies are hidden, by source key, deleted on Unmute.
+    -- New tables, so they are created here beside their upgrade path.
+    CREATE TABLE IF NOT EXISTS voice_replies (
+      request_id                 TEXT PRIMARY KEY NOT NULL,
+      session_id                 TEXT NOT NULL,
+      caller_identity            TEXT,
+      speaker_key                TEXT,
+      voice_id                   TEXT,
+      author_name                TEXT,
+      author_spoken_name         TEXT,
+      author_is_reference_name   INTEGER NOT NULL DEFAULT 0,
+      author_resident_profile_id TEXT,
+      task_id                    TEXT,
+      repository                 TEXT,
+      channel                    TEXT,
+      written_text               TEXT,
+      truncated                  INTEGER NOT NULL DEFAULT 0,
+      takeaway                   TEXT,
+      spoken_answer              TEXT,
+      spoken_level               TEXT,
+      covers                     INTEGER NOT NULL DEFAULT 0,
+      state                      TEXT NOT NULL CHECK (state IN ('staged', 'awaiting-outcome', 'filed', 'handled')),
+      staged_at                  INTEGER,
+      confirmed_at               INTEGER,
+      outcome_deadline           INTEGER,
+      filed_at                   INTEGER,
+      handled_at                 INTEGER,
+      handled_by                 TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
+    CREATE TABLE IF NOT EXISTS reply_mutes (
+      source_key  TEXT PRIMARY KEY NOT NULL,
+      author_name TEXT NOT NULL,
+      muted_at    INTEGER NOT NULL
+    ) WITHOUT ROWID;
+
     -- The Inspector's PROVENANCE ledger: one row per ISSUE per PR, not per comment.
     --
     -- The unique index is the dedup, and it is here rather than in code on purpose:
@@ -4116,6 +4176,19 @@ function createSchemaObjects(d: DatabaseSync): void {
   createTelemetryTables(d);
 }
 
+/**
+ * Every outcome-ledger lesson row that exists before schema 123 was recorded by a build that
+ * wrote no `approval:` key and checked none, so its receipt says so (`docs/outcome-ledger.md#the-receipt`).
+ * Once, at the upgrade: a row written after it was checked by the receipt, and its problem (or
+ * none) is its own.
+ */
+function migrateLessonsBeforeApprovalKeys(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 123) return;
+  d.prepare(`UPDATE task_outcome_lessons SET receipt_problem = ? WHERE approval IS NULL AND receipt_problem IS NULL`)
+    .run(LESSON_RECORDED_BEFORE_APPROVAL_KEYS);
+}
+
 /** One rollout, not a default applied again whenever the app is upgraded. */
 function migrateMockupsSkill(d: DatabaseSync): void {
   // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
@@ -4316,6 +4389,10 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
         WHERE final_record_id IS NULL AND receipt IS NULL AND proposed_final_hash IS NULL
           AND native_reply_cursor LIKE 'turn:%' AND instr(legacy_final_hash, '/') = 0`);
     }
+    // Metadata only: why the scan last gave up on a pending row, and the evidence that settled it.
+    addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
+    addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
     addColumn(d, "pending_turns", "answer_command", "INTEGER");
     addColumn(d, "pending_turns", "answer_choice", "INTEGER");
@@ -4641,6 +4718,10 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
   // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
   addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
+  // The prepared layer: a sorted JSON array of repository-relative paths the slot keeps between
+  // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
+  // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
+  addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline
@@ -5314,6 +5395,20 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "historical_task_work_episode_bindings", "work_head_sha", "TEXT");
   addColumn(d, "task_work_episode_bindings", "repo_changes", "TEXT");
   addColumn(d, "historical_task_work_episode_bindings", "repo_changes", "TEXT");
+  // Schema 123: the merge commit `gh` reported beside `merged_at`, written with it by
+  // `markWorkEpisodeMerged`. Null on every existing row, which is exact: no build before this
+  // one asked for it. The outcome ledger reads a lesson at this sha to publish it. A fresh
+  // database already has the column from each table's CREATE block, inside the one schema
+  // transaction, so this only alters an upgraded database and costs a fresh one no commits.
+  for (const table of [
+    "session_work_episodes",
+    "task_work_episode_bindings",
+    "historical_task_work_episode_bindings",
+    "work_episode_prs",
+    "work_episode_sibling_prs",
+  ]) {
+    addColumn(d, table, "merge_commit_sha", "TEXT");
+  }
   d.exec("SAVEPOINT managed_episode_upgrade");
   try {
     addColumn(d, "sdk_sessions", "driver_instance", "TEXT");
@@ -6430,6 +6525,41 @@ function migrate(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_retro_outcome_reports_outcome ON retro_outcome_reports(outcome_id);
   `);
 
+  // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
+  // writer). One row per line a session or resident would have spoken while a call was detected,
+  // kept until the operator clears it, until it is dropped past the newest 50, until the next
+  // call starts once it was played or marked read, or until Voice or its preview is off. Unlike every other spoken line, the words are
+  // stored, so the list survives a restart; `kind` spellings are append-only (`HELD_LINE_KINDS`).
+  // `voice_call_hold_state` holds one row: how many unread lines the bound dropped since the list
+  // was last emptied. New tables, created here beside their upgrade path; an upgraded database
+  // opens with nothing held. One transaction, so the step is one commit (one WAL sync) rather
+  // than one per statement on every fresh database, and never leaves half of it behind.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+    CREATE TABLE IF NOT EXISTS voice_call_holds (
+      id            TEXT PRIMARY KEY,
+      held_at       INTEGER NOT NULL,
+      speaker       TEXT NOT NULL,
+      name          TEXT NOT NULL,
+      voice_id      TEXT NOT NULL,
+      kind          TEXT NOT NULL CHECK (kind IN (${sqlIn(HELD_LINE_KINDS)})),
+      text          TEXT NOT NULL,
+      estimated_ms  INTEGER NOT NULL,
+      read_at       INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_voice_call_holds_held ON voice_call_holds(held_at, id);
+    CREATE TABLE IF NOT EXISTS voice_call_hold_state (
+      id       INTEGER PRIMARY KEY CHECK (id = 1),
+      dropped  INTEGER NOT NULL
+    );
+  `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }
+    throw error;
+  }
+
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:
   // a report outlives the session that posted it, so nothing here is keyed to a live session and
   // nothing prunes on eviction. `seq` is the number in the public id `r-<seq>`; AUTOINCREMENT so a
@@ -6487,6 +6617,19 @@ function migrate(d: DatabaseSync): void {
 
   addColumn(d, "reports", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "report_mutes", "author_is_reference_name", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 126: the operator request a report answers, when its session had exactly one open
+  // request as it posted (`ReportManager.post`). A bound report stands in for that request's Reply.
+  // Nullable, no backfill: a report posted before this binds nothing and never replaces a Reply.
+  // One transaction, so a fresh database pays one commit for the column and its index.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "reports", "request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
   // Recover the source using the profile revision at post time. A profile rename alone
   // can also make the stored spoken and pinned fallback names differ.
   if (databaseSchemaVersion(d) < 65) {
@@ -9430,6 +9573,8 @@ function writeSessionWorkEpisode(d: DatabaseSync, episode: SessionWorkEpisode): 
        pr_observed_state = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_state END,
        pr_observed_at    = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_at END,
        merged_at         = excluded.merged_at,
+       merge_commit_sha  = CASE WHEN episode_id = excluded.episode_id AND excluded.merged_at IS NOT NULL
+         THEN merge_commit_sha END,
        prompted_at       = excluded.prompted_at,
        awaiting_agent_rebind = excluded.awaiting_agent_rebind,
        rebind_from_transcript_path = excluded.rebind_from_transcript_path,
@@ -9699,9 +9844,9 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
     d.prepare(
       `INSERT INTO historical_task_work_episode_bindings
          (task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-          merged_at, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
+          merged_at, merge_commit_sha, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
        SELECT task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-              merged_at, bound_at, updated_at, ?, work_head_sha, repo_changes
+              merged_at, merge_commit_sha, bound_at, updated_at, ?, work_head_sha, repo_changes
        FROM task_work_episode_bindings
        WHERE task_id = ? AND episode_id <> ? AND (pr_url IS NOT NULL OR branch IS NOT NULL)
        ON CONFLICT(task_id, episode_id) DO UPDATE SET
@@ -9713,6 +9858,7 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
          work_head_sha    = excluded.work_head_sha,
          repo_changes     = excluded.repo_changes,
          merged_at        = COALESCE(excluded.merged_at, historical_task_work_episode_bindings.merged_at),
+         merge_commit_sha = COALESCE(excluded.merge_commit_sha, historical_task_work_episode_bindings.merge_commit_sha),
          bound_at         = excluded.bound_at,
          updated_at       = excluded.updated_at,
          ended_at         = COALESCE(historical_task_work_episode_bindings.ended_at, excluded.ended_at)`,
@@ -9726,9 +9872,9 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
     d.prepare(
       `INSERT INTO historical_task_work_episode_bindings
          (task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-          merged_at, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
+          merged_at, merge_commit_sha, bound_at, updated_at, ended_at, work_head_sha, repo_changes)
        SELECT task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-              merged_at, bound_at, updated_at, ?, work_head_sha, repo_changes
+              merged_at, merge_commit_sha, bound_at, updated_at, ?, work_head_sha, repo_changes
        FROM task_work_episode_bindings
        WHERE session_id = ? AND task_id <> ? AND (pr_url IS NOT NULL OR branch IS NOT NULL)
        ON CONFLICT(task_id, episode_id) DO UPDATE SET
@@ -9740,6 +9886,7 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
          work_head_sha    = excluded.work_head_sha,
          repo_changes     = excluded.repo_changes,
          merged_at        = COALESCE(excluded.merged_at, historical_task_work_episode_bindings.merged_at),
+         merge_commit_sha = COALESCE(excluded.merge_commit_sha, historical_task_work_episode_bindings.merge_commit_sha),
          bound_at         = excluded.bound_at,
          updated_at       = excluded.updated_at,
          ended_at         = COALESCE(historical_task_work_episode_bindings.ended_at, excluded.ended_at)`,
@@ -9750,8 +9897,14 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
     d.prepare(
       `INSERT INTO task_work_episode_bindings
          (task_id, episode_id, session_id, agent_session_id, branch, pr_url, pr_head_sha,
-          merged_at, bound_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          merged_at, merge_commit_sha, bound_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+         -- A binding written already merged (a task bound to an episode after its merge was
+         -- stamped) takes that merge's commit from the session episode it was built from, so
+         -- the sha is not left behind on a row the next rollover overwrites.
+         CASE WHEN ? IS NOT NULL THEN (SELECT merge_commit_sha FROM session_work_episodes
+           WHERE session_id = ? AND episode_id = ? AND pr_url = ? AND merged_at IS NOT NULL) END,
+         ?, ?)
        ON CONFLICT(task_id) DO UPDATE SET
          episode_id       = excluded.episode_id,
          session_id       = excluded.session_id,
@@ -9770,6 +9923,13 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
            AND task_work_episode_bindings.branch IS excluded.branch
            THEN task_work_episode_bindings.work_head_sha ELSE NULL END,
          merged_at        = excluded.merged_at,
+         -- The merge commit belongs to the merge it was stamped with: kept while this write
+         -- keeps that merge on the same episode, taken from the session episode for a binding
+         -- that arrives already merged, and dropped with the merge otherwise.
+         merge_commit_sha = CASE WHEN excluded.merged_at IS NULL THEN NULL
+           WHEN task_work_episode_bindings.episode_id = excluded.episode_id
+             THEN COALESCE(task_work_episode_bindings.merge_commit_sha, excluded.merge_commit_sha)
+           ELSE excluded.merge_commit_sha END,
          -- Keep the earliest binding for this episode, including a recovered earlier start.
          bound_at         = CASE WHEN task_work_episode_bindings.episode_id = excluded.episode_id
            AND task_work_episode_bindings.agent_session_id = excluded.agent_session_id
@@ -9784,6 +9944,7 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
       binding.prUrl,
       binding.prHeadSha,
       binding.mergedAt,
+      binding.mergedAt, binding.sessionId, binding.episodeId, binding.prUrl,
       binding.boundAt,
       binding.updatedAt,
     );
@@ -10041,6 +10202,43 @@ export function updateWorkEpisodePr(
      WHERE session_id = ? AND episode_id = ? AND (pr_url IS NULL OR pr_url = ?)`,
   ).run(branch, prUrl, prHeadSha, now, sessionId, episodeId, prUrl);
   return true;
+}
+
+/** A work episode's pull request in one repository, as merge tracking last recorded it. */
+export interface EpisodePullRequest {
+  prUrl: string;
+  mergedAt: number | null;
+  mergeCommitSha: string | null;
+}
+
+/**
+ * The pull request one task's work episode opened in one repository: its primary binding (the
+ * current one, or the historical row it rolled to) when `repoRoot` is null, or the secondary
+ * repository's `work_episode_prs` row otherwise. A merged binding wins over an unmerged copy of
+ * the same episode. Null when the episode opened none there.
+ */
+export function episodePullRequest(taskId: string, episodeId: string, repoRoot: string | null): EpisodePullRequest | null {
+  const d = openDb();
+  const row = (repoRoot === null
+    ? d.prepare(
+        `SELECT pr_url, merged_at, merge_commit_sha FROM (
+           SELECT pr_url, merged_at, merge_commit_sha FROM task_work_episode_bindings
+             WHERE task_id = ? AND episode_id = ? AND pr_url IS NOT NULL
+           UNION ALL SELECT pr_url, merged_at, merge_commit_sha FROM historical_task_work_episode_bindings
+             WHERE task_id = ? AND episode_id = ? AND pr_url IS NOT NULL)
+         ORDER BY merged_at IS NULL, merge_commit_sha IS NULL LIMIT 1`,
+      ).get(taskId, episodeId, taskId, episodeId)
+    : d.prepare(
+        `SELECT pr_url, merged_at, merge_commit_sha FROM work_episode_prs
+         WHERE episode_id = ? AND repo_root = ? AND (task_id IS NULL OR task_id = ?)`,
+      ).get(episodeId, repoRoot, taskId)) as
+    { pr_url: string; merged_at: number | null; merge_commit_sha: string | null } | undefined;
+  if (!row) return null;
+  return {
+    prUrl: row.pr_url,
+    mergedAt: row.merged_at === null ? null : Number(row.merged_at),
+    mergeCommitSha: row.merge_commit_sha,
+  };
 }
 
 /** One secondary repository's pull request on one work episode. */
@@ -10966,6 +11164,8 @@ export function markWorkEpisodeMerged(
   episodeId: string,
   prUrl: string,
   now: number,
+  /** The merge commit `gh` reported, when it did. Written beside `merged_at`, never replaced. */
+  mergeCommitSha: string | null = null,
 ): boolean {
   const d = openDb();
   const ownsTransaction = !d.isTransaction;
@@ -10974,17 +11174,19 @@ export function markWorkEpisodeMerged(
     const session = d
       .prepare(
         `UPDATE session_work_episodes
-         SET merged_at = COALESCE(merged_at, ?), updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     const binding = d
       .prepare(
         `UPDATE task_work_episode_bindings
-         SET merged_at = COALESCE(merged_at, ?), updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     // The SAME stamp over the historical row, in this one transaction. A binding that
     // rolled to a new episode before the merge was seen keeps its provenance ONLY here -
     // the current binding was overwritten with the new episode, and session_work_episodes
@@ -10995,10 +11197,11 @@ export function markWorkEpisodeMerged(
     const historical = d
       .prepare(
         `UPDATE historical_task_work_episode_bindings
-         SET merged_at = COALESCE(merged_at, ?), updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     // And the SECONDARY repositories' row for the same episode, in the same transaction and
     // on the same key. A url either belongs to the primary (the three statements above) or
     // to exactly one secondary (this one), never both - one owner per repo - so this is a
@@ -11006,10 +11209,11 @@ export function markWorkEpisodeMerged(
     const repo = d
       .prepare(
         `UPDATE work_episode_prs
-         SET merged_at = COALESCE(merged_at, ?), pr_state = 'merged', updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?),
+             pr_state = 'merged', updated_at = MAX(updated_at, ?)
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
-      .run(now, now, sessionId, episodeId, prUrl);
+      .run(now, mergeCommitSha, now, sessionId, episodeId, prUrl);
     // The episode's record of the pull requests its agent created, so a primary merged on its
     // own branch no longer reads as open work there either - under whichever spelling of the
     // pull request its creation was recorded.
@@ -11018,9 +11222,10 @@ export function markWorkEpisodeMerged(
     for (const row of created) {
       d.prepare(
         `UPDATE work_episode_sibling_prs
-         SET merged_at = COALESCE(merged_at, ?), pr_state = 'merged', closed_at = NULL, updated_at = MAX(updated_at, ?)
+         SET merged_at = COALESCE(merged_at, ?), merge_commit_sha = COALESCE(merge_commit_sha, ?), pr_state = 'merged',
+             closed_at = NULL, updated_at = MAX(updated_at, ?)
          WHERE episode_id = ? AND pr_url = ?`,
-      ).run(now, now, episodeId, row.pr_url);
+      ).run(now, mergeCommitSha, now, episodeId, row.pr_url);
     }
     if (session.changes || binding.changes || historical.changes) {
       recordManagedPrObservation(prUrl, "merged", {episodeId, sessionId});
@@ -11033,6 +11238,8 @@ export function markWorkEpisodeMerged(
       Number(repo.changes) > 0;
     // A merge is what most achievements count, and a stamp raises no registry event of its own.
     if (stamped || created.length > 0) noteAchievementActivity();
+    // The outcome ledger publishes the lessons this pull request carried, off this path.
+    if (stamped) noteWorkEpisodeMerged(prUrl);
     return stamped;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");

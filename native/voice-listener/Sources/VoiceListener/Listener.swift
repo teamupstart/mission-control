@@ -95,7 +95,11 @@ enum DictationLoss: String, Encodable {
     case directiveChange = "directive-change", desktopCancel = "desktop-cancel", protocolChange = "protocol-change"
     case decodeFailed = "decode-failed", postFailed = "post-failed", noWords = "no-words", queueFull = "queue-full"
     case inputStopped = "input-stopped", interrupted, captureLimit = "capture-limit", shutdown
+    case noSpeech = "no-speech"
 }
+
+/// A released hold this long or longer that held no phrase is reported: shorter is a tap, not a message.
+let noSpeechNoticeMs: Int64 = 500
 
 /// The host clock for log timings only. Capture decisions read `hostTimeUs()`.
 func uptimeUs() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000) }
@@ -815,7 +819,13 @@ protocol SegmentTranscriber {
             }
             return
         }
-        guard edge.session == grant.session else { return }
+        guard edge.session == grant.session else {
+            // The desktop and the daemon disagree on whose hold this is: nothing opens, so say so.
+            if edge.action == .start {
+                logDictation("press-ignored", reason: "other-session", revision: nil, holdMs: 0, phrases: 0, released: false)
+            }
+            return
+        }
         // Match the host watchdog, including a host that predates configurable capture.
         let maxHoldUs = Int64(grant.holdLimitMs ?? 120_000) * 1000
         guard maxHoldUs > 0 else { return }
@@ -1051,6 +1061,9 @@ protocol SegmentTranscriber {
             self.wakeDirectivePoll()
         })
         batch.mic = microphone
+        if held {
+            logDictation("opened", reason: direct ? "direct" : "directed", revision: captureRevision, holdMs: nil, phrases: nil, released: nil)
+        }
         // `current` was set before the microphone opened, so report the open hold now.
         dictationChanged()
         batch.previewTask = Task { [daemon, weak batch] in
@@ -1168,7 +1181,19 @@ protocol SegmentTranscriber {
             batch.pendingPhrases = pending.count
             batch.releasedSegments.removeAll()
             // Release ends a hold's one message, however many pauses it contained.
-            if held { await deliver(pending); return }
+            if held {
+                // Without this a hold the microphone heard nothing in ends in silence on every surface.
+                // A hold that heard speech and still has no phrase lost it, and reported that loss already.
+                guard !pending.isEmpty else {
+                    if batch.keyReleased && !batch.heardSpeech {
+                        self.report(.noSpeech, event: "no-speech", revision: batch.revision, holdMs: batch.holdMs, phrases: 0,
+                                    released: true, notice: batch.holdMs >= noSpeechNoticeMs)
+                    }
+                    return
+                }
+                await deliver(pending)
+                return
+            }
             for segment in pending {
                 if Task.isCancelled { return }
                 await deliver([segment])

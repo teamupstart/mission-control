@@ -140,16 +140,24 @@ message.
   The human is approving words that will land in their repository; showing a summary and
   committing something else is a breach of that.
 - `decisions` - **one decision per proposed memory**, never one decision listing all three.
-  Each with `options` of `{ id: "add", label: "Commit this memory" }` and
-  `{ id: "skip", label: "Skip it" }`, and `allowOther: true` so the human can rewrite the
-  wording instead of choosing between yes and no. For a deletion or a promotion, label the
-  options for what they actually do.
+  Each decision's `id` is the memory's slug, the file name without `.md`
+  (`grep-wrapper-lies` for `.agents/memory/grep-wrapper-lies.md`), so Mission Control can match
+  the committed file to the human's answer for it. Every memory decision, a deletion and a
+  promotion included, has exactly two options: `add` (make this change) and `skip` (do not),
+  and `allowOther: true` so the human can rewrite the wording instead of choosing between yes
+  and no. Label each option for what it does: `{ id: "add", label: "Commit this memory" }` and
+  `{ id: "skip", label: "Skip it" }` for an addition, `{ id: "add", label: "Delete this memory" }`
+  for a deletion, `{ id: "add", label: "Move this into AGENTS.md" }` for a promotion. The ids
+  never change; only the labels do.
 
 Then obey what comes back, literally:
 
 - Selected `add` with no free text: commit exactly the text you showed.
-- Selected `add` with free text: the free text wins. Commit their wording, not yours.
-- Selected `skip`: write nothing for that memory, and do not raise it again in this retro.
+- Selected `add` with free text, or free text alone: the free text wins. Commit their wording,
+  not yours.
+- Selected `skip`: write nothing for that memory, and do not raise it again in this retro. Only
+  `add` or a rewrite approves a change; Mission Control refuses the report of a retro that
+  commits a memory the human answered any other way.
 - **Dismissed:** write nothing at all and commit nothing. Report it (step 7). If this is the
   separate post-merge follow-up task whose intent names `complete_retro_no_change`, then call
   that tool and stop. On a same-session retro, stop without calling it. A dismissal is not a
@@ -174,6 +182,7 @@ category: tooling-trap
 date: <today, as YYYY-MM-DD>
 source-session: <session id, or "unknown" when the retro could not resolve one>
 times-confirmed: 1
+approval: <the id of the request_plan_decisions review that approved this file>
 ---
 
 # The Bash grep wrapper lies about protocol.ts
@@ -183,8 +192,13 @@ without reading anything else.
 ```
 
 `times-confirmed` starts at `1`. When a retro confirms an existing memory rather than adding
-one, increment that number and change nothing else - that count is what later tells a retro
-the memory has hardened enough to promote into `AGENTS.md`.
+one, increment that number, set `approval` to this retro's review id, and change nothing else -
+that count is what later tells a retro the memory has hardened enough to promote into
+`AGENTS.md`.
+
+`approval` is the receipt: the id of the review from step 3 that approved this file, the same
+id step 7 reports. When a confirmation raises `times-confirmed`, the new review's id replaces
+the old one, because that review approved the file as it now reads.
 
 Then add or update the index line in `.agents/memory/MEMORY.md`:
 

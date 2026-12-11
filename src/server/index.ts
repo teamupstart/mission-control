@@ -101,6 +101,7 @@ import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
 import { startRetroWorthinessPoller } from "./retro-worthiness.ts";
 import { setLiveRetroCorrections } from "./outcome-ledger/evidence.ts";
 import { pruneSessionRetroCorrections } from "./outcome-ledger/store.ts";
+import { startLessonPublication } from "./outcome-ledger/publish.ts";
 import { startUsagePoller } from "./usage.ts";
 import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
@@ -123,6 +124,7 @@ import { reconcileSkills } from "./skills/config.ts";
 import { setPreviewHarnessGate } from "./skills/reconcile.ts";
 import { pendingPlanWriteWarnings } from "./plans/store.ts";
 import { startSkillsReloader } from "./skills/reload.ts";
+import { releaseSessionBundles, setSessionBundleLiveness, sweepSessionBundles } from "./skills/session-bundle.ts";
 import { startTaskSourceSweeper } from "./task-sources/sweeper.ts";
 import {
   makeWritebackEnqueuer,
@@ -156,6 +158,7 @@ import { nativeWorktreeOwnerReferenced } from "./worktrees/owners.ts";
 import { codexProviderModelIds, configureDaemonModelCatalogs, ensureProviderModelCatalog } from "./harness/model-catalog-service.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { ReportManager } from "./reports.ts";
+import { ReplyManager } from "./voice-replies.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -285,6 +288,10 @@ if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) {
     console.error("[outcome-ledger] could not prune retro corrections:", error);
   }
 }
+// Lessons reach `published` when the pull request carrying them merges: on each merge stamp, and
+// in a sweep now and every ten minutes, which also publishes merges recorded while the daemon was
+// down. Each evaluation checks the flag itself.
+const stopLessonPublication = startLessonPublication();
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
@@ -414,9 +421,17 @@ const inboxAnnouncer = new InboxAnnouncer({
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
+// Voice replies in the inbox, behind their preview: the one owner of `voice_replies` and
+// `reply_mutes`. Constructed before the scan that confirms finals, because it files them. Its
+// constructor files any reply a previous daemon left waiting for its line's outcome, then deletes
+// what passed the retention cap, before anything can read either table.
+const replies = new ReplyManager(registry, {
+  speech: () => voiceStateStore.speech,
+  speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
+});
 const directAnswerScan = setInterval(() => {
   try {
-    scanWrittenReplies(registry, (sessionId, requestId, evidence) => admitWrittenAnswer(registry, sessionId, requestId, evidence));
+    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => admitWrittenAnswer(registry, sessionId, requestId, evidence, final, replies));
   } catch (error) {
     console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
   }
@@ -897,6 +912,26 @@ const stopHeadlessPruner = startHeadlessPruner(() =>
 // native pool exists because persisted legacy check rows remain domain-owned resources.
 worktrees.startMaintenance(() => checkLeases.reclaimLeaked(checkRuntime.groupRecovery));
 const stopSkillsReloader = startSkillsReloader(registry);
+// Session skill folders (`skills/session-bundle.ts`): an embedded session's folder lives while
+// the registry holds it, and goes when it leaves - through `session_remove`, never a second
+// eviction path. Folders whose owner is gone, from a crash or an earlier daemon, are swept once
+// the first discovery pass has said which sessions exist.
+setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
+const stopSessionBundleRelease = registry.subscribe((event) => {
+  if (event.type !== "session_remove") return;
+  try {
+    releaseSessionBundles(event.id);
+  } catch (err) {
+    console.error("[skills] could not release a session skill folder:", err);
+  }
+});
+registry.onSessionsObserved(() => {
+  try {
+    sweepSessionBundles();
+  } catch (err) {
+    console.error("[skills] could not sweep session skill folders:", err);
+  }
+});
 // Pulls work INTO the backlog from systems that already hold it. In the daemon because
 // ingest writes to the DB and the daemon is the only writer; needs none of the reload
 // loop's pane gate because it never types (see src/shared/task-source.ts).
@@ -1009,7 +1044,7 @@ fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId))
 // Agent reports. The one owner of the `reports` table; it hands every report still waiting to be
 // read to the registry now, so the first snapshot after a restart carries them. It reads session
 // events only to stamp how a new report is announced; a session leaving never clears a report.
-const reports = new ReportManager(registry, { announcements: inboxAnnouncer });
+const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 onArchivesPruned = (keys) => {
   void reports.reconcilePublishedArchives((key) => archives.archivePresent(key), keys).catch((error: unknown) => {
     console.warn("[mission-control] could not reconcile reports for pruned archives:", error);
@@ -1070,6 +1105,7 @@ const app = buildApp({
   fileComments,
   fileCommentWalkthrough,
   reports,
+  replies,
   settingsBackups,
   databaseBackups,
   storageHealth,
@@ -1372,6 +1408,7 @@ async function shutdown(): Promise<void> {
   const stoppingLoopWatchdog = loopWatchdog?.stop();
   const stoppingHandoffs = stopTerminalEnvironmentHandoffs();
   stopFeatureFlags();
+  stopLessonPublication();
   stopAutomatedDeliveries();
   stopPersonDeliveries();
   stopShapingConfig();
@@ -1426,6 +1463,7 @@ async function shutdown(): Promise<void> {
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
   reports.stop();
+  replies.stop();
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
   await pauses.stop();
@@ -1449,6 +1487,7 @@ async function shutdown(): Promise<void> {
   await tasks.stop();
   await worktrees.stop();
   stopSkillsReloader();
+  stopSessionBundleRelease();
   stopTaskSources();
   // Awaited, unlike its siblings: an in-flight tick may be mid-`gh` on a row it has
   // not settled yet, and exiting there would deliver that row again on the next boot.

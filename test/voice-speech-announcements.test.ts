@@ -32,7 +32,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
     directory: join(home, "voice"), now: Date.now, changed() {},
     ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold, callSign: options.callSign,
     dictation: options.dictation,
-    target: (purpose, voice) => purpose === "announcement"
+    target: (purpose, voice) => purpose === "announcement" || purpose === "reply"
       ? voice && ready.has(voice.id) ? { instance, voice } : null
       : { instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } },
     synthesizer: { warm() {}, stop() {}, synthesize: (text, voice) => new Promise((resolve, reject) => {
@@ -50,7 +50,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
 function job(eventKey: string, voiceId: string, overrides: Partial<AnnouncementJob> & { text?: string } = {}): AnnouncementJob & { handoffs: number } {
   const state = { handoffs: 0 };
   return Object.assign(state, {
-    eventKey, priority: "background" as const, voice: { engine: "neural" as const, id: voiceId }, speaker: "session:s-1",
+    eventKey, priority: "background" as const, voice: { engine: "neural" as const, id: voiceId }, speaker: "session:s-1", kind: "update" as const,
     valid: () => true, render: () => overrides.text ?? `Line for ${eventKey}.`,
     handedOff: () => { state.handoffs++; },
     ...overrides,
@@ -193,7 +193,7 @@ async function deliveredWork(t: test.TestContext, requestId: string, options: Pa
     const message = toMessage({ type: "assistant", uuid: requestId + "-final", message: { role: "assistant", stop_reason: "end_turn",
       content: answer + "\n\n[mission-control:final receipt=" + receipt + "]" } })!;
     assert.equal(bindWrittenReply(identity, message), requestId);
-    admitWrittenAnswer(registry, sessionId, requestId, "receipt");
+    admitWrittenAnswer(registry, sessionId, requestId, "receipt", { recordId: requestId + "-final", text: "The build passed." });
   }
   return { ...playback, answer, sessionId, finalKey: `final:session:${sessionId}:${requestId}`, queueVerifiedFinal, setVoiceConfig,
     startWork: () => admitWorkStart(registry, sessionId, identity, requestId) };
@@ -609,4 +609,117 @@ test("a line waiting out a push-to-talk message's countdown says so in its log l
   await finishSynthesis();
   assert.deepEqual(claims.handed, ["report:countdown"]);
   assert.match(warnings.at(-1) ?? "", /^\[voice\] speech handoff waited for dictation purpose=announcement waitedMs=\d+ dictationOpen=0 draining=1$/u);
+});
+
+test("every admitted announcement settles exactly once with how it ended", async t => {
+  const outcomes = new Map<string, string[]>();
+  const settled = (key: string, overrides: Partial<AnnouncementJob> = {}) => job(key, "supertonic-3/F1", {
+    settled: outcome => outcomes.set(key, [...outcomes.get(key) ?? [], outcome]), ...overrides });
+  const { manager, instance, finishSynthesis, claims } = harness(t);
+  const played = async (key: string, overrides: Partial<AnnouncementJob> = {}) => {
+    const opened = manager.open("announcement", "", null, settled(key, overrides));
+    assert.ok(opened);
+    await finishSynthesis();
+    return opened;
+  };
+
+  // The listener reports the end with no stop requested: the only `finished`.
+  const finished = await played("finished");
+  assert.equal(manager.event(finished.id, instance, "started"), "accepted");
+  assert.equal(manager.event(finished.id, instance, "ended", "finished"), "accepted");
+  // A stop requested during playback stays `stopped` even when the listener says it finished.
+  const interrupted = await played("listener-stop");
+  manager.event(interrupted.id, instance, "started");
+  manager.stop(interrupted.id);
+  manager.event(interrupted.id, instance, "ended", "finished");
+  // The playback deadline.
+  const late = await played("timed-out");
+  manager.stop(late.id, "timed-out");
+  manager.event(late.id, instance, "ended", "stopped");
+  // The claim owner refuses the handoff.
+  claims.refuseHandoff.add("refused-handoff");
+  await played("refused-handoff");
+  // Stopped while still preparing, before any handoff.
+  const early = manager.open("announcement", "", null, settled("stop-before-handoff"))!;
+  manager.stop(early.id);
+  await finishSynthesis();
+  // Withdrawn unplayed, and retired by a policy recheck.
+  const withdrawn = await played("withdrawn");
+  assert.equal(manager.withdrawUnplayed("withdrawn"), true);
+  manager.event(withdrawn.id, instance, "ended", "stopped");
+  // A policy recheck retires a handed-off line as a stop, since the listener may be playing it,
+  // and a line still waiting for synthesis as a drop.
+  let valid = true;
+  const retired = await played("revalidated-handed-off", { valid: () => valid });
+  const waiting = manager.open("announcement", "", null, settled("revalidated-waiting", { valid: () => valid }))!;
+  valid = false;
+  manager.revalidate();
+  manager.event(retired.id, instance, "ended", "stopped");
+  assert.equal(waiting.state, "stopped");
+  await finishSynthesis();
+  // A refused admission (the key is already claimed) is never told: the producer owns that.
+  assert.equal(manager.open("announcement", "", null, settled("finished")), null);
+  // A listener that reports twice cannot settle twice.
+  assert.equal(manager.event(finished.id, instance, "ended", "finished"), "not_holder");
+
+  assert.deepEqual(Object.fromEntries(outcomes), {
+    "finished": ["finished"], "listener-stop": ["stopped"], "timed-out": ["timed-out"], "refused-handoff": ["stopped"],
+    "stop-before-handoff": ["stopped"], "withdrawn": ["dropped"], "revalidated-handed-off": ["stopped"],
+    "revalidated-waiting": ["dropped"],
+  });
+});
+
+test("synthesis failure, eviction under queue pressure and disposal settle their announcements", async t => {
+  const outcomes: Array<[string, string]> = [];
+  const settled = (key: string) => job(key, "supertonic-3/F1", { settled: outcome => outcomes.push([key, outcome]) });
+  const failing = harness(t, { failFirst: 2 });
+  failing.manager.open("announcement", "", null, settled("failed"));
+  await flush();
+  assert.deepEqual(outcomes, [["failed", "failed"]]);
+
+  outcomes.length = 0;
+  const { manager, finishSynthesis } = harness(t);
+  // The active line keeps its place; the oldest of the waiting background lines is dropped.
+  for (const key of ["active", "waiting-1", "waiting-2", "waiting-3", "waiting-4"]) assert.ok(manager.open("announcement", "", null, settled(key)));
+  assert.deepEqual(outcomes, [["waiting-1", "dropped"]]);
+  await finishSynthesis();
+  // A settled callback that throws cannot break the manager.
+  assert.ok(manager.open("announcement", "", null, job("throws", "supertonic-3/F1", { settled: () => { throw new Error("producer"); } })));
+  manager.dispose();
+  assert.deepEqual(outcomes.map(([key, outcome]) => key + ":" + outcome).sort(),
+    ["active:stopped", "waiting-1:dropped", "waiting-2:dropped", "waiting-3:dropped", "waiting-4:dropped"],
+    "disposing a handed-off line is a stop; lines never handed off are drops");
+});
+
+// ---- voice replies in the inbox (`voice-inbox-replies`) ----
+
+test("a tail is said after the budget-checked line and the call sign before it, never counted against the line", async t => {
+  const { manager, synthesized, finishSynthesis } = harness(t, { callSign: () => "Finch" });
+  const words = Array.from({ length: 25 }, (_, i) => "word" + i).join(" ") + ".";
+  const opened = manager.open("announcement", "", null, job("final:session:s-1:tail", SPEAKER_VOICE_IDS[0]!, {
+    text: words, tail: () => "More is in your inbox." }));
+  assert.ok(opened);
+  await finishSynthesis();
+  assert.equal(synthesized.at(-1)?.text, "Finch: " + words + " More is in your inbox.");
+  assert.equal(opened.state, "ready", "a line at the budget still speaks with its tail");
+});
+
+test("Play's reply purpose speaks in the Reply's own voice, takes no announcement claim, and plays again", async t => {
+  const { manager, instance, synthesized, finishSynthesis, claims } = harness(t);
+  const voiceId = SPEAKER_VOICE_IDS[3]!;
+  const reply = () => job("reply:req-1", voiceId, { priority: "interactive", text: "CI passed on the branch." });
+  for (let round = 0; round < 2; round++) {
+    const opened = manager.open("reply", "", "req-1", reply());
+    assert.ok(opened, "repeatable: round " + round);
+    assert.equal(manager.open("reply", "", "req-1", reply()), null, "one press cannot queue the same Reply twice");
+    await finishSynthesis();
+    assert.equal(opened.cardId, "req-1");
+    assert.deepEqual(opened.voice, { engine: "neural", id: voiceId });
+    assert.equal(opened.state, "ready");
+    manager.event(opened.id, instance, "started");
+    manager.event(opened.id, instance, "ended", "finished");
+  }
+  assert.equal(synthesized.filter(entry => entry.text === "CI passed on the branch.").length, 2);
+  assert.equal(claims.admitted.size, 0, "no claim admitted");
+  assert.deepEqual(claims.handed, [], "no handoff recorded in the claims ledger");
 });

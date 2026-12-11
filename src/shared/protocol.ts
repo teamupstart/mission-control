@@ -1645,6 +1645,12 @@ export const DispatchSchema = z
   });
 export type Dispatch = z.infer<typeof DispatchSchema>;
 
+/**
+ * The label every task a tour creates carries. A tour's own work never counts toward anything the
+ * operator earns: the achievements tracker excludes tasks and sessions with this label.
+ */
+export const TOUR_DEMO_LABEL = "tour-demo";
+
 /** The exact brief rendered in Dispatch and enforced by the temporary tour endpoint. */
 export const SEE_WORK_TOUR_DEMO_INTENT = [
   "[Mission Control See the work tour demo]",
@@ -4046,6 +4052,7 @@ const WorktreeOwnerTargetSchema = z
 export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recover"), slotId: WorktreeStableIdSchema }).strict(),
   z.object({ action: z.literal("return"), slotId: WorktreeStableIdSchema }).strict(),
+  z.object({ action: z.literal("rebuildLayer"), slotId: WorktreeStableIdSchema }).strict(),
   z
     .object({
       action: z.literal("prune"),
@@ -4769,7 +4776,7 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
  * this whole list, while the daemon gives a record stored before that key existed an empty one.
  * That absence is the "upgraded" signal, exactly as it is for `hiddenDisplayItemsSeed`.
  */
-export const ANNOUNCED_TOURS = ["residents"] as const;
+export const ANNOUNCED_TOURS = ["residents", "voice-practice"] as const;
 
 export const UI_CONFIG_DEFAULTS = {
   /**
@@ -9749,6 +9756,14 @@ const McpScheduleFields = {
   overlapPolicy: ScheduleDefinitionSchema.shape.overlapPolicy.default("skip-active"),
   missedPolicy: ScheduleDefinitionSchema.shape.missedPolicy.default("coalesce-latest"),
 };
+const McpScheduleIdField = z.string().trim().min(1).describe("The schedule id list_schedules returns");
+/** Pause or resume one live mission. */
+export const McpSetScheduleEnabledSchema = z.object({
+  scheduleId: McpScheduleIdField,
+  enabled: z.boolean().describe("false pauses the mission; true resumes it from now, owing nothing for the pause"),
+}).strict();
+/** Archive one live mission: its clock stops and its history is kept. */
+export const McpArchiveScheduleSchema = z.object({ scheduleId: McpScheduleIdField }).strict();
 export const McpCreateScheduleSchema = CreateScheduleSchema.extend(McpScheduleFields);
 export const McpSchedulePreviewSchema = z.object({ ...SchedulePreviewSchema.shape, ...McpScheduleFields });
 
@@ -9763,6 +9778,15 @@ export type SetScheduleEnabledBody = z.infer<typeof SetScheduleEnabledSchema>;
  */
 export const RunScheduleNowSchema = z.object({}).strict();
 export const ArchiveScheduleSchema = z.object({}).strict();
+/** Unarchive carries no body either; it always returns the mission paused. */
+export const UnarchiveScheduleSchema = z.object({}).strict();
+/**
+ * Delete is permanent, so the caller must say so: `confirm: true` is required, and a bare
+ * POST (or one from a client that thinks it is archiving) is refused before anything is
+ * removed.
+ */
+export const DeleteScheduleSchema = z.object({ confirm: z.literal(true) }).strict();
+export type DeleteScheduleBody = z.infer<typeof DeleteScheduleSchema>;
 
 /**
  * The occurrence-history query. `before` is the opaque cursor a prior page returned - a

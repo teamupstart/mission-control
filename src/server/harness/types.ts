@@ -919,8 +919,20 @@ export interface SdkChildOwner {
   record(pid: number): () => void;
 }
 
+/**
+ * A scripted player started in place of the harness binary: the voice practice agent. The
+ * driver hands `script` to the SDK as the CLI path and starts it on `runtime`, the binary this
+ * daemon runs on, rather than a `node` found on PATH.
+ */
+export interface ScriptedAgentLaunch {
+  script: string;
+  runtime: { command: string; env: Record<string, string | undefined> };
+}
+
 export interface SdkLaunchOptions {
   childOwner?: SdkChildOwner;
+  /** Run this scripted player instead of the harness binary. Only a voice practice task sets it. */
+  scriptedAgent?: ScriptedAgentLaunch;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
@@ -962,6 +974,12 @@ export interface SdkLaunchOptions {
    * which is why `MultiRepoDispatchSpec.sdk` is a measured flag rather than an assumption.
    */
   extraDirs: readonly string[];
+  /**
+   * This session's private skill folder (`skills/session-bundle.ts`), for a driver whose harness
+   * delivers it through an SDK option (`SessionSkillsSpec.delivery.sdk.kind === "sdk-option"`).
+   * Absent or null delivers none, which is every launch while `session-scoped-skills` is off.
+   */
+  sessionSkillsDir?: string | null;
   /**
    * The operator's REPOSITORY STANDING INSTRUCTIONS, for the harnesses whose embedded
    * driver has a channel for text that is not a conversation turn - Claude's

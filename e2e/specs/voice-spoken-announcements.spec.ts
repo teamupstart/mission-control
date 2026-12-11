@@ -101,7 +101,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await reports.uncheck();
     await expect(otherReports).not.toBeChecked();
     const saved = async () => (await api<{ config: { spokenReplies: unknown } }>(daemon, "/api/voice/config")).config.spokenReplies;
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7 });
     await otherReports.check();
     await expect(reports).toBeChecked();
     await other.close();
@@ -179,7 +179,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     await privately.check();
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7 });
     await postReport(daemon, steve, "Secret launch plan");
     await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 })
       .toEqual({ voice: identity.voiceId, text: "I published a report in your inbox." });
@@ -715,6 +715,45 @@ test("typed work speaks its start and a private final cue with direct answers of
     await expect.poll(() => heard(speaker.lastAudio)).toEqual({ voice: identity.voiceId, text: "My reply is ready." });
     expect(speaker.audioCount).toBe(2);
     await peer.close();
+  } finally { await speaker.exit(); }
+});
+
+// The dominant reason staged replies never confirmed: Claude's parent chain branches at
+// parallel tool results and continues through scaffolding attachments, so the final the
+// agent staged was never attributed to its request and its line never queued.
+test("a Claude work final reached through parallel tool results and an attachment speaks its completion cue once", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
+  const speaker = await beSpeaker(daemon);
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    const completion = replies.getByRole("checkbox", { name: "Completion acknowledgment", exact: true });
+    await completion.check();
+    await expect(completion).toBeChecked();
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    const session = await runningAgent(page, daemon, "Finch");
+    const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(session.id));
+    await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
+    const composer = page.getByPlaceholder(/^Reply to this session/);
+    await composer.fill("Fix CI for the spoken adapter probe with parallel checks.");
+    await composer.press("Enter");
+    await expect(page.getByRole("article").getByText("The probe passed.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    const delivery = () => withDaemonDb(daemon, db => db.prepare(`SELECT request_id, receipt, staged_at, final_record_id, final_evidence
+      FROM operator_request_deliveries WHERE session_id = ? AND reply_kind = 'work'`).get(session.id));
+    // Staged with ordinary instructions: native ownership, not a receipt, attributes the final.
+    await expect.poll(() => delivery()?.staged_at).toEqual(expect.any(Number));
+    expect(delivery()?.receipt).toBeNull();
+    await expect.poll(() => delivery()?.final_record_id, { timeout: 15_000 }).toEqual(expect.any(String));
+    expect(delivery()?.final_evidence).toBe("parent-chain");
+    await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 }).toEqual({ voice: identity.voiceId, text: "My reply is ready." });
+    const key = announcementKey.final(identity.sourceKey, String(delivery()!.request_id));
+    expect(withDaemonDb(daemon, db => db.prepare("SELECT handed_at FROM voice_announcements WHERE event_key = ?").get(key))?.handed_at).toBeTruthy();
+    expect(speaker.audioCount).toBe(1);
+    await capture(page.getByRole("article").filter({ hasText: "The probe passed." }).last(), "parallel-tools-final");
   } finally { await speaker.exit(); }
 });
 

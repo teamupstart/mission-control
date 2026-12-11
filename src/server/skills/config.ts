@@ -7,6 +7,7 @@ import { openDb, setAppConfig } from "../db.ts";
 import { readCatalog, type Catalog } from "./catalog.ts";
 import { heldSkillsDirs, reconcileSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
 import type { ReconcileResult } from "./reconcile.ts";
+import { updateLiveBundles } from "./session-bundle.ts";
 
 // The skills config, mirroring foreman/config.ts: a schema-validated blob over the
 // `app_config` KV, so a new key needs no migration.
@@ -148,7 +149,8 @@ export function reconcileSkills(now = Date.now()): SkillsSyncResult {
   const cleared = held.length > 0 ? uninstallSkillLinks(held).problems : [];
   const result = reconcileSkillLinks(stored.config, catalog);
   if (cleared.length > 0) result.problems = [...result.problems, ...cleared];
-  if (!result.changed) return { ...result, config: stored.config, refused: [] };
+  const bundles = syncLiveBundles(stored.config, catalog, result, now);
+  if (!result.changed && !bundles) return { ...result, config: stored.config, refused: [] };
   return { ...result, config: persist(stored.config, true, now), refused: [] };
 }
 
@@ -214,5 +216,24 @@ export function applySkillsConfig(patch: SkillsConfigPatch, now = Date.now()): S
   }
 
   const result = reconcileSkillLinks(asked, catalog);
-  return { ...result, config: persist(asked, result.changed, now), refused: [] };
+  const bundles = syncLiveBundles(asked, catalog, result, now);
+  return { ...result, config: persist(asked, result.changed || bundles, now), refused: [] };
+}
+
+/**
+ * Bring every live session skill bundle in line with `cfg`, AFTER the links are reconciled so
+ * the duplicate rule sees them as they now stand. A bundle whose contents moved is stamped with
+ * the generation `persist` is about to write, and its move bumps that generation, which is what
+ * owes the sessions reading it a reload - the same watermark the links use. Returns whether any
+ * bundle moved. Best-effort: a bundle problem is reported and never refuses the toggle.
+ */
+function syncLiveBundles(cfg: SkillsConfig, catalog: Catalog, result: ReconcileResult, now: number): boolean {
+  try {
+    const bundles = updateLiveBundles(cfg, catalog, cfg.generation + 1, now);
+    if (bundles.problems.length > 0) result.problems = [...result.problems, ...bundles.problems];
+    return bundles.changed;
+  } catch (err) {
+    result.problems = [...result.problems, `couldn't update session skill folders: ${err instanceof Error ? err.message : String(err)}`];
+    return false;
+  }
 }

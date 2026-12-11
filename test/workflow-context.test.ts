@@ -10,6 +10,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { WorkflowBinding } from "../src/shared/workflow.ts";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const nativeAddon = ensureNativeStateLockAddon();
@@ -1185,7 +1186,7 @@ test("only the pinned CodeRabbit graph captures ignored YAML and includes it in 
     "<!doctype html><title>Proof</title><p>Retained locally.</p>");
 });
 
-test("an uncommitted submission with Commands pins them to a review snapshot of exactly that content", async () => {
+test("an uncommitted submission with Commands pins them to a review snapshot of exactly that content", async (t) => {
   // A ship task submits before it commits. Without the snapshot its Commands checked the base
   // commit and CodeRabbit refused the submission outright.
   const repo = join(home, "review-snapshot-capture");mkdirSync(repo);
@@ -1245,6 +1246,7 @@ test("an uncommitted submission with Commands pins them to a review snapshot of 
   const { WorkflowStore } = await import("../src/server/workflows/store.ts");
   const root = join(home, "artifact-store");
   const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+  t.after(() => settleRepositoryArtifacts(root));
   const signal = new AbortController().signal;
   const sealed = await captureStableWorkflowContext(async () => dirty,
     captured => captureBoundaryChanged(registry, binding, captured.boundary), {

@@ -4133,6 +4133,13 @@ export type ServerEvent =
        * out, so unmuting brings them back without a fetch.
        */
       reportMutes?: import("./reports.ts").ReportMute[];
+      /**
+       * Filed voice Replies not yet handled (`voice-inbox-replies`), oldest first. Empty while the
+       * feature is off. Bounded by the retention cap. Never carries the spoken versions.
+       */
+      voiceReplies?: import("./voice-replies.ts").VoiceReplyItem[];
+      /** Speakers whose Replies are muted. `voiceReplies` still carries their Replies; the fold leaves them out. */
+      replyMutes?: import("./voice-replies.ts").ReplyMute[];
       tasks: Task[];
       personas: PersonaView[];
       /**
@@ -4330,6 +4337,12 @@ export type ServerEvent =
    * because it is small and a window that applies it twice ends in the same state.
    */
   | { type: "report_mutes"; mutes: import("./reports.ts").ReportMute[] }
+  /** A voice Reply was filed into the inbox's Replies section (`voice-inbox-replies`). */
+  | { type: "voice_reply_upsert"; reply: import("./voice-replies.ts").VoiceReplyItem }
+  /** A voice Reply left the inbox: handled, expired, or the feature turned off. */
+  | { type: "voice_reply_remove"; id: string }
+  /** The whole list of speakers whose Replies are muted, after a mute or an unmute. */
+  | { type: "reply_mutes"; mutes: import("./voice-replies.ts").ReplyMute[] }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   | { type: "persona_upsert"; persona: PersonaView }
@@ -4353,7 +4366,8 @@ export type ServerEvent =
   /**
    * A schedule was created, edited, enabled/paused, or had a live occurrence settle -
    * anything the catalog must reflect. Carries the whole `MissionSchedule`, so a browser
-   * never fetches to reconcile. `schedule_remove` fires on archive, AFTER the durable write.
+   * never fetches to reconcile. `schedule_remove` fires on archive and on delete (an archived
+   * mission's too, so open panels drop it from Archived), AFTER the durable write.
    */
   | { type: "schedule_upsert"; schedule: MissionSchedule }
   | { type: "schedule_remove"; id: string }

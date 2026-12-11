@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { relativeTime } from "../lib/format.ts";
+import { dialogSubmitButton } from "../lib/dialog-default.ts";
 import {
   INBOX_SPLIT_KIND_LABELS,
   INBOX_SPLIT_TAB_LABELS,
@@ -163,7 +164,7 @@ export function InboxSplitView({
     if (!element) return;
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("button[data-dialog-default], button[type='submit']")) submitted.current = selectedRef.current;
+      if (dialogSubmitButton(target)) submitted.current = selectedRef.current;
     };
     element.addEventListener("click", onClick, true);
     return () => element.removeEventListener("click", onClick, true);
@@ -234,6 +235,8 @@ export function InboxSplitView({
     row?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
+  // Replies exist only under their preview, so with it off the tooltip reads as it always has.
+  const listsReplies = entries.some(entry => entry.type === "item" && entry.item.kind === "voice_replies");
   const groups: { heading: string; entries: InboxSplitEntry[] }[] = [];
   for (const entry of visible) {
     const heading = headingFor(entry);
@@ -250,7 +253,7 @@ export function InboxSplitView({
     <div ref={root} className="inbox-split-root">
       <div className="modal-bleed inbox-split-tabs" role="tablist" aria-label="Inbox filter">
         {INBOX_SPLIT_TABS.map((id) => (
-          <Tooltip key={id} label={TAB_TIPS[id]}>
+          <Tooltip key={id} label={id === "read" && listsReplies ? "List the replies and reports to read" : TAB_TIPS[id]}>
             <button
               type="button"
               role="tab"
@@ -271,7 +274,7 @@ export function InboxSplitView({
             <div key={group.heading} role="group" aria-label={group.heading}>
               <div className="inbox-split-heading">
                 <span aria-hidden>{group.heading}</span>
-                {group.entries[0]?.group === "read"
+                {group.entries[0]?.group === "read" && entryReport(group.entries[0]) !== null
                   ? reportsHeadAction
                   : <span className="inbox-split-count" aria-hidden>{group.entries.length}</span>}
               </div>
@@ -383,6 +386,9 @@ function SplitRow({
       data-entry-key={entry.key}
       onClick={onSelect}
       onKeyDown={(event) => {
+        // Cmd+Enter (or Ctrl+Enter) is the selected entry's dialog default, which the overlay
+        // performs: a row that claimed it as a plain Enter would swallow the shortcut.
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onSelect();

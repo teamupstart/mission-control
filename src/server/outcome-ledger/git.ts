@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { LessonChange } from "@shared/outcome-ledger.ts";
 import { MEMORY_DIR, MEMORY_INDEX_PATH } from "@shared/memory.ts";
+import { fetchOrigin } from "../git/remote-default.ts";
 import { run } from "../util/exec.ts";
-import type { LessonDraft, ReportCommit } from "./store.ts";
+import type { ReportCommit } from "./store.ts";
 
 // What a retro's memory commits changed, read by the daemon itself: the agent names only commit
 // shas, never paths or hashes. Read-only git, in the reporting task's own checkouts; the daemon
@@ -20,8 +21,19 @@ export interface MemoryCheckout {
   path: string;
 }
 
+/** One memory file a report's commits changed, as git shows it at the last commit that touched it. */
+export interface MemoryChange {
+  repoRoot: string;
+  path: string;
+  change: LessonChange;
+  contentSha256: string | null;
+  commit: string;
+  /** The file's front matter `approval:` value at `commit`, or null (always null for `removed`). */
+  approval: string | null;
+}
+
 export type MemoryCommitRead =
-  | { ok: true; commits: ReportCommit[]; lessons: LessonDraft[] }
+  | { ok: true; commits: ReportCommit[]; lessons: MemoryChange[] }
   | { ok: false; error: string };
 
 /**
@@ -52,7 +64,7 @@ export async function readMemoryCommits(checkouts: readonly MemoryCheckout[], cl
     }
   }
 
-  const lessons: LessonDraft[] = [];
+  const lessons: MemoryChange[] = [];
   for (const checkout of uniqueCheckouts(resolved.map((entry) => entry.checkout))) {
     const ordered = await ancestryOrder(checkout.path, resolved.filter((entry) => entry.checkout === checkout).map((entry) => entry.sha));
     if (!ordered.ok) return { ok: false, error: `${ordered.error} in ${checkout.repoRoot}` };
@@ -69,12 +81,14 @@ export async function readMemoryCommits(checkouts: readonly MemoryCheckout[], cl
       const change = netChange(entry.first, entry.last);
       if (!change) continue;
       let contentSha256: string | null = null;
+      let approval: string | null = null;
       if (change !== "removed") {
         const hashed = await hashBlob(checkout.path, entry.blob, path);
         if (!hashed.ok) return hashed;
         contentSha256 = hashed.sha256;
+        approval = approvalKeyOf(hashed.bytes);
       }
-      lessons.push({ repoRoot: checkout.repoRoot, path, change, contentSha256, commit: entry.commit });
+      lessons.push({ repoRoot: checkout.repoRoot, path, change, contentSha256, commit: entry.commit, approval });
     }
   }
 
@@ -181,7 +195,7 @@ function netChange(first: ChangeStatus, last: ChangeStatus): LessonChange | null
   return null;
 }
 
-async function hashBlob(path: string, blob: string, file: string): Promise<{ ok: true; sha256: string } | { ok: false; error: string }> {
+async function hashBlob(path: string, blob: string, file: string): Promise<{ ok: true; sha256: string; bytes: Buffer } | { ok: false; error: string }> {
   const size = Number((await git(path, ["cat-file", "-s", blob]))?.trim());
   if (!Number.isSafeInteger(size) || size < 0) return { ok: false, error: `could not read ${file}` };
   if (size > LESSON_FILE_MAX_BYTES) {
@@ -196,7 +210,65 @@ async function hashBlob(path: string, blob: string, file: string): Promise<{ ok:
   if (result.code !== 0 || result.overflowed) return { ok: false, error: `could not read ${file}` };
   const bytes = Buffer.from(result.stdout, "latin1");
   if (bytes.length !== size) return { ok: false, error: `could not read ${file}` };
-  return { ok: true, sha256: createHash("sha256").update(bytes).digest("hex") };
+  return { ok: true, sha256: createHash("sha256").update(bytes).digest("hex"), bytes };
+}
+
+/**
+ * A memory file's `approval:` front matter value: the flat `key: value` lines between a first
+ * line of `---` and the next `---` line (`skills/retro/SKILL.md` step 4). Surrounding quotes are
+ * dropped. Null when the file has no front matter, no such key, or an empty value.
+ */
+export function approvalKeyOf(bytes: Buffer): string | null {
+  const lines = bytes.toString("utf8").split(/\r?\n/);
+  if (lines[0]?.trim() !== "---") return null;
+  for (const line of lines.slice(1)) {
+    if (line.trim() === "---") return null;
+    const match = /^approval\s*:(.*)$/.exec(line);
+    if (!match) continue;
+    const value = match[1]!.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+    return value === "" ? null : value;
+  }
+  return null;
+}
+
+/** What a lesson's path holds at a carrying pull request's merge commit. */
+export type LessonAtMerge =
+  | { kind: "file"; sha256: string }
+  | { kind: "absent" }
+  | { kind: "too-large"; size: number }
+  /** The merge commit is not in the repository, even after fetching `origin`. */
+  | { kind: "no-commit" }
+  /** Git could not answer; try again later. */
+  | { kind: "error"; error: string };
+
+/**
+ * Read `path` at the merge commit `sha` in the repository at `repoRoot`, fetching `origin` first
+ * only when the commit is not there yet. Reading the file, rather than asking whether the lesson
+ * commit is an ancestor of the merge, is what makes squash and rebase merges work: both rewrite
+ * the commit, and neither changes the file. Read-only apart from the fetch.
+ */
+export async function readLessonAtMerge(repoRoot: string, sha: string, path: string): Promise<LessonAtMerge> {
+  if (!/^[0-9a-f]{40}$/.test(sha)) return { kind: "no-commit" };
+  if (!(await hasCommit(repoRoot, sha))) {
+    const fetched = await fetchOrigin(repoRoot);
+    if (!fetched.ok && fetched.outcomeUnknown) return { kind: "error", error: fetched.reason };
+    if (!(await hasCommit(repoRoot, sha))) return { kind: "no-commit" };
+  }
+  // `ls-tree` names the entry or prints nothing; only a regular file is a lesson.
+  const listed = await git(repoRoot, ["ls-tree", "-z", sha, "--", path]);
+  if (listed === null) return { kind: "error", error: `could not list ${path} at ${sha}` };
+  const entry = /^(\d{6}) (\w+) ([0-9a-f]{40})\t/.exec(listed);
+  if (!entry || !REGULAR_FILE.test(entry[1]!) || entry[2] !== "blob") return { kind: "absent" };
+  const size = Number((await git(repoRoot, ["cat-file", "-s", entry[3]!]))?.trim());
+  if (!Number.isSafeInteger(size) || size < 0) return { kind: "error", error: `could not read ${path} at ${sha}` };
+  if (size > LESSON_FILE_MAX_BYTES) return { kind: "too-large", size };
+  const hashed = await hashBlob(repoRoot, entry[3]!, path);
+  return hashed.ok ? { kind: "file", sha256: hashed.sha256 } : { kind: "error", error: hashed.error };
+}
+
+async function hasCommit(repoRoot: string, sha: string): Promise<boolean> {
+  const result = await run("git", ["-C", repoRoot, "cat-file", "-e", `${sha}^{commit}`], { timeoutMs: GIT_TIMEOUT_MS });
+  return result.code === 0;
 }
 
 async function git(path: string, args: string[]): Promise<string | null> {

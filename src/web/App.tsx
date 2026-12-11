@@ -8,11 +8,15 @@ import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
 import { RecentlyHeard } from "./components/RecentlyHeard.tsx";
+import { HeldReplies } from "./components/HeldReplies.tsx";
 import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/VoiceFloatingSurface.tsx";
 import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
 import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import type { InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
@@ -218,6 +222,8 @@ import { SessionActionLibrary } from "./workflows/SessionActionLibrary.tsx";
 import { CommandLibrary } from "./workflows/CommandLibrary.tsx";
 import { WorkflowLibrary } from "./workflows/WorkflowLibrary.tsx";
 import { AppPageShell } from "./components/AppPageShell.tsx";
+import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
 import { ResidentsPage } from "./residents/ResidentsPage.tsx";
 import { isBuiltinResidentProfileId } from "@shared/residents.ts";
@@ -259,6 +265,7 @@ import {
   recordTourAnnouncements,
   startupTourDecision,
   withOwedAnnouncements,
+  announcementAwaitsFlags,
 } from "./tour/startup.ts";
 import {
   oweAnnouncement,
@@ -266,10 +273,10 @@ import {
   readOwedAnnouncements,
   settleOwedAnnouncements,
 } from "./tour/owed-announcements.ts";
-import type { TourEnding, TourId } from "./tour/contracts.ts";
+import { isPageTour, type GuidedTourId, type TourEnding, type TourId } from "./tour/contracts.ts";
 import { tourClosed, tourOpened } from "./achievements/tour-signal.ts";
 import { TOUR_DEFINITIONS } from "./tour/definitions.ts";
-import { tourEntry } from "./tour/entries.ts";
+import { availableTourEntries, PREVIEW_TOURS, tourEntry } from "./tour/entries.ts";
 import {
   SEE_WORK_TOUR,
   type SeeWorkTourNavigation,
@@ -373,7 +380,7 @@ interface TourSnapshot {
 /** The one active tour run. Which tour it is lives in `tourId`, never in a second state slot. */
 interface TourRun {
   id: string;
-  tourId: TourId;
+  tourId: GuidedTourId;
   snapshot: TourSnapshot;
   /** A resource the starting tour picked out for itself, such as a session to open on. */
   sessionId: string | null;
@@ -413,6 +420,8 @@ export function App(): React.JSX.Element {
     reviews,
     reports,
     reportMutes,
+    voiceReplies,
+    replyMutes,
     tasks,
     personas,
     sessionActions,
@@ -463,8 +472,13 @@ export function App(): React.JSX.Element {
   const { route: requestedRoute, navigate, replace, pendingRoute, confirmPending, cancelPending } =
     useWorkflowRoute(workflowDirty);
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
+  // Voice replies in the inbox: effective only with Voice addressing and spoken announcements on.
+  const repliesOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags)
+    && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
-  const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
+  // Voice practice rides the same flag: it exists only while voice does.
+  const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
+    && hasSnapshot && !spokenNames;
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
@@ -497,9 +511,16 @@ export function App(): React.JSX.Element {
     [residentRuns, residentProfiles],
   );
   // Call signs and reference names are voice's names: they name an agent only while it is on.
-  const voiceConfig = useVoiceConfig(spokenNames && route.page === "settings" && route.category === "voice");
+  // Read while Settings > Voice or voice practice is open: practice shows the separator word and cancel window.
+  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || route.page === "voice-practice"));
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
+  // Muted Reply speakers: left out of the Replies section and the to read figure, never read.
+  const mutedReplySpeakers = useMemo(() => new Set(replyMutes.map((mute) => mute.sourceKey)), [replyMutes]);
+  const inboxReplies = useMemo(
+    () => (repliesOn ? { voiceReplies, mutedReplySpeakers } : {}),
+    [repliesOn, voiceReplies, mutedReplySpeakers],
+  );
   const alertScope = useMemo(
     () => ({
       sessions, tasks, reviews, stalls: reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns,
@@ -694,6 +715,26 @@ export function App(): React.JSX.Element {
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
+  // The Replies section's controls. Which Reply is playing is the daemon's speech job, so every
+  // window draws Stop on the same card; Play's disabled reason is asked again as voice state moves.
+  const playingReplyJob = voice?.speech.job?.purpose === "reply" ? voice.speech.job : null;
+  const replyControls = useMemo<InboxReplyControls>(() => {
+    const result = (outcome: { ok: boolean; error?: string; reason?: string }, fallback: string) =>
+      outcome.ok ? null : outcome.reason ?? outcome.error ?? fallback;
+    return {
+      onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
+      onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
+        ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
+        : result(await api.playVoiceReply(reply.id), "Could not play this reply"),
+      onMute: async (reply: VoiceReplyItem) => result(await api.muteVoiceReplies(reply.author.key), "Could not mute these replies"),
+      playing: (reply: VoiceReplyItem) => (playingReplyJob?.cardId === reply.id ? playingReplyJob : null),
+      voiceRevision: voice,
+      playUnavailable: async (reply: VoiceReplyItem) => {
+        const read = await api.voiceReplyPlayback(reply.id);
+        return read.ok ? read.unavailable : null;
+      },
+    };
+  }, [playingReplyJob, voice]);
   const reportControls = useMemo<InboxReportControls>(() => ({
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
@@ -853,7 +894,7 @@ export function App(): React.JSX.Element {
   const workflowsTourPreviewStartedRef = useRef<string | null>(null);
   const tourSequence = useRef(0);
   const activeTourRef = useRef<TourRun | null>(null);
-  const tourBindingsRef = useRef<Record<TourId, TourBinding> | null>(null);
+  const tourBindingsRef = useRef<Record<GuidedTourId, TourBinding> | null>(null);
   const seeWorkTourPreviewTaskIdRef = useRef<string | null>(null);
   const seeWorkTourPreviewStartedRef = useRef<string | null>(null);
   const seeWorkTourTaskIdRef = useRef<string | null>(null);
@@ -1424,7 +1465,11 @@ export function App(): React.JSX.Element {
   const [guidedDispatch, setGuidedDispatch] = useGuidedDispatch();
   const { showToursOnStartup, announcedTours } = useUiConfig();
   const tourPreferenceHydrated = useUiConfigHydrated();
-  const catalog = useMemo(() => tourCatalog(), []);
+  // A tour that needs a preview (voice practice needs voice) is listed only while it is on.
+  const catalog = useMemo(
+    () => tourCatalog(availableTourEntries({ voice: spokenNames })),
+    [spokenNames],
+  );
   const announcedToursRef = useRef(announcedTours);
   announcedToursRef.current = announcedTours;
   /**
@@ -1485,7 +1530,10 @@ export function App(): React.JSX.Element {
     const featured = owedTourAnnouncement();
     setTourPickerFeatured(featured);
     if (featured) {
-      const recorded = recordTourAnnouncements(announcedToursRef.current);
+      const recorded = recordTourAnnouncements(
+        announcedToursRef.current,
+        catalog.map((entry) => entry.id),
+      );
       // Only debts that existed as this write began are its to settle: the operator can start
       // the tour from this very picker and leave it midway before the write lands, and that
       // newer dismissal must survive it.
@@ -1495,7 +1543,7 @@ export function App(): React.JSX.Element {
       });
     }
     setTourPickerOpen(true);
-  }, [owedTourAnnouncement]);
+  }, [catalog, owedTourAnnouncement]);
 
   const closeTourPicker = useCallback((): void => {
     setTourPickerOpen(false);
@@ -1781,7 +1829,7 @@ export function App(): React.JSX.Element {
    * Keyed by `TourId`, so a new tour cannot be registered without saying both, and the
    * generic start path below never learns which tour it is starting.
    */
-  const tourStarters = useMemo<Record<TourId, {
+  const tourStarters = useMemo<Record<GuidedTourId, {
     resource: () => string | null;
     begin: (run: TourRun) => void;
   }>>(() => ({
@@ -1819,6 +1867,12 @@ export function App(): React.JSX.Element {
     focus = paletteInvokerRef.current,
   ): boolean => {
     if (activeTourRef.current) return false;
+    // A page tour is its own page: Start opens it, and the page owns the run from there.
+    if (isPageTour(tourId)) {
+      if (!navigate(tourEntry(tourId).entryRoute)) return false;
+      startupTourHandled.current = true;
+      return true;
+    }
     const snapshot: TourSnapshot = { route, layout, selectedId, boardOpen, filter, lineDrawer };
     if (!navigate(tourEntry(tourId).entryRoute)) return false;
     const starter = tourStarters[tourId];
@@ -1843,7 +1897,13 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
-      hydrated: tourPreferenceHydrated,
+      // The flags arrive with the first snapshot. When the only tour owed sits behind a preview
+      // (voice practice), deciding before them would settle without announcing it.
+      hydrated: tourPreferenceHydrated && (hasSnapshot || !announcementAwaitsFlags(
+        withOwedAnnouncements(announcedToursRef.current, readOwedAnnouncements()),
+        catalog.map((entry) => entry.id),
+        PREVIEW_TOURS,
+      )),
       enabled: showToursOnStartup,
       // Read now rather than when this document loaded: an opening that waited behind another
       // dialog must not open past an opt-out for a debt another window has since settled.
@@ -1878,6 +1938,7 @@ export function App(): React.JSX.Element {
     activeTour,
     announcedTours,
     catalog,
+    hasSnapshot,
     openTourPicker,
     overlays.anyOpen,
     owedTourAnnouncement,
@@ -2198,9 +2259,8 @@ export function App(): React.JSX.Element {
     residentsTourOpenedDrawer.current = false;
     // Dismissed midway: the tour is owed its announcement again, so the next window's picker
     // features it once more. The debt lives in this browser only, and the daemon is never asked
-    // to take the tour back off `announcedTours`: that list is written whole, so a late re-arm
-    // could land after another window had already announced the tour and quietly owe it a
-    // second time. A picker opening's own record write, or a run seen through, settles it.
+    // to take the tour back off `announcedTours`: that list only grows, and a late re-arm could
+    // land after another window had already announced the tour and quietly owe it a second time. A picker opening's own record write, or a run seen through, settles it.
     if (residentsTourReachedEnd.current) settleOwedAnnouncements(["residents"]);
     else oweAnnouncement("residents");
     residentsTourReachedEnd.current = false;
@@ -2523,6 +2583,8 @@ export function App(): React.JSX.Element {
   );
   // The fleet as filtered at the last render, for a voice focus deciding whether its target shows.
   const voiceFocusFleet = useRef<readonly Session[]>([]);
+  const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
+    && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
   // the tray popover are not dashboards: they never move for one.
   useVoiceFocusRequests(voiceHints && connected && route.page !== "voice-card" ? voiceWindowId : undefined, {
@@ -2533,8 +2595,11 @@ export function App(): React.JSX.Element {
       const block = messageBlockReason(session);
       return { canMessage: canMessage(session), blockReason: block ? composerUnavailableSentence(block) : null };
     },
-    navigateToFleet: () => navigate({ page: "fleet" }),
+    // On the voice practice page a focus on a practice agent stays there: the page's own box
+    // takes the caret (`VoicePracticePage`), so the step can watch it happen.
+    navigateToFleet: (sessionId) => practiceKeepsFocus(sessionId) || navigate({ page: "fleet" }),
     open: (sessionId, resident) => {
+      if (practiceKeepsFocus(sessionId)) return;
       // The detail pane shows a session only while the fleet filter admits it, or a resident in the
       // drawer. A filter that hides the target is cleared, as an inbox deep link clears it.
       const shown = voiceFocusFleet.current.some((s) => s.id === sessionId) || (resident && residentsInDrawer);
@@ -3451,6 +3516,7 @@ export function App(): React.JSX.Element {
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
+            ...inboxReplies,
           },
     [
       sessions,
@@ -3470,6 +3536,7 @@ export function App(): React.JSX.Element {
       inboxCategories,
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
+      inboxReplies,
     ],
   );
   const attention = useMemo(
@@ -3483,16 +3550,17 @@ export function App(): React.JSX.Element {
             categories: inboxCategories,
             inboxRules: true,
             ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
+            ...inboxReplies,
           })
           : foldWhileDismissalsUnknown(
             alertSettings.reportsInInbox ? reports : undefined,
             sessions,
             mutedReportAuthors,
-            inboxLaunchFailures ? { launchFailureTasks: tasks } : undefined,
+            { ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}), ...inboxReplies },
           )
         : foldAttention(attentionInput),
     [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
-      inboxLaunchFailures, tasks],
+      inboxLaunchFailures, tasks, inboxReplies],
   );
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
@@ -3988,7 +4056,7 @@ export function App(): React.JSX.Element {
    * driven and how it is cleaned up. `mount` closes over this render's runtime, so the
    * controller receives a fresh reading without generic App code touching it.
    */
-  const tourBindings: Record<TourId, TourBinding> = {
+  const tourBindings: Record<GuidedTourId, TourBinding> = {
     "see-work": {
       activeTaskId: seeWorkTourTaskId,
       activeRunId: null,
@@ -5410,7 +5478,8 @@ export function App(): React.JSX.Element {
         return result.state === "failed" || result.state === "refused" ? { ok: false, error: result.error } : { ok: true };
       },
     }} /></VoiceHintsContext.Provider>;
-  const history = <RecentlyHeard roster={voiceRoster} mode={voice?.mode ?? "off"} />;
+  const history = <><HeldReplies summary={voice?.callHold} roster={voiceRoster} mode={voice?.mode} />
+    <RecentlyHeard roster={voiceRoster} mode={voice?.mode ?? "off"} /></>;
 
   return (
     <OverlayHost value={overlays}>
@@ -5740,6 +5809,15 @@ export function App(): React.JSX.Element {
           achievements={route.page === "achievements" && achievementsFlag ? (
             <AchievementsPage {...(route.item ? { item: route.item } : {})} />
           ) : null}
+          voice-practice={route.page === "voice-practice" && spokenNames ? (
+            <VoicePracticePage
+              voice={voice}
+              voiceConfig={voiceConfig.config}
+              tasks={tasks}
+              onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
+              onExit={() => navigate({ page: "fleet" })}
+            />
+          ) : null}
           shipped={
             // The Ship log owns its own `ExecutionPage` frame, unlike the two above: the
             // header's trailing slot holds its range chips, which are the page's own state,
@@ -5755,6 +5833,7 @@ export function App(): React.JSX.Element {
               shapingSettings={shapingSettings}
               shapingSignIns={shapingSignIns}
               reportMutes={reportMutes}
+              replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
               sessions={sessions}
               residentProfiles={residentProfiles}
@@ -6152,6 +6231,7 @@ export function App(): React.JSX.Element {
                   onComplete={setCompleteSessionId}
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}
+                  replies={repliesOn ? replyControls : undefined}
                   held={attentionHeld}
                   pinned={pinnedBand}
                   files={files}

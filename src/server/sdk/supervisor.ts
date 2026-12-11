@@ -7,6 +7,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -63,6 +64,7 @@ import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
+import { prepareSessionSkills, undeliveredSkillProblem } from "../skills/delivery.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
@@ -532,6 +534,12 @@ export class SdkSupervisor {
      */
     extraDirs?: readonly string[];
     /**
+     * Skills turn one tells the agent to run (a plan's skills, Grill me first's). The launch is
+     * refused, before the driver starts, when its session skill folder could not be prepared
+     * and no global link delivers one of them. Omitted: nothing is required.
+     */
+    requiredSkills?: readonly string[];
+    /**
      * What the operator's repository standing instructions resolved to for this launch.
      *
      * The WHOLE delivery rather than the text, because this class is the only place that
@@ -596,8 +604,14 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
+      const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
+      // Keyed by this session's id, minted above before the driver exists.
+      const sessionSkills = prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id });
+      const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
+      if (undeliveredSkills) throw new Error(undeliveredSkills);
       handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
@@ -614,6 +628,7 @@ export class SdkSupervisor {
           ? { missionToolCaller: missionToolCaller(id) } : {}),
         residentMcp: input.residentMcp ?? null,
         extraDirs,
+        sessionSkillsDir: sessionSkills.directory,
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the
@@ -1800,8 +1815,10 @@ export class SdkSupervisor {
       const residentStateDir = await residentStateForTask(row.taskId);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
+      const scriptedAgent = voicePracticeLaunch(task);
       const handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         namedEnvironment,
         cwd: row.cwd,
         stateHome,
@@ -1824,6 +1841,9 @@ export class SdkSupervisor {
         // so a restart resumes exactly the servers it launched with.
         residentMcp: task ? this.residentMcp?.(task) ?? null : null,
         extraDirs,
+        // Rebuilt for the restored driver under the same session id: a restart may have swept
+        // the old folder, and the catalog or the enabled set may have moved since.
+        sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
         // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
         // ends the process that carried the operator's text, so a resume that omitted it
         // would quietly drop a rule the session had been running under - but re-reading live

@@ -18,6 +18,7 @@ import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
+import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
@@ -415,6 +416,7 @@ import { pruneDelegatedTurns } from "./delegated-turns.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
 import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
+import { bindSessionBundleSighting } from "./skills/session-bundle.ts";
 import { takeTerminalLaunchWorkUnit, type TerminalLaunchWorkUnit } from "./terminal-launch-work-units.ts";
 import { claimReviewDeliveryEcho, expireReviewDeliveryEchoes, pruneReviewDeliveries } from "./review-deliveries.ts";
 
@@ -589,6 +591,8 @@ export type PrMatch = {
   episodeId: string | null;
   createdAt: number | null;
   mergedAt: number | null;
+  /** The merge commit `gh` reported for a merged pull request; stored beside its merge stamp. */
+  mergeCommitSha?: string | null;
   headSha: string | null;
   worktreeHeadSha: string | null;
 };
@@ -1014,6 +1018,9 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
     case "workflow_run_upsert":
     case "workflow_run_remove":
     case "report_upsert":
+    case "voice_reply_upsert":
+    case "voice_reply_remove":
+    case "reply_mutes":
     case "attention_dismissals_changed":
     case "settings_restored":
       return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
@@ -1076,6 +1083,13 @@ export class Registry extends EventEmitter {
   private reports = new Map<string, ReportItem>();
   /** Muted report authors: a cache and a notifier for `ReportManager`, which owns `report_mutes`. */
   private reportMutes: ReportMute[] = [];
+  /**
+   * Filed voice Replies not yet handled, by request id: a cache and a notifier for `ReplyManager`,
+   * which owns `voice_replies`. Bounded by the retention cap. Never touched by eviction.
+   */
+  private voiceReplies = new Map<string, VoiceReplyItem>();
+  /** Muted Reply speakers: a cache and a notifier for `ReplyManager`, which owns `reply_mutes`. */
+  private replyMutes: ReplyMute[] = [];
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1649,6 +1663,8 @@ export class Registry extends EventEmitter {
       pipelineRuns: this.listPipelineRuns(),
       pipelineCommissions: this.listPipelineCommissions(),
       reports: this.reportsToRead(),
+      voiceReplies: this.voiceRepliesNow(),
+      replyMutes: this.listReplyMutes(),
       ...(stalls ? { stalls } : {}),
       ui: getUiConfig(false),
       readDismissals: sources.readDismissals,
@@ -1736,6 +1752,8 @@ export class Registry extends EventEmitter {
     reviews: ReviewItem[];
     reports?: ReportItem[];
     reportMutes?: ReportMute[];
+    voiceReplies?: VoiceReplyItem[];
+    replyMutes?: ReplyMute[];
     tasks: Task[];
     personas: PersonaView[];
     sessionActions: SessionAction[];
@@ -1776,6 +1794,8 @@ export class Registry extends EventEmitter {
       reviews: this.reviewList(),
       reports: this.reportsToRead(),
       reportMutes: this.listReportMutes(),
+      voiceReplies: this.voiceRepliesNow(),
+      replyMutes: this.listReplyMutes(),
       tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
@@ -3011,8 +3031,12 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "schedule_upsert", schedule });
   }
 
+  // Emitted even when the mission was not live: deleting an ARCHIVED mission removes nothing
+  // from this catalog, but every open Missions panel still has to hear it to drop the row
+  // from its Archived list and count. A client drops an unknown id as a no-op.
   removeSchedule(id: string): void {
-    if (this.schedules.delete(id)) this.emitEvent({ type: "schedule_remove", id });
+    this.schedules.delete(id);
+    this.emitEvent({ type: "schedule_remove", id });
   }
 
   // ---- resident profiles (live catalog) ----
@@ -3755,6 +3779,16 @@ export class Registry extends EventEmitter {
     if (!prev && boundBeforeSight && boundBeforeSight !== noteKeyFor(base)
       && !this.noteKeyHeldElsewhere(boundBeforeSight, d.syntheticId, batch)) {
       this.moveLaunchWorkUnitKey(boundBeforeSight, noteKeyFor(base));
+    }
+    // The same launch home names this agent's private skill folder, if its launch made one:
+    // tie them so the required-skill gate can read what this session holds. Repeated on every
+    // daemon's first sight, so the tie needs no persistence; never able to stop the sighting.
+    if (!prev && d.missionLaunchHome) {
+      try {
+        bindSessionBundleSighting(d.missionLaunchHome, d.syntheticId);
+      } catch (err) {
+        console.error("[skills] could not tie a session to its skill folder:", err);
+      }
     }
     if (!prev) {
       takeTerminalLaunchWorkUnit(d.missionLaunchHome, (launched) => {
@@ -5642,6 +5676,7 @@ export class Registry extends EventEmitter {
     > & { prUrl: string },
     mergedAt: number,
     taskIds = new Set<string>(),
+    mergeCommitSha: string | null = null,
   ): boolean {
     const current = sessionWorkEpisodeFor(target.sessionId);
     const isCurrent = Boolean(
@@ -5716,7 +5751,7 @@ export class Registry extends EventEmitter {
       }
     }
 
-    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt);
+    markWorkEpisodeMerged(target.sessionId, target.episodeId, target.prUrl, mergedAt, mergeCommitSha);
     const rolloverAt = promptAt ?? latestPromptAt;
     let rolledOver = false;
     if (rolloverAt !== null && current && isCurrent) {
@@ -6550,7 +6585,7 @@ export class Registry extends EventEmitter {
         this.refreshInspections();
       }
       if (match.state === "merged" && match.mergedAt !== null) {
-        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt);
+        markWorkEpisodeMerged(target.sessionId, episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       }
     }
     for (const taskId of touchedTasks) this.refreshTaskRepoPrs(taskId);
@@ -6887,6 +6922,8 @@ export class Registry extends EventEmitter {
           this.reconcileWorkEpisodeMerge(
             { ...acceptedEpisode, prUrl: match.url },
             match.mergedAt,
+            undefined,
+            match.mergeCommitSha ?? null,
           )
         ) {
           match = null;
@@ -7113,7 +7150,7 @@ export class Registry extends EventEmitter {
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);
     if (match.state === "merged" && match.mergedAt !== null) {
       // TaskManager applies the task's full merge quorum before releasing its edges.
-      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt);
+      markWorkEpisodeMerged(target.binding.sessionId, target.binding.episodeId, match.url, match.mergedAt, match.mergeCommitSha ?? null);
       this.emit("pr_merges_recorded");
     }
   }
@@ -7245,7 +7282,11 @@ export class Registry extends EventEmitter {
    * `task_pr_merged` - so running a dependency pass and a task-completion pass separately
    * would put the same episode through it twice in one tick.
    */
-  reconcilePrMerges(mergedUrls: Map<string, number>): void {
+  reconcilePrMerges(
+    mergedUrls: Map<string, number>,
+    /** The merge commit `gh` reported for each merged URL that had one. */
+    mergeCommits: ReadonlyMap<string, string> = new Map(),
+  ): void {
     if (mergedUrls.size === 0) return;
     const bindings = new Map<string, TaskWorkEpisodeBinding | null>();
     const targets = new Map<string, {
@@ -7376,6 +7417,7 @@ export class Registry extends EventEmitter {
         target.episode,
         mergedUrls.get(target.episode.prUrl)!,
         target.taskIds,
+        mergeCommits.get(target.episode.prUrl) ?? null,
       );
       for (const binding of target.historical) {
         // This cleanup ran unconditionally before durable completion. Now the same
@@ -7405,7 +7447,7 @@ export class Registry extends EventEmitter {
         if (repoPr.mergedAt !== null) continue;
         const mergedAt = mergedUrls.get(repoPr.prUrl);
         if (mergedAt === undefined) continue;
-        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt)) {
+        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommits.get(repoPr.prUrl) ?? null)) {
           repoMerges += 1;
           stamped = true;
         }
@@ -8606,6 +8648,41 @@ export class Registry extends EventEmitter {
   /** The muted report authors, as the snapshot carries them. */
   listReportMutes(): ReportMute[] {
     return [...this.reportMutes];
+  }
+
+  /** Adopt `ReplyManager`'s newly filed Reply and tell every window. Only that owner calls it. */
+  upsertVoiceReply(reply: VoiceReplyItem): void {
+    this.voiceReplies.set(reply.id, reply);
+    this.emitEvent({ type: "voice_reply_upsert", reply });
+  }
+
+  /** A Reply left the inbox (handled or expired): tell every window. Only `ReplyManager` calls it. */
+  removeVoiceReply(id: string): void {
+    this.voiceReplies.delete(id);
+    this.emitEvent({ type: "voice_reply_remove", id });
+  }
+
+  /** The feature turned off: every listed Reply leaves every window, and the mutes with them. */
+  clearVoiceReplies(): void {
+    // Deleting the entry being visited is safe while iterating a Map.
+    for (const id of this.voiceReplies.keys()) this.removeVoiceReply(id);
+    if (this.replyMutes.length) this.setReplyMutes([]);
+  }
+
+  /** Every filed Reply not yet handled, as the snapshot carries them. */
+  voiceRepliesNow(): VoiceReplyItem[] {
+    return [...this.voiceReplies.values()];
+  }
+
+  /** Replace the muted Reply speakers and tell every window. Only `ReplyManager` calls it. */
+  setReplyMutes(mutes: readonly ReplyMute[]): void {
+    this.replyMutes = [...mutes];
+    this.emitEvent({ type: "reply_mutes", mutes: [...mutes] });
+  }
+
+  /** The muted Reply speakers, as the snapshot carries them. */
+  listReplyMutes(): ReplyMute[] {
+    return [...this.replyMutes];
   }
 
   getReview(id: string): ReviewItem | undefined {

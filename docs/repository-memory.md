@@ -164,7 +164,19 @@ Every retro, in a session or as a follow-up, ends by reporting its result to the
 `committed` with the review and the memory commit shas, `none-approved`, `dismissed`, or
 `nothing-to-propose`. The daemon checks that the review is the session's own and was resolved by
 the human, reads what the commits changed under `.agents/memory/` itself, and settles the task's
-ledger row. A post-merge follow-up reports before it calls `complete_retro_no_change`. A refusal
+ledger row.
+
+Each memory's decision in the retro's `request_plan_decisions` form has the memory's slug as its
+id (`grep-wrapper-lies` for `.agents/memory/grep-wrapper-lies.md`), and every memory decision,
+deletions and promotions included, offers exactly the option ids `add` (make this change) and
+`skip` (do not), labelled for what each does. Each committed memory's front matter carries
+`approval: <review id>`, the id of the review that approved the file; a confirmation that raises
+`times-confirmed` replaces it with the new review's id. Together they are the lesson's
+[receipt](outcome-ledger.md#the-receipt): the ledger refuses a report that commits a memory the
+human did not approve, holds a lesson whose key is missing or names another review at `approved`,
+and marks a lesson `published` only when the pull request carrying it merges.
+
+A post-merge follow-up reports before it calls `complete_retro_no_change`. A refusal
 does not affect the commit or the pull request. With the `outcome-ledger` preview off, the tool
 answers quietly that the ledger is off, and the retro mentions nothing.
 

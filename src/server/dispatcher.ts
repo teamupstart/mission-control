@@ -8,6 +8,7 @@ import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
 import { withWorkUnit, workUnitEnv } from "./agent-work-unit.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
+import { prepareSessionSkills, sessionSkillsTrustTarget, undeliveredSkillProblem } from "./skills/delivery.ts";
 import {
   expectTerminalLaunchWorkUnit,
   settleTerminalLaunchWorkUnit,
@@ -70,7 +71,8 @@ import {
 import type { Persona } from "@shared/workflow.ts";
 import { piManagedRuntimeReady } from "@shared/pi-managed-runtime.ts";
 import { deriveTitle as deriveTaskTitle } from "@shared/title.ts";
-import { WORKTREES_DIR, envVar } from "./config.ts";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
+import { WORKTREES_DIR, envVar, voicePracticeAgentPath } from "./config.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { resolveAgentBin } from "./harness/index.ts";
 import { askChannelContribution, systemPromptAppendArgs } from "./ask-channel.ts";
@@ -131,9 +133,9 @@ import {
   type MissionMcpDescriptor,
   type MissionMcpRequirement,
 } from "./mission-mcp.ts";
-import { isPlanTask } from "./plans/prompt.ts";
+import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
-import { grillAction, grillFirstForAgent } from "./grill-first.ts";
+import { grillAction, grillFirstForAgent, grillSkillId } from "./grill-first.ts";
 import { withTaskKindContract } from "./task-contract.ts";
 import type { shapeTask } from "./shaping/engine.ts";
 import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type LaunchShaping } from "./shaping/launch.ts";
@@ -663,13 +665,16 @@ export class Dispatcher {
       // any worktree exists. A toggle flipped mid-batch still reaches the next session.
       // A kind that fixes its runtime (a resident is always the Agent SDK) takes that answer;
       // every other kind asks the harness's configured runtime.
-      const runtime = taskKindForcedRuntime(task.kind)
+      // A voice practice agent is a scripted player on the Agent SDK runtime whatever Claude is
+      // configured to run on, and needs no `claude` binary at all (`voice-practice/launch.ts`).
+      const practice = isVoicePracticeTask(task);
+      const runtime = practice ? "sdk" : taskKindForcedRuntime(task.kind)
         ?? (this.deps.resolveRuntime ?? resolveDispatchRuntime)(task.agent);
       const missionTools = capabilitiesFor(task.agent).missionTools;
       // oxlint-disable-next-line repository/agent-comparison -- Managed Pi is the only runtime that uses this launch path.
       const piManagedRuntime = task.agent === "pi" && runtime === "sdk";
       const configured = resolveAgentBin(task.agent);
-      const agentBin = await resolveBinPath(configured);
+      const agentBin = practice ? voicePracticeAgentPath() : await resolveBinPath(configured);
       // Installed extensions supply the input tools on both runtimes.
       const toolsAvailability = missionMcp || missionTools?.mechanism === "installed-extension"
         ? await missionToolsAvailability(task.agent, this.deps.piExtensionInstalled)
@@ -731,10 +736,18 @@ export class Dispatcher {
       if (planSkills && !planSkills.ok) throw new Error(planSkills.message);
       // Grill me first's skill, resolved in the same place and for the same reason: a launch
       // that cannot invoke it cannot run the interview its contract opens with.
-      const grillFirst = taskGrillsFirst(task)
-        ? grillFirstForAgent(task.agent, grillAction((id) => this.registry.getSessionAction(id)))
+      const grillFirstAction = taskGrillsFirst(task)
+        ? grillAction((id) => this.registry.getSessionAction(id))
         : null;
+      const grillFirst = grillFirstAction ? grillFirstForAgent(task.agent, grillFirstAction) : null;
       if (grillFirst && !grillFirst.ok) throw new Error(grillFirst.message);
+      // The skills turn one will tell the agent to run. Under session-scoped skills the checks
+      // above could only ask the catalog; once the launch has prepared its skill folder,
+      // `undeliveredSkillProblem` asks whether each one actually reaches the session.
+      const requiredSkillIds = [
+        ...(planSkills ? [PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID] : []),
+        ...(grillFirstAction ? [grillSkillId(grillFirstAction)] : []),
+      ];
       // `multiRepoDispatch`, enforced ONCE here for BOTH runtimes rather than per launch
       // path. A task that attaches repositories and cannot be given write access to them
       // must not start at all: the worktrees would be provisioned and the intent manifest
@@ -1065,6 +1078,16 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
+        // This session's private skill folder, owned by this launch's state home so it lives
+        // exactly as long as the agent (`skills/session-bundle.ts`). Nothing at all unless the
+        // `session-scoped-skills` preview is on and the harness declares `sessionSkills`.
+        const sessionSkills = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome }, {
+          // The same forwarding decision `terminalLaunchEnvironment` makes for this launch.
+          trustTarget: await sessionSkillsTrustTarget(task.agent, "terminal", { forwardsAgentEnvironment: !resident }),
+        });
+        const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
+        if (undeliveredSkills) throw new Error(undeliveredSkills);
+        const sessionSkillArgs = sessionSkills.args;
         return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
@@ -1072,6 +1095,7 @@ export class Dispatcher {
           ...modeArgs,
           ...askArgs,
           ...extraDirArgs,
+          ...sessionSkillArgs,
           ...codexLaunch.args,
           ...geminiLaunch.args,
           ...(terminalGuidance?.args ?? []),
@@ -1161,6 +1185,7 @@ export class Dispatcher {
             this.bindLaunch(taskId, attempt, shaping, session.id);
             confirmRequest(session.id, session.acceptedPromptFingerprint);
           },
+          requiredSkillIds,
         );
         // A later attempt took the task while this driver started: `dispatchEmbedded` stopped
         // the worker, and nothing of this attempt is recorded or reported as a launch.
@@ -2379,6 +2404,8 @@ export class Dispatcher {
      * in the same transaction (`bindLaunch`). The driver's receipt confirms prompt acceptance.
      */
     bind: (session: Session & SdkLaunchReceipt) => void = (session) => this.patch(taskId, { status: "running", sessionId: session.id }),
+    /** Skills turn one tells the agent to run; the supervisor refuses a launch that cannot carry them. */
+    requiredSkills: readonly string[] = [],
   ): Promise<string | null> {
     const supervisor = this.deps.supervisor;
     if (!supervisor) {
@@ -2471,6 +2498,7 @@ export class Dispatcher {
       mcp,
       residentMcp,
       extraDirs,
+      requiredSkills,
       // The WHOLE delivery, because the supervisor is the only place that learns what the
       // driver actually did with it - Codex can find its channel unusable at launch and fall
       // back to turn one - and it therefore owns this runtime's launch snapshot. On the pairs

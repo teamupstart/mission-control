@@ -483,6 +483,7 @@ test("global overlays stay mounted on every page, and only one page body renders
     settings: "settings body",
     residents: "residents body",
     achievements: "achievements body",
+    "voice-practice": "voice-practice body",
   };
   const pages = Object.keys(bodies) as DashboardPage[];
   for (const page of pages) {
@@ -497,6 +498,7 @@ test("global overlays stay mounted on every page, and only one page body renders
       settings: createElement("main", null, bodies.settings),
       residents: createElement("main", null, bodies.residents),
       achievements: createElement("main", null, bodies.achievements),
+      "voice-practice": createElement("main", null, bodies["voice-practice"]),
       overlays: createElement("aside", null, "global overlays"),
     }));
     assert.match(html, new RegExp(`${page} body`));
@@ -624,4 +626,12 @@ test("the Achievements page round-trips, with and without the item a View link n
   assert.equal(missionRouteHash({ page: "achievements", item: "no-such-thing" }), "#/achievements");
   // A trailing slash is the same page, as everywhere else in the grammar.
   assert.deepEqual(parseMissionRoute("#/achievements/"), { page: "achievements" });
+});
+
+test("voice practice is its own page, and never the floating voice card", () => {
+  assert.deepEqual(parseMissionRoute("#/voice/practice"), { page: "voice-practice" });
+  assert.equal(missionRouteHash({ page: "voice-practice" }), "#/voice/practice");
+  assert.deepEqual(parseMissionRoute(missionRouteHash({ page: "voice-practice" })), { page: "voice-practice" });
+  // The voice card's two placements keep their own page.
+  assert.deepEqual(parseMissionRoute("#/voice/pill"), { page: "voice-card", placement: "pill" });
 });

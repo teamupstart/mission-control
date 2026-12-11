@@ -1,6 +1,7 @@
 import { DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, type DirectAnswerScope, type DirectAnswerIntent } from "@shared/voice-direct-answers.ts";
 import { useRef, useState } from "react";
-import { VOICE_CONFIG_DEFAULTS, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
+import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
+import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
 import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
@@ -138,11 +139,89 @@ function optionValue(choice: VoiceSpeechVoice | null): string {
   return choice ? `${choice.engine}:${choice.id}` : "";
 }
 
-export function SpokenReplies({ state, voice }: { state: Pick<VoiceConfigState, "config" | "update">; voice: VoiceState | null }): React.JSX.Element {
+const REPLY_FILING_LABELS: Record<ReplyFilingMode, string> = {
+  unspoken: "Only when not fully spoken",
+  always: "Every reply",
+};
+const REPLY_SCOPE_LABELS: Record<ReplyScope, string> = {
+  voice: "Spoken requests",
+  "voice-and-cued": "Spoken requests and typed ones that got a spoken cue",
+  all: "All operator requests",
+};
+
+/**
+ * Replies in the inbox (`voice-inbox-replies`): when the written reply to a voice request is filed
+ * in the inbox's Replies section, for which requests, and for how long its text is kept. Drawn only
+ * while that preview is on, with the speakers whose Replies are muted and their Unmute.
+ */
+function RepliesInInbox({ config, update, mutes }: {
+  config: VoiceConfigState["config"]; update(patch: VoiceConfigPatch): Promise<unknown>; mutes: readonly ReplyMute[];
+}): React.JSX.Element {
+  const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
+  const [error, setError] = useState<string | null>(null);
+  const [days, setDays] = useState<string | null>(null);
+  const set = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
+  const saveDays = () => {
+    if (days === null) return;
+    const value = Number(days);
+    setDays(null);
+    if (Number.isInteger(value) && value >= REPLY_RETENTION_DAYS.min && value <= REPLY_RETENTION_DAYS.max) set({ replyRetentionDays: value });
+    else setError(`Keep replies for a whole number of days from ${REPLY_RETENTION_DAYS.min} to ${REPLY_RETENTION_DAYS.max}.`);
+  };
+  return <div className="voice-replies-in-inbox" role="group" aria-labelledby="replies-in-inbox-title" data-anchor="voice/replies-in-inbox">
+    <h4 className="settings-group-label" id="replies-in-inbox-title">Replies in the inbox</h4>
+    <p className="settings-hint" role="note">
+      When a reply is not fully spoken, its written text is filed under Replies in the inbox, where you can play it,
+      mark it read or mute its agent. Mission Control stores the written reply and the agent's spoken version, never
+      audio, and deletes both {replies.replyRetentionDays} {replies.replyRetentionDays === 1 ? "day" : "days"} after
+      filing, read or not. Full database recovery points keep deleted text until they rotate.
+    </p>
+    <div className="kb-row"><label className="kb-row-label" htmlFor="reply-filing">When to file</label>
+      <div className="kb-row-controls"><Tooltip label="Choose when a reply to a voice request is filed in the inbox"><select id="reply-filing" className="settings-select"
+        value={replies.replyFiling} disabled={!config} onChange={e => set({ replyFiling: e.target.value as ReplyFilingMode })}>
+        {Object.entries(REPLY_FILING_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></Tooltip></div></div>
+    <div className="kb-row"><label className="kb-row-label" htmlFor="reply-scope">Which requests</label>
+      <div className="kb-row-controls"><Tooltip label="Choose which requests can file a reply in the inbox"><select id="reply-scope" className="settings-select"
+        value={replies.replyScope} disabled={!config} onChange={e => set({ replyScope: e.target.value as ReplyScope })}>
+        {Object.entries(REPLY_SCOPE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></Tooltip></div></div>
+    <div className="kb-row"><label className="kb-row-label" htmlFor="reply-retention">Keep replies for (days)</label>
+      <div className="kb-row-controls sc-number"><Tooltip label={`Delete a reply's stored text this many days after it was filed, from ${REPLY_RETENTION_DAYS.min} to ${REPLY_RETENTION_DAYS.max}`}>
+        <input id="reply-retention" type="number" inputMode="numeric"
+          min={REPLY_RETENTION_DAYS.min} max={REPLY_RETENTION_DAYS.max} step={1} disabled={!config}
+          value={days ?? String(replies.replyRetentionDays)}
+          onChange={e => { setError(null); setDays(e.target.value); }} onBlur={saveDays}
+          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+      </Tooltip></div></div>
+    <div className="kb-row"><div className="kb-row-text">
+      <span className="kb-row-label">Muted replies</span>
+      {mutes.length === 0
+        ? <span className="kb-row-desc">No agent's replies are muted. Mute one from a reply in the inbox.</span>
+        : <ul className="reports-muted-list voice-replies-muted" aria-label="Muted replies">{mutes.map(mute => <li key={mute.sourceKey} className="reports-muted-row">
+          <span>{mute.authorName}</span>
+          <Tooltip label={`List ${mute.authorName}'s replies in the inbox again`}>
+            <button type="button" className="btn btn-ghost" aria-label={`Unmute ${mute.authorName}'s replies`}
+              onClick={() => void api.unmuteVoiceReplies(mute.sourceKey).then(result => {
+                setError(result.ok ? null : result.error ?? "Could not unmute these replies.");
+              })}>Unmute</button>
+          </Tooltip>
+        </li>)}</ul>}
+    </div></div>
+    {error && <p role="alert" className="settings-error">{error}</p>}
+  </div>;
+}
+
+export function SpokenReplies({ state, voice, replyMutes }: {
+  state: Pick<VoiceConfigState, "config" | "update">; voice: VoiceState | null;
+  /** Speakers whose Replies are muted, listed while `voice-inbox-replies` is on. */
+  replyMutes?: readonly ReplyMute[];
+}): React.JSX.Element {
   const [pickerPending, setPickerPending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const busy = pickerPending || stopPending;
   const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
+  const inboxReplies = useFeatureFlag(VOICE_INBOX_REPLIES_FLAG);
   const auditionRequest = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sampleId, setSampleId] = useState<string>();
@@ -240,6 +319,7 @@ export function SpokenReplies({ state, voice }: { state: Pick<VoiceConfigState, 
         </div>
       </div>
       {announcements && <InboxAnnouncements config={state.config} update={state.update} voice={voice} />}
+      {announcements && inboxReplies && <RepliesInInbox config={state.config} update={state.update} mutes={replyMutes ?? []} />}
       <div className="kb-row voice-picker-row">
         <label className="kb-row-label" htmlFor="spoken-voice">Voice</label>
         <div className="kb-row-controls">

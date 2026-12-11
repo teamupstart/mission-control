@@ -954,7 +954,7 @@ over. That entry is then judged in this order, and the first rule that applies d
 | --- | --- | --- |
 | `resend-nothing` | Recently heard holds no message | “Nothing to resend. No unsent voice message since Mission Control started.” (or “since Voice was turned on”, “since Recently heard was cleared at 14:03”, or “in Recently heard” once its messages have aged out of the 50-entry list) |
 | `resend-stop` | It is an addressed stop | “Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna.” |
-| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
+| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits. A card counting down only to agents that cannot receive it (stopped, as delivery would find them now) is not in flight: its words are resent | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
 | `resend-duplicate` | It already has a resend choosing, counting down or delivered | “Already resent. That message was resent to Luna 20 seconds ago.” |
 | `resend-delivered` | Every part was sent | “Already delivered. Your last message went to Steve. Nothing was sent to Luna.” |
 | `resend-two-parts` | Two parts were not delivered | “Not resent. Your last message had two unsent parts. Say each again.” |
@@ -972,6 +972,7 @@ The words sent are the original message words with the spoken address removed:
 | Push-to-talk “Not sent” (no recipient running, or the cards full) | The whole utterance |
 | An open **Who is this for?** card | The message it holds. The card closes as cancelled, “Resent to Luna” |
 | Cancelled, failed, not running or unavailable | The card's message words |
+| A card still counting down to a stopped agent (“Nova, check the build” with Nova stopped) | The card's message words. That card ends at once as not running, “Nova isn't running. Nothing was sent.” |
 | A split with one part sent | The undelivered part's words |
 
 **The card.** A resend card reads “Resend to Luna”, the words, and one line on where they came

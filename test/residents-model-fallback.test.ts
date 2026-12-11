@@ -535,6 +535,44 @@ test("an armed return check whose return is refused arms the next check", async 
   await until(() => internals.returnTimers.has(run.id), "the next check, armed after the refusal");
 });
 
+test("a late message whose move did not launch stays the run's ordinary unanswered message", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const internals = fallback as unknown as { unanswered: Map<string, string>; exhaustedBeforeDelivery: Map<string, unknown> };
+  const run = await launched(h, profile(h).id, "req-late-refused");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  h.probe.missing = new Set(["codex"]);
+  // A wake's turn exhausts with no message of the operator's, and its move is refused.
+  view.endTurn(sessionId, { kind: "exhausted", message: "You've hit your limit" });
+  await until(() => !internals.exhaustedBeforeDelivery.has(sessionId), "the refused move to clear the late marker");
+  view.deliverHuman(sessionId, "triage the backlog");
+  assert.equal(internals.unanswered.get(sessionId), "triage the backlog", "an unrelated message stays unanswered");
+  // A marker still set when the move fails sends a late message back to the same place.
+  internals.exhaustedBeforeDelivery.set(sessionId, { runId: run.id, at: Date.now() });
+  internals.unanswered.delete(sessionId);
+  view.deliverHuman(sessionId, "and the inbox");
+  await until(() => internals.unanswered.get(sessionId), "the late message back among the unanswered");
+  assert.equal(internals.unanswered.get(sessionId), "and the inbox");
+});
+
+test("a return check on a fallback run at its cap does not return it, and arms the next check", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const run = await onFallback(h, { name: "Capped return", loop: { enabled: true, iterationCap: 1, delaySeconds: 300 } });
+  openDb().prepare("UPDATE resident_runs SET next_wake_at = NULL WHERE id = ?").run(run.id);
+  loopStore.claimResidentWake(run.id, "loop", 0, Date.now());
+  assert.match(loopStore.residentGuardrail(store.getResidentRun(run.id)!.run, Date.now()) ?? "", /Iteration guardrail/);
+  const { fallback } = fallbackFor(h, view);
+  const internals = fallback as unknown as { returnTimers: Map<string, NodeJS.Timeout>; disarmReturnCheck(id: string): void };
+  internals.disarmReturnCheck(run.id);
+  await fallback.returnCheck(run.id);
+  assert.equal(store.residentRunIdentityByRequest(`resident-return:${run.id}`), null, "a capped chain does not return");
+  await until(() => internals.returnTimers.has(run.id), "the next check");
+});
+
 test("with the flag off, an exhausted turn ends like any other", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, false);
   const h = harness();

@@ -308,7 +308,8 @@ test("a scheduled wake on a capped fallback run pauses at the cap instead of ret
       assert.deepEqual(returns, [], "a capped chain never launches the return's opening turn");
     } else {
       await settled(() => returns.length > 0);
-      assert.ok(returns.every((id) => id === "run"), "under its cap, the wake returns the run to its primary");
+      assert.ok(returns.length > 0, "under its cap, the wake asks to return the run to its primary");
+      assert.ok(returns.every((id) => id === "run"));
     }
   }
 });

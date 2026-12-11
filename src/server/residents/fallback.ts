@@ -31,6 +31,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { harnessFor } from "../harness/index.ts";
 import { harnessUsageBlockedUntil } from "../harness/usage-windows.ts";
 import type { DriverTurnDone, TurnDelivered } from "../registry.ts";
+import { residentGuardrail } from "./loop-store.ts";
 import { getResidentRun, listOpenResidentRuns, residentProfileRevision, residentRunForTask, residentRunIdentityByRequest } from "./store.ts";
 import type { ResidentLaunchOutcome } from "./manager.ts";
 
@@ -206,7 +207,7 @@ export class ResidentFallback {
       const late = this.exhaustedBeforeDelivery.get(event.sessionId);
       this.exhaustedBeforeDelivery.delete(event.sessionId);
       if (late && this.now() - late.at <= RESIDENT_LATE_DELIVERY_MS) {
-        void this.resendLate(late.runId, event.humanText).catch((error: unknown) => {
+        void this.resendLate(late.runId, event.sessionId, event.humanText).catch((error: unknown) => {
           console.error(`[residents] could not re-send the message of run ${late.runId}'s exhausted turn:`, error);
         });
         return;
@@ -281,6 +282,10 @@ export class ResidentFallback {
     if (unanswered === undefined) this.exhaustedBeforeDelivery.set(event.sessionId, { runId: run.id, at: this.now() });
     void this.relaunchOnFallback(run.id, residentUsageLimitReason(run.settings.execution.agent), unanswered, this.now())
       .then((outcome) => {
+        // No move to hand a late message to: the next delivery is an ordinary one.
+        if (!outcome.ok && this.exhaustedBeforeDelivery.get(event.sessionId)?.runId === run.id) {
+          this.exhaustedBeforeDelivery.delete(event.sessionId);
+        }
         if (!outcome.ok) console.error(`[residents] could not move run ${run.id} to its fallback: ${"refused" in outcome ? outcome.refused : "error" in outcome ? outcome.error : outcome.result.error}`);
       })
       .catch((error: unknown) => console.error(`[residents] could not move run ${run.id} to its fallback:`, error));
@@ -312,14 +317,18 @@ export class ResidentFallback {
    * Re-send a message whose delivery was recorded only after its exhausted turn had ended, once
    * the move that turn started has launched. Once per new run, like the ordinary re-send.
    */
-  private async resendLate(runId: string, text: string): Promise<void> {
+  private async resendLate(runId: string, sessionId: string, text: string): Promise<void> {
     const requestId = residentFallbackRequestId(runId);
     await this.inFlight.get(requestId)?.catch(() => null);
     const identity = residentRunIdentityByRequest(requestId);
-    if (!identity) return;
-    const settled = await this.deps.residents.settledLaunch(identity.id);
-    const next = "result" in settled ? settled.result.run : null;
-    if (next?.launchState !== "launched" || this.requeued.has(next.id)) return;
+    const settled = identity ? await this.deps.residents.settledLaunch(identity.id) : null;
+    const next = settled && "result" in settled ? settled.result.run : null;
+    if (next?.launchState !== "launched") {
+      // The move did not launch, so the run stays here: the message is its ordinary unanswered one.
+      if (this.deps.registry.getSession(sessionId)) this.unanswered.set(sessionId, text);
+      return;
+    }
+    if (this.requeued.has(next.id)) return;
     this.requeued.add(next.id);
     await this.requeue(next.taskId, text);
   }
@@ -583,8 +592,11 @@ export class ResidentFallback {
           return;
         }
         this.returnDue.delete(runId);
-        // A refused or failed return emits nothing that would arm the next check: arm it here.
-        if ((await this.relaunchOnPrimary(runId)).ok) return;
+        // A return's opening turn counts against the caps, as a wake's does: a capped chain stays
+        // put. A capped, refused or failed return emits nothing that would arm the next check:
+        // it is armed below.
+        const capped = residentGuardrail(run, this.now());
+        if (!capped && (await this.relaunchOnPrimary(runId)).ok) return;
       }
     } catch (error) {
       console.error(`[residents] the return check for run ${runId} failed:`, error);

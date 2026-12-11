@@ -875,7 +875,7 @@ turn and never because you sent a message:
   installed, signed in, and no usage window it used up is still to reset. When it is, the
   resident relaunches on its primary instead of waking, and the new run takes the wake. The
   wake's iteration and spend caps are checked first, so a capped resident pauses rather than
-  returning. A run that takes a turn while the primary is checked stays where it is.
+  returning. The armed and daemon-start checks below skip a capped resident's return too. A run that takes a turn while the primary is checked stays where it is.
 - A run that moved because of a usage limit records when the limit was hit. Its return waits for
   a usage reading taken after that moment. Until one arrives, it waits for the stored five-hour
   window's reset, or five hours from the limit when the stored reset is older than the limit.

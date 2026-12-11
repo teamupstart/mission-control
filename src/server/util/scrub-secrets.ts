@@ -8,6 +8,12 @@ interface Rule {
 
 const REDACTED = "[redacted]";
 
+/**
+ * Basic-auth credentials embedded in a URL. The lookbehind tries only the first scheme start
+ * of a run, for the same reason as the JWT shape: retrying each one made `a.a.a.` quadratic.
+ */
+export const URL_CREDENTIAL = /\b(?<!\b[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi;
+
 const RULES: Rule[] = [
   // PEM blocks. First, and matched whole: a later rule chopping a key into pieces
   // would leave most of it on the page.
@@ -26,8 +32,7 @@ const RULES: Rule[] = [
     re: /\b(password|passwd|secret|token|api[-_]?key|access[-_]?key|client[-_]?secret)\b(\s*[:=]\s*)(["'][^"'\n]{8,}["']|[A-Za-z0-9+/=_-]{20,})/gi,
     with: `$1$2${REDACTED}`,
   },
-  // Basic-auth credentials embedded in a URL.
-  { re: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, with: `$1${REDACTED}@` },
+  { re: URL_CREDENTIAL, with: `$1${REDACTED}@` },
 ];
 
 /** Redact credential-shaped text before publishing or recording diagnostics. */

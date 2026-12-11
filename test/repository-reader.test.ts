@@ -990,3 +990,29 @@ test("a blob over the snapshot object ceiling fails only its own call as oversiz
   assert.equal(next.status, "ok");
   assert.equal(f.audit.at(-1)!.handles.length, 3);
 });
+
+test("search and diff read a text file between 1 MiB and the blob ceiling as text", async (t) => {
+  const f = await fixture(t);
+  const large = "filler line\n".repeat(100_000) + "needle\n";
+  assert.ok(Buffer.byteLength(large) > 1048576);
+  await writeFile(join(f.root, "large.txt"), large);
+  f.git("add", "large.txt");
+  f.view.worktreeTree = f.git("write-tree", "--missing-ok");
+  f.view.worktree = [{
+    path: "large.txt", kind: "file", binary: false, blob: f.git("rev-parse", ":large.txt"), classifications: ["staged"],
+  }];
+  const reader = f.make({ budgets: REPOSITORY_DEFAULT_BUDGETS });
+  const search = await reader.query("search", { query: "needle", caseSensitive: true });
+  assert.equal(search.status, "ok", String(search.code));
+  assert.deepEqual(search.items.map((item) => [item.path, item.text]), [["large.txt", "needle"]]);
+  assert.deepEqual(f.audit.at(-1)!.handles.map((h) => [h.path, h.range]), [
+    ["large.txt", { kind: "line", startLine: 100_001, endLineExclusive: 100_002 }],
+  ]);
+  const diff = await reader.query("git_diff", { pair: "index_worktree" });
+  assert.equal(diff.status, "ok", String(diff.code));
+  assert.equal(diff.items[0]?.metadata?.kind, undefined, "not reported as oversized metadata");
+  assert.match(diff.items[0]!.text!, /^--- \/dev\/null\n\+\+\+ b\/large\.txt\n@@ -0,0 \+1,32 @@\n\+filler line\n/);
+  assert.ok(diff.items[0]!.evidenceHandleId);
+  assert.equal(diff.limit, "items");
+  assert.ok(diff.nextCursor);
+});

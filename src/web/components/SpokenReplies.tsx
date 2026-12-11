@@ -1,8 +1,11 @@
-import { DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, type DirectAnswerScope, type DirectAnswerIntent } from "@shared/voice-direct-answers.ts";
+import {
+  DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, SPOKEN_ANSWER_LEVEL_LABELS,
+  type DirectAnswerScope, type DirectAnswerIntent, type SpokenAnswerLevel,
+} from "@shared/voice-direct-answers.ts";
 import { useRef, useState } from "react";
 import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
-import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
 import { resolveSpeechVoice, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
@@ -63,8 +66,10 @@ function SwitchRow({ label, description, checked, disabled, tooltip, onChange }:
  * announce in their own voices, and whether titles may be said. Each switch is its own scoped
  * patch, so two windows changing different switches never undo each other.
  */
-function InboxAnnouncements({ config, update, voice }: {
+function InboxAnnouncements({ config, update, voice, answerLength }: {
   config: VoiceConfigState["config"]; update(patch: VoiceConfigPatch): Promise<unknown>; voice: VoiceState | null;
+  /** Spoken answer length (`voice-answer-length`) is on: offer the length under Direct answers. */
+  answerLength: boolean;
 }): React.JSX.Element {
   const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
   const playback = config?.speech.playback ?? true;
@@ -100,6 +105,20 @@ function InboxAnnouncements({ config, update, voice }: {
         disabled={!config || !replies.directAnswers || replies.scope !== "addressed"} onChange={e => set({ intent: e.target.value as DirectAnswerIntent })}>
         {Object.entries(DIRECT_ANSWER_INTENT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></Tooltip></div></div>
+    {answerLength && <div className="kb-row" data-anchor="voice/answer-length">
+      <div className="kb-row-text">
+        <label className="kb-row-label" htmlFor="spoken-answer-length">Spoken answer length</label>
+        <span className="kb-row-desc" id="spoken-answer-length-desc">{replies.directAnswers
+          ? "Brief is two short sentences, Detailed up to five and Extended about eight to ten, spoken sentence by sentence. Say “in detail” for a Detailed answer to one message. Press the talk key to stop an answer."
+          : "Turn on Direct answers to choose how long spoken answers are."}</span>
+      </div>
+      <div className="kb-row-controls"><Tooltip label={replies.directAnswers ? "Choose how long a spoken answer may be" : "Turn on Direct answers to choose a length"}>
+        <select id="spoken-answer-length" className="settings-select" value={replies.answerLength} aria-describedby="spoken-answer-length-desc"
+          disabled={!config || !replies.directAnswers} onChange={e => set({ answerLength: e.target.value as SpokenAnswerLevel })}>
+          {Object.entries(SPOKEN_ANSWER_LEVEL_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </Tooltip></div>
+    </div>}
   </div><div role="group" aria-label="Work acknowledgments">
     <SwitchRow label="Work started" checked={replies.workStarted} disabled={!config}
       description="Hear when the recipient takes your task for processing."
@@ -222,6 +241,7 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const busy = pickerPending || stopPending;
   const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
   const inboxReplies = useFeatureFlag(VOICE_INBOX_REPLIES_FLAG);
+  const answerLength = useFeatureFlag(VOICE_ANSWER_LENGTH_FLAG);
   const auditionRequest = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sampleId, setSampleId] = useState<string>();
@@ -318,7 +338,7 @@ export function SpokenReplies({ state, voice, replyMutes }: {
           </Tooltip>
         </div>
       </div>
-      {announcements && <InboxAnnouncements config={state.config} update={state.update} voice={voice} />}
+      {announcements && <InboxAnnouncements config={state.config} update={state.update} voice={voice} answerLength={answerLength} />}
       {announcements && inboxReplies && <RepliesInInbox config={state.config} update={state.update} mutes={replyMutes ?? []} />}
       <div className="kb-row voice-picker-row">
         <label className="kb-row-label" htmlFor="spoken-voice">Voice</label>

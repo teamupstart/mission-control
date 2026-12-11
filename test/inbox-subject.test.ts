@@ -45,6 +45,23 @@ test("a Reply or Report names its session's current title while it is live, and 
   // A row stored with no title.
   const bare = { sessionId: "gone", author: { key: "session:gone", name: "a session", residentProfileId: null } };
   assert.deepEqual(authorSubject(bare, [], [], true), { name: "a session", colorId: null, untitled: true });
+  // A Reply that stored no name keeps "Agent" in its place, which names nobody either.
+  const legacy = { sessionId: "gone", author: { key: "session:gone", name: "Wren", labels: { spoken: "Wren", fallback: "Agent" }, residentProfileId: null } };
+  assert.deepEqual(authorSubject(legacy, [], [], true), { name: "a session", colorId: null, callSign: "Wren", untitled: true });
+  assert.deepEqual(authorSubject(legacy, [], [], false), { name: "a session", colorId: null, untitled: true });
+});
+
+test("a gone session is named by the same rule as a live one, so the two never drift apart", () => {
+  // A resident whose reference name reads the same as its profile name keeps its pill, as
+  // `agentNamePair` keeps a spoken name that matches the title on a live session.
+  const sameRun = { ...steveRun, profileId: "p-same", taskId: "t-same", settings: { ...steveRun.settings, identity: { name: "Steve", referenceName: "Steve" } } };
+  const same = { sessionId: "gone", author: { key: "resident:p-same", name: "Steve", labels: { spoken: "Steve", fallback: "Steve" }, referenceNameActive: true, residentProfileId: "p-same" } };
+  const goneSubject = authorSubject(same, [], [sameRun], true);
+  const liveSubject = authorSubject(same, [{ id: "run", name: "x", task: mkTaskSummary({ id: "t-same", title: "Steve's run", kind: "resident" }) }], [sameRun], true);
+  assert.deepEqual(goneSubject, { name: "Steve", colorId: "amber", callSign: "Steve" });
+  assert.deepEqual(goneSubject, liveSubject);
+  // With no run of the profile known, the stored profile name still names it, without a colour.
+  assert.deepEqual(authorSubject(same, [], [], true), { name: "Steve", colorId: null, callSign: "Steve" });
 });
 
 test("a resident's Reply names the run of that resident that is up now, in its board colour", () => {

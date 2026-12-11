@@ -1,13 +1,13 @@
 import { createContext, useContext } from "react";
 import {
-  AGENT_NAME_FALLBACK,
   agentNameColor,
   agentNamePair,
   sessionDisplayNameInput,
+  storedAuthorNameInput,
+  type AgentDisplayNameInput,
   type ResidentNameSource,
 } from "@shared/display-name.ts";
 import type { ReportAuthor } from "@shared/reports.ts";
-import { residentMarkerColor } from "@shared/residents.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { ResidentNamesContext, type AgentNameView, type NamedSession } from "./agent-names.ts";
@@ -46,7 +46,11 @@ export type NamedLiveSession = NamedSession & { id: string };
 
 /** The subject of a row about a live session. */
 export function sessionSubject(session: NamedSession, runs: readonly ResidentNameSource[], spokenNames: boolean): InboxSubject {
-  const input = sessionDisplayNameInput(session, runs, spokenNames);
+  return subjectOf(sessionDisplayNameInput(session, runs, spokenNames));
+}
+
+/** A subject by the one naming rule (`agentNamePair`), whatever the names were read from. */
+function subjectOf(input: AgentDisplayNameInput): InboxSubject {
   const { display, spoken } = agentNamePair(input);
   return {
     name: display.name,
@@ -68,18 +72,7 @@ export function authorSubject(
   spokenNames: boolean,
 ): InboxSubject {
   const live = liveSession(item, sessions, runs);
-  if (live) return sessionSubject(live, runs, spokenNames);
-  const { author } = item;
-  const name = author.labels?.fallback ?? author.name;
-  const callSign = spokenNames ? author.labels?.spoken ?? null : null;
-  const run = author.residentProfileId === null ? undefined : runs.find((candidate) => candidate.profileId === author.residentProfileId);
-  return {
-    name,
-    colorId: run ? residentMarkerColor(run.settings.board.colorId) : null,
-    ...(callSign && callSign !== name && { callSign }),
-    // "Agent" is what a Reply filed before its author was copied stores in place of a name.
-    ...((name === AGENT_NAME_FALLBACK || name === "Agent") && { untitled: true as const }),
-  };
+  return live ? sessionSubject(live, runs, spokenNames) : subjectOf(storedAuthorNameInput(item.author, runs, spokenNames));
 }
 
 /** The session an item names now: its own, or the run of its resident that is up now. */

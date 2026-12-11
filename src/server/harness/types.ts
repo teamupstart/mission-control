@@ -954,6 +954,12 @@ export interface SdkLaunchOptions {
   permissionMode: PermissionMode | null;
   /** Rendered from `mission-mcp.ts`'s single descriptor, or null to register nothing. */
   mcp: MissionMcpDescriptor | null;
+  /**
+   * Mission tools this launch allows without a permission prompt, beyond the operator input
+   * tools every SDK launch allows: the intent tools while `editable-intent` is on
+   * (`intentMissionMcpTools`). Omitted: none.
+   */
+  preapprovedMissionTools?: readonly string[];
   /** Task-backed extension harnesses must retain healthy Mission tools through replacement. */
   missionToolsRequired?: boolean;
   /** Private MCP caller binding for an installed extension running inside the daemon. */

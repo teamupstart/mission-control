@@ -394,6 +394,8 @@ import {
   workEpisodePromptIdentities,
   getInspectorPr as getInspectorPrRow,
   readCarriedMergeLanding,
+  loadIntentStopAsking,
+  loadIntentStopAskingTaskIds,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -9736,6 +9738,8 @@ export class Registry extends EventEmitter {
           ...(shaping ? { shaping, ...(t.shapingDelivery ? { shapingDelivery: t.shapingDelivery } : {}) } : {}),
           // Present only while the task has one, so every other card's payload is unchanged.
           ...(t.callSign ? { callSign: t.callSign } : {}),
+          // Present only while the task stopped intent prompts, for the Intent tab to reread.
+          ...(this.intentStopAskingGranted(t.id) ? { intentStopAsking: true as const } : {}),
         }
       : null;
   }
@@ -12230,6 +12234,31 @@ export class Registry extends EventEmitter {
       operatorConfirmed: keep.operatorConfirmed,
       ...(note ? { steering: note } : {}),
     }, now);
+  }
+
+  /**
+   * Tasks with a stop-asking grant, read from the database on first use and kept in step by
+   * `refreshIntentStopAsking`, so a task summary can carry the flag without a query on every
+   * re-emit of the card.
+   */
+  private intentStopAskingTasks: Set<string> | null = null;
+
+  private intentStopAskingGranted(taskId: string): boolean {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    return this.intentStopAskingTasks.has(taskId);
+  }
+
+  /**
+   * A task's stop-asking grant changed (the Intent tab switch, `mctl`, or a card's checkbox):
+   * re-read it after the commit and republish the task's sessions, so an open Intent tab rereads.
+   */
+  refreshIntentStopAsking(taskId: string): void {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    if (loadIntentStopAsking(taskId).enabled) this.intentStopAskingTasks.add(taskId);
+    else this.intentStopAskingTasks.delete(taskId);
+    for (const s of this.sessions.values()) {
+      if (s.task?.id === taskId) this.resyncSessionTask(s.id);
+    }
   }
 
   /** The conversation's active intent card, or null (`openIntentProposal`). */

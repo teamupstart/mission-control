@@ -451,3 +451,101 @@ test("after a restart the open card still holds completion and the refiner still
   proposals.resolveIntentProposal(reborn, new ReviewManager(reborn), review.id, answer("keep"), "human", OPERATOR);
   assert.deepEqual(db.loadReviewContinuationCandidates(review.id), []);
 });
+
+// ---- review follow-ups (PR #2138) ---------------------------------------------------------
+
+test("a card for an over-long intent stays within INTENT_MAX, so Accept as is still answers", async () => {
+  const { INTENT_MAX } = await import("../src/shared/protocol.ts");
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "long-card");
+  const long = `${"x".repeat(INTENT_MAX)}\n\nrestriction`;
+  const filed = proposals.fileIntentProposal(registry, reviews, {
+    sessionId: s.id, source: "session", proposed: long, instruction: "keep the restriction", objectiveVersion: 1,
+  });
+  assert.equal(filed.kind, "filed");
+  const review = card(registry, s);
+  const proposed = review.intentProposal!.proposed;
+  assert.ok(proposed.length <= INTENT_MAX, `stored ${proposed.length} characters, over ${INTENT_MAX}`);
+  assert.match(proposed, /restriction$/, "the tail is kept");
+  const result = proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept", { intentText: proposed }), "human", OPERATOR);
+  assert.equal(result?.kind, "committed");
+  assert.equal(registry.getGoal(s.id)?.objective, proposed);
+});
+
+test("an edit whose Goal publication throws still takes the superseded card out of the Registry", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "edit-publish-throws");
+  classifierCard(registry, reviews, s, "write the docs instead");
+  const review = card(registry, s);
+  const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "session_upsert" && event.session.id === s.id) throw new Error("subscriber failed");
+  });
+  try {
+    const edited = editIntent(registry, s.id, { objective: "Ship the parser and its docs", expectedObjectiveVersion: 1 },
+      { actor: "human", surface: "browser" });
+    assert.equal(edited.ok, true);
+  } finally {
+    unsubscribe();
+  }
+  assert.equal(db.loadIntentProposal(review.id)?.outcome, "superseded");
+  assert.equal(registry.getReview(review.id)?.status, "superseded", "the card was left pending in the Registry");
+});
+
+test("a session joining a classifier card with the same wording is still told when the operator keeps", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "same-wording");
+  classifierCard(registry, reviews, s, "write the docs instead", "replace", "Write the docs");
+  const joined = proposals.proposeSessionIntent(registry, reviews, s, "Write the docs", "the docs matter more");
+  assert.equal(joined.kind, "joined");
+  const review = card(registry, s);
+  assert.deepEqual(review.intentProposal?.alternatives, [], "the repeated wording is not shown twice");
+  proposals.resolveIntentProposal(registry, reviews, review.id, answer("keep"), "human", OPERATOR);
+  assert.equal(sent.length, 1, "Keep told the session nothing");
+  assert.match(sent[0]!.text, /do not propose that change again/);
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, s, "Write the docs", "again").kind, "refused");
+});
+
+test("a wording kept long ago is still refused after many later ones were kept at the same version", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "kept-many");
+  for (let i = 0; i < 22; i++) {
+    assert.equal(proposals.proposeSessionIntent(registry, reviews, s, `Wording ${i}`, "why").kind, "filed");
+    proposals.resolveIntentProposal(registry, reviews, card(registry, s).id, answer("keep"), "human", OPERATOR);
+  }
+  const again = proposals.proposeSessionIntent(registry, reviews, s, "Wording 0", "why");
+  assert.equal(again.kind, "refused");
+  assert.equal(registry.openIntentProposal(noteKeyFor(s)), null);
+});
+
+test("a grant set elsewhere marks the session's task summary, so an open Intent tab rereads", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "grant-summary");
+  const taskId = withTask(registry, s);
+  assert.equal(registry.getSession(s.id)?.task?.intentStopAsking, undefined);
+  assert.equal(setIntentStopAsking(registry, taskId, null, true, { actor: "mctl", surface: "mctl" }).ok, true);
+  assert.equal(registry.getSession(s.id)?.task?.intentStopAsking, true);
+  assert.equal(setIntentStopAsking(registry, taskId, null, false, { actor: "mctl", surface: "mctl" }).ok, true);
+  assert.equal(registry.getSession(s.id)?.task?.intentStopAsking, undefined);
+
+  // A card's checkbox marks it too.
+  classifierCard(registry, reviews, s, "write the docs instead");
+  proposals.resolveIntentProposal(registry, reviews, card(registry, s).id, answer("keep", { stopAskingIntent: true }), "human", OPERATOR);
+  assert.equal(registry.getSession(s.id)?.task?.intentStopAsking, true);
+});
+
+test("an ordinary review carrying the card's decision id with no stored proposal resolves the ordinary way", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "not-a-card");
+  const review = reviews.create(s.id, "input", "A question", "body", [{
+    id: INTENT_PROPOSAL_DECISION, question: "Which?", options: [{ id: "accept", label: "Accept" }],
+  }]);
+  assert.equal(proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept"), "human", OPERATOR), null);
+  setFlag(false);
+  assert.equal(proposals.resolveIntentProposal(registry, reviews, review.id, { action: "dismiss", by: "human" } as ResolveReview, "human", OPERATOR), null);
+});

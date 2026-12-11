@@ -1680,7 +1680,7 @@ server.registerTool(
   async ({ proposedIntent, reason }) => {
     try {
       const res = await http("/mcp/intent/propose", "POST",
-        { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), proposedIntent, reason }, false, AbortSignal.timeout(30_000));
+        { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), proposedIntent, reason }, true, AbortSignal.timeout(30_000));
       const body = (await res.json().catch(() => ({}))) as { kind?: string; objectiveVersion?: number; error?: string };
       if (!res.ok) return textResult(`Not proposed (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       if (body.kind === "approved") {

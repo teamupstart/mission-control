@@ -5978,13 +5978,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // `propose_intent_change`: the calling session proposes a new intent, as a card for the operator,
-  // or applied at once under the task's stop-asking grant (plan section 4b).
+  // or applied at once under the task's stop-asking grant (plan section 4b). The proposer is the
+  // session its signed Registry credential names, never the body's `env` or `sessionId`, which any
+  // holder of the machine token can write: a proposal can change intent, so a body naming another
+  // session is refused rather than retargeted.
   app.post("/mcp/intent/propose", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, McpIntentProposeSchema);
     if (!parsed.ok) return parsed.res;
     const { env, sessionId, cwd, proposedIntent, reason } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    const callerId = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    if (!callerId) return c.json({ error: "Only a live session Mission Control registered can propose its own intent." }, 403);
+    const named = registry.findSessionByEnv(env, sessionId, cwd);
+    if (named && named.id !== callerId) return c.json({ error: "A session can only propose its own intent." }, 403);
+    const session = registry.getSession(callerId);
     if (!session) return c.json({ error: "no matching active session" }, 404);
     const result = proposeSessionIntent(registry, reviews, session, proposedIntent, reason);
     return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);

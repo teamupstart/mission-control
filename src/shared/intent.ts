@@ -179,6 +179,24 @@ export interface IntentProposalAlternative {
   instruction: string | null;
 }
 
+/**
+ * The most entries a card stores in `alternatives`: the distinct wordings, plus at most one entry
+ * that only records a session joining with wording the card already offers, so Keep still tells
+ * the session (`distinctIntentAlternatives` hides it from the card).
+ */
+export const INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX = INTENT_PROPOSAL_ALTERNATIVES_MAX + 1;
+
+/** The alternatives a card shows: each wording once, and none that repeats its proposed text. */
+export function distinctIntentAlternatives(proposed: string, alternatives: readonly IntentProposalAlternative[]): IntentProposalAlternative[] {
+  const seen = new Set([proposed.trim()]);
+  return alternatives.filter((a) => {
+    const text = a.text.trim();
+    if (seen.has(text)) return false;
+    seen.add(text);
+    return true;
+  });
+}
+
 /** What an intent card shows (`ReviewItem.intentProposal`), hydrated from its stored proposal. */
 export interface IntentProposalDetails {
   source: IntentProposalSource;

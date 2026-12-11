@@ -330,6 +330,7 @@ function IntentDocument({
           sessionId={sessionId}
           taskId={read.stopAsking.taskId}
           enabled={read.stopAsking.enabled}
+          read={read}
           reload={reload}
         />
       )}
@@ -381,11 +382,14 @@ function IntentStopAskingSwitch({
   sessionId,
   taskId,
   enabled,
+  read,
   reload,
 }: {
   sessionId: string;
   taskId: string;
   enabled: boolean;
+  /** The read `enabled` came from: a new one after the write answered is authoritative. */
+  read: SessionIntentRead;
   reload: () => void;
 }): React.JSX.Element {
   const [busy, setBusy] = useState(false);
@@ -393,9 +397,17 @@ function IntentStopAskingSwitch({
   // What the operator just chose, shown until the reread agrees, so the switch moves on the click
   // rather than snapping back while the request and the reread are in flight.
   const [chosen, setChosen] = useState<boolean | null>(null);
+  // Set once the write has answered: the next read is the authority even when it disagrees (an
+  // operator elsewhere turned it back), so the choice is dropped rather than shown forever.
+  const awaitingReread = useRef(false);
   useEffect(() => {
     if (chosen === enabled) setChosen(null);
   }, [chosen, enabled]);
+  useEffect(() => {
+    if (!awaitingReread.current) return;
+    awaitingReread.current = false;
+    setChosen(null);
+  }, [read]);
   const shown = chosen ?? enabled;
   async function toggle(next: boolean): Promise<void> {
     const requestId = crypto.randomUUID();
@@ -409,6 +421,7 @@ function IntentStopAskingSwitch({
       ...(clicked ? { intentClick: requestId } : {}),
     });
     setBusy(false);
+    awaitingReread.current = true;
     reload();
     if (!res.ok || res.stopAsking.enabled !== next) setChosen(null);
     if (!res.ok) {

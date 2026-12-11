@@ -77,5 +77,7 @@ export function setIntentStopAsking(
       instruction: null, reviewId: null, revertedChangeId: null, createdAt: now,
     });
   });
+  // After the commit: the task's sessions republish, so an Intent tab open elsewhere rereads.
+  if (change) registry.refreshIntentStopAsking(taskId);
   return { ok: true, stopAsking: loadIntentStopAsking(taskId), change };
 }

@@ -675,7 +675,11 @@ function IntentProposalCard({
     );
     setBusy(false);
     if (!r.ok) {
-      setErr(r.error ?? "failed");
+      // No status means no answer came back (a timeout or a dropped connection), so the answer may
+      // have been recorded: the card closes on its own if it was. The draft stays for a retry.
+      setErr(r.status === undefined
+        ? `No answer came back (${(r.error ?? "no response").replace(/[.\s]+$/, "")}), so it may or may not have been recorded. If this card is still open, answer again.`
+        : r.error ?? "failed");
       return;
     }
     clearReviewDraft(review.id);

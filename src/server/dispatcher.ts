@@ -125,6 +125,7 @@ import { stackPrInstruction } from "./stacking/lineage.ts";
 import { FULL_SHA } from "./workflows/commit-id.ts";
 import {
   kindMissionMcpRequirement,
+  intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   withOperatorInputTools,
@@ -2499,6 +2500,9 @@ export class Dispatcher {
       advisorModel,
       permissionMode: dispatchPermissionMode(task.agent),
       mcp,
+      // The intent tools a judged task's launch pre-approves while the preview is on, as the
+      // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
+      preapprovedMissionTools: intentMissionMcpTools(task, featureEnabled(EDITABLE_INTENT_FLAG_ID)),
       residentMcp,
       extraDirs,
       requiredSkills,

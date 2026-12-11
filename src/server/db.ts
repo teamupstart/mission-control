@@ -1,7 +1,7 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import {
-  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_ALTERNATIVES_MAX,
+  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX, distinctIntentAlternatives,
   INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
   type IntentNoticeStatus, type IntentProposalAlternative, type IntentProposalDetails, type IntentProposalOutcome,
   type IntentProposalSource, type IntentStopAsking, type IntentSurface, type SessionIntentChange,
@@ -158,7 +158,7 @@ import {
   INTENT_MAX,
 } from "@shared/protocol.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
-import { clampPrompt } from "./util/prompt-text.ts";
+import { clampPrompt, clampPromptWithin } from "./util/prompt-text.ts";
 import { isInspectorLegacyPosted } from "@shared/inspector-findings.ts";
 import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
@@ -15792,7 +15792,7 @@ function rowToIntentProposal(r: IntentProposalRow): IntentProposalRecord | null 
   if (!source) return null;
   const alternatives = (parseJsonArray<IntentProposalAlternative>(r.alternatives) ?? [])
     .filter((a) => a && typeof a.text === "string" && readPersistedEnum(INTENT_PROPOSAL_SOURCES, a.source))
-    .slice(0, INTENT_PROPOSAL_ALTERNATIVES_MAX);
+    .slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX);
   const gaps = r.gaps === null ? null : (parseJsonArray<string>(r.gaps) ?? []).filter((g) => typeof g === "string");
   return {
     reviewId: r.review_id,
@@ -15819,7 +15819,9 @@ export type NewIntentProposal = Omit<IntentProposalRecord, "outcome" | "answered
 
 /** Store a card's proposal, inside the transaction that inserts its review (`persistWith`). */
 export function insertIntentProposal(p: NewIntentProposal): void {
-  const clamp = (text: string): string => clampPrompt(text, INTENT_MAX);
+  // The card offers this text for Accept as is, which `INTENT_MAX` validates again: count the
+  // elision marker inside the cap so an over-long objective still answers.
+  const clamp = (text: string): string => clampPromptWithin(text, INTENT_MAX);
   openDb().prepare(`INSERT INTO intent_proposals
       (review_id, note_key, session_id, task_id, source, objective_version, prompt_revision, relationship,
        episode_key, mismatch_trigger, gaps, instruction, proposed, alternatives, created_at)
@@ -15827,7 +15829,7 @@ export function insertIntentProposal(p: NewIntentProposal): void {
     .run(p.reviewId, p.noteKey, p.sessionId, p.taskId, p.source, p.objectiveVersion, p.promptRevision, p.relationship,
       p.episodeKey, p.mismatchTrigger, p.gaps === null ? null : JSON.stringify(p.gaps),
       p.instruction === null ? null : clampPrompt(p.instruction), clamp(p.proposed),
-      JSON.stringify(p.alternatives.slice(0, INTENT_PROPOSAL_ALTERNATIVES_MAX)), p.createdAt);
+      JSON.stringify(p.alternatives.slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX)), p.createdAt);
 }
 
 export function loadIntentProposal(reviewId: string): IntentProposalRecord | null {
@@ -15847,10 +15849,15 @@ export function loadOpenIntentProposal(noteKey: string): IntentProposalRecord | 
   return r ? rowToIntentProposal(r) : null;
 }
 
-/** The conversation's newest cards the operator answered with Keep, so a session is not asked twice. */
-export function loadKeptSessionProposals(noteKey: string, limit = 20): IntentProposalRecord[] {
+/**
+ * Every card the operator answered with Keep at one intent version, so a session is not asked
+ * twice. Scoped by version rather than capped by count: a cap applied before the text is matched
+ * would let an old kept wording through once enough newer ones were kept. Each row took an
+ * operator's answer, so the set stays small.
+ */
+export function loadKeptSessionProposals(noteKey: string, objectiveVersion: number): IntentProposalRecord[] {
   const rows = openDb().prepare(`SELECT * FROM intent_proposals WHERE note_key = ? AND outcome = 'kept'
-      ORDER BY created_at DESC LIMIT ?`).all(noteKey, limit) as unknown as IntentProposalRow[];
+      AND objective_version = ? ORDER BY created_at DESC`).all(noteKey, objectiveVersion) as unknown as IntentProposalRow[];
   return rows.flatMap((r) => rowToIntentProposal(r) ?? []);
 }
 
@@ -15858,7 +15865,7 @@ export function loadKeptSessionProposals(noteKey: string, limit = 20): IntentPro
 export function joinIntentProposal(reviewId: string, alternatives: IntentProposalAlternative[], instruction: string | null): boolean {
   return Number(openDb().prepare(`UPDATE intent_proposals SET alternatives = ?, instruction = ?
       WHERE review_id = ? AND outcome IS NULL`)
-    .run(JSON.stringify(alternatives.slice(0, INTENT_PROPOSAL_ALTERNATIVES_MAX)),
+    .run(JSON.stringify(alternatives.slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX)),
       instruction === null ? null : clampPrompt(instruction), reviewId).changes) > 0;
 }
 
@@ -15877,7 +15884,7 @@ export function intentProposalDetails(p: IntentProposalRecord): IntentProposalDe
     currentIntent: getSessionGoal(p.noteKey)?.objective ?? null,
     instruction: p.instruction,
     proposed: p.proposed,
-    alternatives: p.alternatives,
+    alternatives: distinctIntentAlternatives(p.proposed, p.alternatives),
     // The grant covers classifier and session cards (plan D7). A session with no task has nowhere to keep it.
     canStopAsking: p.taskId !== null && p.source !== "foreman",
     outcome: p.outcome,
@@ -15898,6 +15905,12 @@ export function loadIntentStopAsking(taskId: string | null): IntentStopAsking {
   const r = openDb().prepare(`SELECT * FROM intent_standing_approvals WHERE task_id = ?`).get(taskId) as
     | unknown as IntentStopAskingRow | undefined;
   return { taskId, enabled: !!r, grantedAt: r?.granted_at ?? null };
+}
+
+/** Every task with a stop-asking grant, read once by the Registry to mark its task summaries. */
+export function loadIntentStopAskingTaskIds(): string[] {
+  return (openDb().prepare(`SELECT task_id FROM intent_standing_approvals`).all() as unknown as { task_id: string }[])
+    .map((r) => r.task_id);
 }
 
 /** Grant stop-asking for a task. False when it was already granted: nothing is written. */

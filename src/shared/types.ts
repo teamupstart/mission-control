@@ -3047,6 +3047,11 @@ export interface BacklogPlan {
 export interface TaskSummary {
   /** True when this task names this session as its owner. A cwd match is only a display hint. */
   boundToSession?: boolean;
+  /**
+   * Present while the task stopped intent-change prompts (`editable-intent`), so an open Intent
+   * tab rereads when the grant changes elsewhere.
+   */
+  intentStopAsking?: true;
   workspaceKind?: Task["workspaceKind"];
   planPolicy?: ManagedPlanPolicy | null;
   planInputs?: TaskPlanInput[];

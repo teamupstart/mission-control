@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test, type TestContext } from "node:test";
 import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
@@ -413,4 +413,206 @@ test("Rebuild layer refuses a slot path replaced by a link to another directory,
   await assert.rejects(m.rebuildLayer(idle.id, idle.version), /not an exact physical directory/);
   assert.equal(readFileSync(join(decoy, "deps/keep.js"), "utf8"), "not the slot's");
   assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"], "the record is kept");
+});
+
+/** `repository`, with the main checkout ignoring env files as most repositories do. */
+function repositoryWithEnv(prefix: string) {
+  const fixture = repository(prefix);
+  const gitignore = readFileSync(join(fixture.origin, ".gitignore"), "utf8");
+  const sha = advance(fixture, { ".gitignore": `${gitignore}.env\n.env.*\n` });
+  gitIn(fixture.clone, "reset", "-q", "--hard", sha);
+  return { ...fixture, sha };
+}
+
+test("every lease starts with the main checkout's current env files, and none outlives its lease", async (t) => {
+  on(t);
+  const fixture = repositoryWithEnv("lease-owned-env-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  writeFileSync(join(fixture.clone, ".env.local"), "VALUE=first\n", { mode: 0o600 });
+  mkdirSync(join(fixture.clone, "web"));
+  writeFileSync(join(fixture.clone, "web/.env"), "WEB=1\n");
+
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal(readFileSync(join(first.path, ".env.local"), "utf8"), "VALUE=first\n");
+  assert.equal(statSync(join(first.path, ".env.local")).mode & 0o777, 0o600);
+  assert.equal(readFileSync(join(first.path, "web/.env"), "utf8"), "WEB=1\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"], "copied env files are never layer");
+
+  assert.equal((await m.release(first)).outcome, "released");
+  const idle = onlySlot(m);
+  assert.equal(idle.state, "available");
+  assert.deepEqual(idle.preparedLayer, [".claim-cache", "deps"]);
+  assert.equal(existsSync(join(first.path, ".env.local")), false, "the copy leaves with its lease");
+  assert.equal(existsSync(join(first.path, "web")), false);
+
+  // The main checkout's file changed and one was removed: the next lease sees exactly that.
+  writeFileSync(join(fixture.clone, ".env.local"), "VALUE=second\n");
+  rmSync(join(fixture.clone, "web"), { recursive: true });
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "check", "check-1")).lease;
+  assert.equal(second.path, first.path, "the same slot is reused");
+  assert.equal(runs(second.path), 1, "the claim was skipped, so the layer was reused");
+  assert.equal(readFileSync(join(second.path, ".env.local"), "utf8"), "VALUE=second\n");
+  assert.equal(existsSync(join(second.path, "web/.env")), false, "no lease inherits another lease's env file");
+  assert.equal((await m.release(second)).outcome, "released");
+  assert.equal(existsSync(join(second.path, ".env.local")), false);
+});
+
+test("with the flag off, no env file is copied into a lease", async () => {
+  const fixture = repositoryWithEnv("lease-owned-env-off-");
+  const m = manager();
+  writeFileSync(join(fixture.clone, ".env.local"), "VALUE=1\n");
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.equal(existsSync(join(lease.path, ".env.local")), false);
+});
+
+test("an env file setup writes is lease output: the next lease gets the main checkout's file at that path", async (t) => {
+  on(t);
+  const fixture = repositoryWithEnv("lease-owned-env-setup-");
+  // Setup writes `.env` after the lease's `before` listing, beside its real layer `.tools`.
+  const setupArgv = node(`const fs=require("fs");fs.mkdirSync(".tools",{recursive:true});fs.writeFileSync(".tools/bin","x");` +
+    `fs.writeFileSync(".env","FROM=setup\\n");`);
+  const m = manager({ setupArgv });
+  writeFileSync(join(fixture.clone, ".env"), "FROM=main-1\n");
+
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.equal(readFileSync(join(first.path, ".env"), "utf8"), "FROM=setup\n", "setup ran after the copy and overwrote it");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".tools"], "the env file setup wrote is not layer");
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(existsSync(join(first.path, ".env")), false, "it leaves with its lease");
+
+  writeFileSync(join(fixture.clone, ".env"), "FROM=main-2\n");
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2")).lease;
+  assert.equal(readFileSync(join(second.path, ".tools/bin"), "utf8"), "x", "setup did not rerun; the layer was reused");
+  assert.equal(readFileSync(join(second.path, ".env"), "utf8"), "FROM=main-2\n");
+  assert.equal((await m.release(second)).outcome, "released");
+});
+
+test("an env file an older layer record names is deleted as lease output and replaced by the main checkout's", async (t) => {
+  on(t);
+  const fixture = repositoryWithEnv("lease-owned-env-record-");
+  const m = manager();
+  writeFileSync(join(fixture.clone, ".env"), "FROM=main\n");
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  // A record that names an env file, with a stale value left in the slot under it.
+  writeFileSync(join(first.path, ".env"), "FROM=stale-lease\n");
+  mkdirSync(join(first.path, "deps"));
+  db.prepare("UPDATE worktree_slots SET prepared_layer = ?").run(JSON.stringify([".env", "deps"]));
+
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2")).lease;
+  assert.equal(readFileSync(join(second.path, ".env"), "utf8"), "FROM=main\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, ["deps"]);
+  assert.equal((await m.release(second)).outcome, "released");
+  assert.equal(existsSync(join(second.path, ".env")), false);
+});
+
+test("inside a layer directory, the main checkout's env file wins every lease, and its copy leaves at return", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-env-in-layer-");
+  // `.tools` itself is not ignored, so the main checkout's `.tools/.env` is listed on its own.
+  const gitignore = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
+  const sha = advance(fixture, { ".gitignore": `${gitignore}/.tools/bin\n.env\n.env.*\n` });
+  gitIn(fixture.clone, "reset", "-q", "--hard", sha);
+  const setupArgv = node(`const fs=require("fs");fs.mkdirSync(".tools",{recursive:true});fs.writeFileSync(".tools/bin","x");` +
+    `fs.writeFileSync(".tools/.env","FROM=setup\\n");`);
+  const m = manager({ setupArgv });
+
+  // The main checkout has no `.tools/.env`: what setup wrote is setup output, kept with the layer.
+  const first = leased(await acquire(m, fixture.clone, sha, "manual", "manual-1")).lease;
+  assert.deepEqual(onlySlot(m).preparedLayer, [".tools"], "the layer is recorded whole");
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(readFileSync(join(first.path, ".tools/.env"), "utf8"), "FROM=setup\n");
+
+  // Now it has one: the lease gets the main checkout's file, and the lease's edit never survives.
+  mkdirSync(join(fixture.clone, ".tools"));
+  writeFileSync(join(fixture.clone, ".tools/.env"), "FROM=main\n");
+  const second = leased(await acquire(m, fixture.clone, sha, "manual", "manual-2")).lease;
+  assert.equal(readFileSync(join(second.path, ".tools/.env"), "utf8"), "FROM=main\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".tools"]);
+  writeFileSync(join(second.path, ".tools/.env"), "FROM=lease-2\n");
+  assert.equal((await m.release(second)).outcome, "released");
+  assert.equal(existsSync(join(second.path, ".tools/.env")), false, "the copy leaves with its lease");
+  assert.equal(readFileSync(join(second.path, ".tools/bin"), "utf8"), "x", "the rest of the layer stays");
+
+  writeFileSync(join(fixture.clone, ".tools/.env"), "FROM=main-2\n");
+  const third = leased(await acquire(m, fixture.clone, sha, "manual", "manual-3")).lease;
+  assert.equal(readFileSync(join(third.path, ".tools/.env"), "utf8"), "FROM=main-2\n", "never the earlier lease's edit");
+  assert.equal(readFileSync(join(third.path, ".tools/bin"), "utf8"), "x", "setup did not rerun: the layer was reused");
+  assert.equal((await m.release(third)).outcome, "released");
+});
+
+test("a copy inside a layer directory leaves at return even when the main checkout dropped its file meanwhile", async (t) => {
+  on(t);
+  const fixture = repositoryWithEnv("lease-owned-env-dropped-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  // The main checkout's `deps` is not ignored there, so it lists `deps/config/.env` on its own.
+  writeFileSync(join(fixture.clone, ".gitignore"), readFileSync(join(fixture.clone, ".gitignore"), "utf8").replace("deps/\n", ""));
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  mkdirSync(join(fixture.clone, "deps/config"), { recursive: true });
+  writeFileSync(join(fixture.clone, "deps/config/.env"), "FROM=main\n");
+
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-2")).lease;
+  assert.equal(readFileSync(join(second.path, "deps/config/.env"), "utf8"), "FROM=main\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
+  rmSync(join(fixture.clone, "deps"), { recursive: true });
+  assert.equal((await m.release(second)).outcome, "released");
+  assert.equal(existsSync(join(second.path, "deps/config/.env")), false, "the copy left with its lease");
+
+  const third = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-3")).lease;
+  assert.equal(existsSync(join(third.path, "deps/config/.env")), false, "the next lease inherits no env file");
+  assert.equal(runs(third.path), 1, "the claim was skipped: the layer was reused");
+  assert.equal((await m.release(third)).outcome, "released");
+});
+
+/** Installs `deps/a` with a shipped `deps/a/.env.example`, and `deps/newpkg` too while `lock.txt` says v2. */
+const INSTALL_SHIPPED_ENV = node(
+  `const fs=require("fs");fs.mkdirSync("deps/a",{recursive:true});fs.writeFileSync("deps/a/index.js","a");` +
+    `fs.writeFileSync("deps/a/.env.example","SHIPPED=1\\n");fs.appendFileSync("deps/runs.log","run\\n");` +
+    `if(fs.readFileSync("lock.txt","utf8").includes("v2")){fs.mkdirSync("deps/newpkg",{recursive:true});fs.writeFileSync("deps/newpkg/index.js","new");}`,
+);
+
+test("a reinstall that adds a package beside a shipped .env file keeps it, so the next lease's skipped claim is complete", async (t) => {
+  on(t);
+  const fixture = repositoryWithEnv("lease-owned-env-shipped-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL_SHIPPED_ENV }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.deepEqual(onlySlot(m).preparedLayer, ["deps"], "a shipped env file does not fragment the layer");
+  assert.equal((await m.release(first)).outcome, "released");
+
+  const v2 = advance(fixture, { "lock.txt": "v2\n" });
+  const second = leased(await acquire(m, fixture.clone, v2, "task", "task-2")).lease;
+  assert.equal(runs(second.path), 2, "the new lockfile reran the claim");
+  assert.equal((await m.release(second)).outcome, "released");
+
+  const third = leased(await acquire(m, fixture.clone, v2, "task", "task-3")).lease;
+  assert.equal(runs(third.path), 2, "the claim was skipped");
+  assert.equal(readFileSync(join(third.path, "deps/newpkg/index.js"), "utf8"), "new", "the reinstalled package is still there");
+  assert.equal(readFileSync(join(third.path, "deps/a/.env.example"), "utf8"), "SHIPPED=1\n", "a dependency's own file is kept");
+  assert.deepEqual(onlySlot(m).preparedLayer, ["deps"]);
+  assert.equal((await m.release(third)).outcome, "released");
+});
+
+test("a main checkout env file the lease skipped never removes setup's file at that path", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-env-skipped-");
+  const gitignore = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
+  const sha = advance(fixture, { ".gitignore": `${gitignore}/.tools/bin\n.env\n.env.*\n` });
+  gitIn(fixture.clone, "reset", "-q", "--hard", sha);
+  const setupArgv = node(`const fs=require("fs");fs.mkdirSync(".tools",{recursive:true});fs.writeFileSync(".tools/bin","x");` +
+    `fs.writeFileSync(".tools/.env","FROM=setup\\n");`);
+  const m = manager({ setupArgv });
+  // Over 1 MiB, so the lease skips it: setup's file at that path is not replaced.
+  mkdirSync(join(fixture.clone, ".tools"));
+  writeFileSync(join(fixture.clone, ".tools/.env"), "x".repeat(2 * 1024 * 1024));
+
+  const first = leased(await acquire(m, fixture.clone, sha, "manual", "manual-1")).lease;
+  assert.equal(readFileSync(join(first.path, ".tools/.env"), "utf8"), "FROM=setup\n");
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(readFileSync(join(first.path, ".tools/.env"), "utf8"), "FROM=setup\n", "setup output stays with the layer");
+
+  const second = leased(await acquire(m, fixture.clone, sha, "manual", "manual-2")).lease;
+  assert.equal(readFileSync(join(second.path, ".tools/.env"), "utf8"), "FROM=setup\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".tools"]);
+  assert.equal((await m.release(second)).outcome, "released");
 });

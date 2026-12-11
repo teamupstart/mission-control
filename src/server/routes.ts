@@ -1,5 +1,5 @@
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
-import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
+import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
@@ -17,6 +17,9 @@ import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
+import { editIntent } from "./intent/edit.ts";
+import { readSessionIntent } from "./intent/read.ts";
+import { isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -124,7 +127,7 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -242,6 +245,7 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
+  IntentEditSchema,
   SnoozeReviewSchema,
   ArchiveScheduleSchema,
   DeleteScheduleSchema,
@@ -412,6 +416,7 @@ import {
   MANUAL_DISPATCH_TASK_CREATE,
   ScoutArchiveNotReadyError,
   TaskDependencyError,
+  TaskCallSignReservedError,
   TaskEffortUnsupportedError,
   TaskHarnessUnavailableError,
   TaskPersonaError,
@@ -423,7 +428,8 @@ import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
 import {
   isVoicePracticeTask,
-  pickVoicePracticeCallSign,
+  VOICE_PRACTICE_CALL_SIGNS,
+  answeringCallSign,
   VOICE_PRACTICE_ROLES,
   VOICE_PRACTICE_TOUR_ID,
   voicePracticeIntent,
@@ -432,8 +438,6 @@ import {
   type VoicePracticeAgent,
   type VoicePracticeLeftover,
 } from "@shared/voice-practice.ts";
-import { normalizeSpokenName } from "@shared/voice-names.ts";
-import { voiceStateStore } from "./voice/state.ts";
 import { sseHandler } from "./sse.ts";
 import { openEndedRequests } from "./http-shutdown.ts";
 import { KeepAwakeSaveError, type KeepAwakeManager } from "./keep-awake.ts";
@@ -5797,7 +5801,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json(task);
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return c.json({ error: error.message }, 409);
-      if (error instanceof TaskEffortUnsupportedError || error instanceof TaskHarnessUnavailableError) {
+      if (
+        error instanceof TaskEffortUnsupportedError ||
+        error instanceof TaskHarnessUnavailableError ||
+        error instanceof TaskCallSignReservedError
+      ) {
         return c.json({ error: error.message }, 400);
       }
       throw error;
@@ -6081,7 +6089,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (proposal) {
       // Staged: while replies are filed in the inbox, its spoken version and `covers` are kept
       // for filing and Play. The in-memory takeaway speech uses is unchanged.
-      replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers });
+      replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers,
+        spokenAnswer: parsed.data.spokenAnswer, level: deliveredAnswerLevel(parsed.data.requestId) });
       return c.json(proposal);
     }
     if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
@@ -6658,13 +6667,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
-  // Who is asking to snooze or wake a question: the operator, a session acting through session
-  // control, or null for a caller that is neither. "Human" is never the default. It is granted
-  // only when the request carries none of the marks of an agent - the machine token, a signed
-  // agent credential, an agent-labelled operation, a page from another origin - which is the
-  // same test that guards the operator's session-control grant (`sessionControlCallerRefusal`).
-  const reviewOperatorActor = (c: Context): ReviewActor | null =>
-    sessionControlActor(c.req.raw) ?? (sessionControlCallerRefusal(c) === null ? "human" : null);
+  // Who is asking to snooze or wake a question: `reviewOperatorActor` (`operator-caller.ts`).
   const ONLY_THE_OPERATOR = "Only the operator can choose Remind me later";
 
   // "Remind me later" on a request_input question. The operator's alone: a session driving
@@ -8292,7 +8295,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // version. Foreman judges completion on its next tick. No body; idempotent on a goal that
   // is already resolved. The answer is the full record, so the drawer can render it at once.
   app.post("/api/sessions/:id/goal/accept", (c) => {
-    const result = registry.acceptGoalObjective(c.req.param("id"));
+    // With the editable intent on, an operator's accept also records that the operator confirmed
+    // this version of the intent (`SessionGoal.operatorConfirmedAt`).
+    const confirmed = featureEnabled(EDITABLE_INTENT_FLAG_ID) && isIntentOperator(c);
+    const result = registry.acceptGoalObjective(c.req.param("id"), Date.now(), confirmed);
     if (!result) return c.json({ error: "no goal for this session" }, 404);
     if (!result.accepted) {
       if (result.reason === "handoff_pending") {
@@ -8301,6 +8307,36 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "this session has no objective to accept yet" }, 409);
     }
     return c.json(result.goal);
+  });
+
+  // The intent a session is judged against, as a document (docs/plans/editable-intent, contract
+  // C6): the Goal, its History, the opening request and the steering notes. A dashboard read,
+  // behind the `editable-intent` preview like every intent route.
+  app.get("/api/sessions/:id/intent", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
+    const id = c.req.param("id");
+    if (!registry.getSession(id)) return c.json({ error: "no such session" }, 404);
+    const read = readSessionIntent(registry, id);
+    return read ? c.json(read) : c.json({ error: "no goal for this session" }, 404);
+  });
+
+  // The operator's edit or revert of a session's intent (plan section 2). The operator's alone
+  // (contract C9): an agent, a session acting through session control and Foreman are refused,
+  // and `mctl` has its own door under `/dispatch`. A desktop click armed for this session labels
+  // the change `desktop`; without one it is logged as `browser` (contract C7).
+  app.put("/api/sessions/:id/intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can edit a session's intent." }, 403);
+    const parsed = await parseBody(c, IntentEditSchema);
+    if (!parsed.ok) return parsed.res;
+    const id = c.req.param("id");
+    if (!registry.getSession(id)) return c.json({ error: "no such session" }, 404);
+    const click = parsed.data.intentClick;
+    const desktop = !!click && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: click, enabled: true, sessionId: id, intentClick: true,
+    });
+    const result = editIntent(registry, id, parsed.data, { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
+      : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
   });
 
   // Re-attach an orphaned queue onto this live session. Always an explicit click:
@@ -10370,7 +10406,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (
         error instanceof TaskEffortUnsupportedError ||
         error instanceof TaskHarnessUnavailableError ||
-        error instanceof TaskPersonaError
+        error instanceof TaskPersonaError ||
+        error instanceof TaskCallSignReservedError
       ) {
         return { ok: false, status: 400, body: { error: error.message } };
       }
@@ -10657,8 +10694,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       model: task.model ?? undefined,
       effort: task.effort ?? undefined,
       personaId: task.personaId ?? undefined,
-      // The same agent tried again answers to the same name.
-      callSign: task.callSign ?? undefined,
+      // The same agent tried again answers to the same name, unless it is a practice name the
+      // task kept from before the reservation: the retry launches with a fresh automatic one.
+      callSign: answeringCallSign(task) ?? undefined,
       workflowId: task.workflowId,
       grillFirst: task.grillFirst ?? false,
       priority: task.priority,
@@ -11078,8 +11116,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
 
   // Voice practice's two agents, launched together for one practice run. The body names only the
-  // repository they open in; everything else is the recipes' (`VOICE_PRACTICE_RECIPES`). A call
-  // sign a real agent already answers to is skipped for the next one in its fixed list.
+  // repository they open in; everything else is the recipes' (`VOICE_PRACTICE_RECIPES`). Each takes
+  // its own call sign (`VOICE_PRACTICE_CALL_SIGNS`): the names are reserved, so no other agent is
+  // given one or answers to one on the roster, and a leftover practice agent is closed first.
   app.post(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, async (c) => {
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled) return disabled;
@@ -11114,11 +11153,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       // The last wait before anything launches: from here to the answer, no stop can come between.
       if (run.abandoned) return pageLeft();
-      const taken = new Set(voiceStateStore.state().roster
-        .filter((entry) => !(entry.taskId && isVoicePracticeTask(registry.getTask(entry.taskId))))
-        .map((entry) => normalizeSpokenName(entry.name)));
       const agents: VoicePracticeAgent[] = [];
-      const abandon = async (error: string, status: 409 | 500) => {
+      const abandon = async (error: string, status: 500) => {
         for (const agent of agents) {
           const task = registry.getTask(agent.taskId);
           const recipe = task && tourRecipeFor(tour, task);
@@ -11127,14 +11163,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return c.json({ ok: false, error }, status);
       };
       for (const role of VOICE_PRACTICE_ROLES) {
-        const callSign = pickVoicePracticeCallSign(role, (name) => taken.has(normalizeSpokenName(name)));
-        if (!callSign) return abandon("Every practice call sign is already taken by a real agent.", 409);
-        taken.add(normalizeSpokenName(callSign));
+        const callSign = VOICE_PRACTICE_CALL_SIGNS[role];
         const recipe = VOICE_PRACTICE_RECIPES[role];
         try {
-          const task = tasks.create(
+          const task = tasks.createVoicePracticeAgent(
             { ...recipe.create, intent: voicePracticeIntent(role, callSign), callSign, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
-            undefined,
             MANUAL_DISPATCH_TASK_CREATE,
           );
           agents.push({ role, taskId: task.id, callSign });
@@ -11346,6 +11379,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   }
+
+  /**
+   * The operator's "New call sign" for an ordinary task that still holds a voice practice call
+   * sign from before the names were reserved: it takes a fresh automatic name, or none when no
+   * distinctive one is free (`TaskManager.replacePracticeCallSign`). Nothing calls this on its
+   * own, so no agent is renamed mid-work unless the operator asks. 404 for no such task, 409 for
+   * one that holds no practice name or cannot be changed.
+   */
+  app.post("/api/tasks/:id/call-sign/replace", async (c) => {
+    const r = await tasks.replacePracticeCallSign(c.req.param("id"));
+    return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
+  });
 
   /**
    * File this backlog task as an item in the external tracker a configured source points

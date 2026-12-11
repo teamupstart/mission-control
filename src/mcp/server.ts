@@ -1337,7 +1337,7 @@ server.registerTool(
   "spoken_reply",
   {
     title: "Identify the final reply to a delivered operator message",
-    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
+    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
     inputSchema: SpokenReplyInputSchema.shape,
   },
   async (input, call) => {

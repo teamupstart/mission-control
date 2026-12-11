@@ -1,7 +1,7 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
@@ -43,13 +43,20 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
+/**
+ * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
+ * routes, `mctl`'s intent door and the intent notice. The change log records either way. See
+ * `docs/sessions.md#the-intent-tab-preview`.
+ */
+export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
  * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
  * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
- * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
+ * and it takes precedence over `pooled-ignored-sweep` for native slots.
  * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
  */
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
@@ -99,10 +106,10 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 
 /**
- * The one owner of the Session-scoped skills preview's id. While it is on, a Claude session
- * Mission Control launches or resumes receives the enabled skills from its own private folder
- * (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links, which stay as
- * they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ * The one owner of the Session-scoped skills preview's id. While it is on, a Claude, Pi or
+ * Gemini CLI session Mission Control launches or resumes receives the enabled skills from its own
+ * private folder (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links,
+ * which stay as they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
  */
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 
@@ -110,10 +117,10 @@ export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
-    description: "Give each Claude session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
+    description: "Give each Claude, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
     stage: "preview",
     sessionSetting: "Only the operator can change how skills reach sessions.",
-    keywords: ["skills", "session", "claude", "add-dir", "global", "private folder"],
+    keywords: ["skills", "session", "claude", "pi", "gemini", "add-dir", "global", "private folder"],
   },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
@@ -154,6 +161,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can authorize a change to the human Goal.",
     keywords: ["goal", "relay", "amendment", "session control"],
+  },
+  {
+    id: EDITABLE_INTENT_FLAG_ID,
+    label: "Editable intent",
+    description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on editing the intent sessions are judged against.",
+    keywords: ["intent", "goal", "objective", "history", "foreman"],
   },
   {
     id: ENTERPRISE_PACKAGES_FLAG,
@@ -371,6 +386,17 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play"],
+  },
+  {
+    id: VOICE_ANSWER_LENGTH_FLAG,
+    label: "Spoken answer length",
+    description:
+      "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
+      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
+      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
   },
   {
     id: ACHIEVEMENTS_FLAG_ID,

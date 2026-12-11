@@ -1,6 +1,6 @@
 import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
-import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
@@ -608,9 +608,10 @@ export class Dispatcher {
       reserveTaskPlans(task);
       const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
       const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
+      const level = operatorAnswerLevel(task.intent, policy);
       const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
       const markPrompt = (prompt: string) => markedOrigin
-        ? markOperatorRequest(prompt, markedOrigin, policy)
+        ? markOperatorRequest(prompt, markedOrigin, policy, level)
         : prompt;
       const confirmRequest = (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => {
         if (!origin) return;
@@ -618,7 +619,7 @@ export class Dispatcher {
           if (!fingerprint) return;
           const session = this.registry.getSession(sessionId);
           const identity = session?.agentSessionId ? this.registry.operatorReplyIdentity(sessionId) : null;
-          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null);
+          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null, level);
         };
         // Pi can publish its session while the operator is answering a startup question.
         const failed = (error: unknown) => console.error("Could not confirm operator dispatch", error);
@@ -1033,6 +1034,17 @@ export class Dispatcher {
               { executable: agentBin, read: this.deps.readCodexTerminalConfig ?? readCodexTerminalConfig },
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
+        // This session's private skill folder, owned by this launch's state home so it lives
+        // exactly as long as the agent (`skills/session-bundle.ts`). Nothing at all unless the
+        // `session-scoped-skills` preview is on and the harness declares `sessionSkills`.
+        // Prepared before the harness launches below, so one that carries it in a private home
+        // (`directory`, `home-overlay`) builds that home with it.
+        const sessionSkills = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome }, {
+          // The same forwarding decision `terminalLaunchEnvironment` makes for this launch.
+          trustTarget: await sessionSkillsTrustTarget(task.agent, "terminal", { forwardsAgentEnvironment: !resident }),
+        });
+        const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
+        if (undeliveredSkills) throw new Error(undeliveredSkills);
         // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Gemini launch hooks.
         const geminiLaunch = task.agent === "gemini"
           ? prepareGeminiLaunch(
@@ -1047,6 +1059,7 @@ export class Dispatcher {
                 // Out of band, beside every GEMINI.md it loads: the same channel the embedded
                 // runtime uses, so the block is not also in turn one (`standingPrefix`).
                 standingInstructions: standing.mechanism === "gemini-home-memory" ? standing.text : "",
+                sessionSkills: sessionSkills.directory,
               },
             )
           : { args: [] as string[], env: {} as Record<string, string>, instrumented: true, missionMcp: false };
@@ -1078,15 +1091,6 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
-        // This session's private skill folder, owned by this launch's state home so it lives
-        // exactly as long as the agent (`skills/session-bundle.ts`). Nothing at all unless the
-        // `session-scoped-skills` preview is on and the harness declares `sessionSkills`.
-        const sessionSkills = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome }, {
-          // The same forwarding decision `terminalLaunchEnvironment` makes for this launch.
-          trustTarget: await sessionSkillsTrustTarget(task.agent, "terminal", { forwardsAgentEnvironment: !resident }),
-        });
-        const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
-        if (undeliveredSkills) throw new Error(undeliveredSkills);
         const sessionSkillArgs = sessionSkills.args;
         return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),

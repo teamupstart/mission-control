@@ -120,6 +120,13 @@ export type ReplyScope = (typeof REPLY_SCOPES)[number];
 /** How many whole days a Reply's stored text is kept, counted from filing, handled or not. */
 export const REPLY_RETENTION_DAYS = { min: 1, max: 30, default: 7 } as const;
 
+/**
+ * How long a spoken answer may be (`voice-answer-length`): today's brief takeaway, or an answer the
+ * agent writes for listening at up to five or about ten sentences. Ordered shortest first.
+ */
+export const SPOKEN_ANSWER_LEVELS = ["brief", "detailed", "extended"] as const;
+export type SpokenAnswerLevel = (typeof SPOKEN_ANSWER_LEVELS)[number];
+
 const spokenReplyFields = {
   workStarted: z.boolean(),
   completionAcknowledgment: z.boolean(),
@@ -140,6 +147,8 @@ const spokenReplyFields = {
   replyFiling: z.enum(REPLY_FILING_MODES),
   replyScope: z.enum(REPLY_SCOPES),
   replyRetentionDays: z.int().min(REPLY_RETENTION_DAYS.min).max(REPLY_RETENTION_DAYS.max),
+  /** Spoken answer length (`voice-answer-length`): how long a direct answer spoken aloud may be. */
+  answerLength: z.enum(SPOKEN_ANSWER_LEVELS),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
@@ -155,6 +164,7 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
   replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
   replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
+  answerLength: spokenReplyFields.answerLength.default("brief"),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);

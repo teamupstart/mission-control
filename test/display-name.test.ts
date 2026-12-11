@@ -48,6 +48,15 @@ const runs: ResidentNameSource[] = [
   { taskId: "t-odd", settings: { identity: { name: "Odd" }, board: { colorId: "not-a-colour" } } },
 ];
 
+test("a resident's reference name saved as a voice practice call sign never names its card", () => {
+  const reserved: ResidentNameSource[] = [
+    { taskId: "t-echo", settings: { identity: { name: "Release Captain", referenceName: "Echo" }, board: { colorId: "teal" } } },
+  ];
+  const input = sessionDisplayNameInput({ name: "rc", task: { id: "t-echo", title: "Watch", kind: "resident" as const } }, reserved, true);
+  assert.equal(input.resident?.referenceName, null);
+  assert.equal(agentDisplayName(input).name, "Release Captain");
+});
+
 test("a session joins its resident run through its task, and takes the resident's colour", () => {
   const input = sessionDisplayNameInput({ name: "watcher-1", task: { id: "t-resident", title: "Watch lint", kind: "resident" as const } }, runs);
   assert.deepEqual(input, {

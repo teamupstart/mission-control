@@ -436,6 +436,21 @@ export function updateLiveBundles(config: SkillsConfig, catalog: Catalog, genera
 }
 
 /**
+ * Every bundle whose owner is alive, with the folder its session is pointed at. Read-only: it
+ * neither updates nor removes anything, so a caller acting on a harness's own channel (a home
+ * overlay that links the copies) sees the bundles exactly as the last update left them.
+ */
+export function liveSessionBundles(now = Date.now()): SessionBundle[] {
+  const out: SessionBundle[] = [];
+  for (const { key, dir, manifest } of listBundles()) {
+    if (!manifest || !ownerLive(manifest, now)) continue;
+    const spec = specFor(manifest.agent);
+    if (spec) out.push({ key, dir, root: bundleRootDir(dir, spec), manifest });
+  }
+  return out;
+}
+
+/**
  * Remove a bundle a launch made but could not hand to its agent, so nothing reads its manifest
  * as delivered: discovery would otherwise bind a terminal session to it, and the required-skill
  * gate would accept skills that session never received.

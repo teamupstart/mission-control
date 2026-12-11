@@ -295,6 +295,32 @@ test("create, compare-and-set update, and archive write immutable revisions and 
   }
 });
 
+test("a voice practice call sign is refused as a reference name, but one saved before the reservation still saves", async () => {
+  const refusal = (name: string) => `${name} is reserved for the voice practice agents, so no other agent can take it. Choose another reference name.`;
+  const created = await request("POST", "/api/residents/profiles", { settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: " echo " } }) });
+  assert.deepEqual(created, { status: 400, json: { error: refusal("echo") } });
+  assert.equal(registry.listResidentProfiles().length, 0, "nothing was created");
+
+  // Saved with Echo by a build from before the reservation.
+  const legacy = store.createResidentProfile({
+    id: "legacy-echo", at: 1,
+    settings: ResidentProfileRevisionSchema.parse(body("Release Captain", { identity: { name: "Release Captain", referenceName: "Echo" } })),
+  });
+  registry.upsertResidentProfile(legacy);
+  const kept = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 1, settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: "Echo" }, instructions: { markdown: "Watch it." } }),
+  });
+  assert.equal(kept.status, 200, "an unrelated edit re-sends the name it read back");
+  const moved = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 2, settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: "Nova" } }),
+  });
+  assert.deepEqual(moved, { status: 400, json: { error: refusal("Nova") } });
+  const renamed = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 2, settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: "Scout" } }),
+  });
+  assert.equal(renamed.status, 200);
+});
+
 test("saving refuses a missing or archived Persona, and the routes refuse malformed bodies", async () => {
   assert.equal((await request("POST", "/api/residents/profiles", { settings: { identity: { name: "X" }, persona: { personaId: "nope" } } })).status, 400);
   assert.equal((await request("POST", "/api/residents/profiles", { settings: { identity: { name: "X" }, persona: { personaId: "archived" } } })).status, 400);

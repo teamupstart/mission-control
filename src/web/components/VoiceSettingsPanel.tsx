@@ -42,7 +42,7 @@ import {
   type SpokenName,
 } from "@shared/voice-names.ts";
 import type { ResidentProfile } from "@shared/residents.ts";
-import type { Session } from "@shared/types.ts";
+import type { Session, Task } from "@shared/types.ts";
 import type { ReplyMute } from "@shared/voice-replies.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import {
@@ -56,6 +56,7 @@ import {
 import { residentAccentStyle } from "../residents/marker.ts";
 import { useVoiceDecisionKey, useVoiceDevices, type VoiceConfigState, type VoiceDecisionKeyState } from "../useVoiceConfig.ts";
 import { SpokenReplies } from "./SpokenReplies.tsx";
+import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
 import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -241,10 +242,12 @@ function RosterSection({
   roster,
   sessions,
   residentProfiles,
+  tasks,
 }: {
   roster: readonly SpokenName[];
   sessions: readonly Session[];
   residentProfiles: readonly ResidentProfile[];
+  tasks: readonly Task[];
 }): React.JSX.Element {
   const unaddressed = sessionsWithoutSpokenName(sessions, roster);
   const shown = rosterShownInSettings(roster);
@@ -301,6 +304,7 @@ function RosterSection({
           : `${sessionsHave(unaddressed)} no call sign. Answer one through its open card by starting with “reply”.`}
         {" "}A resident's reference name is set on its profile, and a session's call sign in Dispatch under Advanced.
       </p>
+      <PracticeNameHolders tasks={tasks} />
     </div>
   );
 }
@@ -556,6 +560,7 @@ export function VoiceSettingsPanel({
   replyMutes,
   sessions = [],
   residentProfiles = [],
+  tasks = [],
   onNavigate,
   jumpAnchor = null,
   jumpRequestId = null,
@@ -566,6 +571,8 @@ export function VoiceSettingsPanel({
   replyMutes?: readonly ReplyMute[];
   sessions?: readonly Session[];
   residentProfiles?: readonly ResidentProfile[];
+  /** The task catalog, for agents that kept a voice practice name from before it was reserved. */
+  tasks?: readonly Task[];
   onNavigate: SettingsNavigate;
   jumpAnchor?: string | null;
   jumpRequestId?: number | null;
@@ -777,7 +784,7 @@ export function VoiceSettingsPanel({
         </div>
       </div>
     </FasterRoutingGroup>
-    <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} />
+    <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} tasks={tasks} />
   </>;
 
   const replies = <>

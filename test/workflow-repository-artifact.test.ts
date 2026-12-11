@@ -953,7 +953,7 @@ for (const repair of [false, true]) {
         await lease.release();
       }
     } finally { resume.resolve(); restore(); }
-    await t.waitFor(() => assert.equal(f.service.status().bytes, bytes), SETTLED);
+    assert.equal(await f.settledBytes(), bytes);
     assert.equal(existsSync(join(f.root, "pending", candidate.id)), false);
   });
 }
@@ -1031,7 +1031,7 @@ test("prepare rejects a changed checkout after manifest write while its charged 
     const published = f.service.activeSnapshot(next.submissionId)!.artifact.byteCount;
     assert.equal(f.service.status().bytes, published + bytes);
     resume.resolve();
-    await t.waitFor(() => assert.equal(f.service.status().bytes, published), SETTLED);
+    assert.equal(await f.settledBytes(), published);
     assert.equal(existsSync(pending), false);
   } finally { resume.resolve(); restore(); }
 });
@@ -1071,7 +1071,7 @@ test("a failed allocation sync after seal marker replacement preserves the prepa
     assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
     restoreSync();
     resume.resolve();
-    await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
+    assert.equal(await f.settledBytes(), 0);
     assert.equal(ticket.get(basename(pending)), undefined);
     assert.equal(existsSync(pending), false);
     // The ticket clears before the final receipt unlink releases the temporary charge.
@@ -1121,7 +1121,7 @@ test("failed seal marker rename preserves the original owner and charges the tem
     assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
     assert.equal(f.service.status().bytes, bytes);
     resume.resolve();
-    await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
+    assert.equal(await f.settledBytes(), 0);
     assert.equal(existsSync(pending), false);
     assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(id), undefined);
     await t.waitFor(() => storage.checkTemporary(limit), SETTLED);
@@ -1282,7 +1282,7 @@ test("a stalled rollback candidate unlink leaves publication and readers availab
     await lease.release();
   } finally { resume.resolve(); restore(); }
   assert.equal((await recovery).orphans, 1);
-  await t.waitFor(() => assert.equal(f.service.status().bytes, 2 * bytes), SETTLED);
+  assert.equal(await f.settledBytes(), 2 * bytes);
   assert.equal(f.db.prepare("SELECT cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.cleanup_error, "deletion_failed");
   const restoreSync = await interceptDigestSync(t, pending, () => {
     if (f.db.prepare("SELECT directory_removed FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.directory_removed) {
@@ -2352,7 +2352,7 @@ for (const [title, replacement, legacyHolder] of [
     const holder = await f.service.promote(await f.prepare(), f.submission());
     f.activate(holder);
     assert.equal(holder.digest, candidate.digest);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, replacement ? 2 * charge : charge), SETTLED);
+    assert.equal(await f.settledBytes(), replacement ? 2 * charge : charge);
     if (previousHolder) {
       assert.ok(await f.service.verify(previousHolder, signal));
       await f.service.release(previousHolder.submissionId);
@@ -2385,7 +2385,7 @@ for (const [title, replacement, legacyHolder] of [
     assert.ok(await f.service.verify(holder, signal));
     assert.equal(f.service.status().bytes, charge);
     await f.service.release(holder.submissionId);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
+    assert.equal(await f.settledBytes(), 0);
     assert.ok(!existsSync(published));
     assert.equal(readFileSync(join(saved, "foreign"), "utf8"), "keep");
     assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });

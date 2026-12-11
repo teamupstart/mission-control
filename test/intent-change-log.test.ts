@@ -444,3 +444,19 @@ test("Revert restores the exact previous text, however long", () => {
   assert.equal(result.goal.objective, long);
   assert.equal(sent.length, 1);
 });
+
+test("History and the stale token follow insertion order when the clock steps back", () => {
+  const registry = new Registry();
+  const s = sdkSession(registry, "clock-back");
+  const key = noteKeyFor(s);
+  const row = (objective: string, createdAt: number) => db.insertSessionIntentChange({
+    noteKey: key, sessionId: s.id, taskId: null, objectiveVersion: 1, previousVersion: 1,
+    objective, previousObjective: null, origin: "opening", source: null, actor: "daemon", surface: null,
+    clicked: false, instruction: null, reviewId: null, revertedChangeId: null, createdAt,
+  });
+  row("the raw opening", 5_000);
+  // The classifier's rewrite keeps version 1 and lands after the clock stepped back.
+  const rewrite = row("the refined opening", 4_000);
+  assert.equal(db.loadSessionIntentChanges(key)[0]!.id, rewrite.id, "the later row is newest");
+  assert.equal(db.latestSessionIntentChangeId(key), rewrite.id, "a draft opened on the raw opening is stale");
+});

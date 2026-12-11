@@ -15643,8 +15643,10 @@ export function insertSessionIntentChange(change: NewSessionIntentChange): Sessi
 
 /** A conversation's change log, newest first, at most `limit` rows. */
 export function loadSessionIntentChanges(noteKey: string, limit = INTENT_HISTORY_LIMIT): SessionIntentChange[] {
+  // Newest first by insertion order, not by clock: a clock that steps back must not put an older
+  // row first, or the stale token (`latestSessionIntentChangeId`) would name a superseded change.
   const rows = openDb().prepare(`SELECT * FROM session_intent_changes WHERE note_key = ?
-      ORDER BY created_at DESC, id DESC LIMIT ?`)
+      ORDER BY id DESC LIMIT ?`)
     .all(noteKey, Math.max(1, Math.min(limit, INTENT_HISTORY_LIMIT))) as unknown as SessionIntentChangeRow[];
   return rows.flatMap((r) => rowToIntentChange(r) ?? []);
 }

@@ -244,9 +244,19 @@ test("a failed first read offers Retry, an edit opened on an older version is re
   await intent.getByRole("button", { name: "Start from version 3" }).click();
   await expect(editor).toHaveValue(LATEST);
   await editor.fill(`${LATEST} and reviewed`);
+  // A slow save keeps the box read-only, and a save whose reread fails still shows what was saved.
+  const slowSaveNoReads = async (route: import("@playwright/test").Route) => {
+    if (route.request().method() === "GET") return route.abort();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return route.continue();
+  };
+  await dashboard.route(intentPath, slowSaveNoReads);
   await intent.getByRole("button", { name: "Save intent" }).click();
+  await expect(editor).toHaveJSProperty("readOnly", true);
   await expect(intent.locator(".intent-version")).toHaveText("v4");
   await expect(intent.locator(".intent-doc-body")).toContainText(`${LATEST} and reviewed`);
+  await expect(detail.getByRole("region", { name: "History" }).locator(".intent-change").first()).toContainText("Your edit");
+  await dashboard.unroute(intentPath, slowSaveNoReads);
   const goal = await api<Goal>(daemon, `/api/sessions/${sessionId}/goal`);
   expect(goal.objective).toBe(`${LATEST} and reviewed`);
   expect(goal.objectiveVersion).toBe(4);

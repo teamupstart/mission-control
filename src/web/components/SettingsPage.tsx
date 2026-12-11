@@ -15,6 +15,7 @@ import type { ResidentProfile } from "@shared/residents.ts";
 
 const NO_SESSIONS: readonly Session[] = [];
 const NO_RESIDENT_PROFILES: readonly ResidentProfile[] = [];
+const NO_TASKS: readonly Task[] = [];
 import type { ShapingSettings } from "../useShapingSettings.ts";
 import type { ShapingSignInView } from "@shared/shaping.ts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -65,7 +66,7 @@ import type { LayoutMode } from "../lib/layout.ts";
 import type { ForemanState } from "../useForeman.ts";
 import type { CostState } from "../useCost.ts";
 import type { LlmState } from "../useLlm.ts";
-import type { Session, SettingsStatus } from "@shared/types.ts";
+import type { Session, SettingsStatus, Task } from "@shared/types.ts";
 import type { StorageHealth } from "@shared/storage-health.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
@@ -249,6 +250,7 @@ export function SettingsPage({
   voiceConfig,
   sessions = NO_SESSIONS,
   residentProfiles = NO_RESIDENT_PROFILES,
+  tasks = NO_TASKS,
   jump = null,
 }: {
   /** Settings > Reports' muted agents, App's because the event stream holds them (`report_mutes`). */
@@ -267,6 +269,8 @@ export function SettingsPage({
   sessions?: readonly Session[];
   /** The live resident profiles, which name Settings > Voice's roster rows. */
   residentProfiles?: readonly ResidentProfile[];
+  /** The task catalog, which Settings > Voice reads for agents that kept a practice name. */
+  tasks?: readonly Task[];
   /** Which category is showing, from the route. The page holds no copy of it. */
   category: SettingsCategoryId;
   /** Move to another category - a hash navigation, so back/forward walk the categories. */
@@ -704,6 +708,7 @@ export function SettingsPage({
             replyMutes={replyMutes}
             sessions={sessions}
             residentProfiles={residentProfiles}
+            tasks={tasks}
             onNavigate={navigateWithAnchor}
             jumpAnchor={unhandledJump?.anchor ?? null}
             jumpRequestId={unhandledJump?.id ?? null}

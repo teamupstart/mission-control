@@ -1,6 +1,18 @@
 import { z } from "zod";
 import { TOUR_DEMO_LABEL } from "./protocol.ts";
 import type { Task } from "./types.ts";
+import { isReservedCallSign, reservedCallSignRefusal } from "./voice-practice-names.ts";
+
+// The practice call signs and the rule that reserves them live in `voice-practice-names.ts`, which
+// imports nothing heavier than `voice-names.ts`, so the card naming in every bundle can read them.
+export {
+  activeReferenceName,
+  isReservedCallSign,
+  reservedCallSignRefusal,
+  reservedReferenceNameRefusal,
+  VOICE_PRACTICE_CALL_SIGNS,
+  VOICE_PRACTICE_RESERVED_CALL_SIGNS,
+} from "./voice-practice-names.ts";
 
 /**
  * Voice practice: a hands-on voice tour where the operator talks to a scripted agent.
@@ -34,13 +46,40 @@ export const VOICE_PRACTICE_TITLES: Readonly<Record<VoicePracticeRole, string>> 
 };
 
 /**
- * Call signs in order of preference. The first is the one the practice copy is written for;
- * the rest are used only when a real agent already answers to it.
+ * Why a task may not be created or edited into a voice practice agent: only the practice start
+ * writes that identity (`TaskManager.createVoicePracticeAgent`), so it cannot be copied to claim
+ * a practice call sign.
  */
-export const VOICE_PRACTICE_CALL_SIGNS: Readonly<Record<VoicePracticeRole, readonly string[]>> = {
-  agent: ["Echo", "Pixel", "Comet", "Juniper"],
-  absent: ["Nova", "Atlas", "Vega", "Orbit"],
-};
+export const VOICE_PRACTICE_IDENTITY_REFUSAL =
+  "Only voice practice creates its practice agents. Start Practice voice instead, or remove the voice-practice label.";
+
+/**
+ * Why `task` may not be given `callSign`, or null when it may: only a practice agent
+ * (`isVoicePracticeTask`) takes a practice call sign. Its identity is trustworthy because only the
+ * practice start may write it (`VOICE_PRACTICE_IDENTITY_REFUSAL`).
+ */
+export function callSignReservationRefusal(
+  task: Pick<Task, "labels" | "title" | "intent">,
+  callSign: string | null | undefined,
+): string | null {
+  if (!callSign || !isReservedCallSign(callSign) || isVoicePracticeTask(task)) return null;
+  return reservedCallSignRefusal(callSign);
+}
+
+/**
+ * The practice call sign an ordinary task still stores from before the names were reserved, or
+ * null. Such a task keeps the stored name and keeps working, but it does not answer to it: the
+ * roster leaves it out, no card or inbox row shows it, and nothing renames it until the operator
+ * chooses to (Settings > Voice and the practice page say so and offer a new name).
+ */
+export function heldPracticeCallSign(task: Pick<Task, "labels" | "title" | "intent" | "callSign">): string | null {
+  return task.callSign && callSignReservationRefusal(task, task.callSign) ? task.callSign : null;
+}
+
+/** The call sign `task` answers to: its own, except a practice name it may not use. */
+export function answeringCallSign(task: Pick<Task, "labels" | "title" | "intent" | "callSign">): string | null {
+  return heldPracticeCallSign(task) ? null : task.callSign ?? null;
+}
 
 const ROLE_LINE = /^role=(agent|absent)$/mu;
 
@@ -80,14 +119,6 @@ export function voicePracticeRole(task: Pick<Task, "labels" | "title" | "intent"
  */
 export function isVoicePracticeTask(task: Pick<Task, "labels" | "title" | "intent"> | null | undefined): boolean {
   return !!task && task.labels.includes(TOUR_DEMO_LABEL) && voicePracticeRole(task) !== null;
-}
-
-/**
- * The first call sign for `role` that no other agent answers to, or null when every one is taken.
- * `taken` compares the way the roster compares names (`normalizeSpokenName`).
- */
-export function pickVoicePracticeCallSign(role: VoicePracticeRole, taken: (name: string) => boolean): string | null {
-  return VOICE_PRACTICE_CALL_SIGNS[role].find(name => !taken(name)) ?? null;
 }
 
 /** The most a typed practice line may carry: a spoken message's length, not a document's. */

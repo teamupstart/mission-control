@@ -1510,6 +1510,13 @@ const del = (path: string) => request("DELETE", path);
  */
 export const VOICE_PRACTICE_REQUEST_MS = 60_000;
 
+/**
+ * How long **New call sign** waits for the daemon. The rename waits out any titling still running
+ * for the task, so this leaves room for that; a request that never answers must not leave the
+ * button disabled.
+ */
+export const PRACTICE_CALL_SIGN_REQUEST_MS = 30_000;
+
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
   return { signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline };
@@ -2335,6 +2342,13 @@ export const api = {
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
   /** Reopen a hibernated task's conversation in its worktree. */
   resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /**
+   * Give a task that still holds a voice practice call sign from before the names were reserved
+   * a fresh automatic one: the operator's "New call sign", never run on its own.
+   */
+  replacePracticeCallSign: (taskId: string) =>
+    post<ActionResult & { from?: string; callSign?: string | null }>(`/api/tasks/${encodeURIComponent(taskId)}/call-sign/replace`,
+      undefined, { signal: AbortSignal.timeout(PRACTICE_CALL_SIGN_REQUEST_MS) }),
   /** Pause every live session; optionally hold automatic launches and resume at a set time. */
   pauseFleet: (options: { holdDispatch: boolean; resumeAt: number | null }) => post("/api/pause/fleet", options),
   /** Resume what Pause all paused. Sessions paused one at a time stay paused. */

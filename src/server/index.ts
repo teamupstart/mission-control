@@ -46,7 +46,7 @@ import { CHECK_WORKTREES_DIR, HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunch
 import { measureLeftoverBytes, WorktreeLeftovers } from "./worktrees/leftovers.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
-import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, setAppConfig, walCheckpointMode } from "./db.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
@@ -137,6 +137,8 @@ import { restorePipelineProjection, startPipelineWatcher } from "./pipelines/ind
 import { publishSettingsStatus } from "./settings-status.ts";
 import { ScheduleManager } from "./schedules/manager.ts";
 import { ResidentManager } from "./residents/manager.ts";
+import { ResidentRecovery } from "./residents/recovery.ts";
+import { transferForSource } from "./session-transfers/store.ts";
 import { BUILTIN_RESIDENTS } from "./residents/builtin-residents.ts";
 import { listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
 import { ResidentMcpCatalogCache, readGlobalMcp } from "./residents/mcp-catalog.ts";
@@ -207,6 +209,8 @@ await initializeExecutableEnvironment();
 // the kernel while leaving the metadata available to explain who owned the previous run.
 const stateOwnership = acquireStateOwnership();
 const database = openDb();
+// A failure is logged where it happens, and the writer falls back to inline checkpoints.
+void walCheckpointMode().then(mode => { if (mode === "worker") console.log("[sqlite] checkpoint worker ready"); });
 confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();
@@ -720,6 +724,19 @@ const residents = new ResidentManager({
   hasLiveDriver: (id) => sdkSessions.handleFor(id) !== null,
   // The real harness configuration, read only - never written.
   mcpCatalog: new ResidentMcpCatalogCache(readGlobalMcp),
+});
+// A resident whose session went away unexpectedly is reopened in place, or relaunched when it
+// cannot be. Started with the resident manager, after the port is won: it writes rows.
+const residentRecovery = new ResidentRecovery({
+  task: (id) => registry.getTask(id) ?? getDurableTask(id),
+  sessionActive: (id) => !!registry.getSession(id) || !!sdkSessions.handleFor(id) || sdkSessions.reopening(id) || !!transferForSource(id),
+  endedUnexpectedly: (id) => sdkSessions.endedUnexpectedly(id),
+  settleUnexpectedEnd: (id) => sdkSessions.settleUnexpectedEnd(id),
+  departureBlocker: (episode) => tasks.managedRuntimeDepartureBlocker(episode, "Original runtime departure is unconfirmed"),
+  reopen: (id) => sdkSessions.reopenAfterExit(id),
+  afterReopen: (runId) => residents.rewatchGrantForReopen(runId),
+  complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
+  launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
 });
 const residentLoop = new ResidentLoop({
   registry,
@@ -1289,6 +1306,12 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   // Settle resident runs a previous process left pending, from session-start evidence, then
   // follow run ends. After the port for the reason the schedules above are: it writes rows.
   residents.start();
+  // After the first observation, which follows SDK restore: what restore could not resume is
+  // known by then. Afterwards, each session that leaves may be one that went away by itself.
+  registry.onSessionsObserved(() => {
+    void residentRecovery.recover();
+    registry.subscribe((event) => { if (event.type === "session_remove") void residentRecovery.recover(); });
+  });
   // Put the Mac back in the state the operator chose before this daemon (or the one an
   // upgrade replaced) went away. The assertion died with that process; the choice did not.
   // After the port, like every other writer, because it takes a process-owned OS assertion.
@@ -1491,6 +1514,9 @@ async function shutdown(): Promise<void> {
   // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
   // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
   await pauses.stop();
+  // Before the drivers drain, and awaited: a recovery scan already under way must not reopen or
+  // relaunch a resident after `stopAll` has closed every session.
+  await residentRecovery.stop();
   await sdkSessions.stopAll();
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.

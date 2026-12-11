@@ -21,6 +21,7 @@ import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentRep
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
+import { LiveSessionsContext } from "./lib/inbox-subject.ts";
 import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
 import { NO_SPOKEN_NAMES, VoiceRosterContext } from "./lib/voice-roster.ts";
@@ -615,6 +616,10 @@ export function App(): React.JSX.Element {
   /** Open Inbox on one session's item: a session-targeted open (`initialSplitKey`). */
   const openInboxOn = useCallback((sessionId: string, reviewId?: string) => {
     setInbox({ focusSessionId: sessionId, sessionTargeted: true, ...(reviewId ? { focusItemId: reviewId } : {}) });
+  }, []);
+  /** Close Inbox if it is still open on one session's item, as voice practice does once its question is answered. */
+  const closeInboxOn = useCallback((sessionId: string) => {
+    setInbox((current) => current?.focusSessionId === sessionId ? null : current);
   }, []);
   /** Where a per-session entry point goes: Inbox on its item under the preview, else the review modal. */
   const openSessionAsks = useCallback((sessionId: string, reviewId?: string) => {
@@ -5532,6 +5537,7 @@ export function App(): React.JSX.Element {
       <HeldSessionsContext.Provider value={heldIds}>
       <PausedResidentsContext.Provider value={pausedResidents}>
       <ResidentNamesContext.Provider value={residentNames}>
+      <LiveSessionsContext.Provider value={sessions}>
       <VoiceWindowProvider enabled={spokenNames && !standalone} state={voice} acknowledgeVoiceMode={acknowledgeVoiceMode} openSetup={openVoiceSetup}>
       <VoiceAnswersContext.Provider value={voiceHints ? { planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
       <VoiceRosterContext.Provider value={voiceRoster}>
@@ -5856,8 +5862,11 @@ export function App(): React.JSX.Element {
           voice-practice={route.page === "voice-practice" && spokenNames ? (
             <VoicePracticePage
               voice={voice}
-              voiceConfig={voiceConfig.config}
+              voiceSettings={voiceConfig}
               tasks={tasks}
+              questions={pendingReviews}
+              onOpenQuestion={openInboxOn}
+              onCloseQuestion={closeInboxOn}
               onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
               onExit={() => navigate({ page: "fleet" })}
             />
@@ -6526,6 +6535,7 @@ export function App(): React.JSX.Element {
       </VoiceRosterContext.Provider>
       </VoiceAnswersContext.Provider>
       </VoiceWindowProvider>
+      </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
       </PausedResidentsContext.Provider>
       </HeldSessionsContext.Provider>

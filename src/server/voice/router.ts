@@ -1093,9 +1093,9 @@ export class VoiceRouter {
     // every part was for a practice agent. Resending a real message would also close its card.
     const resendPick = decision.kind === "resend" && decision.recipient.kind !== "none"
       ? resendSource(options.practice ? this.heard.list().filter(heard => practiceMessage(heard, options.practice!)) : this.heard.list(),
-        { id, time: capturedAt }, this.heard.historyStart) : undefined;
+        { id, time: capturedAt }, this.heard.historyStart, this.unreachablePending()) : undefined;
     // An unsure card reserves its delivery slot so it can still be picked at capacity. A resend
-    // card takes one too, unless it only refuses or replaces its source's own unsure card.
+    // card takes one too, unless it only refuses or replaces its source's own open card.
     const opensCard = decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest" ||
       (resendPick !== undefined && this.resendNeedsSlot(resendPick));
     if (opensCard && this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {
@@ -1122,7 +1122,8 @@ export class VoiceRouter {
       if (inbox !== false) return inbox;
       const routed = cardFill && named ? false : this.routeQuestion(utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
       if (routed !== false) return routed;
-      const fill = !fillerOnly && !options.practice && cardFill ? this.cardFill(utterance, decision) : undefined;
+      const fill = !fillerOnly && !options.practice && (cardFill || this.practiceQuestionFocused(roster))
+        ? this.cardFill(utterance, decision) : undefined;
       if (fill) {
         // Fixed phrases fill directly. Other speech for a plan form goes to the decision model with the whole form.
         const filled = this.routeInbox(fill.utterance, decision, entry, time, options.heldSends, roster, options.practice,
@@ -1253,6 +1254,10 @@ export class VoiceRouter {
     const sourceCard = this.open.get(source.id);
     if (sourceCard?.card.state === "unsure" && sourceCard.entry === source) {
       this.settleUnsent(sourceCard, "cancelled", named ? "Resent to " + named : "Resending: choose the recipient on the new card", undefined, true);
+    } else if (sourceCard?.card.state === "pending" && sourceCard.entry === source) {
+      // A source still counting down reaches nobody (`unreachablePending`), or it would have been
+      // refused as in flight. It ends now, through the ordinary delivery path, as not running.
+      void this.sendNow(source.id);
     }
     if (recipient.kind === "ask") {
       this.openCard({ entry, time, heldSends: options.heldSends, message: part.words, pickTargets: recipient.candidates,
@@ -1268,12 +1273,29 @@ export class VoiceRouter {
 
   /**
    * Whether a resend command would add a card: not when it is refused (a notice takes no slot), and
-   * not when the card it opens replaces its source's own "Who is this for?" card.
+   * not when the card it opens replaces its source's own "Who is this for?" card or its countdown to
+   * nobody who can receive it.
    */
   private resendNeedsSlot(picked: ResendSource): boolean {
     if (!picked.ok) return false;
     const sourceCard = this.open.get(picked.source.id);
-    return !(sourceCard?.card.state === "unsure" && sourceCard.entry === picked.source);
+    return !((sourceCard?.card.state === "unsure" || sourceCard?.card.state === "pending") && sourceCard.entry === picked.source);
+  }
+
+  /**
+   * Message entries whose card is counting down to nobody who can receive it: every part is for
+   * an agent the delivery would refuse now (`checkedTarget`), such as a stopped one. The countdown
+   * can only end in "isn't running", so a resend takes their words instead of waiting it out.
+   * A hibernated task wakes for its message, so its card is still on its way.
+   */
+  private unreachablePending(): Set<string> {
+    const roster = this.state().roster;
+    const ids = new Set<string>();
+    for (const item of this.open.values()) {
+      if (item.card.state !== "pending" || item.answer || item.inboxAction || !item.entry.message || !item.card.parts.length) continue;
+      if (item.card.parts.every(part => part.target && !this.checkedTarget(roster, part.target))) ids.add(item.entry.id);
+    }
+    return ids;
   }
 
   /** A resend that sends nothing: a `cancelled` notice card with its sentence, and the same rule in Recently heard. */
@@ -1527,6 +1549,17 @@ export class VoiceRouter {
     const card: VoiceCard = { id: entry.id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule,
       parts: [{ target: null, text: entry.text }], candidates: candidates.map(agentRow) };
     this.openCard({ entry, card, time, message: entry.text, pickTargets: candidates, choicesOfferedAt: laterTime(time, this.now()) });
+  }
+
+  /**
+   * Whether the focused card is a voice practice agent's question. Card fill without a name is a
+   * preview, but the practice question is the practice's own: it takes the option alone either way.
+   */
+  private practiceQuestionFocused(roster: readonly SpokenName[]): boolean {
+    const report = this.openCards.current;
+    const card = report && focusedVoiceCard(report.cards);
+    if (card?.kind !== "question") return false;
+    return !!roster.find(target => target.sessionId === card.sessionId)?.practice;
   }
 
   /**

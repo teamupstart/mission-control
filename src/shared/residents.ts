@@ -902,6 +902,15 @@ export function residentReturnRequestId(runId: string): string {
 export const RESIDENT_FALLBACK_PAUSE_REASON = "Moved to its fallback";
 export const RESIDENT_RETURN_PAUSE_REASON = "Returned to its primary";
 
+/**
+ * The launch request id of the run that replaces one whose session exited unexpectedly and
+ * could not be reopened. Derived from the replaced run, so recovery interrupted at any point
+ * relaunches at most once.
+ */
+export function residentRecoveryRequestId(runId: string): string {
+  return `resident-recover:${runId}`;
+}
+
 /** Project a pinned revision to the sections a run summary carries. */
 export function residentRunSummarySettings(settings: ResidentProfileRevision): ResidentRunSummarySettings {
   const projected = Object.fromEntries(

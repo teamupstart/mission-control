@@ -8099,12 +8099,102 @@ a.btn {
 .inbox-gate {
   border-left: 3px solid var(--border);
 }
+/* The head of every item in the inbox pane (`InboxHead`): the session name on its own line,
+   wrapped in full, with the item's actions at its right, and below it "call sign · time · kind".
+   The actions wrap under the name when the pane is too narrow for both, rather than squeezing it. */
 .inbox-head {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
   font-size: 13px;
+}
+.inbox-head-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.inbox-head-line > .agent-dot,
+.inbox-head-line > .inbox-glyph {
+  flex: none;
+  align-self: center;
+}
+.inbox-head-name {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+/* An untitled session with a call sign is named by the call sign alone, in the call sign's colour. */
+.inbox-head-callsign {
+  color: var(--voice-listening);
+}
+.inbox-head-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.inbox-head-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.inbox-head-facts > * + *::before {
+  content: "·" / "";
+  margin: 0 5px;
+  color: var(--dim);
+}
+/* The call sign as one fact in the head's second line: its colour and microphone, no pill. */
+.cs-mark.cs-inline {
+  line-height: inherit;
+}
+/* A list row's first line, and the report reader's byline: the call sign chip (or the kind's
+   glyph), then the session name, which is cut short before the chip ever is. */
+.inbox-subject {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Never cut the chip: `.cs-chip`'s 40% cap resolves against this shrink-to-fit span, and with no
+   name beside it (an untitled session) that cap collapses the call sign to its opening quote. */
+.inbox-subject .cs-mark {
+  flex: none;
+  max-width: none;
+}
+.inbox-subject-glyph {
+  flex: none;
+  color: var(--muted);
+}
+.inbox-subject-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.inbox-subject-name.is-untitled,
+.inbox-head-name.is-untitled {
+  font-style: italic;
+  font-weight: 500;
+  color: var(--muted);
+}
+.report-document-from {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: middle;
+  font-size: 12px;
 }
 .inbox-spacer {
   flex: 1 1 auto;
@@ -8446,7 +8536,8 @@ a.btn {
   outline: 2px solid var(--select);
   outline-offset: -2px;
 }
-.inbox-split-row-title {
+/* A list row's first line: who it is about (`InboxSubjectName`). */
+.inbox-split-row-subject {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -8455,44 +8546,58 @@ a.btn {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 /* Rows settled on another page read quieter, so the eye lands on what this pane can settle. */
-.inbox-split-row.is-quiet .inbox-split-row-title {
+.inbox-split-row.is-quiet .inbox-split-row-subject {
   font-weight: 450;
   color: var(--muted);
+}
+/* A row from the same session as the row above it says so quietly: its session name is muted. */
+.inbox-split-row.is-follow-on .inbox-subject-name {
+  font-weight: 450;
+  color: var(--dim);
+}
+.inbox-split-row.is-follow-on .inbox-subject .cs-mark {
+  opacity: 0.6;
 }
 .inbox-split-row-age {
   font-size: 11px;
   color: var(--dim);
 }
-.inbox-split-row-meta {
+/* A list row's second line: the item itself (the question, the report title), then its kind. */
+.inbox-split-row-title {
   grid-column: 1 / 3;
-  overflow: hidden;
-  font-size: 11.5px;
+  display: flex;
+  min-width: 0;
+  font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
-/* A row naming a call sign (`AgentNameWithCallSign`, compact): the title ellipsises and the
-   pill never does, as on the Console rail. The trailing facts keep their leading spaces. */
-.inbox-split-row-meta:has(> .cs-mark) {
-  display: flex;
-  align-items: center;
-}
-.inbox-split-row-meta:has(> .cs-mark) > * {
-  flex: none;
-  white-space: pre;
-}
-.inbox-split-row-meta:has(> .cs-mark) > strong {
-  flex: 0 1 auto;
+/* The item gives way with an ellipsis; its kind and position after it never do. Clipping the
+   whole line instead pushed them past the list's edge, out of sight and out of the panel. */
+.inbox-split-row-item {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.inbox-split-row-meta > .cs-mark {
-  margin-left: 6px;
+.inbox-split-row-kind {
+  flex: none;
+  white-space: pre;
+}
+.inbox-split-row.is-unread .inbox-split-row-title {
+  color: var(--fg);
+}
+/* The composer of a Reply or a Report (`InboxAnswer`), docked at the foot of the pane so it stays
+   in reach under a long body. */
+.inbox-split-pane .inbox-composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
 }
 .inbox-split-unread {
   flex: 0 0 auto;
@@ -45497,7 +45602,7 @@ button.vi { cursor: pointer; }
 .vi-sample .vi-status-line { width: 100%; }
 .vi-sample:has(.vi-edge) { display: block; height: 34px; background: var(--bg); border: 1px solid var(--border-soft); border-radius: 0 0 8px 8px; overflow: hidden; }
 .rh-scroll { overflow-x: auto; }
-.rh-out { font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 6px; white-space: nowrap; flex: none; }
+.rh-out { display: inline-block; max-width: 100%; font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 6px; overflow-wrap: anywhere; flex: none; }
 .rh-out.is-routed { color: var(--idle); background: color-mix(in oklab, var(--idle) 14%, transparent); }
 .rh-out.is-not { color: var(--muted); background: color-mix(in oklab, var(--neutral) 16%, transparent); }
 .rh-out.is-cancel { color: var(--attention); background: color-mix(in oklab, var(--attention) 14%, transparent); }
@@ -45511,11 +45616,18 @@ button.vi { cursor: pointer; }
 .rh-dialog-head strong { font-size: 14px; }
 .rh-dialog-head .dim { font-size: 12px; }
 .rh-dialog-head .btn { margin-left: auto; }
-.rh-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rh-table { width: 100%; min-width: 560px; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+/* The words heard get the widest column; the rest wrap inside theirs rather than squeezing it. */
+.rh-col-ago { width: 3.6rem; }
+.rh-col-heard { width: 40%; }
+.rh-col-matched { width: 18%; }
+.rh-col-rule { width: 16%; }
 .rh-table th { text-align: left; font: 600 10px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); padding: 7px 10px; border-bottom: 1px solid var(--border-soft); white-space: nowrap; }
 .rh-table td { padding: 7px 10px; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.4; }
 .rh-table tr:last-child td { border-bottom: none; }
 .rh-table td.rh-mono { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
+/* Decided by wraps inside its fixed column: "push-to-talk without a clear recipient · operator selection" never runs into Outcome. */
+.rh-table td.rh-mono.rh-rule { white-space: normal; overflow-wrap: anywhere; }
 .rh-table mark { background: color-mix(in oklab, var(--working) 20%, transparent); color: var(--fg); border-radius: 3px; padding: 0 3px; }
 .rh-table mark.is-miss { background: color-mix(in oklab, var(--attention) 20%, transparent); }
 .rh-table .rh-dropped { color: var(--muted); font: 11px var(--mono); margin-top: 2px; }
@@ -45567,6 +45679,25 @@ button.vi { cursor: pointer; }
 .vp-heard .rh-dialog { margin-top: 0; }
 .vp-heard .rh-scroll { max-height: 260px; overflow: auto; }
 .vp-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
+/* Recently heard needs the room: its words-heard column must not be squeezed. */
+.vp-stage.is-heard-step { width: min(940px, 100%); }
+/* A note the operator must not miss: bold, in the skin's attention colour (each skin tunes it for text contrast). */
+.vp-loud { margin: 0; padding: 10px 14px; border-radius: 10px; border: 2px solid var(--attention); background: color-mix(in oklab, var(--attention) 8%, var(--panel)); color: var(--fg); font-size: 14px; line-height: 1.45; }
+.vp-loud strong { color: var(--attention); font-weight: 800; }
+.vp-say.is-sequence { counter-reset: vp-seq; align-items: stretch; width: fit-content; margin-inline: auto; }
+.vp-say.is-sequence li { counter-increment: vp-seq; }
+.vp-say.is-sequence li > span { font-family: inherit; font-size: 13.5px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--fg); }
+.vp-say.is-sequence li::before { content: counter(vp-seq) "."; color: var(--muted); font: 600 13px var(--mono); min-width: 1.4em; }
+.vp-say li > b { color: var(--fg); font-weight: 600; font-size: 16px; }
+/* In a Push-to-talk sequence an action reads as one phrase with its label: "Release ⌘^⌥V". */
+.vp-say.is-sequence li > b { font-size: 13.5px; }
+.vp-listen { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-2); }
+.vp-listen-title { margin: 0; font: 600 10.5px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.vp-listen-now { margin: 0; line-height: 1.5; }
+.vp-listen-rows .kb-row { padding-inline: 0; }
+.vp-box-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vp-box-hint { color: var(--muted); font-size: 12px; }
+.vp-page kbd { font: 600 11.5px var(--mono); padding: 1px 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--panel); color: var(--fg); }
 
 /* Spend the gaps between controls once the five-segment readout has shed its labels. */
 .topbar[data-rung~="5"]:has(.vi-topbar) { column-gap: 4px; padding-right: 8px; }

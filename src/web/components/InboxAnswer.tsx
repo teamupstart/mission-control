@@ -20,7 +20,10 @@ type AnswerParts = { body: ReactNode; button: ReactNode };
  *
  * Every kind of answer is reduced to `AnswerParts` by one exhaustive switch, and the card's row
  * (`actionRow`, owned by the card) is drawn once below them, so no kind can leave out the card's
- * own controls. The draft and the send state stay here, so a keystroke re-renders this part of the
+ * own controls. The whole answer is the card's composer, docked at the foot of the inbox pane so
+ * it stays in reach under a long body. Mark read is the row's primary button until the box holds
+ * words; then the box's own button (Send reply, or Start a follow-up task) is, and `actionRow`
+ * is told so through `drafting`. The draft and the send state stay here, so a keystroke re-renders this part of the
  * card alone. Cmd+Enter typed in the box belongs to the box: it presses the box's own button
  * (`data-dialog-default-button`), which does nothing while the box is empty, and never marks the
  * item read behind it.
@@ -45,7 +48,8 @@ export function InboxAnswer({
   target: ReplyTarget;
   onReply: (text: string) => Promise<string | null>;
   onFollowUp: (text: string) => Promise<string | null>;
-  actionRow: (answer: ReactNode) => ReactNode;
+  /** The card's row, given the answer's own button and whether the box holds words. */
+  actionRow: (answer: ReactNode, drafting: boolean) => ReactNode;
 }): React.JSX.Element {
   const author = useReportAuthorIdentity(storedAuthor);
   const name = spokenNameLabel(author);
@@ -54,6 +58,8 @@ export function InboxAnswer({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const sendId = `${noun}-send-${useId()}`;
+  const drafting = draft.trim() !== "";
+  const sendClass = drafting ? "btn btn-primary" : "btn";
   // The dashboard clears the draft once a send is accepted; a refusal leaves it in the box.
   const run = (send: (text: string) => Promise<string | null>, text: string) => {
     setBusy(true);
@@ -142,7 +148,7 @@ export function InboxAnswer({
               action="reply"
               id={sendId}
               name={author}
-              className="btn"
+              className={sendClass}
               tooltip={`Send this reply to the agent as your message (Cmd+Enter in the reply box). It marks the ${noun} read`}
               disabled={busy || !draft.trim()}
               cardOpen
@@ -155,7 +161,7 @@ export function InboxAnswer({
               action="follow-up"
               id={sendId}
               name={author}
-              className="btn"
+              className={sendClass}
               tooltip={`Dispatch a new task in this ${noun}'s repository with your words and the ${noun} as context (Cmd+Enter in the box). It marks the ${noun} read once the task is dispatched`}
               disabled={busy || !draft.trim()}
               cardOpen
@@ -170,10 +176,10 @@ export function InboxAnswer({
   })();
 
   return (
-    <div className="agent-report-answer">
+    <div className="agent-report-answer inbox-composer">
       {parts.body}
       {failure && <p className="inbox-line inbox-error" role="alert">{failure}</p>}
-      {actionRow(parts.button)}
+      {actionRow(parts.button, drafting)}
     </div>
   );
 }

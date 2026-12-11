@@ -369,12 +369,14 @@ function escalationSummary(cause: RecoveryCause): string {
  * What happens to a pre-PR held-gap recovery or escalation while the editable-intent preview is on
  * (docs/plans/editable-intent, plan section 4c). Foreman asks the operator about the intent once per
  * episode before it escalates: with no Foreman card for the episode it files one in place of the
- * escalation; while any intent card is open it waits; after the operator's answer it escalates as
- * today, but only for a held verdict decided after that answer, so a Keep is followed by at least one
- * new verification first. A held-gap recovery is today's, except that it waits while the episode's
- * card is open. Every other decision,
- * and the preview off, proceeds unchanged. The attempt limit is not consulted here:
- * `decideShipShepherd` alone spends the budget.
+ * escalation, and while any intent card is open it waits. After the operator's answer (`kept` or
+ * `closed`) both go ahead as today, except that a held verdict the answer already covered (decided at
+ * or before it) waits out one quiet window from the answer. A Keep notice that reaches the session
+ * starts a new work cycle inside that window, which retires the covered verdict (`recoveryCause`), so
+ * the Keep is followed by a new verification rather than a repeat of its gaps or an escalation. A
+ * notice that failed starts nothing, and after the window the covered verdict recovers or escalates
+ * as today, so the gaps are never stranded. Every other decision, and the preview off, proceeds
+ * unchanged. The attempt limit is not consulted here: `decideShipShepherd` alone spends the budget.
  */
 export type IntentMismatchGate = "proceed" | "file" | "wait";
 
@@ -383,13 +385,16 @@ export function intentMismatchGate(
   /** The daemon's answer: `disabled` is the preview off, null an unread state. */
   read: { episodeKey: string; state: "none" | "open" | "kept" | "closed"; answeredAt: number | null } | "disabled" | null,
   previewOn: boolean,
+  /** The current time and the recovery quiet window, which a covered verdict waits out after an answer. */
+  timing: { now: number; quietMs: number },
 ): IntentMismatchGate {
   if (!previewOn || decision.reason !== "held_gaps" || read === "disabled") return "proceed";
+  const settlingAfterAnswer = (answeredAt: number | null) =>
+    answeredAt !== null && (decision.decision?.decidedAt ?? 0) <= answeredAt && timing.now - answeredAt < timing.quietMs;
   if (decision.kind === "recover") {
-    // Only an open card for this episode holds the gaps. An answered card does not: a Keep whose
-    // notice reached the session starts a new work cycle, which retires this verdict's recovery, and
-    // one whose notice failed leaves the recovery as the gaps' way to the session.
-    return read !== null && read.episodeKey === decision.episodeKey && read.state === "open" ? "wait" : "proceed";
+    // Only this episode's card holds the gaps; an unread state or another episode's is today's recovery.
+    if (read === null || read.episodeKey !== decision.episodeKey || read.state === "none") return "proceed";
+    return read.state === "open" || settlingAfterAnswer(read.answeredAt) ? "wait" : "proceed";
   }
   // Unread, or the daemon already sees another episode: decide nothing this pass.
   if (read === null || read.episodeKey !== decision.episodeKey) return "wait";
@@ -398,7 +403,7 @@ export function intentMismatchGate(
     case "open": return "wait";
     case "kept":
     case "closed":
-      return read.answeredAt === null || (decision.decision?.decidedAt ?? 0) > read.answeredAt ? "proceed" : "wait";
+      return settlingAfterAnswer(read.answeredAt) ? "wait" : "proceed";
   }
 }
 

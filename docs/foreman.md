@@ -560,13 +560,16 @@ SQLite, so a restart of either process changes nothing.
   is a card the daemon would not take; the next verification that finds the intent stale asks again.
 - **Budget spent.** Where a pre-PR held-gap recovery would escalate after its three attempts,
   Foreman reads the state first. With `none` it drafts and files the card with trigger
-  `budget_spent` instead of escalating. With `open` it waits. With `kept` or `closed` it escalates
-  as before, but only for a held verdict decided after your answer, so a Keep is always followed
-  by one more verification. The three-attempt budget itself is unchanged.
+  `budget_spent` instead of escalating; a card the daemon will not take escalates as before. With
+  `open` it waits. With `kept` or `closed` it escalates as before. The three-attempt budget itself
+  is unchanged.
 - **Held-gap recovery.** A recovery that would send held gaps waits while the episode's intent
-  card is open. After your answer it is unchanged: a Keep notice that reaches the session starts a
-  new work cycle, which retires the answered verdict's recovery, and one that fails leaves the
-  recovery to deliver the gaps.
+  card is open.
+- **After your answer.** A held verdict your answer already covered waits out one recovery quiet
+  window from the answer, for both recovery and escalation. A Keep notice that reaches the session
+  starts a new work cycle in that window, which retires the covered verdict, so a Keep is followed
+  by a new verification rather than a repeat of its gaps. A notice that failed starts nothing, and
+  after the window the covered verdict recovers or escalates as before.
 
 A failed draft does not lose the question: the card is filed with the current intent in the box.
 What the operator's answers do is described under

@@ -1434,13 +1434,10 @@ async function fileIntentMismatchCard(
 }
 
 /**
- * The mismatch gate in front of a pre-PR held-gap delivery (plan section 4c). With the preview on,
- * Foreman asks the operator about the intent once per episode before it escalates a spent budget:
- * `none` drafts and files the card in place of the escalation, `open` waits for the answer, and after
- * an answer (`kept` or `closed`) the escalation goes ahead as today, but only for a held verdict
- * newer than the answer, so a Keep is followed by at least one new verification first. A held-gap
- * recovery waits while the episode's card is open. The
- * recovery budget itself is untouched. True when the delivery goes ahead.
+ * The mismatch gate in front of a pre-PR held-gap delivery (plan section 4c; the rules are
+ * `intentMismatchGate`'s). With the preview on, `none` drafts and files the card in place of a
+ * spent-budget escalation; a filing the daemon will not take lets the escalation go ahead, as the
+ * preview off would. The recovery budget itself is untouched. True when the delivery goes ahead.
  */
 async function heldGapDeliveryProceeds(
   client: ForemanClient,
@@ -1453,7 +1450,8 @@ async function heldGapDeliveryProceeds(
   // there is no intent episode a card could be filed for.
   if (!previews.editableIntent || decision.reason !== "held_gaps" || decision.episodeKey === null) return true;
   const read = await client.intentMismatch(session.id).catch(() => null);
-  const gate = intentMismatchGate(decision, read, previews.editableIntent);
+  const gate = intentMismatchGate(decision, read, previews.editableIntent,
+    { now: Date.now(), quietMs: cfg.shipRecoveryMinutes * 60_000 });
   if (gate !== "file" || read === null || read === "disabled" || decision.kind !== "escalate") return gate === "proceed";
   const [goal, window] = await Promise.all([
     client.goal(session.id).catch(() => null),
@@ -1461,9 +1459,8 @@ async function heldGapDeliveryProceeds(
   ]);
   const intent = resolvedSessionIntent(goal);
   if (!intent || intent.episodeKey !== read.episodeKey || !window || window.unavailable) return false;
-  await fileIntentMismatchCard(client, cfg, session, intent, "budget_spent",
-    decision.summary, (decision.decision?.gaps ?? []).map(intentGapLine), window.messages);
-  return false;
+  return await fileIntentMismatchCard(client, cfg, session, intent, "budget_spent",
+    decision.summary, (decision.decision?.gaps ?? []).map(intentGapLine), window.messages) === "not-asked";
 }
 
 /**

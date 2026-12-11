@@ -3193,7 +3193,10 @@ async function runIntentStalePass(opts: {
     if (p === "/api/sessions/s1/intent/mismatch") {
       if (!opts.preview) return { status: 404, json: { error: "This feature is disabled.", feature: "editable-intent" } };
       if (_req.method === "POST") {
-        if (opts.filingRefused) return { status: 500, json: { error: "the card could not be stored" } };
+        if (opts.filingRefused) {
+          settledAt = Date.now();
+          return { status: 500, json: { error: "the card could not be stored" } };
+        }
         settledAt = Date.now();
         return { status: 201, json: { reviewId: "review-mismatch" } };
       }
@@ -3307,6 +3310,15 @@ test("a spent held-gap budget files one budget_spent card in place of the escala
   assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
   assert.equal(body.proposedIntent, "make the lexer retry on a 500");
   assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, `nothing escalated or spent\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+});
+
+test("a spent budget whose card the daemon will not take escalates, as the preview off would", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", plainHold: true, budgetSpent: true, filingRefused: true });
+  assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 1, out);
+  const claims = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim");
+  assert.equal(claims.length, 1, `the escalation is not held on the refusal\n${out}`);
+  assert.equal((claims[0]!.body as { attempt: number }).attempt, 4);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
 

@@ -12505,8 +12505,13 @@ export class Registry extends EventEmitter {
       },
       publish: () => {
         this.goals.set(key, goal);
-        this.syncSessionsForGoal(key);
-        adoptions?.publish();
+        // The adoptions are already committed: a session listener that throws must not keep the
+        // runs that adopted them from being published.
+        try {
+          this.syncSessionsForGoal(key);
+        } finally {
+          adoptions?.publish();
+        }
       },
     };
   }

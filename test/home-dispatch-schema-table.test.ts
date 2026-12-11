@@ -41,7 +41,7 @@ const launchSection = {
 };
 const intentGoal = { noteKey: "agent:s1", objective: "Ship the parser", objectiveVersion: 2 };
 const intentRun = {
-  runId: "run-1", workflowName: "Review", status: "waiting_for_session", repoRoot: "/repo", frozen: true,
+  runId: "run-1", workflowName: "Review", status: "waiting_for_session", repoRoot: "/repo", frozen: true, intentState: "frozen",
   reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true, adoptions: 0,
 };
 const intentChange = { id: 1, objectiveVersion: 2, objective: "Ship the parser", origin: "operator_edit", actor: "mctl", clicked: true, createdAt: 1 };

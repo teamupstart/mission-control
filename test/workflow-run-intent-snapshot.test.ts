@@ -2941,6 +2941,8 @@ test("an intent is applied only to a live run that froze its own", async (t) => 
   const original = h.creation();
   db.prepare("UPDATE workflow_runs SET intent_json = NULL, run_criteria_json = NULL WHERE id = ?").run(h.runId);
   assert.equal(h.store.getRun(h.runId)?.intentState, "never_frozen");
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", h.store)!.runs,
+    [{ runId: h.runId, frozen: false, intentState: "never_frozen" }]);
   assert.deepEqual(h.store.adoptRunIntent(h.runId, { intent: next, changeId: null, actor: "human", surface: null }),
     { ok: false, reason: "not_frozen" });
   h.registry.applyIntentChange("adopt-refusals", {
@@ -2955,6 +2957,10 @@ test("an intent is applied only to a live run that froze its own", async (t) => 
   assert.equal(h.store.adoptRunIntent(h.runId, { intent: next, changeId: null, actor: "human", surface: null }).ok, true);
   db.prepare("UPDATE workflow_run_intent_adoptions SET criteria_json = ? WHERE run_id = ?").run(original.run_criteria_json, h.runId);
   assert.equal(h.store.getRun(h.runId)?.intentState, "unreadable");
+  // A damaged run is neither a legacy run nor current: it says so, and refuses an adoption for its own reason.
+  assert.deepEqual(h.manager.adoptIntent(h.runId, 2, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.unreadable });
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", h.store)!.runs,
+    [{ runId: h.runId, frozen: false, intentState: "unreadable", behind: false, canApply: false }]);
   db.prepare("UPDATE workflow_run_intent_adoptions SET criteria_json = NULL WHERE run_id = ?").run(h.runId);
   assert.equal(h.store.getRun(h.runId)?.intentState, "frozen");
 
@@ -3068,7 +3074,49 @@ test("the intent read's runs satisfy the mctl read contract", async (t) => {
   const read = HomeDispatchIntentReadSchema.parse(readSessionIntent(h.registry, "adopt-read-contract", h.store));
   assert.deepEqual(read.runs, [{
     runId: h.runId, workflowName: "Intent workflow adopt-read-contract", status: "waiting_for_session",
-    repoRoot: read.runs[0]!.repoRoot, frozen: true, reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true,
-    adoptions: 0,
+    repoRoot: read.runs[0]!.repoRoot, frozen: true, intentState: "frozen", reviewingVersion: 1, liveVersion: 2, behind: true,
+    canApply: true, adoptions: 0,
   }]);
+});
+
+test("a session listener that throws cannot keep an applied intent off the run's summary", async (t) => {
+  const h = await adoptionHarness(t, "adopt-publish-throws");
+  assert.equal(h.store.runSummary(h.runId)?.intentAdoptionSequence, undefined, "a run with no adoption carries none");
+  const published: Array<number | undefined> = [];
+  let thrown = 0;
+  const off = h.registry.subscribe((event) => {
+    if (event.type === "session_upsert" && thrown++ === 0) throw new Error("a session listener failed");
+    if (event.type === "workflow_run_upsert" && event.run.id === h.runId) published.push(event.run.intentAdoptionSequence);
+  });
+  t.after(off);
+  const edited = editIntent(h.registry, "adopt-publish-throws", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human);
+  assert.equal(edited.ok, true);
+  assert.ok(thrown > 0, "the session listener never ran");
+  assert.deepEqual(published, [1], "the run that adopted the intent was not published");
+  assert.equal(h.store.runSummary(h.runId)?.intentAdoptionSequence, 1);
+});
+
+test("a round is judged against the intent it began with, and an adoption applies from the next round", async (t) => {
+  const h = await adoptionHarness(t, "adopt-round-pin");
+  const edited = editIntent(h.registry, "adopt-round-pin", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human);
+  assert.equal(edited.ok, true);
+  // Written after round 1 was reserved: every segment of round 1 keeps version 1, round 2 on reads version 2.
+  assert.equal(h.store.listRunIntentAdoptions(h.runId)[0]?.afterRound, 1);
+  const round1 = h.store.getRunForRound(h.runId, 1)!;
+  assert.equal(round1.intent?.rawGoal, ASK_V1);
+  assert.equal(round1.intent?.intentSource?.objectiveVersion, 1);
+  assert.equal(round1.intentAdoption, undefined);
+  assert.ok(round1.criteria, "round 1 keeps the criteria its intent was compacted to");
+  const round2 = h.store.getRunForRound(h.runId, 2)!;
+  assert.equal(round2.intent?.rawGoal, ASK_V2);
+  assert.equal(round2.intentAdoption?.sequence, 1);
+  assert.deepEqual(h.store.getRunForRound(h.runId, 2)?.intent, h.store.getRun(h.runId)?.intent);
+
+  // A second adoption after round 2 began leaves round 2 on version 2.
+  await h.repair(2);
+  assert.equal(editIntent(h.registry, "adopt-round-pin", { objective: ASK_V3, expectedObjectiveVersion: 2 }, human).ok, true);
+  assert.equal(h.store.getRunForRound(h.runId, 2)?.intent?.rawGoal, ASK_V2);
+  assert.equal(h.store.getRunForRound(h.runId, 3)?.intent?.rawGoal, ASK_V3);
+  const round3 = await h.repair(3);
+  assert.equal(round3.primaryGoal.rawPrompt, ASK_V3);
 });

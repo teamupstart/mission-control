@@ -5314,6 +5314,12 @@ export interface WorkflowRunSummary {
    * single-repo session's markup is unchanged.
    */
   repoRoot?: string | null;
+  /**
+   * The newest intent the operator applied to the run (editable intent, phase 3), by its sequence.
+   * Absent when none was, so a run with no adoption costs nothing; a surface that reads the run's
+   * intent rereads when it moves.
+   */
+  intentAdoptionSequence?: number;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */

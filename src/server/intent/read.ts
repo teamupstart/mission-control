@@ -61,6 +61,7 @@ function liveIntentRuns(
       status: run.status,
       repoRoot: summary?.repoRoot ?? null,
       frozen: run.intentState === "frozen" && !!run.intent,
+      intentState: run.intentState ?? "never_frozen",
       ...currency,
       canApply: currency.canApply && flagOn,
       adoptions: workflows.listRunIntentAdoptions(run.id).length,

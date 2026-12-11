@@ -134,6 +134,16 @@ test("an approved intent reaches the live run, and one made with no click waits 
   expect((await probe()).run.intent?.intentSource?.objectiveVersion).toBe(2);
   await shoot(detail, "intent-tab-behind");
 
+  // A second window keeps the session's Intent tab open while the Runs page applies the intent.
+  const other = await dashboard.context().newPage();
+  await other.setViewportSize({ width: 1600, height: 1100 });
+  await other.goto(`${daemon.baseURL}/`);
+  await other.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  const otherDetail = other.locator(".console-detail");
+  await otherDetail.getByRole("tablist", { name: "Session detail" }).getByRole("tab").nth(1).click();
+  const otherRuns = otherDetail.getByRole("region", { name: "Workflow runs" });
+  await expect(otherRuns.getByRole("status")).toContainText("reviews version 2, behind version 3.");
+
   // The Runs page says the same, and its Apply to this run adopts version 3.
   await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
   await dashboard.getByRole("tab", { name: /^Intent/ }).click();
@@ -145,6 +155,10 @@ test("an approved intent reaches the live run, and one made with no click waits 
   await versions.getByRole("button", { name: "Apply to this run" }).click();
   await expect(versions).toContainText("Reviews intent v3");
   await expect(versions.getByRole("status")).toHaveCount(0);
+  // The other window's Intent tab rereads on its own: no Behind state, no Apply to this run.
+  await expect(otherRuns.getByRole("status")).toContainText("reviews version 3, the current intent. You applied 2 later intents to it.");
+  await expect(otherRuns.getByRole("button", { name: "Apply to this run" })).toHaveCount(0);
+  await other.close();
   await versions.getByText("Intent adoptions", { exact: true }).click();
   const listed = versions.locator(".wf-run-adoptions li");
   await expect(listed).toHaveCount(2);

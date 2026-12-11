@@ -5,6 +5,7 @@ import {
   type WorkflowHumanDecision,
   type WorkflowRun,
   type WorkflowRunIntentCurrency,
+  type WorkflowRunIntentState,
   type WorkflowRunStatus,
   type WorkflowSteeringNote,
 } from "./workflow.ts";
@@ -104,6 +105,11 @@ export interface SessionIntentRun extends WorkflowRunIntentCurrency {
   repoRoot: string | null;
   /** False for a run created before intents were frozen: it reads the live intent and never adopts. */
   frozen: boolean;
+  /**
+   * The run's intent state: `never_frozen` for a run created before intents were frozen, and
+   * `unreadable` for one whose frozen intent cannot be read, which reviews nothing and adopts nothing.
+   */
+  intentState: WorkflowRunIntentState;
   /** How many later intents the operator applied to this run. */
   adoptions: number;
   /** The decisions on record in the run's intent snapshot, newest last, read-only. */
@@ -131,6 +137,7 @@ export const INTENT_ADOPT_ERRORS = {
   noRun: "no such workflow run",
   finished: "This run has finished, so it cannot adopt a new intent.",
   notFrozen: "This run was created before intents were frozen, so it reads the live intent and adopts nothing.",
+  unreadable: "This run's frozen intent cannot be read, so it cannot adopt a new intent. Start a new run.",
   noConversation: "This run's conversation cannot be read right now, so its intent was not applied.",
   stale: "The intent changed since you opened it. Review the current version and try again.",
   current: "This run already reviews the current intent.",

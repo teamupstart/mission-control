@@ -286,7 +286,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/tasks/:taskId/intent": json({
     goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [],
     runs: [{
-      runId: "run-1", workflowName: "Review", status: "waiting_for_session", repoRoot: "/repo", frozen: true,
+      runId: "run-1", workflowName: "Review", status: "waiting_for_session", repoRoot: "/repo", frozen: true, intentState: "frozen",
       reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true, adoptions: 0,
     }],
   }),

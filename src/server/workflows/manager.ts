@@ -1928,6 +1928,7 @@ export class WorkflowManager {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, status: 404, error: INTENT_ADOPT_ERRORS.noRun };
     if (runIsTerminal(run)) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.finished };
+    if (run.intentState === "unreadable") return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.unreadable };
     if (run.intentState !== "frozen" || !run.intent) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.notFrozen };
     const binding = this.store.getBinding(run.bindingId);
     const session = binding?.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
@@ -6211,6 +6212,60 @@ export class WorkflowManager {
     return false;
   }
 
+  /**
+   * Whether the operator applied an intent to this run after its last full review (editable
+   * intent, phase 3). Such an adoption is new work for every judge, so an Inspector-only repair
+   * cannot settle it: the head that repair waits for starts a full round instead.
+   */
+  private adoptionAwaitsFullReview(run: WorkflowRun): boolean {
+    const adoption = run.intentAdoption;
+    if (!adoption) return false;
+    const lastFull = this.store.listSubmissions(run.id).findLast((submission) => submission.mode !== "inspector_only");
+    return !!lastFull && adoption.afterRound >= lastFull.round;
+  }
+
+  /**
+   * The full round an Inspector-only wait takes instead when an intent was applied since the last
+   * full review: the operator's **Restart full workflow** without its confirmation, keyed by the
+   * adoption so one adoption opens one round.
+   */
+  private async restartFullForAdoptedIntent(
+    run: WorkflowRun,
+    binding: WorkflowBinding,
+    latest: WorkflowSubmission,
+    headSha: string | null,
+    now: number,
+  ): Promise<void> {
+    if (latest.round > run.maxRepairRounds) {
+      this.store.blockForRoundLimit(run, now);
+      this.publishRun(run.id);
+      return;
+    }
+    const adoption = run.intentAdoption!;
+    const created = this.store.createRepairSubmission({
+      id: randomUUID(),
+      runId: run.id,
+      round: latest.round + 1,
+      triggerSource: "session" satisfies WorkflowTriggerSource,
+      triggerKey: `adoption:${run.id}:${adoption.sequence}:restart-full`,
+      context: {},
+      evidence: {},
+      now,
+    });
+    if (created.idempotent && created.submission.status !== "capturing") return;
+    if (!created.idempotent) {
+      this.store.setRunCheckBudgetEpoch(run.id, created.submission.round, now);
+      this.store.appendEvent(run.id, "inspector_only_abandoned_for_adopted_intent", {
+        adoptionSequence: adoption.sequence,
+        objectiveVersion: adoption.objectiveVersion,
+        headSha,
+        submissionId: created.submission.id,
+      }, now);
+    }
+    this.publishRun(run.id);
+    await this.captureAndActivate(binding, created.run, created.submission, latest.evidenceFingerprint, false);
+  }
+
   private async priorInspectorHeads(runId: string, root: string | null | undefined): Promise<Set<string>> {
     const resolve = this.options.resolveCommit ?? resolveCapturedCommit;
     return new Set(await Promise.all(this.store.listSubmissions(runId)
@@ -6660,8 +6715,16 @@ export class WorkflowManager {
         if (ledger.headSha !== newHead
           || loadInspectorComments(state.prKey!).some((row) => row.status !== "resolved")
           || (ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== newHead)) return;
+        if (this.adoptionAwaitsFullReview(run)) {
+          await this.restartFullForAdoptedIntent(run, binding, submission, newHead, now);
+          return;
+        }
       } else {
         if (priorHeads.has(newHead)) return;
+        if (this.adoptionAwaitsFullReview(run)) {
+          await this.restartFullForAdoptedIntent(run, binding, submission, newHead, now);
+          return;
+        }
         if (submission.round > run.maxRepairRounds) {
           this.transitionInspectorGate(
             run,
@@ -9128,7 +9191,8 @@ export class WorkflowManager {
       // caller resolved some time ago, and the frozen intent is read here rather than passed
       // in so a resumed capture and a first one review against the same ask.
       freezeLocalPlanSubmission(this.registry, this, binding, submission);
-      const runRow = this.store.getRun(run.id) ?? run;
+      // As the round reviews it: an intent applied after this round was reserved waits for the next.
+      const runRow = this.store.getRunForRound(run.id, submission.round) ?? run;
       /*
        * A run whose frozen basis cannot be read is refused, not quietly reverted.
        *
@@ -9527,10 +9591,11 @@ export class WorkflowManager {
       // have compacted and frozen the criteria in between, and reusing the stale null would
       // start a second compaction the claim below is meant to prevent.
       /*
-       * The intent this capture is judged against is the one the run held when it began. An
-       * operator may apply a newer one while git runs (editable intent, phase 3); this round then
-       * finishes against the intent it captured, reads none of the new adoption's criteria and
-       * freezes none onto it. The next round compacts the new intent.
+       * The intent this capture is judged against is the one its round began with (`getRunForRound`
+       * above). An operator may apply a newer one while git runs, or while an earlier segment of
+       * this round ran (editable intent, phase 3); this round then finishes against its own intent,
+       * reads none of the new adoption's criteria and freezes none onto it. The next round
+       * compacts the new intent.
        */
       const adoptionSequence = runRow.intentAdoption?.sequence ?? 0;
       const criteriaClaimKey = `${run.id}:${adoptionSequence}`;

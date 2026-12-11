@@ -462,6 +462,8 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          -- reader has to know that '' means "ask the session", and so a run whose session
          -- has gone still names the repository it reviewed.
          COALESCE(NULLIF(b.repo_root, ''), b.session_repo_root) AS run_repo_root,
+         (SELECT MAX(a.sequence) FROM workflow_run_intent_adoptions a WHERE a.run_id = r.id)
+           AS intent_adoption_sequence,
          d.id AS workflow_id, d.name AS workflow_name, v.version AS workflow_version,
          COALESCE((
            SELECT MAX(s.round) FROM workflow_submissions s WHERE s.run_id = r.id
@@ -5717,16 +5719,29 @@ export class WorkflowStore {
    * intent and criteria in place of the creation columns (editable intent, phase 3). A row with no
    * adoption comes back untouched, so such a run parses exactly as it did before adoptions existed.
    */
-  private withIntentAdoption(row: unknown): unknown {
+  private withIntentAdoption(row: unknown, round?: number): unknown {
     const id = row && typeof row === "object" ? (row as { id?: unknown }).id : undefined;
     if (typeof id !== "string") return row;
     const adoption = this.db.prepare(
       `SELECT intent_json AS adopted_intent_json, criteria_json AS adopted_criteria_json,
               sequence AS adoption_sequence, objective_version AS adoption_objective_version,
               after_round AS adoption_after_round, created_at AS adoption_created_at
-         FROM workflow_run_intent_adoptions WHERE run_id = ? ORDER BY sequence DESC LIMIT 1`,
-    ).get(id);
+         FROM workflow_run_intent_adoptions WHERE run_id = ? AND after_round < ?
+        ORDER BY sequence DESC LIMIT 1`,
+    ).get(id, round ?? Number.MAX_SAFE_INTEGER);
     return adoption ? { ...(row as object), ...adoption } : row;
+  }
+
+  /**
+   * A run as one round reviews it (editable intent, phase 3): its intent is the newest adoption
+   * written before that round was reserved, or the one it was created with. Every capture of a
+   * round reads this, so a continuation segment captured after an adoption still judges the intent
+   * its round began with, and the adoption applies from the next round on.
+   */
+  getRunForRound(id: string, round: number): WorkflowRun | null {
+    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    if (!row) return null;
+    try { return parseWorkflowRunRow(this.withIntentAdoption(row, round)); } catch (error) { diagnose(error); return null; }
   }
 
   /** Every later intent the operator applied to a run, oldest first. */
@@ -6284,6 +6299,10 @@ export class WorkflowStore {
         // session reviews.
         ...(typeof row.run_repo_root === "string" && row.run_repo_root
           ? { repoRoot: row.run_repo_root }
+          : {}),
+        // Spread too: absent is a run no intent was applied to, which is nearly every run.
+        ...(row.intent_adoption_sequence != null
+          ? { intentAdoptionSequence: Number(row.intent_adoption_sequence) }
           : {}),
         status: run.status,
         phase: run.currentPhase,

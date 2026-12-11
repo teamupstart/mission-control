@@ -475,6 +475,9 @@ function IntentRuns({
 /** What one run banner says about the intent its next round is judged against. */
 function intentRunSentence(run: SessionIntentRun): string {
   const name = run.workflowName;
+  if (run.intentState === "unreadable") {
+    return `${name}'s frozen intent cannot be read, so it is not reviewing the current intent and cannot adopt it. Start a new run.`;
+  }
   if (!run.frozen) return `${name} was created before intents were frozen. It reads the current intent at each round.`;
   const reviewing = run.reviewingVersion === null ? "the intent it started with" : `version ${run.reviewingVersion}`;
   const adopted = run.adoptions > 0 ? ` You applied ${run.adoptions === 1 ? "one later intent" : `${run.adoptions} later intents`} to it.` : "";

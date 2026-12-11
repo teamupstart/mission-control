@@ -668,6 +668,7 @@ export const HomeDispatchIntentRunSchema = z.object({
   status: z.enum(WORKFLOW_RUN_STATUSES),
   repoRoot: z.string().nullable(),
   frozen: z.boolean(),
+  intentState: z.enum(["frozen", "never_frozen", "unreadable"]),
   reviewingVersion: z.number().int().nonnegative().nullable(),
   liveVersion: z.number().int().nonnegative().nullable(),
   behind: z.boolean(),

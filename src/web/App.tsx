@@ -2936,11 +2936,11 @@ export function App(): React.JSX.Element {
    * whose memo compares the link handler by identity, so a new one per App render re-parsed
    * every open question on every SSE frame.
    */
-  const openSessionPathOnFleet = useCallback((sessionId: string, path: string): void => {
+  const openSessionPathOnFleet = useCallback((sessionId: string, path: string, line?: number | null): void => {
     navigate({ page: "fleet" }, (allowed) => {
       if (!allowed) return;
       setFilter("");
-      openSessionPath(sessionId, path);
+      openSessionPath(sessionId, path, line);
     });
   }, [navigate, openSessionPath]);
 

@@ -233,7 +233,7 @@ export function AttentionInbox({
    */
   files?: SessionFilesController;
   /** Open one checkout file in the session's Files tab. The inbox closes first, like every deep link. */
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
 }): React.JSX.Element {
@@ -293,9 +293,9 @@ export function AttentionInbox({
   const pathsLinkable = Boolean(onOpenPath);
   const openPathAndLeave = useMemo(
     () => pathsLinkable
-      ? (sessionId: string, path: string) => {
+      ? (sessionId: string, path: string, line?: number | null) => {
           closeRef.current();
-          openPathRef.current?.(sessionId, path);
+          openPathRef.current?.(sessionId, path, line);
         }
       : undefined,
     [pathsLinkable],
@@ -548,12 +548,15 @@ function InboxReviewCards({
   initialQuestionId?: string;
   questionTitleRef: Ref<HTMLHeadingElement>;
   files?: SessionFilesController;
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
 }): React.JSX.Element {
   const checkoutPaths = useWorkspacePaths(files, session.id, Boolean(session.cwd && onOpenPath));
   const sessionId = session.id;
   // Stable while the handler and session are, for `Markdown`'s memo - see `openPathAndLeave`.
-  const openSessionFile = useCallback((path: string) => onOpenPath?.(sessionId, path), [onOpenPath, sessionId]);
+  const openSessionFile = useCallback(
+    (path: string, line?: number | null) => onOpenPath?.(sessionId, path, line),
+    [onOpenPath, sessionId],
+  );
   const openPath = onOpenPath ? openSessionFile : undefined;
   // No `onMovedToChat`: a question moved to chat is settled like any other submit, so the inbox
   // moves on to the next item instead of leaving for the conversation, and closes only when
@@ -707,7 +710,7 @@ function InboxItem({
   onDismiss: () => void;
   onReplyBox?: (sessionId: string, present: boolean) => void;
   files?: SessionFilesController;
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */

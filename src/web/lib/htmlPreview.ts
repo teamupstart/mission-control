@@ -17,7 +17,8 @@ import { workspaceAssetPath } from "./workspaceLinks.ts";
  *   document's own `<script>` is blocked by the hash allowlist, not by the sandbox.
  * - No `allow-same-origin`, ever. The pair `allow-scripts allow-same-origin` would let a
  *   previewed page reach into the dashboard origin and undo the whole boundary.
- * - Every non-fragment navigation is claimed by the parent (see `PREVIEW_LINK_SCRIPT`).
+ * - Every non-fragment navigation, and every `#checkout:` fragment, is claimed by the parent
+ *   (see `PREVIEW_LINK_SCRIPT`).
  *
  * A caller may not weaken any of this for its own documents. Scouts in particular must not
  * relax it to make an archived report render: an archive is untrusted input that may have
@@ -153,6 +154,11 @@ const PREVIEW_COMMENT_STYLE = `html.mission-comment-mode,html.mission-comment-mo
  * the bridge so Chromium cannot replace the sandboxed srcdoc with an empty document; an
  * empty fragment preserves the browser's conventional scroll-to-top behavior explicitly.
  *
+ * The one fragment that is posted up is `#checkout:<path>` (`CHECKOUT_FRAGMENT_PREFIX`): the
+ * form a managed plan's HTML uses to name a checkout file, such as a mock-up, outside its
+ * bundle. It is a fragment so plan save and archives accept it unchanged (an archived copy is a
+ * harmless dead anchor), and a parent with a session behind it opens the file it names.
+ *
  * `composedPath` rather than `target.closest`, because a click inside an open shadow root
  * retargets to the host and a missed anchor here is not a dead link - it is the default
  * navigation going through, which is the white pane again.
@@ -162,8 +168,8 @@ const PREVIEW_COMMENT_STYLE = `html.mission-comment-mode,html.mission-comment-mo
  * companion artifact, leaving every unclaimed link inert.
  */
 const PREVIEW_LINK_MESSAGE = "mission:file-preview-link";
-const PREVIEW_LINK_SCRIPT = `document.addEventListener("click",event=>{const origin=event.composedPath()[0];const anchor=origin instanceof Element?origin.closest("a[href]"):null;if(!anchor)return;const href=anchor.getAttribute("href");if(!href)return;event.preventDefault();if(href.startsWith("#")){const raw=href.slice(1);if(!raw){scrollTo({top:0});return}let id=raw;try{id=decodeURIComponent(raw)}catch{}(document.getElementById(id)||[...document.getElementsByName(id)].find(target=>target instanceof HTMLAnchorElement))?.scrollIntoView();return}parent.postMessage({type:"${PREVIEW_LINK_MESSAGE}",href},"*")},true)`;
-const PREVIEW_LINK_SCRIPT_HASH = "0DQ6IkD0vFcUQsY+X6LP861dP2RW9HXIVdbSAi5MkBk=";
+const PREVIEW_LINK_SCRIPT = `document.addEventListener("click",event=>{const origin=event.composedPath()[0];const anchor=origin instanceof Element?origin.closest("a[href]"):null;if(!anchor)return;const href=anchor.getAttribute("href");if(!href)return;event.preventDefault();if(href.startsWith("#")&&!href.startsWith("#checkout:")){const raw=href.slice(1);if(!raw){scrollTo({top:0});return}let id=raw;try{id=decodeURIComponent(raw)}catch{}(document.getElementById(id)||[...document.getElementsByName(id)].find(target=>target instanceof HTMLAnchorElement))?.scrollIntoView();return}parent.postMessage({type:"${PREVIEW_LINK_MESSAGE}",href},"*")},true)`;
+const PREVIEW_LINK_SCRIPT_HASH = "QhUeP8U27uuSO9D4Fhbiti7i5RIzIM/YpVIS0LYXvP0=";
 
 /**
  * The fourth bridge: find inside the preview, over the text a reader can actually see.

@@ -8,7 +8,7 @@ import { openDb } from "../db.ts";
 import { STATE_DIR } from "../config.ts";
 import { resolveRepoRoot } from "../repos.ts";
 import { getSkillsConfig, skillsConfigProblem } from "../skills/config.ts";
-import { validateStaticReportHtml } from "../archives/html.ts";
+import { checkoutLinksAsFragments, validateStaticReportHtml } from "../archives/html.ts";
 import { describeCommandFailure, run } from "../util/exec.ts";
 import { resolveRoots } from "../archives/checkout.ts";
 import { scoutRepoSlots } from "../scouts/repos.ts";
@@ -190,6 +190,32 @@ export async function authorizePlan(authority: PlanAuthority, id: string): Promi
   if (row(id).repo_key !== (await planRepository(authority)).repoKey) throw new PlanStoreError("Plan belongs to a different repository", 403);
 }
 
+/**
+ * The save request with each HTML page's plain links to checkout files stored as `#checkout:`
+ * fragments (`checkoutLinksAsFragments`), so a plan can link its mock-ups as ordinary relative
+ * paths while its pages stay bundle-only for validation and archiving. A bare name is linked
+ * when `checkout` holds that file at its root. Deterministic for a given checkout, so a retried
+ * request hashes the same; Markdown and CSS are untouched.
+ */
+function withCheckoutLinksAsFragments(input: SavePlanInput, checkout: string): SavePlanInput {
+  const bundle = new Set(input.files.map((file) => file.name));
+  // Only ever a single path segment (the caller passes bare names), so it cannot leave the
+  // checkout; whether it is listed is the dashboard's question when the link is clicked.
+  const rootFileExists = (name: string): boolean => {
+    try {
+      return lstatSync(path.join(checkout, name)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  return {
+    ...input,
+    files: input.files.map((file) => /\.(html|svg)$/.test(file.name)
+      ? { ...file, content: checkoutLinksAsFragments(file.content, bundle, rootFileExists).html }
+      : file),
+  };
+}
+
 function validateFiles(input: SavePlanInput): void {
   const names = new Set<string>();
   let total = 0;
@@ -263,7 +289,7 @@ const PLAN_TRACKED_CHECK_TIMEOUT_MS = 30_000;
 /** Saves never approve, publish, stage Git, or satisfy task dependencies. */
 export async function savePlan(authority: PlanAuthority, request: SavePlanInput, hooks: SavePlanHooks = {}): Promise<ManagedPlanRevision> {
   authority = { ...authority, checkout: realpathSync(authority.checkout) };
-  const input = SavePlanInputSchema.parse(request);
+  const input = withCheckoutLinksAsFragments(SavePlanInputSchema.parse(request), authority.checkout);
   validateFiles(input);
   const context = await planContext(authority);
   if (await resolveRepoRoot(authority.checkout) !== context.repoRoot) throw new PlanStoreError("Checkout does not belong to the authorized repository", 403);

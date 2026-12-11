@@ -39,7 +39,11 @@ apply only to plans owned by this Mission Control workflow.
 2. Author `plan.md` and a self-contained static `plan.html` rendering in memory. Markdown is
    authoritative. Inline CSS, SVG, and data images; no scripts or external requests. Keep
    headings, tables, and diagrams consistent, support light/dark via `prefers-color-scheme`
-   and contain wide content.
+   and contain wide content. To link a file in the checkout, such as a mock-up in
+   `docs/mockups/`, use its checkout-relative path: `[label](docs/mockups/x.html)` in the
+   Markdown and `<a href="docs/mockups/x.html">` in the HTML. `save_plan` stores the HTML link
+   as `#checkout:docs/mockups/x.html` so archives stay valid, and the plan reader previews the
+   file from either document. Any other relative link must name a bundle file.
 3. Call `save_plan` with `repoSlot`, a new UUID `requestId`, a kebab-case `slug`,
    `expectedRevision: 0`, and `files: [{name, content}, ...]`. Each Markdown source needs its
    same-name HTML rendering, including the phased index and phase files. Use flat filenames.

@@ -416,6 +416,78 @@ export function unlinkMissingCompanions(
   return { html: parts.join(""), unlinked: [...unlinked].sort() };
 }
 
+/**
+ * `html` with every `<a href>` that names a file outside `targets` rewritten to the
+ * `#checkout:<path>` fragment form, and the paths it rewrote.
+ *
+ * A managed plan saves only its own bundle files as relative links, because its page is
+ * archived byte for byte and an archive re-checks its page against the files it holds. A plan
+ * still has to point at files in its checkout - a mock-up under `docs/mockups/` above all - and
+ * an agent writes those as plain links. This keeps the plain link working and the archive valid:
+ * the link is stored as a fragment, which both checks accept and the plan reader opens as a
+ * checkout file (`checkoutFragmentPath` in the dashboard). In an archive it is a dead anchor.
+ *
+ * Only a clickable `<a href>` whose whole value is one relative reference staying inside the
+ * plan's directory is rewritten, without its query or fragment. A path with a directory in it is
+ * always a checkout path, since bundle names are flat. A bare name is rewritten only when
+ * `rootFileExists` says the checkout holds it (`README.md`); otherwise it is taken for a
+ * misspelled bundle file and still refused. Every other attribute, a link
+ * that climbs out (`../`), an absolute path and every scheme keep their bytes, so the validator
+ * still refuses what it refused before. Only the attribute's text changes, located by its source
+ * offsets as `unlinkMissingCompanions` does.
+ */
+export function checkoutLinksAsFragments(
+  html: string,
+  targets: ReadonlySet<string>,
+  rootFileExists: (name: string) => boolean = () => false,
+): { html: string; rewritten: string[] } {
+  let document: DefaultTreeAdapterTypes.Document;
+  try {
+    document = parse(html, { ...PARSER_OPTIONS, sourceCodeLocationInfo: true });
+  } catch {
+    return { html, rewritten: [] };
+  }
+  const spans: Array<{ start: number; end: number; replacement: string }> = [];
+  const rewritten = new Set<string>();
+  walk(document, (node) => {
+    if (!isElement(node)) return true;
+    const tag = node.tagName.toLowerCase();
+    for (const attr of node.attrs) {
+      const name = attributeName(attr);
+      if (!isClickableDestination(tag, name)) continue;
+      const value = attr.value.trim();
+      if (!value || value.startsWith("#") || value.startsWith("//") || SCHEME_RE.test(value)) continue;
+      const path = resolveInsideReport(value);
+      // A name with no directory is ambiguous: a file at the checkout root (`README.md`), or a
+      // bundle file the plan misspelled or forgot. The checkout answers which - a root file that
+      // exists is linked, anything else stays refused so the typo is reported at save.
+      if (!path || targets.has(path) || (!path.includes("/") && !rootFileExists(path))) continue;
+      const location = node.sourceCodeLocation?.attrs?.[attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name]
+        ?? node.sourceCodeLocation?.attrs?.[attr.name];
+      if (!location) continue;
+      const source = html.slice(location.startOffset, location.endOffset);
+      const written = source.slice(0, source.indexOf("=") < 0 ? source.length : source.indexOf("=")).trimEnd();
+      const href = `#checkout:${path.split("/").map(encodeURIComponent).join("/")}`;
+      spans.push({
+        start: location.startOffset,
+        end: location.endOffset,
+        replacement: `${written}="${href.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`,
+      });
+      rewritten.add(path);
+    }
+    return true;
+  });
+  if (spans.length === 0) return { html, rewritten: [] };
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    parts.push(html.slice(cursor, span.start), span.replacement);
+    cursor = span.end;
+  }
+  parts.push(html.slice(cursor));
+  return { html: parts.join(""), rewritten: [...rewritten].sort() };
+}
+
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------

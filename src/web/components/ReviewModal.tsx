@@ -29,6 +29,7 @@ import { ReminderBanner, RemindLaterButton, SnoozeSheet } from "./ReviewSnooze.t
 import { RevisionTag } from "./ReviewRevision.tsx";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import { QuestionBody } from "./QuestionBody.tsx";
+import type { OpenCheckoutPath } from "../lib/checkoutLinks.ts";
 import { questionStatusLine, questionWait, useQuestionAgent, type QuestionAgent } from "../lib/async-questions.ts";
 import { useNow } from "../useNow.ts";
 import { useAgentName } from "../lib/agent-names.ts";
@@ -76,8 +77,8 @@ export function ReviewModal({
    * above all - and this card is where the operator makes it.
    */
   files?: SessionFilesController;
-  /** Open one checkout file in the session's Files tab. */
-  onOpenPath?: (sessionId: string, path: string) => void;
+  /** Open one checkout file in the session's Files tab, at a line when the link named one. */
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
 }): React.JSX.Element {
   const selectedIsDrawn = reviews.some(r => r.id === focusQuestion?.reviewId);
   useEffect(() => {
@@ -88,9 +89,9 @@ export function ReviewModal({
   }, [focusQuestion, selectedIsDrawn, onQuestionFocused]);
   const checkoutPaths = useWorkspacePaths(files, session.id, Boolean(session.cwd && onOpenPath));
   const openPath = onOpenPath
-    ? (path: string) => {
+    ? (path: string, line?: number | null) => {
         onClose();
-        onOpenPath(session.id, path);
+        onOpenPath(session.id, path, line);
       }
     : undefined;
   const tourTargetRef = useTourTaskTargetRef<HTMLElement>("see-work:review-modal", session.task?.id);
@@ -168,9 +169,9 @@ export function ReviewCard({
    */
   session?: Pick<Session, "id" | "name" | "state" | "stateConfirmed" | "task"> | null;
   note?: SessionNoteSummary | null;
-  /** Paths in the session's checkout; a question naming one links it to Files. */
+  /** Paths in the session's checkout; a question, plan or decisions body naming one links it to Files. */
   checkoutPaths?: ReadonlySet<string> | null;
-  onOpenPath?: (path: string) => void;
+  onOpenPath?: OpenCheckoutPath;
   /**
    * Called once an answer that moved at least one question to chat has been delivered, so the
    * surface can close and focus the session's message box: the conversation is where the
@@ -410,7 +411,7 @@ export function ReviewCard({
         <div className="review-content">
           {review.kind === "diff" && <DiffView diff={review.body} />}
           {(review.kind === "plan" || review.kind === "plan-decisions") && (
-            <PlanView markdown={review.body} />
+            <PlanView markdown={review.body} paths={checkoutPaths} onOpenPath={onOpenPath} />
           )}
           {goalAmendment && (
             <div className="goal-amendment">

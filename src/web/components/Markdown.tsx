@@ -72,6 +72,10 @@ function WorkspaceAnchor({
   // navigation nobody asked for. Written links keep their existing behaviour, where the
   // default is only cancelled once the handler confirms it opened the file here.
   const marked = String(props.className ?? "").split(" ").includes(WORKSPACE_PATH_CLASS);
+  // A web URL is never a checkout file, so it leaves in a new tab exactly as it does from a
+  // Markdown body with no session behind it - a plan body that gained a link handler must not
+  // start navigating the dashboard away on its `https:` links.
+  const external = Boolean(href?.startsWith("http"));
 
   // Where the link actually goes, which is the one thing markdown's own rendering hides -
   // and, for a checkout-contained link, that clicking it opens the file here rather than
@@ -87,6 +91,8 @@ function WorkspaceAnchor({
       <a
         {...props}
         href={href}
+        target={external ? "_blank" : undefined}
+        rel={external ? "noreferrer noopener" : undefined}
         onClick={(event) => {
           if (marked) event.preventDefault();
           let shouldOpen = claimed;

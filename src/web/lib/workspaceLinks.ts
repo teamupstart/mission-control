@@ -367,6 +367,82 @@ function matchAt(
   return null;
 }
 
+/** The whole text as one listed checkout path, or null when any of it is not the path. */
+function wholeCheckoutPath(
+  text: string,
+  paths: ReadonlySet<string>,
+): { path: string; line: number | null; column: number | null } | null {
+  const [token] = matchCheckoutPaths(text, paths);
+  return token && token.start === 0 && token.end === text.length
+    ? { path: token.path, line: token.line, column: token.column }
+    : null;
+}
+
+/**
+ * The fragment form a managed plan's HTML uses to link a checkout file outside its bundle:
+ * `#checkout:docs/mockups/x.html`. Plan save and archives admit only bundle files as relative
+ * links, and a fragment passes both unchanged, so this is how an html-plans page points at a
+ * mock-up. The preview bridge posts it up like a non-fragment link (`htmlPreview.ts`).
+ */
+export const CHECKOUT_FRAGMENT_PREFIX = "#checkout:";
+
+/**
+ * The checkout-relative path a `#checkout:` link names, with any `:line[:column]` taken off,
+ * or null when the href is not one or names nothing inside the checkout.
+ *
+ * Shape only: whether the file exists is the caller's question, answered by its listing or a
+ * probe, exactly as for any other link.
+ */
+export function checkoutFragmentPath(
+  href: string,
+): { path: string; line: number | null; column: number | null } | null {
+  if (!href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return null;
+  const decoded = decodePath(href.slice(CHECKOUT_FRAGMENT_PREFIX.length));
+  if (!decoded || decoded.includes("\0") || decoded.startsWith("/")
+    || (linkScheme(decoded) && !isRootSourceLocation(decoded))) return null;
+  const [raw, line, column] = splitPathLocation(decoded);
+  const path = normalizeRelative(raw);
+  return path ? { path, line, column } : null;
+}
+
+/**
+ * The checkout file a WRITTEN link names, by membership in the session's listing, or null.
+ *
+ * The claim rule for every surface that shows an agent's Markdown with a session behind it
+ * (question context, plan and decision bodies): the WHOLE href must be a listed path, so a
+ * URL that merely contains one is never taken, and `https:`, `mailto:` and `#anchor` links
+ * keep the browser's behaviour. The href may carry what a reader would expect to mean the
+ * same file - a `./` prefix, a `:line[:column]` suffix, a `#fragment` or `?query`, or
+ * percent-escapes - and each resolves to the one listed path. The `#checkout:` form a managed
+ * plan's HTML uses (`checkoutFragmentPath`) names a listed file the same way. A `#L12` fragment is read as
+ * a line, as `workspaceFileTarget` reads it.
+ *
+ * The href is tried whole first, so a listed file whose name really contains `#` or `?`
+ * still wins over reading those characters as a fragment or query.
+ */
+export function checkoutLinkTarget(
+  href: string,
+  paths: ReadonlySet<string>,
+): { path: string; line: number | null; column: number | null } | null {
+  const named = checkoutFragmentPath(href);
+  if (named) return paths.has(named.path) ? named : null;
+  if (!href || href.startsWith("#") || href.startsWith("?") || href.startsWith("//")) return null;
+  const whole = wholeCheckoutPath(href, paths);
+  if (whole) return whole;
+  const hashAt = href.indexOf("#");
+  const queryAt = href.indexOf("?");
+  const cutAt = [hashAt, queryAt].filter((at) => at >= 0).reduce((a, b) => Math.min(a, b), href.length);
+  const decoded = decodePath(href.slice(0, cutAt));
+  if (!decoded || decoded.includes("\0") || (cutAt === href.length && decoded === href)) return null;
+  const found = wholeCheckoutPath(decoded, paths);
+  if (!found || found.line !== null || hashAt < 0) return found;
+  const fragment = href.slice(hashAt + 1, queryAt > hashAt ? queryAt : undefined);
+  const location = fragment.match(/^L(\d+)(?:C(\d+))?$/i);
+  return location
+    ? { path: found.path, line: Number(location[1]), column: location[2] ? Number(location[2]) : null }
+    : found;
+}
+
 /** Resolve an asset href relative to the HTML file that contains it. */
 export function workspaceAssetPath(href: string, documentPath: string): string | null {
   if (!href || href.startsWith("/") || href.startsWith("#") || href.startsWith("?")) return null;

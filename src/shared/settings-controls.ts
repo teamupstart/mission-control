@@ -25,6 +25,7 @@ import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts"
 import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -694,6 +695,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["roster", "call sign", "reference name", "spoken name", "address", "who", "agents", "names"],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
+  },
+  {
+    id: "voice-custom-words",
+    label: "Custom words",
+    description: "Words voice mishears and how to write them, applied to dictation, routed messages and the live preview.",
+    category: "voice",
+    anchor: "voice/custom-words",
+    keywords: ["vocabulary", "misheard", "spelling", "replace", "heard as", "jargon", "boost", "import", "export", "try a word"],
+    kind: "jump",
+    featureFlag: VOICE_CUSTOM_WORDS_FLAG,
+    backup: backupDomains("voice"),
   },
   {
     id: "voice-confirmation",

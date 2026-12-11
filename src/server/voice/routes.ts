@@ -65,6 +65,7 @@ import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorV
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
 import { voiceStateStore, type VoiceStateStore } from "./state.ts";
+import { correctHeardText, correctHeardTranscript } from "./custom-words.ts";
 
 /**
  * A hello lists at most 64 devices of two bounded strings each, and a shell report at most 32
@@ -514,7 +515,10 @@ export function registerVoiceRoutes(
     if (!parsed.ok) return parsed.res;
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
     const revision = c.req.query("revision");
-    return c.json({ accepted: parsed.data.phase === "closed" ? store.closeDirectPreview(owner, revision) : store.reportTranscript(owner, revision, parsed.data) });
+    const sample = parsed.data;
+    if (sample.phase === "closed") return c.json({ accepted: store.closeDirectPreview(owner, revision) });
+    // The live transcript shows custom words as routing will write them.
+    return c.json({ accepted: store.reportTranscript(owner, revision, sample.phase === "words" ? { ...sample, text: correctHeardText(sample.text) } : sample) });
   });
   app.post("/voice/listener/hello", gate, limitBody, async (c) => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
@@ -716,7 +720,8 @@ export function registerVoiceUtteranceRoutes(
       return c.json({ accepted });
     }
     if (phase === "preview" || phase === "focus") {
-      const claimed = await router.probeDictationCapture(key, authorized, parsed.data.phase === "preview" ? parsed.data.text : undefined);
+      // Words typed into a focused field while the phrase continues are written with custom words.
+      const claimed = await router.probeDictationCapture(key, authorized, parsed.data.phase === "preview" ? correctHeardText(parsed.data.text) : undefined);
       if (claimed) c.header("x-voice-dictation", "1");
       return c.json({ accepted: claimed });
     }
@@ -801,8 +806,11 @@ export function registerVoiceUtteranceRoutes(
   });
   app.post("/voice/utterances", gate, limitBody, async (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    const parsed = await parseBody(c, VoiceUtteranceSchema, { strict: true });
-    if (!parsed.ok) return parsed.res;
+    const received = await parseBody(c, VoiceUtteranceSchema, { strict: true });
+    if (!received.ok) return received.res;
+    // Custom words rewrite the final transcript before anything reads it: the separator split,
+    // routing, Recently heard, the decision model and dictation all see the corrected words.
+    const parsed = { ...received, data: correctHeardTranscript(received.data) };
     // Capture may have stopped and resumed while the request was in flight or its body was being read.
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled) return disabled;

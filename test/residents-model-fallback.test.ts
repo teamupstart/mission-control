@@ -595,6 +595,58 @@ test("a refused move restores the message it held back, unless a newer one arriv
   assert.equal(unanswered.get(sessionId), "newer message", "the newer message stays");
 });
 
+test("a launch that throws while moving resumes the run and restores its message", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const unanswered = (fallback as unknown as { unanswered: Map<string, string> }).unanswered;
+  const run = await launched(h, profile(h).id, "req-launch-throws");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  const launch = h.residents.launch.bind(h.residents);
+  h.residents.launch = async () => { throw new Error("the store is unavailable"); };
+  view.deliverHuman(sessionId, "triage the backlog");
+  view.endTurn(sessionId, { kind: "exhausted", message: "You've hit your limit" });
+  const kept = await until(() => {
+    const stored = store.getResidentRun(run.id)?.run;
+    return stored?.pauseReason === null && unanswered.has(sessionId) ? stored : null;
+  }, "the run resumed with its message restored");
+  assert.equal(kept.endedAt, null);
+  assert.equal(unanswered.get(sessionId), "triage the backlog");
+  assert.equal(store.residentRunIdentityByRequest(residentFallbackRequestId(run.id)), null);
+  h.residents.launch = launch;
+});
+
+test("a move whose pending launch later fails restores the held-back message", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const unanswered = (fallback as unknown as { unanswered: Map<string, string> }).unanswered;
+  const run = await launched(h, profile(h).id, "req-pending-fails");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  // The launch answers pending, then settles as failed.
+  let settle: () => void = () => {};
+  const settledLater = new Promise<void>((resolve) => { settle = resolve; });
+  const launch = h.residents.launch.bind(h.residents);
+  h.refuseDispatch.add("codex");
+  h.residents.launch = async (...args: Parameters<typeof launch>) => {
+    const outcome = await launch(...args);
+    return "result" in outcome ? { ok: true, status: 202, result: { state: "pending", run: { ...outcome.result.run, launchState: "pending" }, accepted: true } } : outcome;
+  };
+  const settledLaunch = h.residents.settledLaunch.bind(h.residents);
+  h.residents.settledLaunch = async (id) => { await settledLater; return settledLaunch(id); };
+  view.deliverHuman(sessionId, "triage the backlog");
+  view.endTurn(sessionId, { kind: "exhausted", message: "You've hit your limit" });
+  await until(() => store.residentRunIdentityByRequest(residentFallbackRequestId(run.id)), "the move's reservation");
+  await delay(30);
+  assert.equal(unanswered.has(sessionId), false, "held back while the launch is pending");
+  settle();
+  await until(() => unanswered.get(sessionId), "the message restored once the launch failed");
+  assert.equal(unanswered.get(sessionId), "triage the backlog");
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+});
+
 test("with the flag off, an exhausted turn ends like any other", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, false);
   const h = harness();

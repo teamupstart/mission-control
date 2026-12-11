@@ -312,10 +312,18 @@ export class ResidentFallback {
    * run keeps it, and its return waits until a usage reading newer than it says the window reset.
    */
   relaunchOnFallback(runId: string, reason: string, unansweredMessage?: string, exhaustedAt?: number): Promise<RelaunchOutcome> {
+    // Where the held-back message goes back if this move does not launch, read now, before
+    // anything awaits, so a newer delivery or answer in the meantime supersedes it.
+    const stored = getResidentRun(runId)?.run;
+    const sessionId = stored ? this.deps.registry.getTask(stored.taskId)?.sessionId ?? null : null;
+    const seq = sessionId ? this.turnSeq.get(sessionId) ?? 0 : 0;
     return this.move(runId, residentFallbackRequestId(runId), {
       slot: "fallback",
       reason,
       exhaustedAt,
+      ...(unansweredMessage !== undefined && sessionId
+        ? { restore: () => this.restoreUnanswered(sessionId, unansweredMessage, seq) }
+        : {}),
       pauseReason: RESIDENT_FALLBACK_PAUSE_REASON,
       message: unansweredMessage,
       eligible: (run) => run.executionSlot === "primary"
@@ -387,6 +395,8 @@ export class ResidentFallback {
     exhaustedAt?: number;
     /** Asked after the availability probe, just before the pause: why the move must not go ahead. */
     ready?: () => string | null;
+    /** Put the held-back message back when the move does not launch. */
+    restore?: () => void;
     pauseReason: string;
     message?: string;
     eligible(run: ResidentRun): string | null;
@@ -440,7 +450,18 @@ export class ResidentFallback {
       // replacement has launched; a launch that fails resumes it (`settleMove`).
       if (!residentRunIdentityByRequest(requestId)) this.deps.pause(run.id, plan.pauseReason);
     }
-    const outcome = await this.deps.residents.launch(run.profileId, request, { execution });
+    let outcome: ResidentLaunchOutcome;
+    try {
+      outcome = await this.deps.residents.launch(run.profileId, request, { execution });
+    } catch (error) {
+      // A launch that threw settles like one that answered: by its reservation, if it made one,
+      // so the replaced run never resumes beside a replacement that is launching or launched.
+      console.error(`[residents] the launch moving run ${run.id} threw:`, error);
+      const reserved = residentRunIdentityByRequest(requestId);
+      outcome = reserved
+        ? await this.deps.residents.settledLaunch(reserved.id)
+        : { ok: false, status: 409, code: "conflict", error: error instanceof Error ? error.message : String(error) };
+    }
     const next = "result" in outcome ? outcome.result.run : null;
     if (next?.launchState === "pending") {
       // Settled in the background, so a wake that asked for a return is not held by it.
@@ -464,7 +485,9 @@ export class ResidentFallback {
     if (next?.launchState === "pending") return;
     if (next?.launchState !== "launched") {
       const replaced = getResidentRun(run.id)?.run;
-      if (!replaced || replaced.endedAt !== null || replaced.pauseReason !== plan.pauseReason) return;
+      if (!replaced || replaced.endedAt !== null) return;
+      plan.restore?.();
+      if (replaced.pauseReason !== plan.pauseReason) return;
       try {
         this.deps.resume(run.id);
       } catch (error) {

@@ -78,6 +78,11 @@ export interface TaskContractInputs {
    * not cut on a parent.
    */
   stackInstruction?: string | null;
+  /**
+   * `editable-intent` as the launch read it, so its guidance matches its tool requirement. Absent:
+   * read now.
+   */
+  editableIntent?: boolean;
 }
 
 /**
@@ -190,7 +195,7 @@ export function withTaskKindContract(
     inputs.workflowEvidence ? workflowEvidenceContractAppendix() : null,
     // A session something can judge is told when to propose an intent change itself, only while
     // `editable-intent` is on at launch, so every prompt is unchanged with the preview off.
-    featureEnabled(EDITABLE_INTENT_FLAG_ID) && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_PROPOSAL_GUIDANCE : null,
+    (inputs.editableIntent ?? featureEnabled(EDITABLE_INTENT_FLAG_ID)) && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_PROPOSAL_GUIDANCE : null,
   ].filter((value): value is string => value !== null);
   return `${composedIntent}\n\n${appendices.join("\n\n")}`;
 }

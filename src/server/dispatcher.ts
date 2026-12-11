@@ -1,6 +1,6 @@
 import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
-import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
@@ -609,9 +609,10 @@ export class Dispatcher {
       reserveTaskPlans(task);
       const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
       const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
+      const level = operatorAnswerLevel(task.intent, policy);
       const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
       const markPrompt = (prompt: string) => markedOrigin
-        ? markOperatorRequest(prompt, markedOrigin, policy)
+        ? markOperatorRequest(prompt, markedOrigin, policy, level)
         : prompt;
       const confirmRequest = (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => {
         if (!origin) return;
@@ -619,7 +620,7 @@ export class Dispatcher {
           if (!fingerprint) return;
           const session = this.registry.getSession(sessionId);
           const identity = session?.agentSessionId ? this.registry.operatorReplyIdentity(sessionId) : null;
-          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null);
+          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null, level);
         };
         // Pi can publish its session while the operator is answering a startup question.
         const failed = (error: unknown) => console.error("Could not confirm operator dispatch", error);
@@ -657,8 +658,11 @@ export class Dispatcher {
         throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
+      // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
+      // even if the preview is toggled while this launch provisions.
+      const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
       const missionMcp = withOperatorInputTools(
-        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
         capabilitiesFor(task.agent).missionTools?.mechanism,
       );
       // Which runtime this launch takes, resolved ONCE and read twice: the guard below and
@@ -943,6 +947,7 @@ export class Dispatcher {
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           workflowEvidence,
           planDiscovery,
+          editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
           stackInstruction: stackPrInstruction(provisioned, undefined),
@@ -2502,7 +2507,8 @@ export class Dispatcher {
       mcp,
       // The intent tools a judged task's launch pre-approves while the preview is on, as the
       // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
-      preapprovedMissionTools: intentMissionMcpTools(task, featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+      // Decided with the requirement this launch already carries, so they cannot disagree.
+      preapprovedMissionTools: intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
       residentMcp,
       extraDirs,
       requiredSkills,

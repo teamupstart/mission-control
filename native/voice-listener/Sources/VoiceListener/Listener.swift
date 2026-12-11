@@ -210,8 +210,9 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
 
     enum ServiceError: Error { case http(Int) }
 
-    func request(_ route: String, revision: String? = nil, capture: CaptureTimes? = nil, body: Data? = nil, timeout: TimeInterval? = nil, localReleaseUs: Int64? = nil, dictationOpen: (open: Int, seq: Int)? = nil, allowObsolete: Bool = false) async throws -> Response {
+    func request(_ route: String, query: [URLQueryItem] = [], revision: String? = nil, capture: CaptureTimes? = nil, body: Data? = nil, timeout: TimeInterval? = nil, localReleaseUs: Int64? = nil, dictationOpen: (open: Int, seq: Int)? = nil, allowObsolete: Bool = false) async throws -> Response {
         var url = base.appending(path: route)
+        if !query.isEmpty { url.append(queryItems: query) }
         if let revision { url.append(queryItems: [URLQueryItem(name: "revision", value: revision)]) }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? (body == nil || capture != nil ? 30 : 5))
         req.setValue(token, forHTTPHeaderField: "x-harness-token")
@@ -708,12 +709,14 @@ protocol SegmentTranscriber {
     private var pendingHello: Task<Void, Error>?
     private var captureLimit = CaptureLimit.legacy
 
-    private lazy var playback = Playback(player: MacSpeechPlayer(), fetch: { [daemon] id in
-        try await daemon.request("voice/speech/jobs/\(id)/audio").data
+    private lazy var playback = Playback(player: MacSpeechPlayer(), fetchPart: { [daemon] id, part in
+        try await daemon.request("voice/speech/jobs/\(id)/audio", query: part.map { [URLQueryItem(name: "part", value: String($0))] } ?? []).data
     }, report: { [daemon] id, type, outcome in
         var body = ["type": type]
         body["outcome"] = outcome
         _ = try await daemon.request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(body), allowObsolete: type == "ended")
+    }, reportPart: { [daemon] id, part in
+        _ = try await daemon.request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(PartEnded(part: part)))
     })
     private var speech: SpeechHello? { daemon.speechInstance.map { _ in SpeechHello() } }
 

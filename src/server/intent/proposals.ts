@@ -1,6 +1,6 @@
 import { isOutstandingReview } from "@shared/async-input.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { goalLine } from "@shared/goal.ts";
+import { goalLine, hasOperatorHandoffHold } from "@shared/goal.ts";
 import {
   INTENT_ACCEPTED_RATIONALE,
   INTENT_AUTO_APPROVED_RATIONALE,
@@ -446,7 +446,12 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
   if (!updated) return refused(409, INTENT_ANSWER_ERRORS.settled);
   // Republished with its outcome, so the inbox and any open modal read the settled card.
   const settled = loadReview(id);
-  if (settled) registry.upsertReview(settled);
+  // The answer is committed: a throwing subscriber must not cost the grant refresh or the notice.
+  try {
+    if (settled) registry.upsertReview(settled);
+  } catch (error) {
+    console.error(`[intent] ${id}: publishing the settled card failed:`, error instanceof Error ? error.message : String(error));
+  }
   if (grant && p.taskId) registry.refreshIntentStopAsking(p.taskId);
   // After the commit, like every daemon turn: the notice reports a decision already made.
   const sessionProposed = p.source === "session" || p.alternatives.some((a) => a.source === "session");
@@ -503,6 +508,10 @@ export function proposeSessionIntent(registry: Registry, reviews: ReviewManager,
   if (!isJudgedSession(session)) return { kind: "refused", status: 409, reason: SESSION_PROPOSAL_REFUSALS.unjudged };
   const taskId = registry.taskForSession(session.id, session.cwd)?.id ?? null;
   if (!loadIntentStopAsking(taskId).enabled) return toSessionResult(fileIntentProposal(registry, reviews, input, now));
+  // The grant covers the wording, not the operator's automatic handoff hold: dropping it is a card.
+  if (hasOperatorHandoffHold(goal.objective) && !hasOperatorHandoffHold(text)) {
+    return toSessionResult(fileIntentProposal(registry, reviews, input, now));
+  }
   const version = goal.objectiveVersion + 1;
   const applied = registry.applyIntentChange(session.id, {
     patch: {
@@ -592,6 +601,8 @@ export function refinerIntentHooks(registry: Registry, reviews: ReviewManager): 
         console.error(`[intent] ${session.id}: card for revision ${verdict.revision} was not filed: ${filing.reason}`);
       } catch (error) {
         console.error(`[intent] ${session.id}: card for revision ${verdict.revision} failed:`, error instanceof Error ? error.message : String(error));
+        // Committed before a publication threw: the card stands, so the replacement waits for it.
+        if (openIntentProposal(registry, noteKeyFor(session)) !== null) return { kind: "filed" };
       }
       // A card that could not be filed must not strand the instruction: today's handling applies.
       return { kind: "proceed" };

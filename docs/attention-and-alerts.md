@@ -265,12 +265,41 @@ voice request that was not fully spoken is filed under **Replies**, directly bef
 Like reports, Replies are something to read: one row per agent, agents in the order of their
 oldest Reply, each counted in the neutral **to read** figure and never in **need you**. In the
 split inbox each Reply is its own entry under the **To read** tab. Opening one shows the written
-reply with **Mark read**, **Play** and **Mute <name>'s replies**. Mark read is how a Reply leaves;
-it has no Dismiss. A Replies mute hides that agent's Replies without marking them read, and a
-report mute never hides a Reply. Under the inbox categories preview they are their own
-**Replies** category. Replies raise no notification. See
-[Replies in the inbox](voice.md#replies-in-the-inbox-preview) for when a reply files, Play, and
-how long its text is kept.
+reply with **Mark read**, the answer its agent can take now, **Play** and **Mute <name>'s
+replies**. Mark read, a sent reply or a dispatched follow-up task is how a Reply leaves; it has no
+Dismiss. A Replies mute hides that agent's Replies without marking them read, and a report mute
+never hides a Reply. Under the inbox categories preview they are their own **Replies** category.
+Replies raise no notification. See [Replies in the inbox](voice.md#replies-in-the-inbox-preview)
+for when a reply files, Play, and how long its text is kept.
+
+#### Answering a Reply
+
+A Reply offers the same answers a report does, by the same rule and in the same box (see
+[Answering a report](#answering-a-report)):
+
+- **The agent is running.** **Send reply**, or **Cmd+Enter** in the reply box. Your words go
+  through the session's outbox as your own request, exactly like one typed in the composer:
+  queued behind a busy turn, echoed and captured the same way. The message names and restates
+  the Reply ("Reply to your answer, filed 12 minutes ago", the written reply, then what you
+  wrote). The outbox accepting it removes the Reply from the inbox at once, in every window. A
+  session that cannot take the message refuses it, and the Reply stays. A resident's reply goes
+  to whichever run of that resident is up now. The agent's answer to your reply is filed as a
+  fresh Reply under the normal rules: it is in scope whenever the Reply it answers was, so under
+  the default **Which requests** it files even though you typed it.
+- **A resident that is not running.** The card says "Steve isn't running" and that you can launch
+  it again from the Residents drawer, as text.
+- **A standard session that has ended.** **Start a follow-up task**, with the report rules: your
+  words are required, the task is filed once in the repository the Reply recorded with your words
+  followed by the written reply as its intent, and it is dispatched. A dispatched follow-up
+  removes the Reply. A failed dispatch leaves "Follow-up task created but not started" with
+  **Retry**, which dispatches that same task. A follow-up task you cancel, or one deleted before
+  it started, brings the Reply back with the instructions box, unless the Reply has passed its
+  retention cap; the task is never deleted with the Reply.
+- **A session that is still running but cannot take a message**, or **a Reply that recorded no
+  repository**: a line says so.
+
+`POST /api/voice/replies/:id/reply` and `POST /api/voice/replies/:id/follow-up` are the routes
+behind them; both act only for the operator and answer 404 while the preview is off.
 
 ### Stuck rows
 

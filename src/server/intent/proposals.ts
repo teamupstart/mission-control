@@ -41,7 +41,7 @@ import {
 import { featureEnabled } from "../feature-flags/index.ts";
 import { noteKeyFor, type PreparedIntentChange, type Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
-import { clampPrompt } from "../util/prompt-text.ts";
+import { clampPrompt, clampPromptWithin } from "../util/prompt-text.ts";
 import { WorkflowStore } from "../workflows/store.ts";
 import { sendIntentNotice } from "./notice.ts";
 
@@ -94,7 +94,8 @@ export function intentProposalStale(registry: Registry, p: IntentProposalRecord)
 export function isInactiveIntentProposal(registry: Registry, review: Pick<ReviewItem, "id" | "kind" | "decisions">): boolean {
   if (!isIntentProposalReview(review)) return false;
   const p = loadIntentProposal(review.id);
-  if (!p || p.outcome !== null) return true;
+  if (!p) return false;
+  if (p.outcome !== null) return true;
   return !featureEnabled(EDITABLE_INTENT_FLAG_ID) || intentProposalStale(registry, p);
 }
 
@@ -179,6 +180,9 @@ export type IntentProposalFiling =
   | { kind: "filed"; reviewId: string }
   | { kind: "joined"; reviewId: string }
   | { kind: "refused"; reason: string };
+
+/** The Goal rationale prefix when a judged session's card could not be filed and the intent was kept. */
+const INTENT_KEPT_UNFILED_RATIONALE = "Kept, as no intent card could be filed:";
 
 export const INTENT_PROPOSAL_REFUSALS = {
   off: "The editable intent preview is off, so the intent was left unchanged.",
@@ -408,8 +412,12 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
   const text = (resolution.intentText ?? p.proposed).trim();
   if (accepts && !text) return refused(400, INTENT_ANSWER_ERRORS.empty);
   if (accepts && text.length > INTENT_MAX) return refused(400, INTENT_ANSWER_ERRORS.tooLong);
-  // Accept with the current text decides nothing new: it is a Keep.
-  const applies = accepts && text !== goal.objective?.trim();
+  // Accept with the current text decides nothing new: it is a Keep. So is Accept of an unedited box
+  // holding the stored, shortened copy of an over-long current intent.
+  const current = goal.objective?.trim() ?? "";
+  const unchanged = text === current
+    || (text === p.proposed.trim() && current.length > INTENT_MAX && text === clampPromptWithin(current, INTENT_MAX).trim());
+  const applies = accepts && !unchanged;
 
   const prepared = applies
     ? prepareAccept(registry, p, goal, text, actor, surface, now)
@@ -602,13 +610,15 @@ export function refinerIntentHooks(registry: Registry, reviews: ReviewManager): 
         });
         if (filing.kind !== "refused") return { kind: "filed" };
         console.error(`[intent] ${session.id}: card for revision ${verdict.revision} was not filed: ${filing.reason}`);
+        return { kind: "steer", rationale: goalLine(`${INTENT_KEPT_UNFILED_RATIONALE} ${verdict.rationale}`, 480) };
       } catch (error) {
         console.error(`[intent] ${session.id}: card for revision ${verdict.revision} failed:`, error instanceof Error ? error.message : String(error));
         // Committed before a publication threw: the card stands, so the replacement waits for it.
         if (openIntentProposal(registry, noteKeyFor(session)) !== null) return { kind: "filed" };
       }
-      // A card that could not be filed must not strand the instruction: today's handling applies.
-      return { kind: "proceed" };
+      // A card that could not be filed must not strand the instruction, nor move a judged session's
+      // intent without the operator: the message is kept as steering.
+      return { kind: "steer", rationale: goalLine(`${INTENT_KEPT_UNFILED_RATIONALE} ${verdict.rationale}`, 480) };
     },
   };
 }

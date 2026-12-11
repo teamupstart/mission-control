@@ -12,7 +12,9 @@ ipcRenderer.on("voice:available-height", (_event, height: number) => {
 
 ipcRenderer.on("voice:focus-control", () => {
   const card = document.querySelector<HTMLElement>(".voice-card");
+  // A status notice's Dismiss comes before a link it carries, such as Recently heard.
   const control = card?.querySelector<HTMLButtonElement>("button.vc-cancel:enabled")
+    ?? card?.querySelector<HTMLButtonElement>("button.vc-dismiss")
     ?? card?.querySelector<HTMLButtonElement>("button:enabled") ?? card;
   control?.focus();
 });

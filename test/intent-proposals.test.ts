@@ -702,3 +702,42 @@ test("an ordinary question carrying the card's decision id still reads as a bloc
   }]);
   assert.equal(reviews.blockedInRequestInputCall(s.id), true);
 });
+
+test("an unedited Accept of an over-long intent's shortened copy keeps the intent", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const long = `Ship the parser ${"and keep every requirement ".repeat(400)}`.trim();
+  const s = opened(registry, "long-unclear", long);
+  classifierCard(registry, reviews, s, "something unclear", "unclear");
+  const review = card(registry, s);
+  assert.ok(review.intentProposal!.proposed.length < long.length, "precondition: the box holds a shortened copy");
+  proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept"), "human", OPERATOR);
+  assert.equal(registry.getGoal(s.id)?.objectiveVersion, 1);
+  assert.equal(registry.getGoal(s.id)?.objective, long);
+});
+
+test("a review with the card's decision id but no stored proposal still holds completion", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "legacy-holds");
+  const review = reviews.create(s.id, "input", "A question", "body", [{
+    id: INTENT_PROPOSAL_DECISION, question: "Which?", options: [{ id: "accept", label: "Accept" }],
+  }]);
+  assert.equal(proposals.isInactiveIntentProposal(registry, review), false);
+});
+
+test("a judged session whose card cannot be filed keeps its intent instead of replacing it", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "unfiled");
+  classifierCard(registry, reviews, s, "write the docs instead");
+  db.openDb().prepare("DELETE FROM intent_proposals WHERE review_id = ?").run(card(registry, s).id);
+  const decision = classifierCard(registry, reviews, s, "write the docs instead");
+  assert.equal(decision.kind, "steer");
+  assert.match(decision.kind === "steer" ? decision.rationale : "", /^Kept, as no intent card could be filed:/);
+});
+
+test("an intent proposal row cannot be stored without its review id", () => {
+  assert.throws(() => db.openDb().prepare(`INSERT INTO intent_proposals
+    (review_id, note_key, session_id, source, objective_version, proposed, created_at) VALUES (NULL, 'k', 's', 'session', 1, 'x', 1)`).run());
+});

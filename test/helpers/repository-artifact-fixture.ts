@@ -28,7 +28,7 @@ import { ensureNativeStateLockAddon } from "./native-state-lock.ts";
 import { tempDir } from "../temp-root.mjs";
 
 export const nativeAddon = ensureNativeStateLockAddon();
-export function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readBoundedRemovalFiles" | "stageRemovalFile" | "linkMissingEntry" | "removePlanDirectory">>) {
+export function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readBoundedRemovalFiles" | "stageRemovalFile" | "linkMissingEntry" | "removePlanDirectory" | "openRemovalSlots" | "openRemovalSlotsAsync">>) {
   const addon = createRequire(import.meta.url).cache[nativeAddon]!;
   const original = addon.exports;
   const replacement = Object.create(original, Object.getOwnPropertyDescriptors(overrides));

@@ -1337,17 +1337,17 @@ test("a background disposal waits out a removal slot lock that a spawned child b
   const charge = await f.settledBytes();
   const removals = f.db.prepare("SELECT count(*) AS n FROM workflow_repository_digest_removals");
   assert.equal(removals.get()!.n, 0);
-  const finalize = DetachedDigestDirectory.finalize, entered = deferred();
-  t.mock.method(DetachedDigestDirectory, "finalize", (...args: Parameters<typeof finalize>) => {
-    entered.resolve();
-    return finalize.apply(DetachedDigestDirectory, args);
-  });
-  const release = await holdInheritedLock(join(f.root, "removals"));
+  const guard = join(f.root, "removals"), guardInode = lstatSync(guard).ino;
+  const release = await holdInheritedLock(guard);
   try {
+    // Release only after finalize has tried the held lock, through whichever entry point it uses.
+    const planFiles = nativePlanFiles(), attempted = deferred(), onGuard = (fd: number) => fstatSync(fd).ino === guardInode;
+    interceptRemovalIO(t, {
+      openRemovalSlots: (fd: number) => { try { return planFiles.openRemovalSlots(fd); } finally { if (onGuard(fd)) attempted.resolve(); } },
+      openRemovalSlotsAsync: (fd: number) => { const opening = planFiles.openRemovalSlotsAsync(fd); if (onGuard(fd)) attempted.resolve(); return opening; },
+    });
     await f.service.promote(await f.prepare(), f.submission());
-    await entered.promise;
-    // Long enough for finalize to try the held lock; far inside its one-second wait.
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await attempted.promise;
     assert.equal(removals.get()!.n, 1);
     await release();
   } finally { await release(); }

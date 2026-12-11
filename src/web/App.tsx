@@ -2583,6 +2583,15 @@ export function App(): React.JSX.Element {
   );
   // The fleet as filtered at the last render, for a voice focus deciding whether its target shows.
   const voiceFocusFleet = useRef<readonly Session[]>([]);
+  /**
+   * Open a resident from the dock (Open, Talk to it). The dock serves Board placement, where the
+   * detail shows a session only while the fleet filter admits it, so a filter that hides the
+   * resident is cleared first, as a voice focus and an inbox deep link clear it.
+   */
+  const openSessionFromDock = useCallback((sessionId: string): void => {
+    if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
+    openSessionOnFleet(sessionId);
+  }, [openSessionOnFleet]);
   const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
     && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
@@ -5563,7 +5572,7 @@ export function App(): React.JSX.Element {
             profiles: residentProfiles,
             sessions,
             openRequest: residentsDockRequest,
-            onOpenSession: openSessionOnFleet,
+            onOpenSession: openSessionFromDock,
             onOpenLaunch: openResidentLaunch,
             onManage: () => navigate({ page: "residents" }),
             launcher: residentLauncher,

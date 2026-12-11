@@ -1220,6 +1220,18 @@ test("on call: idle compaction starts at the threshold, not below it", async () 
   assert.equal(f.run().nextWakeAt, null);
 });
 
+test("on call: a capped resident over its caps still resumes, because no guardrail applies while the loop is off", async () => {
+  // Over its iteration cap of 1: a looping run's Resume refuses this (see the rolling-window test above).
+  const f = fixture({ enabled: false, iterationCap: 1, spendCapUsd: 0.01 }); const loop = f.loop(); await flush();
+  const claim = state.claimResidentWake("run", "loop", 0, f.now)!; state.settleResidentClaim(claim, "sent", f.now);
+  assert.equal(state.residentGuardrail(f.run(), f.now), null, "no guardrail for an on-call run");
+  loop.pause("run");
+  assert.doesNotThrow(() => loop.resume("run"));
+  await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+});
+
 test("on call: Resume after a pause stands by rather than arming a wake", async () => {
   const f = fixture({ enabled: false }); const loop = f.loop(); await flush();
   loop.pause("run"); loop.resume("run"); await flush();

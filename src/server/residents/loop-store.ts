@@ -262,6 +262,8 @@ export function pruneResidentLoop(at: number): void {
     (delivery = 'unconfirmed' AND run_id IN (SELECT id FROM resident_runs WHERE ended_at IS NOT NULL))`).run(at - RESIDENT_RETENTION_MS);
 }
 export function residentGuardrail(run: ResidentRun, at: number): string | null {
+  // An on-call resident runs no guardrails: its stored caps are kept for a switch back to a loop.
+  if (!residentLoops(run.settings.loop)) return null;
   const settings = run.settings.loop;
   const rows = openDb().prepare(`SELECT claimed_at FROM resident_iterations WHERE run_id = ?
     AND delivery IN ('claimed', 'sent', 'unconfirmed') AND claimed_at > ? ORDER BY claimed_at`)

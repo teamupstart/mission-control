@@ -20,6 +20,7 @@ import {
   defaultResidentMarkerLabel,
   newResidentMcpSettings,
   residentCadenceLabel,
+  residentLoopInvalidFields,
   residentLoops,
   residentMarkerColor,
   residentMcpRefKey,
@@ -764,15 +765,19 @@ function McpSection({ draft, update, disabled }: ResidentEditorSectionProps): Re
 function ResidentLoopSection({ draft, update, disabled, spendUnavailable }: ResidentEditorSectionProps): React.JSX.Element {
   const loop = draft.loop;
   const loops = residentLoops(loop);
+  // On call the loop's own fields are hidden but still saved and validated: an invalid one stays
+  // shown, marked invalid, so the operator can correct what blocks Save.
+  const invalid = residentLoopInvalidFields(loop);
+  const shown = (key: string) => loops || key === "contextThreshold" || invalid.has(key);
   const numeric = ([
     ["delaySeconds", "Wake cadence (seconds)"], ["minDelaySeconds", "Minimum requested delay (seconds)"],
     ["maxDelaySeconds", "Maximum requested delay (seconds)"], ["iterationCap", "Iterations per 24 hours"],
     ["spendCapUsd", "Spend per 24 hours (USD)"], ["contextThreshold", "Compact at context (%)"],
-  ] as const).filter(([key]) => loops || key === "contextThreshold");
+  ] as const).filter(([key]) => shown(key));
   return <div className={`resident-fields resident-loop${loops ? "" : " is-on-call"}`}>
     <div className="resident-loop-text">
-      {loops && <label className="field"><span className="field-label">Loop prompt</span>
-        <textarea className="field-input" value={loop.prompt} disabled={disabled}
+      {shown("prompt") && <label className="field"><span className="field-label">Loop prompt</span>
+        <textarea className="field-input" value={loop.prompt} disabled={disabled} aria-invalid={invalid.has("prompt") || undefined}
           onChange={(e) => update("loop", { ...loop, prompt: e.target.value })} />
       </label>}
       <label className="field"><span className="field-label">Compaction focus</span>
@@ -791,7 +796,7 @@ function ResidentLoopSection({ draft, update, disabled, spendUnavailable }: Resi
         <input className="field-input" type="number" min="1" step={key === "spendCapUsd" ? "0.01" : "1"}
           id={key === "spendCapUsd" ? "resident-spend-cap" : undefined}
           aria-describedby={key === "spendCapUsd" && spendUnavailable ? "resident-cap-spend" : undefined}
-          aria-invalid={key === "spendCapUsd" && !!spendUnavailable && loop.spendCapUsd !== null}
+          aria-invalid={invalid.has(key) || (key === "spendCapUsd" && !!spendUnavailable && loop.spendCapUsd !== null)}
           value={loop[key] ?? ""} disabled={disabled}
           onChange={(e) => update("loop", { ...loop, [key]: e.target.value === "" && (key === "iterationCap" || key === "spendCapUsd") ? null : Number(e.target.value) })} />
       </label>)}

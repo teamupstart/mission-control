@@ -14,7 +14,7 @@ import { ResidentModeChip } from "../src/web/residents/ResidentModeChip.tsx";
 import { ResidentModeConfirm } from "../src/web/residents/ResidentModeConfirm.tsx";
 import { RESIDENT_EDITOR_SECTIONS } from "../src/web/residents/editor-sections.tsx";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
-import { blankResidentDraft } from "../src/web/residents/ResidentProfileEditor.tsx";
+import { blankResidentDraft, saveAndRestartResidentRuns } from "../src/web/residents/ResidentProfileEditor.tsx";
 import type { ResidentSessionMark } from "../src/web/residents/marker.ts";
 
 const revision = (loop: Record<string, unknown> = {}) =>
@@ -133,4 +133,48 @@ test("one cadence rule names a cadence in its largest whole unit, short for summ
     assert.equal(residentCadenceLabel(seconds), short, `${seconds}s short`);
     assert.equal(residentCadenceLabel(seconds, "long"), long, `${seconds}s long`);
   }
+});
+
+test("on call, a hidden loop field that would block Save stays shown, marked invalid, until it is corrected", () => {
+  const loopSection = RESIDENT_EDITOR_SECTIONS.find((section) => section.id === "loop")!;
+  const render = (loop: Record<string, unknown>) => {
+    const draft = revision({ enabled: false });
+    return renderToStaticMarkup(h(loopSection.Body, { draft: { ...draft, loop: { ...draft.loop, ...loop } }, update: () => {}, changeHarness: () => {}, personas: [], disabled: false }));
+  };
+  const emptyPrompt = render({ prompt: "  " });
+  assert.match(emptyPrompt, /Loop prompt/);
+  assert.match(emptyPrompt, /<textarea[^>]*aria-invalid="true"/);
+  assert.doesNotMatch(emptyPrompt, /Wake cadence|Spend per 24 hours/, "valid loop fields stay hidden");
+  const outOfOrder = render({ minDelaySeconds: 600, maxDelaySeconds: 60 });
+  assert.match(outOfOrder, /Minimum requested delay/);
+  assert.match(outOfOrder, /Maximum requested delay/);
+  assert.doesNotMatch(outOfOrder, /Loop prompt/);
+  assert.doesNotMatch(render({}), /Loop prompt|requested delay/, "nothing extra once it is valid");
+});
+
+test("Save and restart arms every replacement within the click, before the save is awaited, for the revision the save writes", async () => {
+  const events: string[] = [];
+  let finishSave: (value: { id: string; revision: number }) => void = () => {};
+  const pending = saveAndRestartResidentRuns({
+    profile: { id: "desk", revision: 3 },
+    runs: [{ id: "r1", taskId: "t1" }, { id: "r2", taskId: "t2" }],
+    save: () => { events.push("save"); return new Promise((resolve) => { finishSave = resolve; }); },
+    authorize: (input) => { events.push(`authorize ${input.requestId} ${input.profileId}@${input.revision}`); },
+    restart: async (runId) => { events.push(`restart ${runId}`); },
+  });
+  // Synchronously, still inside the click: both armed for revision 4, then the save started.
+  assert.deepEqual(events, ["authorize resident-restart:r1 desk@4", "authorize resident-restart:r2 desk@4", "save"]);
+  finishSave({ id: "desk", revision: 4 });
+  assert.deepEqual(await pending, { kind: "restarted", runs: [{ id: "r1", taskId: "t1" }, { id: "r2", taskId: "t2" }] });
+  assert.deepEqual(events.slice(3), ["restart r1", "restart r2"]);
+
+  const raced = await saveAndRestartResidentRuns({
+    profile: { id: "desk", revision: 3 }, runs: [{ id: "r1", taskId: "t1" }],
+    save: async () => ({ id: "desk", revision: 5 }), authorize: () => {}, restart: async () => { throw new Error("never"); },
+  });
+  assert.equal(raced.kind, "failed", "a save on another revision restarts nothing the click did not arm");
+  assert.deepEqual(await saveAndRestartResidentRuns({
+    profile: { id: "desk", revision: 3 }, runs: [{ id: "r1", taskId: "t1" }],
+    save: async () => null, authorize: () => {}, restart: async () => { throw new Error("never"); },
+  }), { kind: "not-saved" });
 });

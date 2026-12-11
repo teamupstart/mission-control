@@ -1176,7 +1176,9 @@ export class PendingTurnManager {
       if (operatorRequest) {
         turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy) };
       }
-      const preface = daemonAuthorOf(turn) ? null : this.deps.prefaceTurn(session, turn.id);
+      // A daemon turn or a review answer is never prefaced: a review envelope must stay the turn's
+      // first line. An owed restatement rides on the operator's next message instead.
+      const preface = daemonAuthorOf(turn) || isReviewMessageTurn(turn) ? null : this.deps.prefaceTurn(session, turn.id);
       if (preface !== null) turn = { ...turn, operatorWords: turn.operatorWords ?? turn.spokenWords ?? turn.text, text: `${preface}\n\n${turn.text}` };
       this.registry.refreshPendingTurns(key);
       try {

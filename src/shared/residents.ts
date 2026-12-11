@@ -427,6 +427,23 @@ const ResidentLoopInputSchema = z.object({
 const delaysInOrder = (value: { minDelaySeconds: number; maxDelaySeconds: number }) => value.minDelaySeconds <= value.maxDelaySeconds;
 const delayOrderIssue = () => ({ message: "minimum delay must not exceed maximum delay", path: ["minDelaySeconds"] });
 const ResidentLoopRequestSectionSchema = ResidentLoopInputSchema.refine(delaysInOrder, delayOrderIssue());
+
+/**
+ * The loop fields a save would reject. On call the editor hides the loop's own fields, but they
+ * are still validated, so one that is invalid stays shown until it is corrected. Delays out of
+ * order name both bounds.
+ */
+export function residentLoopInvalidFields(loop: unknown): ReadonlySet<string> {
+  const parsed = ResidentLoopRequestSectionSchema.safeParse(loop);
+  const fields = new Set<string>();
+  if (parsed.success) return fields;
+  for (const issue of parsed.error.issues) {
+    const key = issue.path[0];
+    if (typeof key === "string") fields.add(key);
+  }
+  if (fields.has("minDelaySeconds")) fields.add("maxDelaySeconds");
+  return fields;
+}
 /**
  * A stored loop section. A revision written before the loop could be turned off has no
  * `enabled`, and reads as on: every profile that existed then keeps looping.

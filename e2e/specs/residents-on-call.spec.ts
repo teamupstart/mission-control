@@ -53,12 +53,12 @@ async function createOnCall(daemon: DaemonHandle): Promise<ResidentProfile> {
   } });
 }
 
-async function selectResidentDrawer(page: Page, daemon: DaemonHandle): Promise<void> {
-  await request(daemon, "/api/ui/config", { residentPlacement: "drawer", residentDrawerPinned: false, layout: "board" }, "PUT");
+async function selectResidentDrawer(page: Page, daemon: DaemonHandle, residentPlacement: "drawer" | "fleet" = "drawer"): Promise<void> {
+  await request(daemon, "/api/ui/config", { residentPlacement, residentDrawerPinned: false, layout: "board" }, "PUT");
   await page.evaluate((next) => {
     const raw = JSON.parse(window.localStorage.getItem("mission-control.ui") ?? "{}") as Record<string, unknown>;
     window.localStorage.setItem("mission-control.ui", JSON.stringify({ ...raw, ...next }));
-  }, { residentPlacement: "drawer", residentDrawerPinned: false, layout: "board" });
+  }, { residentPlacement, residentDrawerPinned: false, layout: "board" });
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.reload();
   await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
@@ -107,6 +107,30 @@ test("an on-call resident stands by without waking until a message arrives, then
   expect(wakes(daemon)).toBe(0);
   expect(live(daemon)).toMatchObject({ next_wake_at: null, iteration: 1 });
   await expect(page.getByRole("group", { name: `Resident ${NAME}` })).toContainText("standing by");
+});
+
+test("Talk to it in the dock clears a fleet filter that hides the resident, then opens its reply box", async ({ dashboard: page, daemon }) => {
+  const profile = await createOnCall(daemon);
+  await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "on-call-dock" });
+  await expect.poll(() => live(daemon)?.loop_state, { timeout: 60_000 }).toBe("waiting");
+
+  // Board placement: the resident is a Board card, and a search that misses it hides it.
+  await selectResidentDrawer(page, daemon, "fleet");
+  const filter = page.getByPlaceholder("Filter (/)");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("/");
+  await page.keyboard.type("no-such-session-zzz");
+  await expect(filter).toHaveValue("no-such-session-zzz");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(page.locator("main.board .tile").filter({ hasText: NAME })).toHaveCount(0);
+
+  await page.locator("header.topbar").getByRole("button", { name: "Residents - 1 live", exact: true }).click();
+  const dock = page.getByRole("dialog", { name: "Residents" });
+  await expect(dock.locator(".residents-pop-row").first().getByLabel("Mode: Wakes only when I talk to it")).toHaveText("on call");
+  await dock.getByRole("button", { name: "Talk to it", exact: true }).click();
+  await expect(dock).toBeHidden();
+  await expect(filter).toHaveValue("");
+  await expect(page.getByPlaceholder(/^Reply to this session/)).toBeFocused();
 });
 
 test("the Mode card authors on call by default, hides the loop's settings, and asks before a save switches a live run", async ({ dashboard: page, daemon }) => {

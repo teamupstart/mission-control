@@ -58,6 +58,36 @@ export function residentDraftProblem(draft: ResidentProfileRevision): string | n
 }
 
 /**
+ * Save a profile, then restart each of its live runs on the saved revision.
+ *
+ * Each replacement is a new launch that needs the operator's click, and the desktop shell honours
+ * a click only while it is being dispatched. So every replacement is armed synchronously, before
+ * the save is awaited, for the revision the save writes: compare-and-set on `profile`, so exactly
+ * the next one. A save that lands on any other revision restarts nothing.
+ */
+export async function saveAndRestartResidentRuns({ profile, runs, save, authorize, restart }: {
+  profile: Pick<ResidentProfile, "id" | "revision">;
+  runs: readonly Pick<ResidentRunSummary, "id" | "taskId">[];
+  save: () => Promise<Pick<ResidentProfile, "id" | "revision"> | null>;
+  authorize: (input: { requestId: string; profileId: string; revision: number }) => unknown;
+  restart: (runId: string) => Promise<unknown>;
+}): Promise<{ kind: "not-saved" } | { kind: "failed"; message: string } | { kind: "restarted"; runs: readonly Pick<ResidentRunSummary, "id" | "taskId">[] }> {
+  const revision = profile.revision + 1;
+  for (const run of runs) authorize({ requestId: residentRestartRequestId(run.id), profileId: profile.id, revision });
+  const saved = await save();
+  if (!saved) return { kind: "not-saved" };
+  if (saved.revision !== revision) {
+    return { kind: "failed", message: `Saved as revision ${saved.revision}, not the revision this click armed. Restart each run from its card.` };
+  }
+  let failure: string | null = null;
+  for (const run of runs) {
+    try { await restart(run.id); }
+    catch (cause) { failure = cause instanceof Error ? cause.message : String(cause); }
+  }
+  return failure ? { kind: "failed", message: `Saved, but a restart failed: ${failure}` } : { kind: "restarted", runs };
+}
+
+/**
  * The editor for one resident profile, or for a new one.
  *
  * Every save writes a new immutable revision, compare-and-set on the revision this editor
@@ -210,19 +240,14 @@ export function ResidentProfileEditor({
 
   /** Save, then restart every live run of this profile on the saved revision. */
   async function saveAndRestart(): Promise<void> {
-    const runs = [...liveRuns];
-    const saved = await save();
-    if (!saved) return;
-    let failure: string | null = null;
-    for (const run of runs) {
-      // Each replacement is a new launch, armed with its own click as Restart on new profile is.
-      authorizeResidentLaunch({ requestId: residentRestartRequestId(run.id), profileId: saved.id, revision: saved.revision });
-      try { await controlResident(run.id, "restart"); }
-      catch (cause) { failure = cause instanceof Error ? cause.message : String(cause); }
-    }
-    if (failure) setError(`Saved, but a restart failed: ${failure}`);
+    if (!base) return;
+    const outcome = await saveAndRestartResidentRuns({
+      profile: base, runs: [...liveRuns], save, authorize: authorizeResidentLaunch,
+      restart: (runId) => controlResident(runId, "restart"),
+    });
+    if (outcome.kind === "failed") setError(outcome.message);
     // One replaced run is offered for completion here; with several, each old session's band offers it.
-    else if (runs.length === 1) promptToComplete?.(runs[0]!.taskId);
+    else if (outcome.kind === "restarted" && outcome.runs.length === 1) promptToComplete?.(outcome.runs[0]!.taskId);
   }
 
   /** Discard the draft and adopt the revision saved elsewhere. */

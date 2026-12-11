@@ -5899,6 +5899,11 @@ export function App(): React.JSX.Element {
               onStartTour={(tourId) => {
                 startTour(tourId, captureFocusBookmark(document.activeElement));
               }}
+              // The Intent changes list's way into a session: the fleet, that session, its Intent tab.
+              onOpenSessionIntent={(sessionId) => {
+                focusSession(sessionId);
+                setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
+              }}
               onOpenForemanProfile={() => navigate({
                 page: "library",
                 shelf: "personas",

@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -1259,6 +1259,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["episode", "decision", "answered", "escalated", "shadow", "ledger", "history"],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
+  },
+  {
+    id: "foreman-intent-changes",
+    label: "Intent changes",
+    description: "Intent changes applied without your click, across every session, newest first, with Diff and Revert.",
+    category: "foreman",
+    anchor: "foreman/intent-changes",
+    keywords: ["intent", "goal", "objective", "classifier", "carried over", "revert", "no click", "ledger", "history"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+    featureFlag: EDITABLE_INTENT_FLAG_ID,
   },
   {
     id: "workflow-live-delivery",

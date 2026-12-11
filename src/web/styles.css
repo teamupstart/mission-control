@@ -26840,6 +26840,74 @@ button.sc-row:focus-visible {
     grid-row: 4;
   }
 }
+/* ---- Settings > Foreman's Intent changes (editable-intent, phase 5) ----
+   Its own ledger below Decisions, in the same column, so it starts with room above it. The
+   instruction is the one cell whose useful length is unbounded, so it takes the flexible track;
+   the actions column fits `Diff`, `Open` and `Revert` side by side at the cell's 11px. */
+.sc-ledger-intent {
+  margin-top: 24px;
+}
+.sc-table-intent .sc-row {
+  grid-template-columns: 96px 150px minmax(0, 1fr) 62px 128px;
+}
+.sc-intent-session,
+.sc-intent-instruction {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-intent-instruction {
+  color: var(--dim);
+}
+.sc-intent-change {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.sc-intent-origin,
+.sc-intent-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-intent-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--dim);
+}
+/* Folds onto three lines on a narrow window, like Foreman's Decisions: who and when, what
+   changed and the actions, then the instruction across the row. */
+@media (max-width: 780px) {
+  .sc-table-intent .sc-row-head {
+    display: none;
+  }
+  .sc-table-intent .sc-row {
+    grid-template-columns: minmax(0, 1fr) 128px;
+    row-gap: 3px;
+  }
+  .sc-table-intent .sc-row > .sc-intent-session {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .sc-table-intent .sc-row > .sc-when {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .sc-table-intent .sc-row > .sc-intent-change {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .sc-table-intent .sc-row > .sc-act {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .sc-table-intent .sc-row > .sc-intent-instruction {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    white-space: normal;
+  }
+}
 .sc-row-head {
   padding: 6px 13px;
   border-top: 0;

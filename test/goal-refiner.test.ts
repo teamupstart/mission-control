@@ -6,7 +6,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { HookIngest } from "../src/shared/protocol.ts";
 import type { WorkflowBinding } from "../src/shared/workflow.ts";
 import { isHandoffReleaseOnlyGoal, resolvedSessionIntent } from "../src/shared/goal.ts";
-import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 import { seedGoal } from "./helpers/goal-seed.ts";
 
@@ -943,4 +943,50 @@ test("a review-delivery prune that throws does not skip the cleanup after it on 
     stop();
   }
   assert.deepEqual(calls.slice(0, 2), ["review", "standing"]);
+});
+
+test("a carried-over conversation's first message is classified against the carried intent, and its dispatched prompt never is", async () => {
+  // docs/plans/editable-intent, phase 5. The refiner forces `initial` on revision 1, which would
+  // overwrite a carried intent with the conversation's first message.
+  const flags = await import("../src/server/feature-flags/index.ts");
+  const { editIntent } = await import("../src/server/intent/edit.ts");
+  const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts");
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);
+  bindIntentNoticeOutbox({ submitIntentNotice: () => ({ ok: true }) });
+  const r = new Registry();
+  const CARRIED = "Ship the carried Goal feature and keep its drawer";
+  /** A task's second conversation, after the operator edited the intent in its first. */
+  const second = (name: string, prompt: string) => {
+    const task = mkTask({ id: name, status: "running", intent: prompt, sessionId: `sdk:${name}-a`, createdAt: 1_000 });
+    r.upsertTask(task);
+    const first = r.registerSdkSession({ id: `sdk:${name}-a`, agent: "claude", name, cwd: `/wt/${name}-a`, agentSessionId: `agent:${name}-a` });
+    r.captureAcceptedPrompt(first.id, prompt, `agent:${name}-a`, 2_000);
+    assert.equal(editIntent(r, first.id, { objective: CARRIED, expectedObjectiveVersion: 1 }, { actor: "human", surface: "browser" }, 3_000).ok, true);
+    r.upsertTask({ ...task, sessionId: `sdk:${name}-b` });
+    return r.registerSdkSession({ id: `sdk:${name}-b`, agent: "claude", name, cwd: `/wt/${name}-b`, agentSessionId: `agent:${name}-b` });
+  };
+  const classified = second("refine-carry-message", "ship the carried Goal feature");
+  const dispatched = second("refine-carry-dispatched", "ship the dispatched Goal feature");
+  r.captureAcceptedPrompt(classified.id, "keep the carried drawer fast", "agent:refine-carry-message-b");
+  r.captureAcceptedPrompt(dispatched.id, "ship the dispatched Goal feature", "agent:refine-carry-dispatched-b");
+  assert.equal(r.getGoal(dispatched.id)?.resolvedPromptRevision, 1, "precondition: resolved at capture");
+  setMode("good");
+  const stop = startGoalRefiner(r);
+  try {
+    await until(() => r.getGoal(classified.id)?.resolvedPromptRevision === 1, "the carried conversation's first message");
+    const goal = r.getGoal(classified.id)!;
+    // The fake's verdict for it is `steer`: had `initial` been forced, the objective would now be
+    // the fake's "Ship the Goal feature end to end".
+    assert.equal(goal.relationship, "steer");
+    assert.equal(goal.objective, CARRIED);
+    assert.equal(goal.objectiveVersion, 1);
+    assert.equal(runsAsking("keep the carried drawer fast"), 1);
+    await new Promise((res) => setTimeout(res, 150)); // several poll ticks
+    assert.equal(runsAsking("ship the dispatched Goal feature"), 0, "the dispatched prompt cost no model call");
+    assert.equal(r.getGoal(dispatched.id)?.objective, CARRIED);
+  } finally {
+    stop();
+    bindIntentNoticeOutbox(null);
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false }).ok, true);
+  }
 });

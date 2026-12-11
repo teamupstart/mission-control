@@ -6,6 +6,7 @@ import type { ReviewItem, Session } from "../src/shared/types.ts";
 import type { ResolveReview } from "../src/shared/protocol.ts";
 import { questionHoldsCompletion } from "../src/shared/async-input.ts";
 import { deliversContinuation } from "../src/shared/review-item.ts";
+import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
 import {
   INTENT_KEPT_RATIONALE,
   INTENT_NOTICE_LEAD,
@@ -548,4 +549,81 @@ test("an ordinary review carrying the card's decision id with no stored proposal
   assert.equal(proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept"), "human", OPERATOR), null);
   setFlag(false);
   assert.equal(proposals.resolveIntentProposal(registry, reviews, review.id, { action: "dismiss", by: "human" } as ResolveReview, "human", OPERATOR), null);
+});
+
+test("an ordinary review with the card's decision id and no stored proposal is not shown as dashboard-only", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "not-a-card-shape");
+  const review = reviews.create(s.id, "input", "A question", "body", [{
+    id: INTENT_PROPOSAL_DECISION, question: "Which?", options: [{ id: "accept", label: "Accept" }],
+  }]);
+  assert.equal(reviewShapeOf(review).type, "question");
+  classifierCard(registry, reviews, s, "write the docs instead");
+  assert.equal(reviewShapeOf(card(registry, s)).type, "dashboard-only");
+});
+
+test("under a grant a session's proposal that drops the operator's handoff hold files a card instead", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "handoff-hold", `Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  const taskId = withTask(registry, s);
+  assert.equal(setIntentStopAsking(registry, taskId, s.id, true, { actor: "human", surface: "browser" }).ok, true);
+  const dropped = proposals.proposeSessionIntent(registry, reviews, s, "Ship the parser and its docs", "docs too");
+  assert.equal(dropped.kind, "filed");
+  assert.equal(registry.getGoal(s.id)?.objectiveVersion, 1, "nothing applied without the operator");
+  proposals.resolveIntentProposal(registry, reviews, card(registry, s).id, answer("keep"), "human", OPERATOR);
+  const kept = proposals.proposeSessionIntent(registry, reviews, s, `Ship the parser and its tests\n${GOAL_OPERATOR_HANDOFF_ONLY}`, "tests too");
+  assert.deepEqual(kept, { kind: "approved", objectiveVersion: 2 });
+});
+
+test("an answer whose settled publication throws still refreshes the grant and tells the session", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "settled-publish-throws");
+  withTask(registry, s);
+  classifierCard(registry, reviews, s, "write the docs instead");
+  const review = card(registry, s);
+  let publications = 0;
+  const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "review_upsert" && event.review.id === review.id && event.review.status !== "pending") {
+      publications++;
+      throw new Error("subscriber failed");
+    }
+  });
+  try {
+    const result = proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept", { stopAskingIntent: true }), "human", OPERATOR);
+    assert.equal(result?.kind, "committed");
+  } finally {
+    unsubscribe();
+  }
+  assert.ok(publications >= 1);
+  assert.equal(registry.getSession(s.id)?.task?.intentStopAsking, true, "the grant refresh was skipped");
+  assert.equal(sent.length, 1, "the session was not told");
+});
+
+test("a card committed before its publication threw holds the replacement instead of letting it apply", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "filing-publish-throws");
+  const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "review_upsert") throw new Error("subscriber failed");
+  });
+  let decision;
+  try {
+    decision = classifierCard(registry, reviews, s, "write the docs instead");
+  } finally {
+    unsubscribe();
+  }
+  assert.deepEqual(decision, { kind: "filed" });
+  assert.ok(registry.openIntentProposal(noteKeyFor(s)), "the committed card stands");
+});
+
+test("an open intent card does not read as an agent blocked inside a request_input call", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "not-blocked");
+  classifierCard(registry, reviews, s, "write the docs instead");
+  assert.equal(questionHoldsCompletion(card(registry, s)), true, "the card still holds completion");
+  assert.equal(reviews.blockedInRequestInputCall(s.id), false);
 });

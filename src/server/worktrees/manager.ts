@@ -3620,29 +3620,35 @@ export class WorktreeManager {
   private provisionReplacement(poolId: string): void {
     if (this.stopped || this.replacements.has(poolId)) return;
     const run = async (): Promise<void> => {
-      for (;;) {
-        let owed = 0;
-        try {
-          owed = this.store.pool(poolId)?.replacementsOwed ?? 0;
-        } catch (error) {
-          console.warn(`[worktrees] replacements owed to pool ${poolId} could not be read:`, error);
+      // Yield before the first read, so this run is registered below before anything here can
+      // end it. Otherwise a first read that finds nothing owed would drop the entry before it
+      // was stored, leaving a finished run registered that blocks every later one.
+      await Promise.resolve();
+      try {
+        for (;;) {
+          let owed = 0;
+          try {
+            owed = this.store.pool(poolId)?.replacementsOwed ?? 0;
+          } catch (error) {
+            console.warn(`[worktrees] replacements owed to pool ${poolId} could not be read:`, error);
+          }
+          if (owed <= 0 || this.stopped) return;
+          try {
+            await this.replaceSlot(poolId);
+            this.store.payReplacement(poolId);
+          } catch (error) {
+            console.warn(`[worktrees] replacement slot for pool ${poolId} failed, and is retried on the next maintenance pass:`, error);
+            return;
+          }
         }
-        if (owed <= 0 || this.stopped) {
-          // In the same turn as the read, so a rebuild recorded after it starts a new run.
-          this.replacements.delete(poolId);
-          return;
-        }
-        try {
-          await this.replaceSlot(poolId);
-          this.store.payReplacement(poolId);
-        } catch (error) {
-          console.warn(`[worktrees] replacement slot for pool ${poolId} failed, and is retried on the next maintenance pass:`, error);
-          this.replacements.delete(poolId);
-          return;
-        }
+      } finally {
+        // In the same turn as the last read, so a rebuild recorded after it starts a new run.
+        // Only this run's own entry: a later run may already hold the pool.
+        if (this.replacements.get(poolId) === replacement) this.replacements.delete(poolId);
       }
     };
-    this.replacements.set(poolId, run());
+    const replacement = run();
+    this.replacements.set(poolId, replacement);
   }
 
   /**

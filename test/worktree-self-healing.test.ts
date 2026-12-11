@@ -265,6 +265,27 @@ test("a rebuild owes its replacement before it removes the slot, and a refusal p
   assert.equal(manager.store.slots(slot.poolId).filter((row) => row.state === "available").length, 1);
 });
 
+test("a replacement run that finds nothing owed ends, and a later debt is still paid", async (t) => {
+  on(t);
+  const repo = repository("self-heal-nothing-owed-");
+  const { manager, clock } = harness(2);
+  const slot = await quarantinedSlot(manager, repo, "state", clock.now);
+  assert.equal(manager.store.pool(slot.poolId)?.replacementsOwed, 0);
+  // As when another run already paid this rebuild's debt: the first read finds nothing owed.
+  (manager as unknown as { provisionReplacement(poolId: string): void }).provisionReplacement(slot.poolId);
+  const settled = await Promise.race([
+    manager.settleReplacements().then(() => "settled"),
+    new Promise((resolve) => { setTimeout(() => resolve("hung"), 5_000).unref(); }),
+  ]);
+  assert.equal(settled, "settled", "no finished run is left registered");
+
+  db.prepare("UPDATE worktree_pools SET replacements_owed = 1 WHERE id = ?").run(slot.poolId);
+  manager.retryOwedReplacements();
+  await manager.settleReplacements();
+  assert.equal(manager.store.pool(slot.poolId)?.replacementsOwed, 0, "the later debt is paid");
+  assert.equal(manager.store.slots(slot.poolId).filter((row) => row.state === "available").length, 1);
+});
+
 test("with the flag off, maintenance leaves every quarantine alone", async (t) => {
   on(t, false);
   const repo = repository("self-heal-off-");

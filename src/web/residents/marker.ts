@@ -8,6 +8,7 @@ import {
   type ResidentRunSummary,
 } from "@shared/residents.ts";
 import { quotedReferenceName, normalizeSpokenName } from "@shared/voice-names.ts";
+import { activeReferenceName } from "@shared/voice-practice-names.ts";
 import type { Session, Task } from "@shared/types.ts";
 
 /**
@@ -181,7 +182,7 @@ export function residentSessionMark(
   listening = false,
 ): ResidentSessionMark {
   const marker = residentMarker(run.settings);
-  const referenceName = (profile ?? run).settings.identity.referenceName?.trim();
+  const referenceName = activeReferenceName((profile ?? run).settings.identity.referenceName);
   return {
     ...(listening && referenceName ? { listeningTitle: quotedReferenceName(referenceName) } : {}),
     runId: run.id,

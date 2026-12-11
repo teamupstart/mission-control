@@ -2251,6 +2251,12 @@ export const api = {
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
   /** Reopen a hibernated task's conversation in its worktree. */
   resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /**
+   * Give a task that still holds a voice practice call sign from before the names were reserved
+   * a fresh automatic one: the operator's "New call sign", never run on its own.
+   */
+  replacePracticeCallSign: (taskId: string) =>
+    post<ActionResult & { from?: string; callSign?: string | null }>(`/api/tasks/${encodeURIComponent(taskId)}/call-sign/replace`),
   /** Pause every live session; optionally hold automatic launches and resume at a set time. */
   pauseFleet: (options: { holdDispatch: boolean; resumeAt: number | null }) => post("/api/pause/fleet", options),
   /** Resume what Pause all paused. Sessions paused one at a time stay paused. */

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ANNOUNCED_TOURS, TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
 import {
-  isVoicePracticeTask, pickVoicePracticeCallSign, VOICE_PRACTICE_CALL_SIGNS, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES,
+  activeReferenceName, callSignReservationRefusal, isReservedCallSign, isVoicePracticeTask, VOICE_PRACTICE_CALL_SIGNS,
+  VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES,
   voicePracticeIntent, voicePracticeRole, voicePracticeRoleOfIntent, VoicePracticeUtteranceSchema,
 } from "../src/shared/voice-practice.ts";
 import type { HeardEntry } from "../src/shared/voice-routing.ts";
@@ -49,14 +50,27 @@ test("a practice task is known by its label, title and intent marker together", 
   assert.equal(isVoicePracticeTask(null), false);
 });
 
-test("a call sign a real agent answers to is passed over for the next in its list", () => {
-  assert.equal(pickVoicePracticeCallSign("agent", () => false), "Echo");
-  assert.equal(pickVoicePracticeCallSign("absent", () => false), "Nova");
-  const taken = new Set(["echo", "pixel"]);
-  assert.equal(pickVoicePracticeCallSign("agent", (name) => taken.has(name.toLowerCase())), "Comet");
-  assert.equal(pickVoicePracticeCallSign("agent", () => true), null);
-  // The two lists never share a name, so the two agents never collide with each other.
-  assert.equal(VOICE_PRACTICE_CALL_SIGNS.agent.some((name) => VOICE_PRACTICE_CALL_SIGNS.absent.includes(name)), false);
+test("each practice agent's call sign is reserved, and only a practice agent may take one", () => {
+  // One source: the names the practice start gives are the reserved names.
+  assert.deepEqual(VOICE_PRACTICE_CALL_SIGNS, { agent: "Echo", absent: "Nova" });
+  assert.deepEqual([...VOICE_PRACTICE_RESERVED_CALL_SIGNS], ["Echo", "Nova"]);
+  for (const role of ["agent", "absent"] as const) assert.equal(isReservedCallSign(VOICE_PRACTICE_CALL_SIGNS[role]), true, role);
+  assert.equal(isReservedCallSign("  eCHO "), true, "compared as the roster compares names");
+  assert.equal(isReservedCallSign("Echo Base"), false);
+  assert.equal(isReservedCallSign("Marlowe"), false);
+  const ordinary = mkTask({ id: "ordinary", title: "Fix the parser" });
+  assert.match(callSignReservationRefusal(ordinary, "Echo") ?? "", /^Echo is reserved for the voice practice agents/);
+  assert.equal(callSignReservationRefusal(ordinary, "Marlowe"), null);
+  assert.equal(callSignReservationRefusal(ordinary, null), null, "taking a name off is never refused");
+  assert.equal(callSignReservationRefusal(practiceTask("agent", "Echo"), "Echo"), null);
+  assert.equal(callSignReservationRefusal(practiceTask("absent", "Nova"), "Echo"), null, "either role may take either practice name");
+  assert.equal(isReservedCallSign("Pixel"), false, "only the two practice names are reserved");
+  // Borrowing the practice label alone is not enough.
+  assert.notEqual(callSignReservationRefusal({ ...ordinary, labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL] }, "Echo"), null);
+  // A resident's reference name saved before the reservation names nothing.
+  assert.equal(activeReferenceName(" Echo "), null);
+  assert.equal(activeReferenceName(" Scout "), "Scout");
+  assert.equal(activeReferenceName("  "), null);
 });
 
 test("a typed practice line is one trimmed line of at most 500 characters", () => {

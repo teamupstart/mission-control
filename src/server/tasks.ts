@@ -79,7 +79,14 @@ import {
   type PipelineRunLink,
 } from "@shared/pipeline.ts";
 import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol.ts";
-import { isVoicePracticeTask } from "@shared/voice-practice.ts";
+import {
+  callSignReservationRefusal,
+  heldPracticeCallSign,
+  isReservedCallSign,
+  isVoicePracticeTask,
+  reservedCallSignRefusal,
+  VOICE_PRACTICE_IDENTITY_REFUSAL,
+} from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
 import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -299,7 +306,7 @@ import { getShippingConfig } from "./shipping/config.ts";
 import { StackReadiness, UNSTACKED } from "./stacking/readiness.ts";
 import { defaultStackGitHub, type StackGitHub } from "./stacking/github.ts";
 import { stackStartEdge, withoutStackStamp } from "@shared/stacking.ts";
-import { RESIDENT_CALL_SIGN_REFUSAL, taskKindTakesCallSign } from "@shared/voice-names.ts";
+import { normalizeSpokenName, RESIDENT_CALL_SIGN_REFUSAL, taskKindTakesCallSign } from "@shared/voice-names.ts";
 import { unref } from "./util/timers.ts";
 import { homeAbsenceEstablished, homeAlive, killHome } from "./terminal/home.ts";
 import { configuredTerminalDeps } from "./terminals-config.ts";
@@ -543,6 +550,9 @@ function newTaskEdgeRefusal(target: Task, activeSession: Session | undefined): s
 
 /** A chat task was sent through a surface without the manual Dispatch capability. */
 export class TaskKindBacklogError extends Error {}
+
+/** A call sign kept for the voice practice agents, asked for by a task that is not one. */
+export class TaskCallSignReservedError extends Error {}
 
 /**
  * `stale` with the annotation `current` holds now (`TASK_ANNOTATION_FIELDS`), for a write built
@@ -3366,6 +3376,46 @@ export class TaskManager {
     return this.registry.getTask(id);
   }
 
+  /** Set only while `createVoicePracticeAgent` runs `create`, which is synchronous. */
+  private creatingVoicePracticeAgent = false;
+
+  /**
+   * Create a voice practice agent: the one creator that may write the practice identity
+   * (`isVoicePracticeTask`) and so a practice call sign. Called only by the practice start route;
+   * `create` refuses both to every other creator, so a task that reads as a practice agent, and
+   * answers to Echo or Nova, is one this made.
+   */
+  createVoicePracticeAgent(input: CreateTaskInput, manualDispatch?: symbol): Task {
+    if (!isVoicePracticeTask({ labels: input.labels ?? [], title: input.title ?? "", intent: input.intent })) {
+      throw new Error("createVoicePracticeAgent: the input does not carry the voice practice identity");
+    }
+    this.creatingVoicePracticeAgent = true;
+    try {
+      return this.create(input, undefined, manualDispatch);
+    } finally {
+      this.creatingVoicePracticeAgent = false;
+    }
+  }
+
+  /**
+   * Give an ordinary task that still holds a voice practice call sign from before the names were
+   * reserved (`heldPracticeCallSign`) a fresh automatic one, chosen as a launch would choose it,
+   * or none when no distinctive name is free. Never run on its own: the task keeps working under
+   * the stored name, which it no longer answers to, until the operator asks for this from
+   * Settings > Voice or the practice page, so no agent is renamed mid-work without them.
+   */
+  async replacePracticeCallSign(id: string): Promise<Ok & { task?: Task; from?: string; callSign?: string | null }> {
+    const task = this.registry.getTask(id);
+    if (!task) return { ok: false, error: "no such task" };
+    const from = heldPracticeCallSign(task);
+    if (!from) return { ok: false, error: `${task.title} does not hold a voice practice call sign.` };
+    const callSign = this.callSignAllocation?.({ ...task, callSign: null }) ?? null;
+    const result = await this.update(id, { callSign });
+    if (!result.ok) return result;
+    console.info(`[voice] "${task.title}" gave up ${from}, which is kept for voice practice; ${callSign ? `it now answers to ${callSign}` : "no distinctive name was free, so it has none"}`);
+    return { ok: true, ...(result.task ? { task: result.task } : {}), from, callSign };
+  }
+
   /** A durable lookup for provenance workflows whose completed source may be off the board. */
   getDurable(id: string): Task | undefined {
     return getDurableTask(id);
@@ -3781,6 +3831,16 @@ export class TaskManager {
     if (input.callSign && !taskKindTakesCallSign(input.kind)) {
       throw new TaskKindBacklogError(RESIDENT_CALL_SIGN_REFUSAL);
     }
+    // Every creator arrives here: the dispatch form, MCP `create_task`, a schedule, a source sweep,
+    // a retry. The practice identity is plain data any of them could copy, so only the practice
+    // start (`createVoicePracticeAgent`) may write it, and with it a practice call sign; any other
+    // creator is refused either one, whatever labels, title or intent it sends.
+    const identity = { labels: input.labels ?? [], title: input.title ?? "", intent: input.intent };
+    if (!this.creatingVoicePracticeAgent && isVoicePracticeTask(identity)) {
+      throw new TaskCallSignReservedError(VOICE_PRACTICE_IDENTITY_REFUSAL);
+    }
+    const reserved = callSignReservationRefusal(identity, input.callSign);
+    if (reserved) throw new TaskCallSignReservedError(reserved);
     const now = Date.now();
     const explicitTitle = input.title?.trim();
     // The ONE place an omitted agent becomes a real one, so every creator - the dispatch
@@ -4976,6 +5036,16 @@ export class TaskManager {
     // Checked here because only the stored row knows its kind. Taking one off stays allowed.
     if (patch.callSign && !taskKindTakesCallSign(patch.kind ?? t.kind)) {
       return { ok: false, error: RESIDENT_CALL_SIGN_REFUSAL };
+    }
+    // No edit makes a task a practice agent: the identity is the practice start's to write
+    // (`createVoicePracticeAgent`), and a practice agent itself is refused any edit above.
+    if (isVoicePracticeTask({ labels: patch.labels ?? t.labels, title: patch.title ?? t.title, intent: patch.intent ?? t.intent })) {
+      return { ok: false, error: VOICE_PRACTICE_IDENTITY_REFUSAL };
+    }
+    // So giving any task a practice call sign is refused; a task that already held one from before
+    // the names were kept may still be saved with it, so an unrelated edit never forces a rename.
+    if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "") && isReservedCallSign(patch.callSign)) {
+      return { ok: false, error: reservedCallSignRefusal(patch.callSign) };
     }
     const intent = patch.intent?.trim() ?? t.intent;
     const title = patch.title?.trim();

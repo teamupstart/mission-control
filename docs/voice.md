@@ -1062,10 +1062,41 @@ left on its own could beat the dispatcher's bookkeeping, and a launch that ends 
 recorded is a failed launch with no session, which the roster would not list. A chat whose agent
 went away settles as `failed`, and Nova does too.
 
-The names are Echo and Nova unless a real agent already answers to one; the next of Pixel, Comet
-and Juniper, or of Atlas, Vega and Orbit, is used instead, and the page's copy uses the names the
-start route returned. A practice agent the practice closed (`done` or `cancelled`) leaves the
-roster at once rather than after the day a stopped agent's name is normally kept.
+Echo and Nova (`VOICE_PRACTICE_CALL_SIGNS` in `src/shared/voice-practice.ts`) are reserved for the
+practice agents. Only a practice agent answers to either, so the practice always launches Echo and
+Nova and never has to pick another name or refuse to start over one:
+
+- No other task is given one, automatically or by hand, and no resident takes one as its reference
+  name (see [Call signs](#call-signs)).
+- A practice agent is one because the practice start created it
+  (`TaskManager.createVoicePracticeAgent`, the only creator allowed to write the practice
+  identity). Copying its labels, title and intent does not make a task one: the Dispatch form,
+  `POST /api/tasks`, MCP `create_task` and every other creator are refused with "Only voice
+  practice creates its practice agents. Start Practice voice instead, or remove the voice-practice
+  label." (`VOICE_PRACTICE_IDENTITY_REFUSAL`), and so is an edit that would give an existing task
+  that identity. So a task that reads as a practice agent, and answers to Echo or Nova, is one the
+  practice launched.
+- The roster never lists anything but a practice agent under one, whatever its state: not a task
+  that held the name from before the reservation, and not a resident whose reference name or,
+  lacking one, profile name it is. A resident's reserved reference name gives way to its profile
+  name on the roster and its card; a resident named only Echo or Nova answers to nothing until it
+  is given a reference name.
+- A task that is not a practice agent and still holds one from before the reservation
+  (`heldPracticeCallSign` in `src/shared/voice-practice.ts`) is never renamed on its own, so an
+  agent the operator is working with never changes name mid-work. It keeps the stored name and
+  keeps working, but it does not answer to the name: the roster leaves it out, its card and its
+  inbox row show no call sign, and a retry of it launches with a fresh automatic name instead.
+  Settings > Voice, under "Who you can address", and the practice page say so for each unfinished
+  one: "“<title>” was named Echo before Echo was kept for voice practice. It keeps working, but it
+  does not answer to Echo until you give it a new call sign." Its **New call sign** button
+  (`POST /api/tasks/:id/call-sign/replace`, `TaskManager.replacePracticeCallSign`) gives it a
+  fresh [automatic call sign](#automatic-call-signs) chosen the way a launch chooses one, or none
+  when no distinctive name is free, and says which. The route answers 409 for a task that holds
+  no practice name and 404 for no such task. The work itself is untouched: a call sign is
+  annotation.
+
+A practice agent the practice closed (`done` or `cancelled`) leaves the roster at once rather than
+after the day a stopped agent's name is normally kept.
 
 ### Steps, progress and typed lines
 
@@ -1138,11 +1169,15 @@ first time the picker opens with voice on. Opening the page opens the
 
 `test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
 step's check; `test/voice-practice-http.test.ts` the typed route and the roster;
-`test/voice-practice-start.test.ts` the start and stop routes; `test/voice-practice-launch.test.ts`
+`test/voice-practice-start.test.ts` the start and stop routes, including Echo and Nova taken
+whatever the roster lists; `test/voice-practice-launch.test.ts`
 the scripted player's launch command, with the dispatcher, supervisor and real SDK transport cases
 beside their own tests; and
 `e2e/specs/voice-practice.spec.ts` every step spoken through the fixture listener, the typed
-fallback with resume, and the startup announcement.
+fallback with resume, the startup announcement, a resident named Echo that leaves the practice
+agent the only Echo on the roster, and a task that kept Echo from before, named on the page and
+renamed only when **New call sign** is pressed. `test/practice-name-holders.test.ts` covers which
+tasks the notice lists and its markup.
 
 ## Turning voice on
 
@@ -1879,6 +1914,18 @@ annotation, like priority: nothing is provisioned from it, so an update may set 
 the agent runs. `POST /api/tasks` and `POST /api/tasks/:id/update` accept it, and so do the MCP
 `create_task` and `update_task` tools; `get_task` and `list_tasks` report it.
 
+The [voice practice](#the-practice-agents) names, Echo and Nova, are reserved, compared the way the
+roster compares names (any case or spacing). Giving any other task one is refused with "Echo is
+reserved for the voice practice agents, so no other agent can take it. Choose another call sign."
+The Dispatch form and the backlog editor show that message and keep the draft, `POST /api/tasks`
+answers 400, `POST /api/tasks/:id/update` answers 409, and the MCP tools return it as an error
+(`callSignReservationRefusal` in `TaskManager.create`, and any change to a reserved name in
+`TaskManager.update`). Copying the practice identity to get past it is refused too (see
+[The practice agents](#the-practice-agents)). A name
+that only contains one, such as "Echo Base", is not reserved. A task that held one from before the
+reservation keeps it, answers to nothing, and takes a new name only when the operator presses
+**New call sign** (see [The practice agents](#the-practice-agents)).
+
 A session card and its Console rail row are always titled by the session's own name, and its
 Open button uses that name. While Always-on listens, and in Push-to-talk while the shortcut is
 held, a session with a call sign draws it beside its title (see
@@ -1921,7 +1968,8 @@ when Voice is turned on. A call sign you typed, or one set through `create_task`
 always kept. The name is drawn from `AUTO_CALL_SIGN_DICTIONARY` in `src/shared/voice-call-signs.ts`:
 a few dozen two-syllable everyday nouns such as Badger, Juniper and Topaz, each of which passes
 `validateSpokenName` on its own, and no two of which sound alike. A test holds both rules for every
-entry.
+entry. No voice practice name is in it, and `chooseAutoCallSign` skips one even in a dictionary it is
+handed. When a reserved name is the only one left, the task launches without a call sign.
 
 The choice (`chooseAutoCallSign`) skips any name that draws a `validateSpokenName` warning
 against a name already spoken for: a resident's name or reference name, the call sign of every
@@ -1959,6 +2007,12 @@ default, so a revision saved before it existed reads exactly as before. Clearing
 blank, which means none: a save that left the key out would carry the previous revision's forward.
 
 If Voice is switched off during an edit, saving the profile preserves its stored reference name.
+
+Echo and Nova are kept for the [practice agents](#the-practice-agents): saving one as a reference
+name is refused with "Echo is reserved for the voice practice agents, so no other agent can take
+it. Choose another reference name." A profile saved with one before the reservation still saves and
+launches, but voice ignores that name (`activeReferenceName`), so the roster and its cards use the
+profile name.
 
 A reference name is a spoken name, not a launch setting, so it applies as soon as it is saved,
 also to a resident that is running: the roster reads the profile as it stands, and so does the
@@ -2415,14 +2469,22 @@ What these runs did not establish:
 - `test/voice-registry.test.ts`: a resident launched and stopped, a call sign set by update, a
   task still waiting for its first launch, a session exiting, a hibernated task, the 24-hour and
   name-reuse removals, an evicted task, a named finished task read back from storage after a
-  restart past the 50 reloaded, and the `voice_roster` frames from the real Registry.
+  restart past the 50 reloaded, the `voice_roster` frames from the real Registry, and Echo and Nova
+  listed only for practice agents, never for ordinary work in any state or a resident.
 - `test/task-startup-cleanup.test.ts`: a call sign, priority or label edit landing while startup
   tears down a dead terminal home is kept.
 - `test/voice-call-sign.test.ts`: the schemas, a call sign set and cleared on a running task, and
-  one refused on a resident's task, created or updated.
+  one refused on a resident's task, created or updated; every practice name refused to an ordinary
+  task by create, update and the dispatch route, an edit that re-sends a name held from before, and
+  a practice task still taking its own only through `createVoicePracticeAgent`, while copying the
+  practice identity on create or edit is refused; `POST /api/tasks/:id/call-sign/replace` renaming a holder
+  only when called, with 409 for a task holding no practice name and 404 for none.
 - `test/voice-call-sign-migration.test.ts`: a version 50 database gains `tasks.call_sign`.
 - `test/voice-call-sign-allocation.test.ts`: every dictionary name passes validation and no two
-  sound alike; a claimed name or a sound-alike is skipped; a finished task's exact name is reused
+  sound alike; no practice name is chosen, even as the only free one, and a launch with every other
+  name held goes unnamed; work holding Echo or Nova from before keeps it and answers to nothing
+  until `replacePracticeCallSign` gives it a fresh name, which refuses a practice agent, a task
+  holding another name and a missing task; a claimed name or a sound-alike is skipped; a finished task's exact name is reused
   before a task goes unnamed; an explicit call sign is kept; eight concurrent launches take eight
   distinct names, each stored on its task row and kept when launched again. Through a real launch
   claim: with every name held the task is still claimed and its launch goes on with no call sign
@@ -2450,9 +2512,13 @@ What these runs did not establish:
   running and the inbox row header names the session by its title with a quoted "Alice" badge; the
   split inbox draws the title and a quoted "Granite" pill in its list row and pane, and a resident's
   profile name in its board colour with a quoted "Scout" reference name; a shelved task's call sign survives a
-  restart, stays off the roster while saved, is kept when voice goes off mid-edit, and clears.
+  restart, stays off the roster while saved, is kept when voice goes off mid-edit, and clears; Echo
+  is refused on the Dispatch form and Nova in the backlog editor, each with the reason shown; a
+  task stored with Echo comes back from a restart still holding it, off the roster, explained in
+  Settings > Voice, and takes a fresh automatic name only when **New call sign** is pressed.
 - `e2e/specs/voice-reference-name.spec.ts`: a resident's reference name is checked as it is typed,
-  survives a restart, is listed in the roster, and clears.
+  survives a restart, is listed in the roster, and clears; Echo is refused as one with the reason
+  shown.
 - `e2e/specs/voice-stopped-namesake.spec.ts`: with Steve running and the resident Homer stopped,
   a sentence naming both opens a pending card to Steve with the whole message, no “Who is this
   for?” card, and Recently heard records `exact`; with both running the same sentence asks; and

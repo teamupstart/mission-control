@@ -11,6 +11,7 @@ import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
 import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
+import { answeringCallSign } from "@shared/voice-practice.ts";
 import { voiceStateStore } from "./voice/state.ts";
 import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
 import { computeInboxFigures, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
@@ -9493,6 +9494,7 @@ export class Registry extends EventEmitter {
     // Only the record of the launch this session received: one left by an earlier launch of
     // the task describes a different session and is never carried to this card.
     const shaping = t && t.sessionId === sessionId ? currentShaping(t) : null;
+    const callSign = t ? answeringCallSign(t) : null;
     const primaryPr = t && t.extraRepos.length > 0 ? primaryRepoPrForTask(t.id) : null;
     // Bindings retain merge outcomes; the matching live observation also knows closure.
     if (
@@ -9540,8 +9542,9 @@ export class Registry extends EventEmitter {
           ...(workUnitId ? { workUnitId } : {}),
           // The binding rides with the record, so the card's readers check one against the other.
           ...(shaping ? { shaping, ...(t.shapingDelivery ? { shapingDelivery: t.shapingDelivery } : {}) } : {}),
-          // Present only while the task has one, so every other card's payload is unchanged.
-          ...(t.callSign ? { callSign: t.callSign } : {}),
+          // Present only while the task has one, so every other card's payload is unchanged. A
+          // practice name ordinary work kept from before the reservation is not one it answers to.
+          ...(callSign ? { callSign } : {}),
         }
       : null;
   }

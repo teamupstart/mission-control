@@ -5,11 +5,13 @@ import type { Locator, Page } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
+import { AUTO_CALL_SIGN_DICTIONARY } from "../../src/shared/voice-call-signs.ts";
 
 // The suite dispatches fixture agents and files their questions through the MCP review route.
 
@@ -218,6 +220,90 @@ test("a warned call sign is dispatched as typed: the task keeps it and the roste
   await expect(row).toHaveCount(1);
   await expect(row.getByRole("cell")).toHaveText([session.task!.title, "Session", "Will", "Running", /Everyday word · Very short/]);
   await shoot(page.getByRole("tabpanel", { name: "Voice" }), "08-roster-warned-will");
+});
+
+test("a voice practice call sign is refused on the Dispatch form and in the backlog editor, with the reason, and nothing is saved", async ({ dashboard: page, daemon }) => {
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await turnVoiceOn(daemon);
+  const dialog = await openDispatch(page, daemon, "Reserved name check");
+  const advanced = advancedOf(dialog);
+  if ((await advanced.getAttribute("aria-expanded")) !== "true") await advanced.click();
+  await callSignOf(dialog).fill("Echo");
+  await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+  const posted = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/tasks");
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  const refused = await posted;
+  expect(refused.status()).toBe(400);
+  const reason = "Echo is reserved for the voice practice agents, so no other agent can take it. Choose another call sign.";
+  await expect(dialog.locator(".dispatch-error")).toHaveText(reason);
+  await expect(dialog, "the form stays open with the draft").toBeVisible();
+  await expect(callSignOf(dialog)).toHaveValue("Echo");
+  await shoot(dialog, "13-dispatch-refuses-echo");
+  expect((await api<Task[]>(daemon, "/api/tasks")).some((t) => t.intent === "Reserved name check"), "nothing was created").toBe(false);
+  await page.keyboard.press("Escape");
+
+  // A shelved task cannot be renamed to one either.
+  const task = await api<Task>(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, intent: "Shelved for a rename", title: "Rename me", kind: "ship", workflowId: null, backlog: true, callSign: "Marlowe",
+  });
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  // A reload, so the page reads the Board layout it was just given.
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.reload();
+  await expect(page.locator("main.board")).toBeVisible();
+  await page.locator(".bl-card", { hasText: "Rename me" }).getByRole("button", { name: "Rename me", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit a backlog task" });
+  if ((await advancedOf(editor).getAttribute("aria-expanded")) !== "true") await advancedOf(editor).click();
+  await callSignOf(editor).fill("Nova");
+  const updated = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/tasks/${task.id}/update`);
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await updated).status()).toBe(409);
+  await expect(editor.getByText("Nova is reserved for the voice practice agents, so no other agent can take it. Choose another call sign.")).toBeVisible();
+  await shoot(editor, "14-editor-refuses-nova");
+  expect((await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === task.id)?.callSign).toBe("Marlowe");
+});
+
+test("a task saved with Echo before the reservation keeps it through a restart, answers to nothing, and takes a new name only when the operator asks", async ({ dashboard: page, daemon }) => {
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await turnVoiceOn(daemon);
+  const task = await api<Task>(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, intent: "Named before the reservation", title: "Old Echo", kind: "ship", workflowId: null, backlog: true, callSign: "Marlowe",
+  });
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await daemon.shutdown();
+  // The row a build from before the reservation could have written.
+  withDaemonDb(daemon, (db) => { db.prepare("UPDATE tasks SET call_sign = 'Echo' WHERE id = ?").run(task.id); });
+  await daemon.restart();
+  await page.reload();
+  await expect(page.locator("main.board")).toBeVisible();
+
+  // Nothing renamed it as the daemon started: the operator's agent is never renamed behind their back.
+  expect((await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === task.id)?.callSign).toBe("Echo");
+
+  // Settings > Voice says what happened and offers the choice; the roster does not list it as Echo.
+  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
+  await expect(roster.getByRole("cell", { name: "Agent Shepherd", exact: true }).first()).toBeVisible();
+  await expect(roster.getByRole("cell", { name: "Echo", exact: true })).toHaveCount(0);
+  const notice = page.getByRole("region", { name: "Agents holding a practice name" });
+  await expect(notice).toContainText("“Old Echo” was named Echo before Echo was kept for voice practice. It keeps working, but it does not answer to Echo until you give it a new call sign.");
+  await shoot(page.locator(".voice-roster"), "15-old-echo-kept-and-explained");
+  expect((await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === task.id)?.callSign, "still not renamed after the page has loaded").toBe("Echo");
+
+  await notice.getByRole("button", { name: "New call sign for “Old Echo”" }).click();
+  await expect(notice.getByRole("status")).toContainText(/^“Old Echo” now answers to \w+\.$/);
+  const renamed = (await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === task.id)!.callSign!;
+  expect(AUTO_CALL_SIGN_DICTIONARY as readonly string[]).toContain(renamed);
+  expect(["Echo", "Nova"]).not.toContain(renamed);
+  await expect(notice.getByRole("status")).toHaveText(`“Old Echo” now answers to ${renamed}.`);
+  await expect(notice.getByRole("button", { name: /New call sign/ })).toHaveCount(0);
+  await shoot(page.locator(".voice-roster"), "16-old-echo-renamed-on-request");
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await expect(page.locator("main.board")).toBeVisible();
+  await page.locator(".bl-card", { hasText: "Old Echo" }).getByRole("button", { name: "Old Echo", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit a backlog task" });
+  await expect(advancedOf(editor)).toContainText(`Call sign: ${renamed}`);
 });
 
 test("a shelved task's call sign survives a restart, reads back in the editor, and the roster leaves it out until it launches", async ({ dashboard: page, daemon }) => {

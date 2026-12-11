@@ -14,11 +14,11 @@ import { RepoIndexConfigPatchSchema, type RepoIndexConfig, type RepoIndexConfigP
 import { ShapingSettingsIntentSchema, type ShapingConfig } from "@shared/shaping.ts";
 import {
   VOICE_BACKEND_CHOICES, VOICE_CAPTURE_SECONDS, VOICE_CONFIRMATION_PLACEMENTS, VOICE_FLAG, VOICE_INDICATOR_IDS,
-  DIRECT_ANSWER_INTENTS, DIRECT_ANSWER_SCOPES, REPLY_FILING_MODES, REPLY_SCOPES, VOICE_INPUT_DEVICE_BUILT_IN, VOICE_INPUT_DEVICE_SYSTEM_DEFAULT, VOICE_WHEN_UNSURE,
+  DIRECT_ANSWER_INTENTS, DIRECT_ANSWER_SCOPES, REPLY_FILING_MODES, REPLY_SCOPES, SPOKEN_ANSWER_LEVELS, VOICE_INPUT_DEVICE_BUILT_IN, VOICE_INPUT_DEVICE_SYSTEM_DEFAULT, VOICE_WHEN_UNSURE,
   VoiceConfigPatchSchema, VoiceConfigSchema, VoiceIndicatorSelectionSchema, VoiceUiConfigPatchSchema,
 } from "@shared/voice.ts";
 import { SpeechVoiceSchema, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
@@ -123,6 +123,8 @@ function shapingSettings(): SettingDescriptor[] {
 /** The Replies settings: readable by sessions, written only by the operator. */
 const REPLY_SETTING_IDS = ["replyFiling", "replyScope", "replyRetentionDays"] as const;
 const voiceRepliesAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_INBOX_REPLIES_FLAG);
+/** Spoken answer length: readable and writable by sessions; it stores nothing and only shapes what is said. */
+const answerLengthAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_ANSWER_LENGTH_FLAG);
 
 function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
   function inputDevices() {
@@ -221,6 +223,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         choices: choices(REPLY_SCOPES), available: voiceRepliesAvailable }),
       field("voice", "spokenReplies.replyRetentionDays", "voice-spoken-replies", { label: "Days to keep replies in the inbox",
         available: voiceRepliesAvailable }),
+      field("voice", "spokenReplies.answerLength", "voice-spoken-replies", { label: "Spoken answer length",
+        choices: choices(SPOKEN_ANSWER_LEVELS), available: answerLengthAvailable }),
       field("voice", "planFormsByVoice", "voice-plan-forms"),
       field("voice", "focusBringsForward", "voice-focus-bring-forward", { label: "Bring Mission Control forward" }),
       field("voice", "focusSpoken", "voice-focus-spoken", { label: "Say who you focused" }),

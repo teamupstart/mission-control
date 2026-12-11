@@ -514,7 +514,10 @@ export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
 }
 
 /** A supervised player that follows the same long poll as a real listener. */
-export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean; systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"] } = {}) {
+export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
+  systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"];
+  /** Advertise `audioParts` and play multi-part jobs as the macOS listener does: in order, one held job, `part-ended` between parts. */
+  audioParts?: boolean } = {}) {
   const supervisor = fixtureVoiceSupervisor("dev");
   const { instance } = supervisor;
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon),
@@ -531,7 +534,8 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
     body: JSON.stringify({ instance, state }), signal: AbortSignal.timeout(5000),
   }));
   const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO, speech: { audio: options.audio ?? true,
-    systemVoices: options.systemVoices ?? [{ id: "fixture", name: "Fixture", language: "en-US", quality: "enhanced" }] } }, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
+    systemVoices: options.systemVoices ?? [{ id: "fixture", name: "Fixture", language: "en-US", quality: "enhanced" }],
+    ...(options.audioParts && { audioParts: true }) } }, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
   try {
     if (!await supervise("started")) throw new Error("Fixture supervisor could not announce the listener.");
     if (!await hello()) throw new Error("Fixture listener hello was refused.");
@@ -555,6 +559,10 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   let lastAudio: Uint8Array | null = null;
   let audioCount = 0;
   let acceptedStarts = 0;
+  /** Every part of a multi-part job this player fetched, in order: the job, its part and its WAV. */
+  const parts: Array<{ id: string; part: number; audio: Uint8Array }> = [];
+  /** The multi-part job playing now, and the last of its parts that ended: a repeated directive never replays it. */
+  let partOf: { id: string; part: number; last: boolean } | null = null;
   const event = async (type: "started" | "ended", outcome?: "finished" | "stopped" | "failed") => {
     if (!current) throw new Error("Fixture has no speech job.");
     const id = current;
@@ -574,8 +582,15 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   };
   const end = async (outcome: "finished" | "stopped" | "failed" = "finished") => {
     playing = false;
+    // A multi-part job ends with its last part; any earlier part that finished hands over to the next.
+    if (outcome === "finished" && partOf && !partOf.last) {
+      const response = await post("/voice/speech/jobs/" + partOf.id + "/events", { type: "part-ended", part: partOf.part });
+      await response.body?.cancel();
+      return;
+    }
     await event("ended", outcome);
     current = null;
+    partOf = null;
   };
   async function follow() {
     let revision: string | undefined;
@@ -599,11 +614,19 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
       if ("stop" in speak) {
         if (!options.ignoreStop) await end("stopped");
       } else if (!playing && !options.delayStart) {
+        const part = speak.kind === "audio" ? speak.part : undefined;
+        // The directive for a part that already ended is repeated until the next part is ready.
+        if (part !== undefined && partOf?.id === speak.id && part <= partOf.part) continue;
         if (speak.kind === "audio") {
-          const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio", { headers, signal: controller.signal });
+          const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio" + (part === undefined ? "" : "?part=" + part),
+            { headers, signal: controller.signal });
           if (!audio.ok) continue; // Stop may have raced the audio fetch.
           lastAudio = new Uint8Array(await audio.arrayBuffer());
           audioCount++;
+          if (part !== undefined) {
+            parts.push({ id: speak.id, part, audio: lastAudio });
+            partOf = { id: speak.id, part, last: speak.last === true };
+          }
         }
         if (await start() && !options.holdPlayback) await end();
       }
@@ -614,6 +637,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   return {
     poll, start, end, get playing() { return playing; }, get capturing() { return capturing; },
     get lastAudio() { return lastAudio; }, get audioCount() { return audioCount; }, get acceptedStarts() { return acceptedStarts; },
+    get parts() { return parts; },
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {

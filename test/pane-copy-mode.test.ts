@@ -6,9 +6,13 @@ import {
   interruptPaneSession,
   selectPaneOption,
   sendText,
+  submitPaneForm,
   type InjectDeps,
   type PaneDeps,
 } from "../src/server/actions.ts";
+import { capturePaneText } from "../src/server/discovery/pane-capture.ts";
+import { parsePaneDialog } from "../src/server/discovery/pane-dialog.ts";
+import { dialogSpecFor } from "../src/server/harness/index.ts";
 import { bindSession } from "../src/server/terminal/registry.ts";
 import { resolveBin, TMUX_BIN } from "../src/server/terminal/bin.ts";
 import type { TerminalExec } from "../src/server/terminal/exec.ts";
@@ -46,15 +50,16 @@ const ok = (stdout: string): RunResult => stubRun({ stdout, stderr: "", code: 0 
  * without a screen showing one it refuses for want of a menu and never reaches the
  * guard at all - an assertion that passes whether or not the guard exists.
  */
-function harness(inMode: string, mode = "copy-mode", screen = ""): { deps: InjectDeps; argv: string[] } {
+function harness(inMode: string | ((probe: number) => string), mode = "copy-mode", screen = ""): { deps: InjectDeps; argv: string[] } {
   const argv: string[] = [];
+  let probes = 0;
   // The REAL tmux adapter, built on a fake subprocess. Faking the pane itself would assert
   // that the policy asks its questions in the right order and nothing about the argv those
   // questions turn into - and the argv is half the claim here, since "nothing was written"
   // is only a fact about commands that were never run.
   const exec: TerminalExec = async (bin, args) => {
     const line = [bin, ...args].join(" ");
-    if (args.includes("display-message")) return ok(`${inMode} ${mode}`);
+    if (args.includes("display-message")) return ok(`${typeof inMode === "function" ? inMode(probes++) : inMode} ${mode}`);
     argv.push(line);
     return ok("");
   };
@@ -67,6 +72,9 @@ function harness(inMode: string, mode = "copy-mode", screen = ""): { deps: Injec
     },
   };
 }
+
+// A person starting to scroll mid-walk: free at the walk's up-front probe, in copy-mode at every key.
+const enteredAfterFirstProbe = (probe: number): string => (probe === 0 ? "0" : "1");
 
 /** The `PaneDeps` half, for the writers that need no clock. */
 const paneDeps = (h: { deps: InjectDeps }): PaneDeps => ({ pane: h.deps.pane, capture: h.deps.capture });
@@ -183,7 +191,8 @@ test("the Enter that answers a menu is refused when the pane is in a mode", asyn
   // The production shape of the original bug: a real menu IS on screen with the cursor
   // already on the target row, so the walk is a no-op and Enter - the one irreversible
   // keystroke - is all that remains. Nothing but the guard can stop it here.
-  const h = harness("1", "copy-mode", menu(1));
+  // The pane enters the mode after the up-front probe, so only the per-key guard in `sendKeys` sees it.
+  const h = harness(enteredAfterFirstProbe, "copy-mode", menu(1));
   const r = await selectPaneOption(tmuxSession(), { number: 1, label: "Ship it" }, paneDeps(h));
 
   assert.equal(r.ok, false);
@@ -196,13 +205,33 @@ test("the arrow that walks onto a menu row is refused when the pane is in a mode
   // Cursor on row 1, target row 2: the first keystroke is an arrow, so this covers the
   // other half of the menu walk. An arrow commits nothing, but a swallowed one strands
   // the walk into pressing Enter on whatever row it wrongly believes it reached.
-  const h = harness("1", "copy-mode", menu(1));
+  const h = harness(enteredAfterFirstProbe, "copy-mode", menu(1));
   const r = await selectPaneOption(tmuxSession(), { number: 2, label: "Hold it" }, paneDeps(h));
 
   assert.equal(r.ok, false);
   assert.equal(r.paneBlocked, true);
   assert.match(r.error ?? "", /copy-mode/);
   assert.deepEqual(h.argv, [], "not even an arrow was sent");
+});
+
+test("a menu walk on a pane in a mode is refused for the mode before the screen is read", async () => {
+  // A capture that timed out (null) or a menu the child has not painted yet ("") must not
+  // outrank the mode: either would refuse as a non-transient failure and spend a caller's attempt.
+  for (const screen of [null, ""]) {
+    let reads = 0;
+    const h = harness("1");
+    const deps: PaneDeps = { pane: h.deps.pane, capture: async () => (reads++, screen) };
+    const picked = await selectPaneOption(tmuxSession(), { number: 1, label: "Ship it" }, deps);
+    const form = await submitPaneForm(tmuxSession(), [{ number: 1, label: "Ship it", checked: true }], deps);
+
+    for (const r of [picked, form]) {
+      assert.equal(r.ok, false);
+      assert.equal(r.paneBlocked, true, `a ${JSON.stringify(screen)} screen read is still a transient refusal`);
+      assert.match(r.error ?? "", /copy-mode/);
+    }
+    assert.equal(reads, 0, "the mode is settled before any screen read");
+    assert.deepEqual(h.argv, []);
+  }
 });
 
 test("a menu on a pane in no mode is still answered normally", async () => {
@@ -278,7 +307,7 @@ test("a real pane in copy-mode swallows keystrokes that tmux reports as sent", {
     // A pane that appends every line it receives, so "did the child see it" is a fact on
     // disk rather than an inference from the screen. It paints a menu first, in the shape
     // `parsePaneDialog` reads, so the `selectPaneOption` case below has something real to
-    // be refused at - see that assertion for why a menu-less pane would prove nothing.
+    // be refused at - see that assertion for why the menu matters.
     const sink = `/tmp/${sessName}.out`;
     // The `❯` is written as OCTAL, and both halves of that matter. It cannot be the
     // literal character: tmux strips non-ASCII out of its own argv when the locale isn't
@@ -292,6 +321,16 @@ test("a real pane in copy-mode swallows keystrokes that tmux reports as sent", {
     ]);
     const paneId = execFileSync("tmux", ["list-panes", "-t", sessName, "-F", "#{pane_id}"]).toString().trim();
     const session = { id: "real", agent: "claude", terminals: [tmux(paneId)] } as Session;
+
+    // The child paints on its own schedule, which a loaded runner can push past the steps below.
+    // Wait until tmux shows the menu, so the refusal is tested in its production shape.
+    const spec = dialogSpecFor("claude")!;
+    let screen: string | null = null;
+    for (let i = 0; i < 100 && !parsePaneDialog(screen, spec); i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 50));
+      screen = await capturePaneText(session);
+    }
+    assert.ok(parsePaneDialog(screen, spec), `the child painted its menu before copy-mode: ${JSON.stringify(screen)}`);
 
     // Baseline: the pane takes keystrokes, and the guard lets them through.
     assert.equal(await readTmuxPaneMode(paneId), null, "a fresh pane is in no mode");
@@ -315,12 +354,8 @@ test("a real pane in copy-mode swallows keystrokes that tmux reports as sent", {
     assert.match(during.error ?? "", /copy-mode/);
 
     // The exact production shape: answering a menu row. Enter is the irreversible
-    // keystroke, so this must refuse before pressing it.
-    //
-    // The menu has to be REAL, printed onto the pane before copy-mode was entered, or
-    // this asserts nothing: `selectPaneOption` reads the dialog off the screen first and
-    // refuses a pane with no menu on it, which is a refusal the guard plays no part in
-    // and which passes identically with the guard deleted.
+    // keystroke, so this must refuse before pressing it. With the guard deleted, the real
+    // menu painted above is what makes this press Enter rather than refuse for want of a menu.
     const picked = await selectPaneOption(session, { number: 1, label: "Ship it" });
     assert.equal(picked.ok, false, "a menu is not 'answered' by an Enter tmux ate");
     assert.match(picked.error ?? "", /copy-mode/, "refused for the MODE, not for want of a menu");

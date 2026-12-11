@@ -8,12 +8,14 @@
 // back out of a written transcript, and the dashboard that hides it all agree on one grammar.
 
 import { z } from "zod";
-import { boundedSpokenLine, speechSafeTopic, SPOKEN_LINE_LIMITS } from "./voice-announcements.ts";
+import { boundedSpokenLine, speakableAnswer, speechSafeTopic, SPOKEN_LENGTH_BUDGETS, SPOKEN_LINE_LIMITS } from "./voice-announcements.ts";
+import { SPOKEN_ANSWER_LEVELS, type SpokenAnswerLevel } from "./voice.ts";
 
 // ---- settings ----
 
 import type { DirectAnswerScope, DirectAnswerIntent } from "./voice.ts";
-export type { DirectAnswerScope, DirectAnswerIntent } from "./voice.ts";
+export type { DirectAnswerScope, DirectAnswerIntent, SpokenAnswerLevel } from "./voice.ts";
+export { SPOKEN_ANSWER_LEVELS } from "./voice.ts";
 
 export const DIRECT_ANSWER_SCOPE_LABELS: Record<DirectAnswerScope, string> = {
   explicit: "Explicit requests only",
@@ -23,6 +25,12 @@ export const DIRECT_ANSWER_SCOPE_LABELS: Record<DirectAnswerScope, string> = {
 export const DIRECT_ANSWER_INTENT_LABELS: Record<DirectAnswerIntent, string> = {
   questions: "Questions only",
   invitations: "Any message that invites a reply",
+};
+
+export const SPOKEN_ANSWER_LEVEL_LABELS: Record<SpokenAnswerLevel, string> = {
+  brief: "Brief",
+  detailed: "Detailed",
+  extended: "Extended",
 };
 
 // ---- the operator's explicit request ----
@@ -69,6 +77,35 @@ export function explicitAnswerCommand(text: string): boolean {
   return !!last && TRAILING.test(last);
 }
 
+const IN_DETAIL = String.raw`in\s+(?:more\s+)?detail`;
+// The first line may open with whom it addresses ("Finch, in detail, ..."): up to three words and a comma.
+const DETAIL_LEADING = new RegExp(String.raw`^(?:[\p{L}\p{N}'’-]+(?:\s+[\p{L}\p{N}'’-]+){0,2}\s*,\s*)?${IN_DETAIL}` +
+  String.raw`(?:\s*[:,.!;–—-]|\s*$|\s+(?=(?:who|what|when|where|why|how|did|do|does|is|are|can|could|will|would)\b))`, "iu");
+const DETAIL_TRAILING = new RegExp(String.raw`(?:^|[.!?;:]\s+|,\s+)${IN_DETAIL}[\s.!]*$`, "iu");
+
+/**
+ * Whether the operator's own words ask for a longer spoken answer to this one message: "in detail"
+ * as the opening instruction of the first line, after at most a short address ("Finch, in detail,
+ * what changed?"), or as the closing one of the last line, outside quotations and pasted material
+ * (the rule `explicitAnswerCommand` reads). "In detail: what failed?" and "What failed? In detail."
+ * qualify; "Explain it in detail" and a quoted "in detail" do not.
+ */
+export function inDetailCommand(text: string): boolean {
+  const lines = commandText(text);
+  const first = lines[0];
+  const last = lines.at(-1);
+  if (first && DETAIL_LEADING.test(first)) return true;
+  return !!last && DETAIL_TRAILING.test(last);
+}
+
+/**
+ * The length a message's spoken answer may have: the setting, raised to Detailed by "in detail".
+ * Never shortened: "in detail" keeps Extended when that is the setting.
+ */
+export function effectiveAnswerLevel(setting: SpokenAnswerLevel, inDetail: boolean): SpokenAnswerLevel {
+  return inDetail && setting === "brief" ? "detailed" : setting;
+}
+
 /** An addressed message made entirely of pasted or quoted material cannot invite a reply. */
 export function allowsAutomaticAnswer(text: string): boolean {
   return commandText(text).some(line => /[\p{L}\p{N}]/u.test(line));
@@ -95,7 +132,16 @@ export function requestLine(requestId: string, candidate: RequestCandidate | nul
   const asked = candidate.explicit ? "The operator asked to hear your answer aloud." : "Mission Control may speak your answer aloud.";
   return `[mission-control:spoken-reply request=${requestId}] ${asked} Before your final reply, call ${SPOKEN_REPLY_TOOL} ` +
     "with this request id, what kind of message this is, and a takeaway of at most two short sentences and 25 words. " +
+    (candidate.level ? spokenAnswerGuidance(candidate.level) : "") +
     (candidate.covers ? COVERS_GUIDANCE : "") + "Write your full reply as usual.";
+}
+
+const LEVEL_SENTENCES: Record<LongAnswerLevel, string> = { detailed: "up to five sentences", extended: "eight to ten sentences" };
+
+/** What a Detailed or Extended request line asks for, beside the brief takeaway (decision D9). */
+function spokenAnswerGuidance(level: LongAnswerLevel): string {
+  return `Also give a spokenAnswer of ${LEVEL_SENTENCES[level]} and at most ${SPOKEN_LENGTH_BUDGETS[level].words} words, written for listening: ` +
+    "no links, paths or code, and numbers said as words. For work, say what you did and what is blocked, and never say something succeeded unless it did. ";
 }
 
 /**
@@ -103,7 +149,18 @@ export function requestLine(requestId: string, candidate: RequestCandidate | nul
  * the agent to attest when its spoken version carries the whole reply, which decides whether the
  * written reply is filed in the inbox (decision O1).
  */
-export interface RequestCandidate { explicit: boolean; covers?: boolean }
+export interface RequestCandidate {
+  explicit: boolean;
+  covers?: boolean;
+  /** While `voice-answer-length` is on, a Detailed or Extended answer also asks for `spokenAnswer`. */
+  level?: LongAnswerLevel;
+}
+
+/** The answer lengths that ask for a spoken answer beside the takeaway. */
+export type LongAnswerLevel = Exclude<SpokenAnswerLevel, "brief">;
+export function longAnswerLevel(level: string | null | undefined): LongAnswerLevel | null {
+  return level === "detailed" || level === "extended" ? level : null;
+}
 
 const COVERS_GUIDANCE = "Set covers to true only if your spoken version carries the whole reply. ";
 /**
@@ -113,6 +170,7 @@ const COVERS_GUIDANCE = "Set covers to true only if your spoken version carries 
  */
 const OPTIONAL_CANDIDATE_VALUES: { [K in Exclude<keyof RequestCandidate, "explicit">]-?: readonly (RequestCandidate[K] | undefined)[] } = {
   covers: [undefined, true],
+  level: [undefined, ...SPOKEN_ANSWER_LEVELS.flatMap(level => longAnswerLevel(level) ?? [])],
 };
 
 /** Every candidate shape: both explicit values crossed with each optional field's values, and none. */
@@ -171,6 +229,8 @@ export type SpokenReplyKind = (typeof SPOKEN_REPLY_KINDS)[number];
 
 /** An excessive takeaway uses the same generic cue as an absent one. */
 export const SPOKEN_REPLY_TAKEAWAY_CHARS = 400;
+/** An excessive spoken answer falls back as an absent one does: to the takeaway, then the cue. */
+export const SPOKEN_REPLY_ANSWER_CHARS = 2000;
 
 export const SpokenReplyInputSchema = z.object({
   requestId: RequestIdSchema,
@@ -180,7 +240,8 @@ export const SpokenReplyInputSchema = z.object({
   /** Whether this is the agent's final reply to the request, rather than an interim note. */
   final: z.boolean().default(true),
   takeaway: z.string().optional(),
-  covers: z.boolean().optional().describe("Set true only when your spoken takeaway carries the whole reply, so nothing more needs reading. Leave it out otherwise."),
+  covers: z.boolean().optional().describe("Set true only when your spoken version carries the whole reply, so nothing more needs reading. Leave it out otherwise."),
+  spokenAnswer: z.string().optional().describe("Only when the request asks for one: your answer written for listening, within the sentences and words it names, with no links, paths or code."),
 }).strict();
 export type SpokenReplyInput = z.infer<typeof SpokenReplyInputSchema>;
 
@@ -215,6 +276,17 @@ export const DIRECT_ANSWER_FALLBACK = "My reply is ready.";
 export function directAnswerLine(takeaway: string | null | undefined): string {
   const line = takeaway && takeaway.length <= SPOKEN_REPLY_TAKEAWAY_CHARS && boundedSpokenLine(takeaway);
   return line && speechSafeTopic(line, SPOKEN_LINE_LIMITS.words) ? line : DIRECT_ANSWER_FALLBACK;
+}
+
+/**
+ * The line a Detailed or Extended answer speaks: the agent's spoken answer, normalized and checked
+ * at its level (`speakableAnswer`), or null when it may not be said. The caller then falls back to
+ * the brief takeaway (`directAnswerLine`) and from there to the generic cue; nothing is cropped.
+ */
+export function spokenAnswerLine(spokenAnswer: string | null | undefined, level: string | null | undefined): string | null {
+  const long = longAnswerLevel(level);
+  if (!long || !spokenAnswer || spokenAnswer.length > SPOKEN_REPLY_ANSWER_CHARS) return null;
+  return speakableAnswer(spokenAnswer, long);
 }
 
 const FINAL_RECEIPT_PREFIX = "[mission-control:final receipt=";

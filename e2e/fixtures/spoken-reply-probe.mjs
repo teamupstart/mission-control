@@ -45,6 +45,11 @@ export function piBridge(extension, context) {
   } };
 }
 
+/** The probe's spoken answers, one per long level: three sentences at Detailed, eight at Extended. */
+export const DETAILED_PROBE_ANSWER = "The probe passed. Every check ran on the current build. Nothing is blocked.";
+export const EXTENDED_PROBE_ANSWER = "The probe passed. Every check ran on the current build. The unit shard finished first. " +
+  "The browser shard followed it. Lint found nothing to fix. The build was clean. The smoke checks passed too. Nothing is blocked.";
+
 export async function probeFinal(prompt, connect, waitForInput) {
   const id = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
   assert.ok(id, "runtime received a marked operator prompt");
@@ -53,7 +58,10 @@ export async function probeFinal(prompt, connect, waitForInput) {
   // While Replies are filed in the inbox the request line asks whether the takeaway carries the
   // whole reply. The probe's written answer is its takeaway, so it attests that it does.
   const covers = prompt.includes("Set covers to true only if your spoken version carries the whole reply.");
-  const args = { requestId: id, kind, final: true, writtenAnswer, takeaway: "The probe passed.", ...(covers && { covers }) };
+  // While Spoken answer length asks for a Detailed or Extended answer, the probe writes one for listening.
+  const spokenAnswer = !prompt.includes("Also give a spokenAnswer") ? undefined
+    : prompt.includes("spokenAnswer of eight to ten sentences") ? EXTENDED_PROBE_ANSWER : DETAILED_PROBE_ANSWER;
+  const args = { requestId: id, kind, final: true, writtenAnswer, takeaway: "The probe passed.", ...(covers && { covers }), ...(spokenAnswer && { spokenAnswer }) };
   const receiptLine = result => result.match(/\[mission-control:final receipt=[0-9a-f-]+\]$/u)?.[0];
   const writtenFinal = marker => marker ? writtenAnswer + "\n\n" + marker : writtenAnswer;
   if (waitForInput) {

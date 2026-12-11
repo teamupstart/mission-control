@@ -370,6 +370,7 @@
   "POST /api/task-sources/:id/writeback/retry": "404 {\"error\":\"no such task source\"}",
   "POST /api/tasks": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"repoRoot\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"intent\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/tasks/:id/assign": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"sessionId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
+  "POST /api/tasks/:id/call-sign/replace": "404 {\"error\":\"no such task\",\"ok\":false}",
   "POST /api/tasks/:id/cancel": "404 {\"error\":\"no such task\",\"ok\":false}",
   "POST /api/tasks/:id/complete": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"outcome\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",
   "POST /api/tasks/:id/dispatch": "404 {\"error\":\"no such task\"}",

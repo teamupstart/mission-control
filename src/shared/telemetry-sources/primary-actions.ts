@@ -30,6 +30,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/api/tasks/:id/reorder", "task.reorder", "tasks"],
   ["POST", "/api/tasks/:id/reschedule", "task.reschedule", "tasks"],
   ["POST", "/api/tasks/:id/requeue", "task.requeue", "tasks"],
+  ["POST", "/api/tasks/:id/call-sign/replace", "task.call_sign_replace", "tasks"],
   ["POST", "/api/launch-failures/dismiss", "task.launch_failure_dismiss", "tasks"],
   ["POST", "/api/launch-failures/report", "task.launch_failure_report", "tasks"],
   ["POST", "/api/launch-failures/retry", "task.launch_failure_retry", "tasks"],

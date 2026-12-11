@@ -105,43 +105,67 @@ test("the floating pill stacks every open countdown oldest first and drops the s
   assert.match(popover, /Voice message/);
 });
 
-test("only a delivered, queued or cancelled receipt with per-recipient rows renders the Dismiss control", () => {
-  const withDismiss: VoiceCardActions = { ...actions, dismiss() {} };
+test("every settled card that offers no action is a status notice with one Dismiss control, and every card that needs the operator has none", () => {
+  const withDismiss: VoiceCardActions = { ...actions, dismiss() {}, openRecentlyHeard() {} };
   const render = (card: VoiceCard, cardActions: VoiceCardActions = withDismiss) => renderToStaticMarkup(createElement(VoiceCardView, { card, actions: cardActions, operation }));
   const base = { reason: "exact", deadline: null, candidates: [], openQuestions: 0 } satisfies Partial<VoiceCard>;
   const will = { ...target, name: "Will", key: "resident:will" };
+  const words = [{ target: null, text: "Thank you." }];
+  const picker = [{ kind: "agent" as const, id: target.key, title: "Steve", detail: "", target }];
+  const sentence = (reason: string, detail: string, parts: VoiceCard["parts"] = []): VoiceCard =>
+    ({ ...base, id: reason, state: "cancelled", reason, detail, parts });
   const split: VoiceCard = { ...base, id: "split", state: "sent", parts: [{ target, text: "check CI", outcome: "sent" },
     { target: will, text: "stop", command: "stop", outcome: "sent" }] };
-  assert.match(render(split), /aria-label="Dismiss: Sent to Steve, Stop sent to Will"/);
-  assert.match(render(split), /class="vc-dismiss"/);
-  for (const state of ["pending", "resolving", "unsure", "held", "not-running", "failed"] as const) {
-    assert.doesNotMatch(render({ ...base, id: state, state, deadline: state === "pending" ? Date.now() + 4000 : null,
-      parts: [{ target, text: "check CI" }] }), /vc-dismiss/, state);
+  // Each status notice, with the name its Dismiss button reads.
+  const notices: [string, VoiceCard][] = [
+    ["Sent to Steve, Stop sent to Will", split],
+    ["Queued for Steve", { ...base, id: "queued", state: "queued", parts: [{ target, text: "check CI" }] }],
+    ["Cancelled", { ...base, id: "cancelled", state: "cancelled", reason: "unaddressed-hold", candidates: picker, parts: words }],
+    ["Cancelled · Resent to Luna", { ...base, id: "resent", state: "cancelled", reason: "ambiguous-name", detail: "Resent to Luna", parts: [{ target, text: "check CI" }] }],
+    ["Cancelled · Resent to Luna", { ...base, id: "held-resent", state: "cancelled", reason: "unaddressed-hold", detail: "Resent to Luna", candidates: picker, parts: words }],
+    ["Steve · Cancelled, Stop sent to Will", { ...split, id: "split-cancelled", state: "cancelled", parts: [{ target, text: "check CI", outcome: "cancelled" },
+      { target: will, text: "stop", command: "stop", outcome: "sent" }] }],
+    ["Failed to send to Steve", { ...base, id: "failed", state: "failed", detail: "Find your words in Recently heard.", parts: [{ target, text: "check CI" }] }],
+    ["Steve is unavailable", { ...base, id: "gone", state: "not-running", parts: [{ target, text: "check CI", detail: "The selected session is unavailable." }] }],
+    ["agent is unavailable", { ...base, id: "nobody", state: "not-running", parts: [{ target: null, text: "check CI" }] }],
+    ...["Not sent. No recipients are running.", "Not sent. The voice cards are full.", "Not sent. Say a message after the name."].map(detail =>
+      [detail, sentence("unaddressed-hold", detail, words)] as [string, VoiceCard]),
+    ["Not sent: no speech was heard during this hold. Say it again.", sentence("not-sent", "Not sent: no speech was heard during this hold. Say it again.", words)],
+    ["Not sent: a spoken reply started during this hold. Say it again.", sentence("not-sent", "Not sent: a spoken reply started during this hold. Say it again.")],
+    ["Voice capture exceeded 60 seconds. Repeat the message in shorter parts.", sentence("capture-limit", "Voice capture exceeded 60 seconds. Repeat the message in shorter parts.")],
+    ...["resend-nothing", "resend-stop", "resend-in-flight", "resend-duplicate", "resend-delivered", "resend-two-parts", "resend-no-recipient",
+      "question-notice", "form-not-open", "form-incomplete"].map(reason => ["Sentence for " + reason + ".", sentence(reason, "Sentence for " + reason + ".")] as [string, VoiceCard]),
+    ["Nothing to resend. Say it again.", sentence("resend-expired", "Nothing to resend. Say it again.", [{ target: null, text: "check the build" }])],
+    ["Steve is already focused.", sentence("focus-notice", "Steve is already focused.", [{ target, text: "focus Steve" }])],
+    ["Answer submitted.", { ...base, id: "answer", state: "sent", reason: "voice-answer", detail: "Answer submitted.", parts: [{ target, text: "yes" }] }],
+    ["The question could not be answered.", { ...base, id: "unanswered", state: "failed", reason: "voice-answer", detail: "The question could not be answered.", parts: [{ target, text: "yes" }] }],
+    ["Inbox action ran.", { ...base, id: "inbox", state: "sent", reason: "inbox-action", detail: "Inbox action ran.", parts: [{ target, text: "approve" }] }],
+  ];
+  for (const [label, card] of notices) {
+    const html = render(card);
+    assert.equal(html.match(/class="vc-dismiss"/g)?.length, 1, card.id + ": " + label);
+    assert.ok(html.includes(`aria-label="Dismiss: ${label}"`), card.id + ": " + html);
   }
-  // A queued receipt dismisses too, and names what it said in the control's label.
-  const queued = render({ ...base, id: "queued", state: "queued", parts: [{ target, text: "check CI" }] });
-  assert.match(queued, /class="vc-dismiss"/);
-  assert.match(queued, /aria-label="Dismiss: Queued for Steve"/);
-  // A cancelled card is a receipt too: the "Who is this for?" card a push-to-talk hold opened,
-  // and the one a resend closed, which says where its words went.
-  const cancelled = render({ ...base, id: "cancelled", state: "cancelled", reason: "unaddressed-hold",
-    candidates: [{ kind: "agent", id: target.key, title: "Steve", detail: "", target }], parts: [{ target: null, text: "Thank you." }] });
-  assert.match(cancelled, /aria-label="Dismiss: Cancelled"/);
-  assert.match(render({ ...base, id: "resent", state: "cancelled", reason: "ambiguous-name", detail: "Resent to Luna",
-    parts: [{ target, text: "check CI" }] }), /aria-label="Dismiss: Cancelled · Resent to Luna"/);
-  assert.match(render({ ...base, id: "held-resent", state: "cancelled", reason: "unaddressed-hold", detail: "Resent to Luna",
-    candidates: [{ kind: "agent", id: target.key, title: "Steve", detail: "", target }], parts: [{ target: null, text: "Thank you." }] }),
-  /aria-label="Dismiss: Cancelled · Resent to Luna"/);
-  assert.match(render({ ...split, id: "split-cancelled", state: "cancelled", parts: [{ target, text: "check CI", outcome: "cancelled" },
-    { target: will, text: "stop", command: "stop", outcome: "sent" }] }), /aria-label="Dismiss: Steve · Cancelled, Stop sent to Will"/);
-  // A hold nobody could be offered keeps its words on screen, and a stop still in flight has not settled.
-  assert.doesNotMatch(render({ ...base, id: "notice", state: "cancelled", reason: "unaddressed-hold",
-    detail: "Not sent. No recipients are running.", parts: [{ target: null, text: "Thank you." }] }), /vc-dismiss/);
-  assert.doesNotMatch(render({ ...split, id: "stopping", state: "cancelled", parts: [{ target, text: "check CI", outcome: "cancelled" },
-    { target: will, text: "stop", command: "stop", immediateStop: true }] }), /vc-dismiss/);
-  // A submitted voice answer shows the daemon's sentence, not a Sent to row.
-  assert.doesNotMatch(render({ ...base, id: "answer", state: "sent", reason: "voice-answer", detail: "Answer submitted.", parts: [{ target, text: "yes" }] }), /vc-dismiss/);
-  // A surface without the action renders the receipt without a control.
+  // A not-sent notice keeps its way to Recently heard as a link, and still dismisses.
+  assert.match(render(notices.find(([, card]) => card.id === "not-sent")![1]), />Recently heard</);
+  // Cards still counting down, choosing a recipient, held, stopping or offering a recovery action need the operator.
+  const resident = { ...target, state: "not-running" } satisfies SpokenName;
+  const interactive: VoiceCard[] = [
+    { ...base, id: "pending", state: "pending", deadline: Date.now() + 4000, parts: [{ target, text: "check CI" }] },
+    { ...base, id: "sending", state: "pending", reason: "delivering", parts: [{ target, text: "check CI" }] },
+    { ...base, id: "resolving", state: "resolving", parts: [{ target, text: "check CI" }] },
+    { ...base, id: "unsure", state: "unsure", reason: "unaddressed-hold", candidates: picker, parts: words },
+    { ...base, id: "focus-unsure", state: "unsure", reason: "focus-unsure", candidates: picker, parts: [{ target: null, text: "focus Steve" }] },
+    { ...base, id: "held", state: "held", parts: [{ target, text: "check CI" }] },
+    { ...base, id: "held-part", state: "sent", parts: [{ target, text: "check CI", outcome: "sent" }, { target: will, text: "run it", outcome: "held" }] },
+    { ...split, id: "stopping", state: "cancelled", parts: [{ target, text: "check CI", outcome: "cancelled" }, { target: will, text: "stop", command: "stop", immediateStop: true }] },
+    { ...base, id: "relaunch", state: "not-running", parts: [{ target, text: "check CI" }] },
+    { ...base, id: "follow-up", state: "not-running", parts: [{ target: { ...target, kind: "session", key: "task:t" }, text: "check CI" }] },
+    { ...base, id: "split-relaunch", state: "sent", parts: [{ target: will, text: "check CI", outcome: "sent" }, { target, text: "run it", outcome: "not-running" }] },
+    sentence("focus-notice", "Steve isn’t running.", [{ target: resident, text: "focus Steve" }]),
+  ];
+  for (const card of interactive) assert.doesNotMatch(render(card), /vc-dismiss/, card.id);
+  // A surface without the action renders the notice without a control.
   assert.doesNotMatch(render({ ...split, id: "plain" }, actions), /vc-dismiss/);
 });
 

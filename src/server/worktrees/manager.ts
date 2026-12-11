@@ -41,7 +41,7 @@ import {
 } from "./claim.ts";
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
-import { mainCheckoutEnvFiles, provisionEnvFiles, removeEnvCopies } from "./lease-env.ts";
+import { copyableEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles, removeEnvCopies } from "./lease-env.ts";
 import { ignoredSweepMode, leaseOwnedSlotState, type NativeReturnTarget, type NativeReturnRetention } from "./native-lease-return.ts";
 import {
   deleteLeaseOutput,
@@ -553,8 +553,8 @@ interface PreparedLeaseLayer {
   previous: string[] | null;
   /** The slot's ignored entries just before setup and the claim ran. */
   before: string[];
-  /** The main checkout's env files this lease was offered; never recorded as layer. */
-  envFiles: string[];
+  /** The env files this lease's copy actually wrote; never recorded as layer. */
+  envCopies: string[];
 }
 
 /**
@@ -1692,14 +1692,14 @@ export class WorktreeManager {
     if (previous === null && !this.store.clearPreparedLayer(reservation.id, reservation.version)) {
       return refuse("transition", "prepared layer state could not be recorded");
     }
-    await this.provisionLeaseEnv(reservation, mainCheckoutRoot, previous ?? [], envFiles);
+    const envCopies = await this.provisionLeaseEnv(reservation, mainCheckoutRoot, previous ?? [], envFiles);
     let before: string[];
     try {
       before = await listIgnoredTopLevel(reservation.path);
     } catch (error) {
       return refuse("observation", `The slot's ignored entries could not be listed before setup: ${bounded(String(error))}`);
     }
-    return { ok: true, previous, before, envFiles };
+    return { ok: true, previous, before, envCopies };
   }
 
   /** The main checkout's env files; none, logged, when they cannot be listed. */
@@ -1717,10 +1717,10 @@ export class WorktreeManager {
    * are logged, never what a file holds. Nothing here quarantines a slot or fails a lease.
    */
   private async provisionLeaseEnv(reservation: WorktreeSlotRow, mainCheckoutRoot: string, layer: readonly string[],
-    candidates: readonly string[]): Promise<void> {
+    candidates: readonly string[]): Promise<string[]> {
     const provisioned = await provisionEnvFiles(mainCheckoutRoot, reservation.path, { layer, candidates });
-    // Remembered for the return, which removes a copy inside the layer even when the main
-    // checkout no longer has that file by then.
+    // Remembered for the return, which removes exactly these copies inside the layer: never a
+    // candidate that was skipped, so setup's own file at that path is kept.
     this.leaseEnvCopies.set(reservation.id, provisioned.copied);
     if (provisioned.copied.length) {
       this.logSlot(reservation, "env_provisioned", `${provisioned.copied.length} env file(s) copied from the main checkout`,
@@ -1729,16 +1729,17 @@ export class WorktreeManager {
     for (const failure of provisioned.failed) {
       this.logSlot(reservation, "env_provision_failed", `${failure.path} was not copied from the main checkout`, failure.reason);
     }
+    return provisioned.copied;
   }
 
   /** Setup and the claim succeeded, or did not run: record what the slot keeps from now on. */
   private async recordLeaseLayer(reservation: WorktreeSlotRow, layer: PreparedLeaseLayer, preservePaths: readonly string[]): Promise<void> {
     try {
       const after = await listIgnoredTopLevel(reservation.path);
-      // A layer path that is itself one of the main checkout's env files holds this lease's
-      // copy, which replaced what setup left there: it is lease output, never layer. Every
-      // other layer path is recorded whole, whatever env files setup or the claim put inside.
-      const copies = new Set(layer.envFiles);
+      // A layer path that this lease's copy wrote replaced what setup left there: it is lease
+      // output, never layer. A candidate that was skipped keeps setup's file, which stays layer.
+      // Every other layer path is recorded whole, whatever env files setup or the claim put inside.
+      const copies = new Set(layer.envCopies);
       const next = (await nextPreparedLayer(reservation.path, { previous: layer.previous ?? [], before: layer.before, after, preservePaths }))
         .filter((path) => !copies.has(path));
       if (!this.store.recordPreparedLayer(reservation.id, reservation.version, next)) throw new Error("the slot changed before its layer was recorded");
@@ -1765,16 +1766,21 @@ export class WorktreeManager {
 
   /**
    * Env file copies inside the prepared layer leave with their lease: the deletion of lease
-   * output keeps the layer, so they are removed here, at the main checkout's env file paths and
-   * the paths this lease's copy wrote. A failure is logged and never holds the return.
+   * output keeps the layer, so they are removed here, at exactly the paths this lease's copy
+   * wrote. A daemon restart loses that record; the return then uses the main checkout's env
+   * files a lease would copy. A file the slot's commit tracks is never removed. A failure is
+   * logged and never holds the return.
    */
   private async returnEnvCopies(returning: WorktreeSlotRow, layer: readonly string[]): Promise<void> {
-    const copied = this.leaseEnvCopies.get(returning.id) ?? [];
+    const recorded = this.leaseEnvCopies.get(returning.id);
     this.leaseEnvCopies.delete(returning.id);
     if (!layer.length) return;
-    const pool = this.store.poolForSlot(returning.id);
-    const current = pool ? await this.leaseEnvFiles(returning, pool.mainCheckoutRoot) : [];
-    const result = await removeEnvCopies(returning.path, layer, [...current, ...copied]);
+    let paths = recorded;
+    if (!paths) {
+      const pool = this.store.poolForSlot(returning.id);
+      paths = pool ? await copyableEnvFiles(pool.mainCheckoutRoot, await this.leaseEnvFiles(returning, pool.mainCheckoutRoot)) : [];
+    }
+    const result = await removeEnvCopies(returning.path, layer, paths);
     if (result.removed.length) {
       this.logSlot(returning, "env_copies_removed", "env file copies inside the prepared layer leave with their lease",
         JSON.stringify({ paths: result.removed }));

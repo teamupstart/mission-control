@@ -153,6 +153,8 @@ test("a main checkout with no env files provides none", async () => {
 test("removeEnvCopies removes copies inside layer paths only, and never through a symbolic link", async () => {
   const root = tempDir("lease-env-remove-");
   const slot = join(root, "slot");
+  mkdirSync(slot);
+  seedGitRepo(slot, { files: { ".gitignore": ".tools/\ndeps/\n.venv/\nlinked\n.env\n.env.*\n" } });
   write(slot, ".tools/.env", "copy");
   write(slot, ".tools/bin", "built");
   write(slot, "deps/pkg/.env.example", "shipped");
@@ -171,4 +173,32 @@ test("removeEnvCopies removes copies inside layer paths only, and never through 
   assert.equal(readFileSync(join(slot, ".env.local"), "utf8"), "outside the layer", "lease output deletion owns the rest");
   assert.equal(existsSync(join(slot, ".venv/.env/bin/python")), true);
   assert.equal(readFileSync(join(outside, ".env"), "utf8"), "not the slot's");
+});
+
+test("removeEnvCopies never removes a file the slot's commit tracks", async () => {
+  // The return's reset can install a commit that tracks a path a lease's copy once wrote.
+  const { main, slot } = fixture("lease-env-remove-tracked-");
+  write(main, "tools/.env", "TRACKED=1\n");
+  gitIn(main, "add", "-f", "tools/.env");
+  gitIn(main, "commit", "-qm", "track tools/.env");
+  gitIn(slot, "checkout", "-q", "--detach", gitIn(main, "rev-parse", "HEAD"));
+  write(slot, "tools/.env.local", "copy");
+  const result = await removeEnvCopies(slot, ["tools"], ["tools/.env", "tools/.env.local"]);
+  assert.deepEqual(result, { removed: ["tools/.env.local"], failed: [] });
+  assert.equal(readFileSync(join(slot, "tools/.env"), "utf8"), "TRACKED=1\n");
+  assert.equal(gitIn(slot, "status", "--porcelain"), "");
+});
+
+test("never creates a directory the slot ignores whole just to hold a copy", async () => {
+  const { main, slot } = fixture("lease-env-hidden-dir-");
+  // The slot ignores `web/` whole; the main checkout does not, so it lists `web/.env` on its own.
+  writeFileSync(join(slot, ".gitignore"), `${IGNORES}web/\n`);
+  write(main, "web/.env", "WEB=1\n");
+  write(main, ".env", "ROOT=1\n");
+  const result = await provisionEnvFiles(main, slot);
+  assert.deepEqual(result.copied, [".env"]);
+  assert.deepEqual(result.failed.map((failure) => failure.path), ["web/.env"]);
+  assert.match(result.failed[0]!.reason, /would create web\/, which the slot ignores whole/);
+  assert.doesNotMatch(result.failed[0]!.reason, /WEB=1/);
+  assert.equal(existsSync(join(slot, "web")), false, "a later install inside web/ stays visible to the layer");
 });

@@ -118,6 +118,52 @@ async function slotIgnores(slot: string, path: string): Promise<boolean> {
 }
 
 /**
+ * The source file to copy, or null when it is not one: anything but a regular file, a file over
+ * 1 MiB, or one that resolves outside the main checkout. Git lists nothing through a symbolic
+ * link, but a parent can change after the listing.
+ */
+async function copyableSource(mainCheckout: string, mainReal: string, relative: string) {
+  const info = await lstatOrNull(join(mainCheckout, relative));
+  if (!info || !info.isFile() || info.size > ENV_FILE_LIMIT_BYTES) return null;
+  const resolved = await realpath(join(mainCheckout, relative));
+  return resolved.startsWith(mainReal + sep) ? info : null;
+}
+
+/**
+ * The main checkout's env files among `candidates` that a lease would copy, judged on the main
+ * checkout's side alone. For a return that lost its record of what was copied. Never throws.
+ */
+export async function copyableEnvFiles(mainCheckout: string, candidates: readonly string[]): Promise<string[]> {
+  try {
+    const mainReal = await realpath(mainCheckout);
+    const copyable: string[] = [];
+    for (const relative of candidates) if (await copyableSource(mainCheckout, mainReal, relative).catch(() => null)) copyable.push(relative);
+    return copyable;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The first directory a copy to `relative` would have to create that the slot ignores whole, or
+ * null. Git lists such a directory as one new ignored entry, so it would appear in the lease's
+ * `before` listing and hide anything setup or the claim later installs inside it from the
+ * prepared layer. One created inside a directory the slot already ignores, such as a layer
+ * directory, adds no entry and is allowed.
+ */
+async function ignoredNewDirectory(slot: string, relative: string): Promise<string | null> {
+  const segments = relative.split("/").slice(0, -1);
+  for (let depth = 1; depth <= segments.length; depth++) {
+    const directory = segments.slice(0, depth).join("/");
+    if (await lstatOrNull(join(slot, directory))) continue;
+    if (!(await slotIgnores(slot, `${directory}/`))) return null;
+    const parent = segments.slice(0, depth - 1).join("/");
+    return parent && (await slotIgnores(slot, `${parent}/`)) ? null : directory;
+  }
+  return null;
+}
+
+/**
  * Make the slot directory that will hold `relative`. Every parent that already exists must be a
  * real directory that resolves inside the slot; a missing one is created, one level at a time.
  */
@@ -173,12 +219,14 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
     const source = join(mainCheckout, relative);
     const destination = join(slot, relative);
     try {
-      const info = await lstatOrNull(source);
-      if (!info || !info.isFile() || info.size > ENV_FILE_LIMIT_BYTES) continue;
-      // Git lists nothing through a symbolic link, but a parent can change after the listing.
-      const resolved = await realpath(source);
-      if (!resolved.startsWith(mainReal + sep)) continue;
+      const info = await copyableSource(mainCheckout, mainReal, relative);
+      if (!info) continue;
       if (!(await slotIgnores(slot, relative))) continue;
+      const hidden = await ignoredNewDirectory(slot, relative);
+      if (hidden) {
+        failed.push({ path: relative, reason: `copying it would create ${hidden}/, which the slot ignores whole, so setup and claim output inside it could not be told apart from the copy` });
+        continue;
+      }
       await slotParent(slot, slotReal, relative);
       const present = await lstatOrNull(destination);
       if (present) {
@@ -199,8 +247,9 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
 
 /**
  * Remove the env files at `paths` that lie at or inside a `layer` path, so a copy placed there
- * never outlives its lease; the lease output deletion removes every other copy. `paths` are the
- * main checkout's env files and the copies this lease made. Each directory on the way must be a
+ * never outlives its lease; the lease output deletion removes every other copy. A file the
+ * slot's commit tracks is never removed. `paths` are the copies this lease made or, when that
+ * record was lost, the main checkout's env files a lease would copy. Each directory on the way must be a
  * real directory inside the slot; only a file or a symbolic link is removed, never followed.
  * Never throws.
  */
@@ -238,6 +287,8 @@ export async function removeEnvCopies(slot: string, layer: readonly string[], pa
       if (!reachable) continue;
       const info = await lstatOrNull(join(slot, relative));
       if (!info || info.isDirectory()) continue;
+      // A file the slot's commit tracks now, as one can after the return's reset, is not a copy.
+      if (!(await slotIgnores(slot, relative))) continue;
       await unlink(join(slot, relative));
       removed.push(relative);
     } catch (error) {

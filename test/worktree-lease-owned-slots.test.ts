@@ -592,3 +592,27 @@ test("a reinstall that adds a package beside a shipped .env file keeps it, so th
   assert.deepEqual(onlySlot(m).preparedLayer, ["deps"]);
   assert.equal((await m.release(third)).outcome, "released");
 });
+
+test("a main checkout env file the lease skipped never removes setup's file at that path", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-env-skipped-");
+  const gitignore = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
+  const sha = advance(fixture, { ".gitignore": `${gitignore}/.tools/bin\n.env\n.env.*\n` });
+  gitIn(fixture.clone, "reset", "-q", "--hard", sha);
+  const setupArgv = node(`const fs=require("fs");fs.mkdirSync(".tools",{recursive:true});fs.writeFileSync(".tools/bin","x");` +
+    `fs.writeFileSync(".tools/.env","FROM=setup\\n");`);
+  const m = manager({ setupArgv });
+  // Over 1 MiB, so the lease skips it: setup's file at that path is not replaced.
+  mkdirSync(join(fixture.clone, ".tools"));
+  writeFileSync(join(fixture.clone, ".tools/.env"), "x".repeat(2 * 1024 * 1024));
+
+  const first = leased(await acquire(m, fixture.clone, sha, "manual", "manual-1")).lease;
+  assert.equal(readFileSync(join(first.path, ".tools/.env"), "utf8"), "FROM=setup\n");
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(readFileSync(join(first.path, ".tools/.env"), "utf8"), "FROM=setup\n", "setup output stays with the layer");
+
+  const second = leased(await acquire(m, fixture.clone, sha, "manual", "manual-2")).lease;
+  assert.equal(readFileSync(join(second.path, ".tools/.env"), "utf8"), "FROM=setup\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".tools"]);
+  assert.equal((await m.release(second)).outcome, "released");
+});

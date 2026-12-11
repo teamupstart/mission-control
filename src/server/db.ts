@@ -440,11 +440,14 @@ let db: DatabaseSync | undefined;
 //      objective change whatever the `editable-intent` flag says, `session_goals`'
 //      `operator_confirmed_at` and `operator_confirmed_version`, and `tasks.intent_edited_at`.
 //      All nullable, with no backfill.
-// 128: `worktree_slots.held_reason`, why a quarantined task slot waits for its task's archive,
+// 128: spoken answer length (`voice-answer-length`): nullable `pending_turns.answer_level` and
+//      `operator_request_deliveries.answer_level`, the length a direct-answer candidate was given
+//      when queued. No backfill: a row without it reads as Brief.
+// 129: `worktree_slots.held_reason`, why a quarantined task slot waits for its task's archive,
 //      `worktree_pools.recent_rebuilds`, the pool's automatic rebuilds of the last day, and
 //      `worktree_pools.replacements_owed`, the warm replacements those rebuilds still owe. Null
 //      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 128;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 129;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4413,6 +4416,11 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
     addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
+    // The answer length a direct-answer candidate was given while `voice-answer-length` was on
+    // (`brief`, `detailed` or `extended`), decided when it was queued and carried to its delivery.
+    // Nullable, no backfill: a row without it reads as Brief.
+    addColumn(d, "pending_turns", "answer_level", "TEXT");
+    addColumn(d, "operator_request_deliveries", "answer_level", "TEXT");
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
     addColumn(d, "pending_turns", "answer_command", "INTEGER");
     addColumn(d, "pending_turns", "answer_choice", "INTEGER");
@@ -18024,12 +18032,13 @@ export function reserveOperatorDispatch(taskId: string): string {
   return id;
 }
 
-export function confirmOperatorDispatch(taskId: string, requestId: string, sessionId: string, identity: string | null, policy: string | null, fingerprint: string | null): void {
+export function confirmOperatorDispatch(taskId: string, requestId: string, sessionId: string, identity: string | null, policy: string | null, fingerprint: string | null,
+  level: string | null = null): void {
   openDb().prepare(`INSERT INTO operator_request_deliveries
-    (request_id, session_id, channel, delivered_at, caller_identity, answer_policy, request_fingerprints)
-    SELECT operator_dispatch_request_id, ?, 'typed', ?, ?, ?, ? FROM tasks
+    (request_id, session_id, channel, delivered_at, caller_identity, answer_policy, answer_level, request_fingerprints)
+    SELECT operator_dispatch_request_id, ?, 'typed', ?, ?, ?, ?, ? FROM tasks
     WHERE id = ? AND operator_dispatch_request_id = ? AND session_id = ? ON CONFLICT(request_id) DO NOTHING`)
-    .run(sessionId, Date.now(), identity, policy, fingerprint ? JSON.stringify([fingerprint]) : null, taskId, requestId, sessionId);
+    .run(sessionId, Date.now(), identity, policy, level, fingerprint ? JSON.stringify([fingerprint]) : null, taskId, requestId, sessionId);
 }
 
 // A guarded write reached this fresh SDK session before it acquired a native conversation.
@@ -18063,6 +18072,7 @@ interface PendingTurnRow {
   answer_choice: number | null;
   answer_command: number | null;
   answer_policy: string | null;
+  answer_level?: string | null;
   spoken_words: string | null;
   spoken_reservation_id: string | null;
   composed_at: number | null;
@@ -18125,7 +18135,7 @@ export function listPendingTurns(noteKey: string): PendingTurn[] {
  * `created_at` instead, so it needs nothing written here to survive a restart.
  */
 export function createPendingTurn(input: {
-  operatorTarget?: { sessionId: string; residentTaskId?: string; answerPolicy?: string | null; answerChoice?: boolean; answerCommand?: boolean };
+  operatorTarget?: { sessionId: string; residentTaskId?: string; answerPolicy?: string | null; answerLevel?: string | null; answerChoice?: boolean; answerCommand?: boolean };
   spokenWords?: string;
   spokenSessionId?: string;
   id: string;
@@ -18164,10 +18174,10 @@ export function createPendingTurn(input: {
     if (input.operatorTarget) {
       // The outbox owns the operation ID until a confirmed handoff. A recall drops its
       // recipient binding with the row. Legacy and internally generated rows keep NULL.
-      d.prepare(`UPDATE pending_turns SET answer_policy = ?, answer_command = ?, answer_choice = ?, operator_session_id = ?, operator_run_id = (
+      d.prepare(`UPDATE pending_turns SET answer_policy = ?, answer_level = ?, answer_command = ?, answer_choice = ?, operator_session_id = ?, operator_run_id = (
         SELECT r.id FROM resident_runs r JOIN tasks t ON t.id = r.task_id
         WHERE r.task_id = ? AND t.session_id = ? AND r.ended_at IS NULL
-      ) WHERE id = ?`).run(input.operatorTarget.answerPolicy ?? null, input.operatorTarget.answerCommand == null ? null : Number(input.operatorTarget.answerCommand), input.operatorTarget.answerChoice == null ? null : Number(input.operatorTarget.answerChoice), input.operatorTarget.sessionId, input.operatorTarget.residentTaskId ?? null,
+      ) WHERE id = ?`).run(input.operatorTarget.answerPolicy ?? null, input.operatorTarget.answerLevel ?? null, input.operatorTarget.answerCommand == null ? null : Number(input.operatorTarget.answerCommand), input.operatorTarget.answerChoice == null ? null : Number(input.operatorTarget.answerChoice), input.operatorTarget.sessionId, input.operatorTarget.residentTaskId ?? null,
         input.operatorTarget.sessionId, input.id);
     }
     if (input.spokenWords !== undefined && input.spokenSessionId !== undefined) {
@@ -18204,7 +18214,7 @@ export function createPendingTurn(input: {
   }
 }
 
-export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null; operatorSessionId?: string; operatorWords?: string; answerPolicy?: string };
+export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null; operatorSessionId?: string; operatorWords?: string; answerPolicy?: string; answerLevel?: string };
 
 /** Claim the FIFO head or an explicitly selected row, never past an unresolved delivery. */
 export function claimNextPendingTurn(
@@ -18274,6 +18284,7 @@ export function claimNextPendingTurn(
       claimedAt: now,
       spokenClaimId,
       ...(row.answer_policy && { answerPolicy: row.answer_policy }),
+      ...(row.answer_level && { answerLevel: row.answer_level }),
       ...(row.operator_session_id && { operatorSessionId: row.operator_session_id }),
       lastError: null,
     };
@@ -18491,16 +18502,16 @@ function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: n
                   AND s.outbox_turn_id = pending_turns.id) THEN spoken_handoff_generation END AS generation,
                 COALESCE(spoken_handoff_at, (SELECT delivered_at FROM session_spoken_turns WHERE id = spoken_reservation_id)) AS handoffAt,
                 operator_fingerprint AS fingerprint, operator_scan_file AS scanFile, operator_scan_offset AS scanOffset, operator_initial_identity AS initialIdentity,
-                answer_policy AS answerPolicy, operator_session_id AS operatorSessionId, operator_run_id AS operatorRunId,
+                answer_policy AS answerPolicy, answer_level AS answerLevel, operator_session_id AS operatorSessionId, operator_run_id AS operatorRunId,
                 spoken_reservation_id AS reservationId`)
       .get(id, state, revision, reservationId) as {
-        fingerprint: string | null; initialIdentity: string | null; scanFile: string | null; scanOffset: number | null; answerPolicy: string | null; operatorSessionId: string | null; operatorRunId: string | null;
+        fingerprint: string | null; initialIdentity: string | null; scanFile: string | null; scanOffset: number | null; answerPolicy: string | null; answerLevel: string | null; operatorSessionId: string | null; operatorRunId: string | null;
         noteKey: string; receivingKey: string; spoken: number; generation: number | null; reservationId: string | null; handoffAt: number | null;
       } | undefined;
     if (retired?.operatorSessionId && retired.operatorSessionId === receivingSessionId && state === "sending") {
       d.prepare(`INSERT INTO operator_request_deliveries
-        (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, answer_policy, scan_file, scan_offset, request_fingerprints) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, retired.operatorSessionId, retired.operatorRunId, retired.spoken ? "voice" : "typed", deliveredAt, callerIdentity === AWAITING_INITIAL_SDK_IDENTITY ? retired.initialIdentity ?? callerIdentity : callerIdentity ?? null, retired.answerPolicy, retired.scanFile, retired.scanOffset, retired.fingerprint ? JSON.stringify([retired.fingerprint]) : null);
+        (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, answer_policy, answer_level, scan_file, scan_offset, request_fingerprints) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, retired.operatorSessionId, retired.operatorRunId, retired.spoken ? "voice" : "typed", deliveredAt, callerIdentity === AWAITING_INITIAL_SDK_IDENTITY ? retired.initialIdentity ?? callerIdentity : callerIdentity ?? null, retired.answerPolicy, retired.answerLevel, retired.scanFile, retired.scanOffset, retired.fingerprint ? JSON.stringify([retired.fingerprint]) : null);
       // A spoken delivery raises no registry event, and it is what Speak up counts.
       if (retired.spoken) noteAchievementActivity();
     }

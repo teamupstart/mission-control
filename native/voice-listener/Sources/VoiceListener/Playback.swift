@@ -4,9 +4,12 @@ import CoreAudio
 enum Speak: Decodable, Equatable {
     case stop(id: String)
     case audio(id: String, durationMs: Double)
+    /// One part of a multi-part job (`audioParts` in the hello): parts play in order under one
+    /// held job, so capture stays paused between them, and only the last one ends the job.
+    case audioPart(id: String, durationMs: Double, part: Int, last: Bool)
     case system(id: String, voiceId: String, text: String)
 
-    private enum CodingKeys: CodingKey { case id, stop, kind, durationMs, voiceId, text }
+    private enum CodingKeys: CodingKey { case id, stop, kind, durationMs, voiceId, text, part, last }
     private enum Kind: String, Decodable { case audio, system }
 
     init(from decoder: Decoder) throws {
@@ -22,7 +25,14 @@ enum Speak: Decodable, Equatable {
             guard duration >= 0 else {
                 throw DecodingError.dataCorruptedError(forKey: .durationMs, in: fields, debugDescription: "Negative audio duration")
             }
-            self = .audio(id: id, durationMs: duration)
+            if let part = try fields.decodeIfPresent(Int.self, forKey: .part) {
+                guard part >= 1 else {
+                    throw DecodingError.dataCorruptedError(forKey: .part, in: fields, debugDescription: "Parts count from 1")
+                }
+                self = .audioPart(id: id, durationMs: duration, part: part, last: try fields.decode(Bool.self, forKey: .last))
+            } else {
+                self = .audio(id: id, durationMs: duration)
+            }
         case .system:
             self = .system(id: id, voiceId: try fields.decode(String.self, forKey: .voiceId),
                            text: try fields.decode(String.self, forKey: .text))
@@ -46,6 +56,9 @@ struct SpeechHello: Encodable {
     // A supervised listener always advertises both output paths. Whether anything is spoken
     // is the operator's choice, which the daemon applies through `speech.playback`.
     let audio = true
+    /// This listener plays a job as ordered parts under one capture pause (`part`, `last`,
+    /// `?part=` and `part-ended`). A daemon that does not know the field ignores it.
+    let audioParts = true
     let systemVoices: [Voice]
 
     init() {
@@ -60,6 +73,12 @@ struct SpeechHello: Encodable {
                   quality: $0.quality == .premium ? "premium" : $0.quality == .enhanced ? "enhanced" : "default")
         }
     }
+}
+
+/// The event a multi-part job posts when a part other than the last ends unstopped.
+struct PartEnded: Encodable {
+    let type = "part-ended"
+    let part: Int
 }
 
 enum SpeechContent: Equatable {
@@ -163,9 +182,18 @@ enum SpeechContent: Equatable {
 
 @MainActor final class Playback {
     private let player: SpeechPlayer
-    private let fetch: (String) async throws -> Data
+    private let fetch: (String, Int?) async throws -> Data
     private let report: (String, String, String?) async throws -> Void
+    private let reportPart: (String, Int) async throws -> Void
+    /// How long, after one part ends, to wait for the directive naming the next before the job
+    /// ends as failed. Matches the daemon's start limit plus its per-part synthesis limit.
+    private let partWaitMs: Int
     private var held: String?
+    /// The held job's part playing now, or the last one that ended while the next is awaited.
+    private var part: Int?
+    /// The previous part ended unstopped and the job waits for its next part's directive.
+    private var awaitingPart = false
+    private var partWait: Task<Void, Never>?
     private var lastEnded: String?
     private var stopRequested = false
     private var endedAsStopped = false
@@ -178,11 +206,19 @@ enum SpeechContent: Equatable {
     var changed: (() -> Void)?
     var busy: Bool { held != nil }
 
-    init(player: SpeechPlayer, fetch: @escaping (String) async throws -> Data,
+    convenience init(player: SpeechPlayer, fetch: @escaping (String) async throws -> Data,
          report: @escaping (String, String, String?) async throws -> Void) {
+        self.init(player: player, fetchPart: { id, _ in try await fetch(id) }, report: report, reportPart: { _, _ in })
+    }
+
+    init(player: SpeechPlayer, fetchPart: @escaping (String, Int?) async throws -> Data,
+         report: @escaping (String, String, String?) async throws -> Void,
+         reportPart: @escaping (String, Int) async throws -> Void, partWaitMs: Int = 7000) {
         self.player = player
-        self.fetch = fetch
+        self.fetch = fetchPart
         self.report = report
+        self.reportPart = reportPart
+        self.partWaitMs = partWaitMs
     }
 
     func apply(_ job: Speak?) async throws {
@@ -196,7 +232,9 @@ enum SpeechContent: Equatable {
                 lastEnded = id
             }
         case .audio(let id, _):
-            try await play(id) { [fetch] in .audio(try await fetch(id)) }
+            try await play(id) { [fetch] in .audio(try await fetch(id, nil)) }
+        case .audioPart(let id, _, let part, let last):
+            try await play(id, part: part, last: last) { [fetch] in .audio(try await fetch(id, part)) }
         case .system(let id, let voiceId, let text):
             try await play(id) { .system(voiceId: voiceId, text: text) }
         case nil:
@@ -218,11 +256,27 @@ enum SpeechContent: Equatable {
         try await completion?.value
     }
 
-    private func play(_ id: String, prepare: @escaping () async throws -> SpeechContent) async throws {
+    private func play(_ id: String, part: Int? = nil, last: Bool = true,
+                      prepare: @escaping () async throws -> SpeechContent) async throws {
+        if let part, held == id {
+            // A later part of the held job plays only once the one before it ended unstopped. A
+            // repeated directive for the part playing now, or a stale one, changes nothing.
+            guard awaitingPart, let previous = self.part, part == previous + 1, completion == nil else { return }
+            awaitingPart = false
+            partWait?.cancel()
+            partWait = nil
+            start(id, part: part, last: last, prepare: prepare)
+            return
+        }
         try await stopCurrentJob(except: id)
         guard held == nil, id != lastEnded else { return }
         stopRequested = false
         held = id
+        start(id, part: part, last: last, prepare: prepare)
+    }
+
+    private func start(_ id: String, part: Int?, last: Bool, prepare: @escaping () async throws -> SpeechContent) {
+        self.part = part
         fetching = Task {
             do {
                 let content = try await prepare()
@@ -236,11 +290,38 @@ enum SpeechContent: Equatable {
                             if self.held == id && self.playing { self.requestPlayerStop() }
                         }
                     }
-                }, ended: { self.finish(id, $0) })
+                }, ended: { self.ended(id, part: part, last: last, $0) })
             } catch {
                 if !Task.isCancelled { finish(id, "failed") }
             }
         }
+    }
+
+    /// A part other than the last that played to its end keeps the job held: capture stays paused,
+    /// the daemon hears `part-ended`, and the next directive plays the next part. Anything else, and
+    /// a part that does not arrive in time, ends the job.
+    private func ended(_ id: String, part: Int?, last: Bool, _ outcome: String) {
+        guard let part, !last, outcome == "finished", !stopRequested, held == id, completion == nil, stopped == nil else {
+            return finish(id, outcome)
+        }
+        playing = false
+        stoppingPlayer = false
+        awaitingPart = true
+        let started = reporting
+        partWait = Task { [partWaitMs, reportPart] in
+            // After this part's start report, so the daemon hears the two in order.
+            _ = await started?.result
+            do { try await reportPart(id, part) }
+            catch {
+                // A refused report (the daemon is stopping the job) leaves the stop directive to end it.
+            }
+            try? await Task.sleep(for: .milliseconds(partWaitMs))
+            guard !Task.isCancelled, self.held == id, self.awaitingPart else { return }
+            self.awaitingPart = false
+            self.partWait = nil
+            self.finish(id, "failed")
+        }
+        changed?()
     }
 
     private func confirmEnd(_ id: String, _ outcome: String) async throws {
@@ -275,6 +356,9 @@ enum SpeechContent: Equatable {
         let hadPlayer = playing
         playing = false
         stoppingPlayer = false
+        awaitingPart = false
+        partWait?.cancel()
+        partWait = nil
         stopped?.resume()
         stopped = nil
         completion = Task {
@@ -290,6 +374,7 @@ enum SpeechContent: Equatable {
             do { try await confirmEnd(id, terminal) }
             catch { changed?(); throw error }
             held = nil
+            part = nil
             lastEnded = id
             fetching = nil
             completion = nil

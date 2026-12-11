@@ -3,7 +3,7 @@
 ## Say the name first
 <!-- stage: address -->
 
-{agent} is a practice agent. It runs no model, so nothing you say here costs tokens. Start every message with the name of the agent it is for, then say the message. A confirmation card appears in the corner and counts down before it sends.
+{agent} is a practice agent. It runs no model, so nothing you say here costs tokens. First check how voice listens, below: Always-on hears you whenever voice is unmuted, and Push-to-talk hears you while you hold its key. Then start every message with the name of the agent it is for, and say the message. A confirmation card appears in the corner and counts down before it sends.
 
 - **Say:** {agent}, hello
 
@@ -18,10 +18,11 @@ Every message waits for the cancel window before it goes. Say a message to {agen
 ## Focus, then dictate
 <!-- stage: focus -->
 
-Focus opens an agent's conversation and puts the caret in its message box, so what you say next is typed there instead of sent. "Switch to" and "swap to" work too. Speak a short draft once the box has the caret, then send it with Return.
+Focus opens an agent's conversation and puts the caret in its message box, so what you say next is typed there instead of sent. "Switch to" and "swap to" work too. Speak a short draft once the box has the caret, then send it: press Enter, or choose Send.
 
 - **Say:** focus {agent}
 - **Then say:** any short draft
+- **Then send:** press Enter, or choose Send
 
 ## Hear the answer
 <!-- stage: reply -->
@@ -46,17 +47,17 @@ When voice mishears, Recently heard shows the words it heard, who it matched and
 ## Two messages in one breath
 <!-- stage: separator -->
 
-In Always-on listening, the separator word ends one message and starts the next without a pause. Each part gets its own card. In Push-to-talk the separator is an ordinary word, so skip this step there.
+In Always-on listening, the separator word ends one message and starts the next without a pause. Each part gets its own card. In Push-to-talk the separator is an ordinary word, so choose Next to skip this step there.
 
 - **Say:** {agent}, one, {separator}, {agent}, two
 
 ## Answer a question
 <!-- stage: question -->
 
-Ask {agent} to ask you something. Its question opens as an ordinary question card. Answer it by voice with the agent's name and the option.
+Ask {agent} to ask you something. Its question opens in the inbox, already selected. Answer it there: say the option, or choose it and submit. Once {agent} has your answer, practice goes on to the last step.
 
 - **Say:** {agent}, ask me a question
-- **Then say:** {agent}, option B
+- **Then say:** option B
 
 ## Make it yours
 <!-- stage: settings -->

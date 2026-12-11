@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ANNOUNCED_TOURS, TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
 import {
-  activeReferenceName, callSignReservationRefusal, isReservedCallSign, isVoicePracticeTask, VOICE_PRACTICE_CALL_SIGNS,
+  activeReferenceName, callSignReservationRefusal, isPracticeAnsweredText, isReservedCallSign, isVoicePracticeTask, VOICE_PRACTICE_CALL_SIGNS,
   VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES,
   voicePracticeIntent, voicePracticeRole, voicePracticeRoleOfIntent, VoicePracticeUtteranceSchema,
 } from "../src/shared/voice-practice.ts";
@@ -11,11 +11,12 @@ import { asyncInputAnswer } from "../src/shared/async-input.ts";
 import { wrapReviewEnvelope } from "../src/shared/review-message-envelope.ts";
 import { withRequestLine } from "../src/shared/voice-direct-answers.ts";
 import {
-  answeredReply, asksForQuestion, practiceIdentity, readPracticeTurn, receiptLine, replyTo,
+  answeredReply, asksForQuestion, practiceIdentity, PRACTICE_QUESTION, PRACTICE_QUESTION_FILED, readPracticeTurn, receiptLine, replyTo,
 } from "../src/server/voice-practice/agent-script.ts";
 import { tourRecipeFor, SERVER_TOURS, VOICE_PRACTICE_RECIPES } from "../src/server/tours.ts";
 import {
-  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, practiceReplies, readPracticeProgress, settlePracticeStep,
+  checkPracticeStep, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, practiceReplies, practiceStepBack, practiceStepForward,
+  readPracticeProgress, settlePracticeStep,
   VOICE_PRACTICE_PROGRESS_KEY, writePracticeProgress, type PracticeObservation,
 } from "../src/web/lib/voice-practice.ts";
 import { VOICE_PRACTICE_STEPS } from "../src/web/tour/tours/voice-practice.ts";
@@ -181,7 +182,7 @@ function heard(over: Partial<HeardEntry>): HeardEntry {
 }
 const toEcho = (over: Partial<HeardEntry> = {}) => heard({ matchedKey: `task:${AGENT}`, matchedName: "Echo", rule: "exact", outcome: "sent", ...over });
 const observe = (entries: HeardEntry[], over: Partial<PracticeObservation> = {}): PracticeObservation => ({
-  since: 50, heard: entries, agentTaskId: AGENT, absentTaskId: ABSENT, focusedAt: null, draftSentAt: null, replies: [], ...over,
+  since: 50, heard: entries, agentTaskId: AGENT, absentTaskId: ABSENT, focusedAt: null, draftSentAt: null, replies: [], answeredAt: null, ...over,
 });
 
 test("address passes once a message to the practice agent is delivered, not while it counts down", () => {
@@ -210,6 +211,11 @@ test("focus passes when the practice box took a voice focus and a draft was sent
   assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 60, draftSentAt: 55 })).passed, false);
   assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 60, draftSentAt: 70 })).passed, true);
   assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 40, draftSentAt: 70 })).passed, false, "a focus before the step");
+  // Once the box has the caret, the page says how to send the draft: Enter, or the Send button.
+  const focused = checkPracticeStep("focus", observe([], { focusedAt: 60 }));
+  assert.equal(focused.passed ? null : focused.waiting, "The box has the caret. Speak a short draft, then press Enter or choose Send.");
+  const unfocused = checkPracticeStep("focus", observe([]));
+  assert.equal(unfocused.passed ? "passed" : unfocused.waiting, null, "nothing to say before the box has the caret");
 });
 
 test("reply waits for the agent's written answer to the delivered question", () => {
@@ -258,11 +264,58 @@ test("separator passes when one capture delivered two parts to the agent", () =>
   assert.equal(checkPracticeStep("separator", observe([two, one])).passed, true);
 });
 
-test("question passes on a delivered voice answer to the agent's question", () => {
+test("question passes once the agent thanks the operator for the answer, however it was given", () => {
   const asked = toEcho({ text: "Echo, ask me a question" });
-  assert.match((() => { const check = checkPracticeStep("question", observe([asked])); return !check.passed ? check.waiting ?? "" : ""; })(), /question card/);
+  const waiting = (observation: PracticeObservation) => { const check = checkPracticeStep("question", observation); return !check.passed ? check.waiting : "passed"; };
+  assert.match(waiting(observe([asked])) ?? "", /opens in the inbox/);
   assert.equal(checkPracticeStep("question", observe([toEcho({ rule: "voice-answer", outcome: "pending" })])).passed, false);
-  assert.equal(checkPracticeStep("question", observe([toEcho({ rule: "voice-answer" }), asked])).passed, true);
+  // A bare "option B" matches no agent in Recently heard: it was the stuck step. The answer is sent; the thanks passes it.
+  const bare = heard({ text: "option B", rule: "voice-answer", outcome: "sent", matchedName: null });
+  assert.equal(waiting(observe([bare, asked])), "Answer sent. Waiting for the agent.");
+  assert.equal(checkPracticeStep("question", observe([bare, asked], { answeredAt: 120 })).passed, true);
+  // An answer submitted in the inbox is never heard at all; the thanks alone passes it.
+  assert.equal(checkPracticeStep("question", observe([asked], { answeredAt: 120 })).passed, true);
+  // A thanks from before the step opened (Back, then return) does not.
+  assert.equal(checkPracticeStep("question", observe([asked], { answeredAt: 10 })).passed, false);
+});
+
+test("the page knows the agent's thanks for an answer, and the question hints the words to say", () => {
+  assert.equal(isPracticeAnsweredText(answeredReply("Answered:\n→ Blue")), true);
+  assert.equal(isPracticeAnsweredText(answeredReply("no selection")), true);
+  assert.equal(isPracticeAnsweredText(replyTo("option B").written), false);
+  assert.equal(isPracticeAnsweredText(PRACTICE_QUESTION_FILED), false);
+  // The words the step says, and none of the agent's name: the inbox has the question selected.
+  assert.match(PRACTICE_QUESTION.context, /say "option B"/);
+  assert.doesNotMatch(PRACTICE_QUESTION.context, /agent's name/);
+  const then = tourStageContent("voice-practice", "question").details!.map((line) => line.description);
+  assert.deepEqual(then, ["{agent}, ask me a question", "option B"]);
+});
+
+test("Next and Back move through every step without its completion signal, and keep progress sensible", () => {
+  let progress = FRESH_PRACTICE_PROGRESS;
+  let step: (typeof VOICE_PRACTICE_STEPS)[number] = VOICE_PRACTICE_STEPS[0];
+  assert.equal(practiceStepBack(step), null, "the first step has no Back");
+  const visited: string[] = [step];
+  for (;;) {
+    const forward = practiceStepForward(progress, step);
+    if (!forward) break;
+    progress = forward.progress;
+    step = forward.step;
+    visited.push(step);
+  }
+  assert.deepEqual(visited, [...VOICE_PRACTICE_STEPS], "Next reaches every step, in order");
+  assert.equal(step, "settings", "only Finish leaves the last step");
+  // Every step left without passing is skipped; the last one is still open for Finish.
+  assert.deepEqual(progress, { passed: [], skipped: VOICE_PRACTICE_STEPS.slice(0, -1), finished: false });
+  assert.equal(currentPracticeStep(progress), "settings");
+  const back: string[] = [step];
+  for (let at = practiceStepBack(step); at; at = practiceStepBack(at)) back.push(at);
+  assert.deepEqual(back, [...VOICE_PRACTICE_STEPS].reverse(), "Back reaches every step, in order");
+  // A passed step stays passed when Next leaves it again, and passing a skipped one takes it off the skipped list.
+  const passed = settlePracticeStep(progress, "cancel", "passed");
+  assert.deepEqual(passed.skipped.includes("cancel"), false);
+  assert.equal(practiceStepForward(passed, "cancel")!.progress, passed);
+  assert.deepEqual(practiceStepForward(passed, "cancel")!.step, "focus");
 });
 
 test("Recently heard and the closing step pass only on the operator's say-so", () => {

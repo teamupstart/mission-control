@@ -616,6 +616,10 @@ export function App(): React.JSX.Element {
   const openInboxOn = useCallback((sessionId: string, reviewId?: string) => {
     setInbox({ focusSessionId: sessionId, sessionTargeted: true, ...(reviewId ? { focusItemId: reviewId } : {}) });
   }, []);
+  /** Close Inbox if it is still open on one session's item, as voice practice does once its question is answered. */
+  const closeInboxOn = useCallback((sessionId: string) => {
+    setInbox((current) => current?.focusSessionId === sessionId ? null : current);
+  }, []);
   /** Where a per-session entry point goes: Inbox on its item under the preview, else the review modal. */
   const openSessionAsks = useCallback((sessionId: string, reviewId?: string) => {
     if (inboxTitleBar) openInboxOn(sessionId, reviewId);
@@ -5856,8 +5860,11 @@ export function App(): React.JSX.Element {
           voice-practice={route.page === "voice-practice" && spokenNames ? (
             <VoicePracticePage
               voice={voice}
-              voiceConfig={voiceConfig.config}
+              voiceSettings={voiceConfig}
               tasks={tasks}
+              questions={pendingReviews}
+              onOpenQuestion={openInboxOn}
+              onCloseQuestion={closeInboxOn}
               onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
               onExit={() => navigate({ page: "fleet" })}
             />

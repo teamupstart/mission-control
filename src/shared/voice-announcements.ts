@@ -155,15 +155,21 @@ export function boundedSpokenAnswer(text: string, level: SpokenAnswerLevel): str
  * "PR number 2075", a dash between words is a pause, "40%" is "40 percent", an ellipsis is a full
  * stop, "pass/fail" is "pass or fail" and "R&D" is "R and D". Paths, links, code, credentials and long
  * digit runs are left as they are, so they still fail the checks.
+ *
+ * A rule rewrites only where the spoken form keeps the meaning; anywhere else the symbol stays and
+ * the sentence fails safe, so the answer falls back to the takeaway. A dash between numbers is a
+ * range ("10–20 seconds"), never a pause. A slash joins alternatives only between lowercase words
+ * of two letters or more: "CI/CD", "TCP/IP" and "I/O" are names, and stay as written.
  */
 export function normalizeSpokenSymbols(text: string): string {
   return text
     .replace(/#(?=\d)/gu, "number ")
-    .replace(/(?<=[\p{L}\p{N}])\s*[—–]\s*(?=[\p{L}\p{N}])/gu, ", ")
+    // A pause beside a word ("merged — 84 percent"), never between two numbers, which is a range.
+    .replace(/(?<=\p{L})\s*[—–]\s*(?=[\p{L}\p{N}])|(?<=\p{N})\s*[—–]\s*(?=\p{L})/gu, ", ")
     .replace(/(?<=\d)\s?%/gu, " percent")
     .replace(/\s*(?:…|\.{3,})/gu, ".")
     // A sentence's own closing stop may follow ("pass/fail."); a dot inside the token ("a/b.ts") may not.
-    .replace(/(?<![\p{L}\p{N}_./\\-])(\p{L}+)\/(\p{L}+)(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}_])/gu, "$1 or $2")
+    .replace(/(?<![\p{L}\p{N}_./\\-])(\p{Ll}{2,})\/(\p{Ll}{2,})(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}_])/gu, "$1 or $2")
     .replace(/(?<=[\p{L}\p{N}])\s*&\s*(?=[\p{L}\p{N}])/gu, " and ");
 }
 

@@ -1948,13 +1948,14 @@ blocked, never a success that did not happen. Mission Control adds no outcome wo
 | Written | Spoken |
 | --- | --- |
 | `#` before digits ("PR #2075") | "PR number 2075" |
-| An em or en dash between words | a pause (a comma) |
+| An em or en dash beside a word (not between two numbers: "10–20" is a range) | a pause (a comma) |
 | `%` after a number | "percent" |
 | `…` or `...` | a full stop |
-| `/` between two plain words ("pass/fail") | "or" |
+| `/` between two lowercase words ("pass/fail"; not "CI/CD", "TCP/IP" or "I/O") | "or" |
 | `&` between words | "and" |
 
-Paths, links, code, credentials and long digit runs are left as written, so they still fail.
+Paths, links, code, credentials, long digit runs, numeric ranges and acronym pairs are left as
+written, so they still fail and the takeaway is spoken instead of a changed meaning.
 Sentences are counted so that "e.g.", "i.e.", "etc.", "vs.", a title such as "Dr.", a single
 initial and a dot between digits ("v2.3") do not end one. Each sentence then passes the same
 plain-text checks as a takeaway. An answer over its budget, or one that fails a check, is never

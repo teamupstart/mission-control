@@ -52,6 +52,14 @@ test("each normalization row is spoken as words, and paths, links, code and cred
   assert.equal(normalizeSpokenSymbols("Then it stopped... for good."), "Then it stopped. for good.");
   assert.equal(normalizeSpokenSymbols("It reports pass/fail."), "It reports pass or fail.");
   assert.equal(normalizeSpokenSymbols("Ask R&D first."), "Ask R and D first.");
+  // Only where the spoken form keeps the meaning. A numeric range is not a pause, and an acronym
+  // pair is a name, not a choice: both stay as written, so the sentence fails safe below.
+  assert.equal(normalizeSpokenSymbols("It takes 10–20 seconds."), "It takes 10–20 seconds.");
+  assert.equal(normalizeSpokenSymbols("It takes 10 — 20 seconds."), "It takes 10 — 20 seconds.");
+  assert.equal(normalizeSpokenSymbols("Merged — 84 checks ran."), "Merged, 84 checks ran.", "a word beside a number is still a pause");
+  assert.equal(normalizeSpokenSymbols("Ran 84 — all green."), "Ran 84, all green.");
+  for (const name of ["CI/CD", "TCP/IP", "I/O", "Pass/Fail"]) assert.equal(normalizeSpokenSymbols(`The ${name} step ran.`), `The ${name} step ran.`, name);
+  assert.equal(normalizeSpokenSymbols("Use and/or here."), "Use and or or here.");
   // A slash with another slash or a dot in the token is a path: never rewritten.
   assert.equal(normalizeSpokenSymbols("Edit src/server/db.ts now."), "Edit src/server/db.ts now.");
   assert.equal(normalizeSpokenSymbols("Open a/b.ts now."), "Open a/b.ts now.");
@@ -66,6 +74,9 @@ test("each normalization row is spoken as words, and paths, links, code and cred
     "The token sk-abcdef1234567890 leaked.",
     "Your password is hunter2.",
     "Call 555 123 4567 tomorrow.",
+    // Left as written by normalization, so they fall back rather than say something else.
+    "The CI/CD pipeline is green.",
+    "It takes 10–20 seconds.",
   ]) assert.equal(speakableAnswer(`It is done. ${unsafe}`, level), null, unsafe);
 });
 

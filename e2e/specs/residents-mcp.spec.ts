@@ -655,6 +655,7 @@ test("changing the native harness of an MCP-edited draft, saved profile, or dupl
   const draft = page.getByRole("region", { name: "New resident profile" });
   await draft.getByLabel("Name").fill("Harness Consent Resident");
   await draft.getByLabel("Profile instructions").fill("Summarize the fleet.");
+  await draft.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
   await draft.getByLabel("Spend per 24 hours (USD)").fill("");
   const allSources = { name: "All native sources (not pinned)" };
   const confirm = page.getByRole("dialog", { name: "Import all native MCP sources" });

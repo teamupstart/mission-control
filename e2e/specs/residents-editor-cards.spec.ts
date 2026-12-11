@@ -65,10 +65,12 @@ test("the resident editor lays its sections out as a card grid with a live board
   await page.goto(`${daemon.baseURL}/#/residents`);
   await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button", { name: "New" }).click();
   const editor = page.getByRole("region", { name: "New resident profile" });
+  // A new profile starts on call; the loop mode shows every card this layout places.
+  await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
 
   // Every section is still its own labelled card, in the grid's reading order.
   const titles = [
-    "Identity", "Persona", "Board presence", "Instructions", "Harness, model and effort",
+    "Identity", "Mode", "Persona", "Board presence", "Instructions", "Harness, model and effort",
     "Workspace", "Loop and guardrails", "Active hours", "MCP servers", "Authority",
   ];
   for (const title of titles) await expect(card(editor, title)).toBeVisible();

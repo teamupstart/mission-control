@@ -36,7 +36,7 @@ async function launch(daemon: DaemonHandle, seconds = 30) {
     muted: false, listeningMode: "always-on", separatorWord: "bagel", cancelWindow: { enabled: true, seconds },
   } })).ok()).toBe(true);
   for (const name of ["Steve", "Carol", "Will"]) {
-    expect((await dashboard.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+    expect((await dashboard.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name, description: "Builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } })).ok()).toBe(true);
   }

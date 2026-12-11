@@ -187,7 +187,7 @@ test("without randomUUID a pending card can cancel and a stopped resident can re
     if (launches.length === 1) await route.fulfill({ status: 503, json: { error: "Try the launch again" } });
     else await route.continue();
   });
-  const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Build reviewer", referenceName: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } });
   expect(resident.ok(), await resident.text()).toBe(true);
@@ -212,7 +212,7 @@ test("without randomUUID a pending card can cancel and a stopped resident can re
 test("a stopped resident stays visible through keyboard focus, reconnect and a slow relaunch", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false } } });
-  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } })).ok()).toBe(true);
   const release = Promise.withResolvers<void>();

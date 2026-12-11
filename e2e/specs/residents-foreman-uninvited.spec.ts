@@ -42,7 +42,7 @@ test("a resident session launches without Foreman, and the operator can invite i
   // Foreman on fleet-wide, so the only thing keeping it out of the session is the invite.
   await send(daemon, "PUT", "/api/foreman/config", { enabled: true });
   const profile = await send<{ id: string }>(daemon, "POST", "/api/residents/profiles", {
-    settings: {
+    settings: { loop: { enabled: true },
       identity: { name: PROFILE },
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },

@@ -1,7 +1,8 @@
 import type { Hono } from "hono";
 import { ScheduleNextIterationRequestSchema } from "@shared/protocol.ts";
 import { taskHasRepository } from "@shared/task.ts";
-import { RESIDENT_RESTART_PAUSE_REASON, residentRestartRequestId } from "@shared/residents.ts";
+import { RESIDENT_RESTART_PAUSE_REASON, ResidentRestartRequestSchema, residentRestartRequestId } from "@shared/residents.ts";
+import { parseBody } from "../http-body.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import { checkToken } from "../auth.ts";
 import { sessionControlCaller, sessionControlCallerRefusal } from "../session-control.ts";
@@ -86,6 +87,8 @@ export function registerResidentLoopRoutes(app: Hono, deps: {
       const id = c.req.param("id");
       try {
         if (action === "restart") {
+          const body = await parseBody(c, ResidentRestartRequestSchema, { strict: true });
+          if (!body.ok) return body.res;
           const stored = getResidentRun(id);
           if (!stored) throw new ResidentLoopRefusal("No such resident.");
           const task = deps.registry.getTask(stored.run.taskId);
@@ -111,6 +114,10 @@ export function registerResidentLoopRoutes(app: Hono, deps: {
           if (!endedByRestart) liveRun(id);
           const profile = getAvailableResidentProfile(stored.run.profileId);
           if (!profile || profile.archivedAt !== null || profile.revision <= stored.run.profileRevision) throw new ResidentLoopRefusal("No newer live profile revision is available.");
+          const expected = body.data.expectedRevision;
+          if (expected !== undefined && profile.revision !== expected) {
+            throw new ResidentLoopRefusal(`The profile is now at revision ${profile.revision}, not the revision ${expected} this restart was for. Restart from its card to launch the current revision.`);
+          }
           const problem = deps.residents.settingsProblem(profile.settings);
           if (problem) throw new ResidentLoopRefusal(problem);
           if (!endedByRestart) {

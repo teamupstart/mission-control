@@ -185,7 +185,7 @@ async function launchResident(daemon: DaemonHandle, name: string): Promise<Resid
     identity: { name }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await call(`/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "launch-retry-resident" });
   await expect.poll(() => withDaemonDb(daemon, (db) =>

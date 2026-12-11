@@ -182,6 +182,12 @@ export class ResidentFallback {
    * turn's message, re-sent to the run the move launched. By session id, with when it ended.
    */
   private readonly exhaustedBeforeDelivery = new Map<string, { runId: string; at: number }>();
+  /**
+   * Each resident session's deliveries and turn ends, counted. A message held back for a move is
+   * restored to `unanswered` only while this has not moved: a newer message, or a turn that
+   * answered, supersedes it.
+   */
+  private readonly turnSeq = new Map<string, number>();
   /** Relaunches in flight, by request id, so a second trigger joins the first. */
   private readonly inFlight = new Map<string, Promise<RelaunchOutcome>>();
   /** Fallback runs whose re-sent message this daemon already queued. */
@@ -204,10 +210,11 @@ export class ResidentFallback {
     this.subscriptions.push(this.deps.registry.onTurnDelivered((event) => {
       if (event.humanText === undefined) return;
       if (this.deps.registry.getSession(event.sessionId)?.task?.kind !== "resident") return;
+      const seq = this.advance(event.sessionId);
       const late = this.exhaustedBeforeDelivery.get(event.sessionId);
       this.exhaustedBeforeDelivery.delete(event.sessionId);
       if (late && this.now() - late.at <= RESIDENT_LATE_DELIVERY_MS) {
-        void this.resendLate(late.runId, event.sessionId, event.humanText).catch((error: unknown) => {
+        void this.resendLate(late.runId, event.sessionId, event.humanText, seq).catch((error: unknown) => {
           console.error(`[residents] could not re-send the message of run ${late.runId}'s exhausted turn:`, error);
         });
         return;
@@ -221,6 +228,7 @@ export class ResidentFallback {
       else if (event.type === "session_remove") {
         this.unanswered.delete(event.id);
         this.exhaustedBeforeDelivery.delete(event.id);
+        this.turnSeq.delete(event.id);
       }
       else if (event.type === "session_upsert" && event.session.task?.kind === "resident") {
         const run = residentRunForTask(event.session.task.id)?.run;
@@ -268,6 +276,7 @@ export class ResidentFallback {
 
   private turnDone(event: DriverTurnDone): void {
     const unanswered = this.unanswered.get(event.sessionId);
+    if (this.turnSeq.has(event.sessionId)) this.advance(event.sessionId);
     if (event.failure?.kind !== "exhausted") {
       // An ordinary end, or one no fallback answers: the last message had its turn.
       this.unanswered.delete(event.sessionId);
@@ -279,6 +288,7 @@ export class ResidentFallback {
     if (!this.enabled() || run.executionSlot !== "primary") return;
     if (!residentFallbackFor(run.settings.execution, "provider-exhausted")) return;
     this.unanswered.delete(event.sessionId);
+    const seq = this.turnSeq.get(event.sessionId) ?? 0;
     if (unanswered === undefined) this.exhaustedBeforeDelivery.set(event.sessionId, { runId: run.id, at: this.now() });
     void this.relaunchOnFallback(run.id, residentUsageLimitReason(run.settings.execution.agent), unanswered, this.now())
       .then((outcome) => {
@@ -286,6 +296,8 @@ export class ResidentFallback {
         if (!outcome.ok && this.exhaustedBeforeDelivery.get(event.sessionId)?.runId === run.id) {
           this.exhaustedBeforeDelivery.delete(event.sessionId);
         }
+        // Refused or failed: the run stays here, and the message it held back is its own again.
+        if (!outcome.ok && unanswered !== undefined) this.restoreUnanswered(event.sessionId, unanswered, seq);
         if (!outcome.ok) console.error(`[residents] could not move run ${run.id} to its fallback: ${"refused" in outcome ? outcome.refused : "error" in outcome ? outcome.error : outcome.result.error}`);
       })
       .catch((error: unknown) => console.error(`[residents] could not move run ${run.id} to its fallback:`, error));
@@ -317,7 +329,7 @@ export class ResidentFallback {
    * Re-send a message whose delivery was recorded only after its exhausted turn had ended, once
    * the move that turn started has launched. Once per new run, like the ordinary re-send.
    */
-  private async resendLate(runId: string, sessionId: string, text: string): Promise<void> {
+  private async resendLate(runId: string, sessionId: string, text: string, seq: number): Promise<void> {
     const requestId = residentFallbackRequestId(runId);
     await this.inFlight.get(requestId)?.catch(() => null);
     const identity = residentRunIdentityByRequest(requestId);
@@ -325,12 +337,28 @@ export class ResidentFallback {
     const next = settled && "result" in settled ? settled.result.run : null;
     if (next?.launchState !== "launched") {
       // The move did not launch, so the run stays here: the message is its ordinary unanswered one.
-      if (this.deps.registry.getSession(sessionId)) this.unanswered.set(sessionId, text);
+      this.restoreUnanswered(sessionId, text, seq);
       return;
     }
     if (this.requeued.has(next.id)) return;
     this.requeued.add(next.id);
     await this.requeue(next.taskId, text);
+  }
+
+  /** Count a delivery or turn end on a resident session; the new count. */
+  private advance(sessionId: string): number {
+    const next = (this.turnSeq.get(sessionId) ?? 0) + 1;
+    this.turnSeq.set(sessionId, next);
+    return next;
+  }
+
+  /**
+   * Put back a message a move held back, when the run stays where it was. Only while nothing
+   * newer happened on the session (`turnSeq` unchanged since `seq`) and the session remains.
+   */
+  private restoreUnanswered(sessionId: string, text: string, seq: number): void {
+    if ((this.turnSeq.get(sessionId) ?? 0) !== seq || !this.deps.registry.getSession(sessionId)) return;
+    this.unanswered.set(sessionId, text);
   }
 
   /**

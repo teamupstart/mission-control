@@ -573,6 +573,28 @@ test("a return check on a fallback run at its cap does not return it, and arms t
   await until(() => internals.returnTimers.has(run.id), "the next check");
 });
 
+test("a refused move restores the message it held back, unless a newer one arrived first", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback } = fallbackFor(h, view);
+  const unanswered = (fallback as unknown as { unanswered: Map<string, string> }).unanswered;
+  const run = await launched(h, profile(h).id, "req-restore");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  h.probe.missing = new Set(["codex"]);
+  view.deliverHuman(sessionId, "triage the backlog");
+  view.endTurn(sessionId, { kind: "exhausted", message: "You've hit your limit" });
+  await until(() => unanswered.get(sessionId), "the held-back message restored after the refusal");
+  assert.equal(unanswered.get(sessionId), "triage the backlog");
+
+  // A newer message delivered while the move is being checked is never overwritten by the
+  // older one the refusal would restore.
+  view.endTurn(sessionId, { kind: "exhausted", message: "again" });
+  view.deliverHuman(sessionId, "newer message");
+  await delay(50);
+  assert.equal(unanswered.get(sessionId), "newer message", "the newer message stays");
+});
+
 test("with the flag off, an exhausted turn ends like any other", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, false);
   const h = harness();

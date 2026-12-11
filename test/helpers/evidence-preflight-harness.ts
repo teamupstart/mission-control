@@ -92,6 +92,21 @@ export async function waitFor(check: () => boolean, message: string): Promise<vo
   }
 }
 
+/** Append a whole record after each daemon handoff observation, while the capture worker awaits the
+ * reply. A timer beside the worker races its stats: Linux exposes a write's new mtime before its size. */
+export function appendAtHandoffs(path: string, line: (appends: number) => string, active: () => boolean) {
+  let appends = 0;
+  type Observe = NonNullable<Parameters<typeof captureCheckoutRevision>[4]>;
+  const appendAfter = (observe?: Observe) => observe && ((version: string) => {
+    const observed = observe(version);
+    if (active()) appendFileSync(path, line(++appends));
+    return observed;
+  });
+  const revision: typeof captureCheckoutRevision = (checkout, evidence, signal, transcript, handoff, accept, ...rest) =>
+    captureCheckoutRevision(checkout, evidence, signal, transcript, appendAfter(handoff), appendAfter(accept), ...rest);
+  return { revision, appends: () => appends };
+}
+
 export async function harness(
   t: TestContext,
   id: string,
@@ -390,6 +405,8 @@ export async function sealsDuringActivity(t: TestContext, activity: RefinementAc
   let refining = false;
   let editUnsealedCheckout = false;
   let reassignSession: (() => void) | undefined;
+  const everyComparison = activity === "appends during every checkout comparison";
+  const handoffs = appendAtHandoffs(transcriptPath, n => record(`Seal progress at handoff ${n}`), () => refining && everyComparison);
   const h = await harness(t, id, undefined, {
     repositoryExecutor: executor, cwd: root, transcriptPath, readContextRaw: readWorkflowContextRaw,
     boundaryChanged: async (...args) => {
@@ -443,7 +460,7 @@ export async function sealsDuringActivity(t: TestContext, activity: RefinementAc
         assert.notEqual(receipt.version, offered);
         revisionReads++;
         return { ...receipt, version: offered };
-      } : undefined,
+      } : everyComparison ? handoffs.revision : undefined,
     repositoryAccess: activity === "late session reassignment" || unsealedEdit || initialCheckoutEdit ? undefined : "read", deliveryMode: "preview",
   });
   const parent = await h.manager.submit(h.binding.id, { requestId: id });
@@ -504,17 +521,11 @@ export async function sealsDuringActivity(t: TestContext, activity: RefinementAc
   t.after(async () => { await service.reconcile(); });
   const prepare = service.prepare.bind(service);
   let attempts = 0;
-  let activeAppends = 0;
-  let writer: NodeJS.Timeout | undefined;
-  t.after(() => clearInterval(writer));
   let preparedDigest: string | undefined;
   t.mock.method(service, "prepare", async (...args: Parameters<typeof prepare>) => {
     const candidate = await prepare(...args);
     preparedDigest = candidate.digest;
     attempts++;
-    if (activity === "appends during every checkout comparison" && !writer) {
-      writer = setInterval(() => appendFileSync(transcriptPath, record(`Seal progress in background ${++activeAppends}`)), 3);
-    }
     if (!quietEdit && !lateInventory) appendFileSync(transcriptPath, record(`Seal progress ${attempts}`));
     if (activity === "replace" && attempts === 1) {
       writeFileSync(transcriptPath + ".new", original);
@@ -672,8 +683,7 @@ export async function sealsDuringActivity(t: TestContext, activity: RefinementAc
   }
   refining = true;
   const refined = await h.manager.retryEvidenceReadiness(run.id, submission.id, id + "-retry");
-  clearInterval(writer);
-  if (activity === "appends during every checkout comparison") assert.ok(activeAppends > 1);
+  if (everyComparison) assert.equal(handoffs.appends(), 2);
   if (initialProof) assert.equal(counter[0], 1, "the first proof ran with filesystem cloning disabled");
   if (activity === "append during initial multi-read proof") assert.ok(counter[1]! >= 2, "growth continued through the confirming read");
   else if (initialProof || finalProof || closingScan) assert.equal(counter[1], 1, "one write occurred at the selected worker observation");

@@ -1873,13 +1873,13 @@ a second later the write-ahead log is checkpointed and truncated, so the deleted
 database files too. Another connection's read blocks that checkpoint; it is tried again every 30
 seconds until it succeeds, and the daemon schedules one at every start, so a checkpoint the
 previous daemon could not finish is not lost. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
-A Send reply restates the written reply in the agent's conversation, and a follow-up task copies
-it into the task's intent. Those copies belong to the conversation and the task, not to the Reply,
-so the sweep does not delete them.
+The sweep deletes only the `voice_replies` row. A Send reply restates the written reply in the
+agent's conversation, and a follow-up task copies it into the task's intent; those copies belong
+to the conversation and the task, so they outlive the cap.
 
 | Content | Stored | Passes through | Never reaches |
 | --- | --- | --- | --- |
-| Written reply | `voice_replies`, until the cap | the inbox snapshot and events, the restated reply a Send reply delivers, a follow-up task's intent | logs, telemetry, `voice_announcements`, the heard log |
+| Written reply | `voice_replies`, until the cap. Copies outlive it: the restated reply a Send reply delivers stays in the agent's conversation, and a follow-up task's intent stays with the task | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
 | Spoken version | `voice_replies`, until the cap | synthesis on a final line or Play | the dashboard, logs, telemetry, `voice_announcements` |
 | Audio | nowhere | the listener | disk, logs |
 

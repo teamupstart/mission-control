@@ -36,6 +36,7 @@ import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessio
 import { sdkFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
+  copilotRequirementTools,
   intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
@@ -162,6 +163,15 @@ function missionMcpForSession(
 /** The Mission MCP calls a launch is held to: Copilot's for a system resident (the launch with a built-in list). */
 function systemResidentMissionCalls(builtinTools: readonly string[] | undefined): readonly string[] | undefined {
   return builtinTools ? COPILOT_MISSION_MCP_TOOLS : undefined;
+}
+
+/**
+ * The Mission tools a launch pre-approves. A system resident's are its own requirement tools, so
+ * none of them waits on a permission answer nobody gives when automatic dispatch permissions are
+ * off: it relaunches on its own, and a held call would keep its one live run occupied.
+ */
+function preapprovedMissionToolsFor(builtinTools: readonly string[] | undefined, preapproved: readonly string[]): readonly string[] {
+  return builtinTools ? copilotRequirementTools() : preapproved;
 }
 
 /** The block a pair with an out-of-band channel carries there, or `""` for one without. */
@@ -620,6 +630,7 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
       const builtinTools = await residentBuiltinToolsForTask(input.agent, input.taskId);
+      const preapproved = preapprovedMissionToolsFor(builtinTools, input.preapprovedMissionTools ?? []);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
       const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
       // Keyed by this session's id, minted above before the driver exists.
@@ -641,7 +652,7 @@ export class SdkSupervisor {
         advisorModel: input.advisorModel,
         permissionMode: input.permissionMode,
         mcp: missionMcpForSession(input.mcp, id, systemResidentMissionCalls(builtinTools)),
-        ...(input.preapprovedMissionTools?.length ? { preapprovedMissionTools: input.preapprovedMissionTools } : {}),
+        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(id) } : {}),
@@ -1847,6 +1858,7 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(row.taskId);
       const builtinTools = await residentBuiltinToolsForTask(row.agent, row.taskId);
+      const preapproved = preapprovedMissionToolsFor(builtinTools, preapprovedMissionTools);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
       const scriptedAgent = voicePracticeLaunch(task);
@@ -1870,7 +1882,7 @@ export class SdkSupervisor {
         permissionMode: row.permissionMode,
         mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(builtinTools)),
         // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
-        ...(preapprovedMissionTools.length ? { preapprovedMissionTools } : {}),
+        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
         ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(row.id) } : {}),

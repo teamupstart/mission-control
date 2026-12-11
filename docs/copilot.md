@@ -125,6 +125,9 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
   in a row it stops and records why, which the Copilot section shows. Saving a change on that
   page, or restarting Mission Control, starts it again.
 - **Restart on change.** Saving a customization, or **Reset to defaults**, writes a new revision.
+  A save that names a Persona, MCP server or harness Copilot could not launch with is refused,
+  and nothing is stored. Two editors cannot overwrite each other: a save from a page opened before
+  the last one is refused, even when that last save matched the defaults.
   Copilot restarts on it when it is next idle. So does an upgrade that changes its settings, its
   knowledge digest, its Persona or the Mission Control version: the daemon notes a hash of the
   digest, version and Persona each run launched with.
@@ -137,8 +140,9 @@ task, schedule, workflow and plan reads, `mission_settings` find and get, and
 with `copilot_tool_not_allowed`, so it cannot change your settings, start work or message other
 sessions. Its own Mission MCP server enforces the same list before anything reaches the daemon: it
 offers only those tools, refuses any other call, and sends no request until the session's
-credential is readable, so no call can arrive unidentified. It has no connectors or other MCP
-servers.
+credential is readable, so no call can arrive unidentified. Its launch and every resume
+pre-approve those tools, so none waits on a permission answer when Mission Control does not set a
+permission mode at dispatch. It has no connectors or other MCP servers.
 
 It also has none of its harness's built-in tools: no shell, no file reads or edits, no web fetches,
 no subagents and no skills. Its Agent SDK launch, and every resume of it, removes them from the

@@ -596,13 +596,18 @@ export type ResidentOverridesWrite =
  * revision they produce, in one transaction, compare-and-set on the profile revision the editor
  * read. `defaults` is this build's shipped settings for the profile. Only system residents accept
  * overrides; every other profile keeps its own edit path, and every other built-in stays read-only.
+ * `problem` checks the settings the overrides resolve to before anything is written, so a save that
+ * could not launch is refused rather than stored.
  */
 export function writeResidentProfileOverrides(input: {
   id: string;
   expectedRevision: number;
+  /** The stored overrides' revision the editor read (0 for none), compared when given. */
+  expectedOverridesRevision?: number | undefined;
   defaults: ResidentProfileRevision;
   overrides: ResidentProfileOverrides | null;
   at: number;
+  problem?: (settings: ResidentProfileRevision) => string | null;
 }): ResidentOverridesWrite {
   const d = openDb();
   return inTransaction(d, () => {
@@ -610,9 +615,16 @@ export function writeResidentProfileOverrides(input: {
     if (!current) return { status: "not_found" };
     if (!isSystemResident(current)) return { status: "not_system", profile: current };
     if (current.revision !== input.expectedRevision) return { status: "stale", profile: current };
+    if (input.expectedOverridesRevision !== undefined) {
+      const stored = d.prepare(`SELECT revision FROM resident_profile_overrides WHERE profile_id = ?`)
+        .get(input.id) as { revision: number } | undefined;
+      if ((stored?.revision ?? 0) !== input.expectedOverridesRevision) return { status: "stale", profile: current };
+    }
     const overrides = input.overrides === null ? null : compactProfileOverrides(input.overrides);
     const resolved = overrides === null ? { ok: true as const, settings: input.defaults } : resolveProfileOverrides(input.defaults, overrides);
     if (!resolved.ok) return { status: "invalid", profile: current, error: resolved.error };
+    const problem = overrides === null ? null : input.problem?.(resolved.settings) ?? null;
+    if (problem) return { status: "invalid", profile: current, error: problem };
     if (overrides === null || Object.keys(overrides).length === 0) {
       d.prepare(`DELETE FROM resident_profile_overrides WHERE profile_id = ?`).run(input.id);
     } else {

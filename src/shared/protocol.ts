@@ -10534,6 +10534,8 @@ export type UpdateResidentProfile = z.infer<typeof UpdateResidentProfileSchema>;
 export const PutResidentProfileOverridesSchema = z
   .object({
     expectedRevision: z.number().int().positive(),
+    /** The overrides revision the editor read; omitted, only the profile revision is compared. */
+    expectedOverridesRevision: z.number().int().nonnegative().optional(),
     overrides: ResidentProfileOverridesSchema,
   })
   .strict();
@@ -10541,7 +10543,7 @@ export type PutResidentProfileOverrides = z.infer<typeof PutResidentProfileOverr
 
 /** `DELETE /api/residents/profiles/:id/overrides`: Reset to defaults. */
 export const ResetResidentProfileOverridesSchema = z
-  .object({ expectedRevision: z.number().int().positive() })
+  .object({ expectedRevision: z.number().int().positive(), expectedOverridesRevision: z.number().int().nonnegative().optional() })
   .strict();
 export type ResetResidentProfileOverrides = z.infer<typeof ResetResidentProfileOverridesSchema>;
 

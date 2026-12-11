@@ -220,3 +220,26 @@ test("a customized spend cap is marked Overridden and restarts Copilot; Reset to
   await expect(page.getByRole("list", { name: "Did not start" })).toHaveCount(0);
   await capture(page, "07-board-after-restarts");
 });
+
+test("the status line moves on from a passed retry time to the reason relaunching stopped, with no reload", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await startCopilot(daemon);
+  // A failed launch creates no run, so nothing in the run list changes: the editor reads the
+  // status again once the retry is due. The daemon's answers are scripted here so the failure
+  // sequence needs no failing agent.
+  const stopped = "Copilot stopped relaunching after 3 failed attempts in a row. The last: the launch failed.";
+  let reads = 0;
+  await page.route(`${daemon.baseURL}/api/copilot/status`, async (route) => {
+    reads += 1;
+    const base = { profileId: PROFILE_ID, enabled: true, runId: null, stoppedAt: null, waitingForIdle: null };
+    await route.fulfill({
+      json: reads === 1
+        ? { ...base, failures: 2, stoppedReason: null, nextAttemptAt: Date.now() + 1_000 }
+        : { ...base, failures: 3, stoppedReason: stopped, nextAttemptAt: null },
+    });
+  });
+  await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(PROFILE_ID)}`);
+  const editor = copilotEditor(page);
+  await expect(editor.getByRole("status").filter({ hasText: stopped })).toBeVisible({ timeout: 20_000 });
+  expect(reads).toBeGreaterThanOrEqual(2);
+});

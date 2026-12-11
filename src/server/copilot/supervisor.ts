@@ -165,15 +165,19 @@ export class CopilotSupervisor {
   /**
    * End the live run, complete its task, optionally reset the resident's state, and launch at
    * once (C6). Clears a stop after three failures: an operator's restart is a fresh start.
+   * `runId` names the run the operator asked to restart: once another run has replaced it, the
+   * restart already happened, so a second request for the same run leaves the replacement alone.
    */
   restartSystemResident(
     profileId: string,
     reason: "restart" | "reset",
-    options: { resetState?: boolean } = {},
+    options: { resetState?: boolean; runId?: string } = {},
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (profileId !== this.profileId) return Promise.resolve({ ok: false, error: "not a supervised system resident" });
     if (!this.deps.enabled()) return Promise.resolve({ ok: false, error: "Copilot is turned off" });
     return this.serial(async () => {
+      const live = liveSystemResidentRunId(this.profileId);
+      if (options.runId && live !== null && live !== options.runId) return { ok: true as const };
       this.cancelTimer();
       this.waitingForIdle = null;
       writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());

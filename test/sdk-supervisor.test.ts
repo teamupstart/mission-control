@@ -404,7 +404,7 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   registry.upsertTask(mkTask({ id: "copilot-builtins-task", kind: "resident", status: "running", agent: "claude" }));
   const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
   const { MISSION_MCP_ALLOWED_CALLS_ENV } = await import("../src/shared/mission-mcp-calls.ts");
-  const { COPILOT_MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
+  const { COPILOT_MISSION_MCP_TOOLS, copilotRequirementTools } = await import("../src/server/mission-mcp.ts");
   const descriptor = { serverName: "mission-control", command: "node", args: [], env: {} };
   const session = await original.start({ ...START, mcp: descriptor, taskId: "copilot-builtins-task" });
   first.push({ kind: "bound", agentSessionId: "copilot-thread", transcriptPath: null, modelId: null, pid: null });
@@ -412,6 +412,9 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.deepEqual(fake.calls[0]?.builtinTools, []);
   // Its Mission MCP server is held to Copilot's calls, so it fails closed without its credential.
   assert.equal(fake.calls[0]?.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
+  // Its own Mission tools are pre-approved, so none waits on a permission answer when automatic
+  // dispatch permissions are off (START carries no permission mode).
+  assert.deepEqual(fake.calls[0]?.preapprovedMissionTools, copilotRequirementTools());
   await original.stopAll();
   // A restore re-derives the list from the run, so a resumed Copilot is no less limited.
   const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
@@ -421,6 +424,7 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.ok(resumed, `expected ${session.id} to resume`);
   assert.deepEqual(resumed.builtinTools, []);
   assert.equal(resumed.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
+  assert.deepEqual(resumed.preapprovedMissionTools, copilotRequirementTools());
   await restored.stopAll();
 
   const before = fake.calls.length;
@@ -429,6 +433,7 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   await plain.start({ ...START, mcp: descriptor, taskId: null });
   assert.equal("builtinTools" in fake.calls[before]!, false);
   assert.equal(MISSION_MCP_ALLOWED_CALLS_ENV in (fake.calls[before]!.mcp?.env ?? {}), false);
+  assert.equal("preapprovedMissionTools" in fake.calls[before]!, false);
 });
 
 test("a resident's measured native limit is persisted and replayed by a fresh supervisor", async t => {

@@ -120,18 +120,23 @@ export function fetchResidentOverrides(id: string): Promise<ResidentProfileOverr
 export function saveResidentOverrides(
   id: string,
   expectedRevision: number,
+  expectedOverridesRevision: number,
   overrides: ResidentProfileOverrides,
 ): Promise<ResidentProfileOverridesView> {
   return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, {
     method: "PUT",
-    body: JSON.stringify({ expectedRevision, overrides }),
+    body: JSON.stringify({ expectedRevision, expectedOverridesRevision, overrides }),
   });
 }
 /** Reset to defaults: remove every override. */
-export function resetResidentOverrides(id: string, expectedRevision: number): Promise<ResidentProfileOverridesView> {
+export function resetResidentOverrides(
+  id: string,
+  expectedRevision: number,
+  expectedOverridesRevision: number,
+): Promise<ResidentProfileOverridesView> {
   return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, {
     method: "DELETE",
-    body: JSON.stringify({ expectedRevision }),
+    body: JSON.stringify({ expectedRevision, expectedOverridesRevision }),
   });
 }
 export function fetchCopilotStatus(): Promise<CopilotStatus> {

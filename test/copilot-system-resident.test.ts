@@ -250,6 +250,28 @@ test("an override changes only the fields it states, and Reset to defaults remov
   assert.equal(store.readResidentProfileOverrides(COPILOT_PROFILE_ID), null);
 });
 
+test("an override that matches a default still moves the save token, so an older view cannot replace it", () => {
+  const h = harness();
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const opened = h.residents.profileOverrides(COPILOT_PROFILE_ID)!;
+  assert.equal(opened.overridesRevision, 0);
+  // A states the shipped spend cap explicitly: the settings, and so the profile revision, stay put.
+  const a = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { spendCapUsd: profile.settings.loop.spendCapUsd } }, opened.overridesRevision);
+  assert.equal(a.ok && a.changed, false);
+  assert.equal(store.getResidentProfile(COPILOT_PROFILE_ID)!.revision, profile.revision);
+  assert.equal(h.residents.profileOverrides(COPILOT_PROFILE_ID)!.overridesRevision, 1);
+  // B opened the editor before A saved: same profile revision, older overrides revision.
+  const b = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { delaySeconds: 3600 } }, opened.overridesRevision);
+  assert.equal(b.ok, false);
+  assert.equal(!b.ok && b.status, 409);
+  assert.deepEqual(h.residents.profileOverrides(COPILOT_PROFILE_ID)!.overrides, { loop: { spendCapUsd: profile.settings.loop.spendCapUsd } });
+  const bReset = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, null, opened.overridesRevision);
+  assert.equal(bReset.ok, false);
+  // With the current token the reset goes through.
+  assert.equal(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, null, 1).ok, true);
+  assert.equal(h.residents.profileOverrides(COPILOT_PROFILE_ID)!.overridesRevision, 0);
+});
+
 test("an effort-only override keeps following a newly shipped model, and a model override stores its harness", () => {
   const h = harness();
   const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
@@ -298,6 +320,16 @@ test("overrides refuse what they may not change, and other built-ins still refus
   const tooOften = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { delaySeconds: 60 } });
   assert.equal(tooOften.ok, false);
   assert.equal(!tooOften.ok && tooOften.status, 400);
+
+  // Settings that could not launch are refused before they are stored, not saved and then logged.
+  const missing = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, {
+    mcp: { selected: [{ source: "custom", id: "00000000-0000-4000-8000-000000000000" }] },
+  });
+  assert.equal(missing.ok, false);
+  assert.equal(!missing.ok && missing.status, 400);
+  assert.match(!missing.ok ? missing.error : "", /custom MCP server no longer exists/);
+  assert.equal(h.residents.profileOverrides(COPILOT_PROFILE_ID)?.overrides.mcp, undefined);
+  assert.equal(store.getResidentProfile(COPILOT_PROFILE_ID)!.revision, profile.revision);
 
   const shepherd = store.getResidentProfile("builtin:agent-shepherd")!;
   const edit = h.residents.updateProfile(shepherd.id, shepherd.revision, shepherd.settings);
@@ -419,6 +451,26 @@ test("a restart followed by the relaunch timer leaves exactly one run, and compl
   await settle();
   assert.equal(liveRuns().length, 1);
   assert.equal(runs().length, 2);
+});
+
+test("two restarts of the same run leave its first replacement running", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  // Both requests named the first run while it was live; they settle one after the other.
+  const [one, two] = await Promise.all([
+    s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id }),
+    s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id }),
+  ]);
+  assert.deepEqual([one, two], [{ ok: true }, { ok: true }]);
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, first.id);
+  assert.equal(runs().length, 2, "the second request did not end the replacement and launch a third run");
+  assert.equal(s.completed.length, 1);
 });
 
 test("Copilot's tasks stay marked and out of the line summary after a restart ends their run, and after a failed launch", async () => {

@@ -177,10 +177,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
   // Copilot's docs lookup adds POST /mcp/copilot/docs/search and POST /mcp/copilot/docs/read,
   // which answer 404 with `copilot` off.
+  // Copilot as a system resident adds GET, PUT and DELETE /api/residents/profiles/:id/overrides
+  // and GET /api/copilot/status, which answer 503 with no resident service or supervisor.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 574);
+  assert.equal(others.length, 578);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "be30d8fb581f6a4b6c9e63e74945623ea93896efac132554720e0b10ae607664");
+    "c8fa92bbb8cd4b2d795bc340605dd9e7f88be7c6f523866c2478d2879456ea9b");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -26,6 +26,9 @@ import { residentDraftProblem } from "./ResidentProfileEditor.tsx";
 import { ResidentState } from "./ResidentState.tsx";
 
 /** The editor cards an override may change. The rest are shown, read-only, for reference. */
+/** How long after a due attempt, or between reads while one is in flight, the status is read again. */
+const STATUS_REREAD_MS = 5_000;
+
 const EDITABLE_CARDS: ReadonlySet<ResidentEditorSection["id"]> = new Set([
   "identity", "mode", "instructions", "execution", "loop", "schedule", "mcp",
 ]);
@@ -115,13 +118,23 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
     return () => { live = false; };
   }, [profile.id, profile.revision]);
   const liveRunId = runs[0]?.id ?? null;
+  // While Copilot has no run and has not stopped, read again: when a scheduled attempt is due, or
+  // shortly while one is in flight. A launch that fails creates no run, so nothing else would
+  // replace a passed retry time with the next one, or with the reason relaunching stopped.
+  const [statusReads, setStatusReads] = useState(0);
   useEffect(() => {
     let live = true;
     fetchCopilotStatus()
       .then((next) => { if (live) setStatus(next); })
       .catch(() => { if (live) setStatus(null); });
     return () => { live = false; };
-  }, [profile.revision, liveRunId]);
+  }, [profile.revision, liveRunId, statusReads]);
+  useEffect(() => {
+    if (!status || !status.enabled || status.runId !== null || status.stoppedReason !== null) return;
+    const wait = status.nextAttemptAt === null ? STATUS_REREAD_MS : Math.max(0, status.nextAttemptAt - Date.now()) + STATUS_REREAD_MS;
+    const timer = window.setTimeout(() => setStatusReads((reads) => reads + 1), wait);
+    return () => window.clearTimeout(timer);
+  }, [status]);
 
   const overrides = view ? residentOverridesFromDraft(view.defaults, draft) : null;
   // A field outside the overridable set (a description, a loop prompt) cannot be saved: say so
@@ -160,12 +173,16 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
       setDirty(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save Copilot's settings");
+      // A refusal can mean the stored overrides moved on: read them again, so the next save
+      // compares against what is stored now.
+      fetchResidentOverrides(profile.id).then(setView, () => {});
     } finally {
       setBusy(false);
     }
   }
-  const save = () => overrides && write(() => saveResidentOverrides(profile.id, base, overrides));
-  const reset = () => write(() => resetResidentOverrides(profile.id, base));
+  const overridesRevision = view?.overridesRevision ?? 0;
+  const save = () => overrides && write(() => saveResidentOverrides(profile.id, base, overridesRevision, overrides));
+  const reset = () => write(() => resetResidentOverrides(profile.id, base, overridesRevision));
   const discard = (): void => {
     setDraft(profile.settings);
     setBase(profile.revision);

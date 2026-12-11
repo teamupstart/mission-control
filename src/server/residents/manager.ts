@@ -564,6 +564,7 @@ export class ResidentManager {
       revision: profile.revision,
       defaults,
       overrides: stored?.overrides ?? {},
+      overridesRevision: stored?.revision ?? 0,
       updatedAt: stored?.updatedAt ?? null,
     };
   }
@@ -578,6 +579,7 @@ export class ResidentManager {
     id: string,
     expectedRevision: number,
     overrides: ResidentProfileOverrides | null,
+    expectedOverridesRevision?: number,
   ): ResidentOverridesOutcome {
     const profile = getAvailableResidentProfile(id);
     const defaults = this.shippedDefaults(id);
@@ -594,7 +596,11 @@ export class ResidentManager {
       const problem = reservedReferenceNameProblem(merged, previous);
       if (problem) return { ok: false, status: 400, error: problem, profile };
     }
-    const write = writeResidentProfileOverrides({ id, expectedRevision, defaults, overrides: coupled, at: this.now() });
+    // Reset to defaults is never refused: it is how a resident with a broken override recovers.
+    const write = writeResidentProfileOverrides({
+      id, expectedRevision, expectedOverridesRevision, defaults, overrides: coupled, at: this.now(),
+      problem: (settings) => this.settingsProblem(settings),
+    });
     switch (write.status) {
       case "not_found":
         return { ok: false, status: 404, error: "no such resident profile" };

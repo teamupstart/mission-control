@@ -11012,11 +11012,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const view = residents.profileOverrides(c.req.param("id"));
     return view ? c.json(view) : c.json({ error: "No system resident has this id" }, 404);
   });
-  const overridesWrite = (c: Context, expectedRevision: number, overrides: ResidentProfileOverrides | null) => {
+  const overridesWrite = (
+    c: Context,
+    expected: { expectedRevision: number; expectedOverridesRevision?: number | undefined },
+    overrides: ResidentProfileOverrides | null,
+  ) => {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can customize this resident." }, 403);
     const id = c.req.param("id")!;
-    const result = residents.writeProfileOverrides(id, expectedRevision, overrides);
+    const result = residents.writeProfileOverrides(id, expected.expectedRevision, overrides, expected.expectedOverridesRevision);
     if (!result.ok) return c.json({ error: result.error, ...(result.profile ? { profile: result.profile } : {}) }, result.status);
     if (result.changed) deps.copilot?.profileChanged();
     return c.json(residents.profileOverrides(id));
@@ -11025,13 +11029,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, PutResidentProfileOverridesSchema);
     if (!parsed.ok) return parsed.res;
-    return overridesWrite(c, parsed.data.expectedRevision, parsed.data.overrides);
+    return overridesWrite(c, parsed.data, parsed.data.overrides);
   });
   app.delete("/api/residents/profiles/:id/overrides", async (c) => {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, ResetResidentProfileOverridesSchema);
     if (!parsed.ok) return parsed.res;
-    return overridesWrite(c, parsed.data.expectedRevision, null);
+    return overridesWrite(c, parsed.data, null);
   });
   app.get("/api/copilot/status", (c) => {
     if (!deps.copilot) return c.json({ error: "Copilot supervision is unavailable" }, 503);

@@ -54,9 +54,8 @@ type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "
 };
 
 /**
- * Copilot's wake prompt until it has anything to do on a wake. Its daily wake reviews
- * achievements and raises tips once those arrive in a later phase; until then a wake costs one
- * short turn and changes nothing.
+ * Copilot's wake prompt until it has anything to do on a wake. A later phase gives its daily wake
+ * work to review and tips to raise; until then a wake costs one short turn and changes nothing.
  */
 export const COPILOT_WAKE_PROMPT = "This is your daily check-in. Nothing is asked of you on a check-in yet: do not call any tool. Reply with one short line saying you are standing by, and end the turn.";
 

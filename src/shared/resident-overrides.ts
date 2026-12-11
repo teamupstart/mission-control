@@ -86,6 +86,11 @@ export interface ResidentProfileOverridesView {
   /** The shipped defaults of this build, before any override. */
   defaults: ResidentProfileRevision;
   overrides: ResidentProfileOverrides;
+  /**
+   * The stored overrides' own revision, 0 when there are none. A write may name it too: an
+   * override that matches a default changes no profile revision, yet replaces what was stored.
+   */
+  overridesRevision: number;
   /** When the overrides were last written, or null when there are none. */
   updatedAt: number | null;
 }

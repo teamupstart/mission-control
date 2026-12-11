@@ -74,6 +74,8 @@ import type {
   WorkflowJson,
   WorkflowRun,
   WorkflowRunCriteria,
+  WorkflowRunIntentAdoption,
+  WorkflowRunIntentCurrency,
   WorkflowRunIntentSnapshot,
   WorkflowRunDetail,
   WorkflowBindingSummary,
@@ -155,8 +157,16 @@ import {
   WorkflowRunDecisionSchema,
 } from "@shared/protocol.ts";
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
-import type { Registry } from "../registry.ts";
+import type { IntentAdoptionRequest, PreparedIntentAdoptions, Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  changesIntentText,
+  INTENT_ADOPT_ERRORS,
+  runIntentCurrency,
+  type IntentActor,
+  type IntentSurface,
+} from "@shared/intent.ts";
 import { injectPrompt, type InjectResult, type PromptWriteGuard } from "../actions.ts";
 import {
   confirmReservedInjection,
@@ -260,7 +270,7 @@ import {
   type WorkflowRunMetadata,
   type WorkflowStoreWrite,
 } from "./store.ts";
-import { workflowJson } from "./store.ts";
+import { storableRunIntent, workflowJson } from "./store.ts";
 import {
   canGrantRepairBudget,
   infrastructureRecoveryAvailable,
@@ -289,6 +299,7 @@ import {
   loadAdoptedInspectorPrsSince,
   loadInspectorInspection,
   loadWorkflowOperatorAnswers,
+  loadSessionIntentChanges,
   workflowDecisionRecordingOrder,
   newestOpenInspectorPr,
   primaryRepoPrForTask,
@@ -982,7 +993,9 @@ export class WorkflowManager {
    * submission compacts - which is exactly the retry a failed compaction is owed.
    *
    * Keyed by run because the contract is per run. Sibling repository runs of one conversation
-   * review different work against different intent and must never wait on each other.
+   * review different work against different intent and must never wait on each other. And by
+   * intent adoption within the run (editable intent, phase 3): each intent the operator applies
+   * is compacted once, and a capture of the earlier intent never answers for the later one.
    */
   private readonly runCriteriaClaims = new Map<string, Promise<WorkflowRunCriteria | null>>();
   /**
@@ -1166,6 +1179,7 @@ export class WorkflowManager {
 
   start(): void {
     this.stopping = false;
+    this.registry.setIntentAdoptionWriter?.(this.intentAdoptionWriter);
     if (!this.inspectionUnsubscribe) {
       this.inspectorConfigUnsubscribe = this.registry.onInspectorConfigChanged(rows => {
         this.scheduleInspectorConfigChange(rows);
@@ -1283,6 +1297,7 @@ export class WorkflowManager {
     // Synchronously, before any await: daemon shutdown tears session drivers down while this
     // promise is still pending, and a write begun then would be refused for good.
     this.stopping = true;
+    this.registry.setIntentAdoptionWriter?.(this.intentAdoptionWriter, true);
     await this.localPlans?.stop();
     for (const cancel of this.transferWaiters) cancel();
     this.unsubscribe?.();
@@ -1673,7 +1688,14 @@ export class WorkflowManager {
       const summary = this.store.runSummary(detail.run.id, true);
       if (summary) detail = { ...detail, summary, run: { ...detail.run, recovery: summary.recovery } };
     }
-    detail = { ...detail, evidenceRecovery: latest ? this.evidenceRecoveryFor(detail.run, latest) : null };
+    detail = {
+      ...detail,
+      evidenceRecovery: latest ? this.evidenceRecoveryFor(detail.run, latest) : null,
+      intentAdoptions: this.store.listRunIntentAdoptions(detail.run.id),
+      // Currency is the preview's: with it off, a run reads as it did before adoptions existed.
+      // Adoptions already written stay listed, because they stay in force.
+      intentCurrency: featureEnabled(EDITABLE_INTENT_FLAG_ID) ? this.runIntentCurrencyFor(detail.run, detail.binding) : null,
+    };
     const state = this.gateState(detail.run);
     if (!state) return detail;
     const inspection = state.prKey
@@ -1823,6 +1845,143 @@ export class WorkflowManager {
       now,
     );
     return snapshot && { ...snapshot, decisionOrderAtFreeze };
+  }
+
+  /**
+   * The builder of run adoptions the registry calls for a clicked intent change (editable intent,
+   * contract C3). Bound once, so `stop()` can clear exactly the writer `start()` registered.
+   */
+  private readonly intentAdoptionWriter = (request: IntentAdoptionRequest): PreparedIntentAdoptions | null =>
+    this.prepareIntentAdoptions(request);
+
+  /**
+   * Build one adoption for every run in progress of the conversation, from the Goal about to be
+   * written (plan section 6). Built here, before the intent change's transaction opens, the way run
+   * creation reads its snapshot before inserting. A run created before intents were frozen, one
+   * whose basis cannot be read, one whose conversation cannot be read right now, and one whose
+   * snapshot could not be stored are skipped: they stay behind, and the operator can apply the
+   * intent later. With the `editable-intent` preview off nothing is built.
+   */
+  private prepareIntentAdoptions(request: IntentAdoptionRequest): PreparedIntentAdoptions | null {
+    if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return null;
+    const decisionOrderAtFreeze = workflowDecisionRecordingOrder();
+    const planned: Array<{ runId: string; intent: WorkflowRunIntentSnapshot }> = [];
+    for (const binding of this.store.activeBindingsForNote(request.noteKey)) {
+      const run = this.store.activeRunForBinding(binding.id);
+      if (!run || run.intentState !== "frozen" || !run.intent) continue;
+      let snapshot: WorkflowRunIntentSnapshot | null = null;
+      try {
+        snapshot = (this.options.readIntentSnapshot ?? readWorkflowIntentSnapshot)(
+          this.registry,
+          binding,
+          this.store.listDeliveredTranscriptAnchors(binding.sessionId ?? "", binding.noteKey),
+          request.now,
+          { goal: request.goal, steering: request.steering },
+        );
+      } catch (error) {
+        workflowLog("warn", { run: run.id, event: "intent_adoption_unread", error: workflowErrorCode(error) });
+      }
+      if (!snapshot) continue;
+      const intent = { ...snapshot, decisionOrderAtFreeze };
+      if (!storableRunIntent(run.id, intent)) continue;
+      planned.push({ runId: run.id, intent });
+    }
+    if (!planned.length) return null;
+    const adopted: string[] = [];
+    return {
+      persist: (changeId) => {
+        for (const { runId, intent } of planned) {
+          const result = this.store.adoptRunIntent(runId, {
+            intent, changeId, actor: request.actor, surface: request.surface,
+          }, request.now);
+          if (result.ok) adopted.push(runId);
+        }
+      },
+      publish: () => {
+        for (const runId of adopted) this.publishRun(runId);
+      },
+    };
+  }
+
+  /** How a run's intent compares with its conversation's now, or null without a readable Goal. */
+  private runIntentCurrencyFor(run: WorkflowRun, binding: WorkflowBinding): WorkflowRunIntentCurrency | null {
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
+    const goal = session ? this.registry.getGoal(session.id) : null;
+    if (!goal) return null;
+    return runIntentCurrency(run, goal);
+  }
+
+  /**
+   * **Apply to this run** (plan section 6): adopt the conversation's current intent into a run in
+   * progress that is behind, because the change was applied without the operator's click or the
+   * conversation could not be read when it was. The adoption names the conversation's newest
+   * text-changing log row and leaves that row as it was. The caller checks the preview flag.
+   */
+  adoptIntent(
+    runId: string,
+    expectedObjectiveVersion: number,
+    by: { actor: IntentActor; surface: IntentSurface | null },
+    now = Date.now(),
+  ):
+    | { ok: true; adoption: WorkflowRunIntentAdoption; run: WorkflowRun }
+    | { ok: false; status: 404 | 409; error: string } {
+    const run = this.store.getRun(runId);
+    if (!run) return { ok: false, status: 404, error: INTENT_ADOPT_ERRORS.noRun };
+    if (runIsTerminal(run)) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.finished };
+    if (run.intentState === "unreadable") return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.unreadable };
+    if (run.intentState !== "frozen" || !run.intent) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.notFrozen };
+    const binding = this.store.getBinding(run.bindingId);
+    const session = binding?.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
+    const goal = session ? this.registry.getGoal(session.id) : null;
+    if (!binding || !session || !goal?.objective?.trim()) {
+      return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.noConversation };
+    }
+    if (goal.objectiveVersion !== expectedObjectiveVersion) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.stale };
+    if (!runIntentCurrency(run, goal).behind) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.current };
+    const snapshot = this.freezeRunIntent(binding, now);
+    if (!snapshot || !storableRunIntent(run.id, snapshot)) {
+      return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.noConversation };
+    }
+    const changeId = loadSessionIntentChanges(binding.noteKey).find(changesIntentText)?.id ?? null;
+    const result = this.store.adoptRunIntent(run.id, { intent: snapshot, changeId, ...by }, now);
+    if (!result.ok) {
+      return result.reason === "missing"
+        ? { ok: false, status: 404, error: INTENT_ADOPT_ERRORS.noRun }
+        : { ok: false, status: 409, error: result.reason === "finished" ? INTENT_ADOPT_ERRORS.finished : INTENT_ADOPT_ERRORS.notFrozen };
+    }
+    this.publishRun(run.id);
+    return { ok: true, adoption: result.adoption, run: this.presentRun(this.store.getRun(run.id)!) };
+  }
+
+  /**
+   * `mctl`'s **Apply to this run** (plan section 9): adopt the current intent into every run in
+   * progress of the session's conversation that is behind. Refused when the version moved, and
+   * when no run is behind.
+   */
+  adoptIntentForSession(
+    sessionId: string,
+    expectedObjectiveVersion: number,
+    by: { actor: IntentActor; surface: IntentSurface | null },
+    now = Date.now(),
+  ):
+    | { ok: true; adoptions: Array<{ runId: string; adoption: WorkflowRunIntentAdoption }> }
+    | { ok: false; status: 404 | 409; error: string } {
+    const session = this.registry.getSession(sessionId);
+    const goal = session ? this.registry.getGoal(sessionId) : null;
+    if (!session || !goal?.objective?.trim()) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.noConversation };
+    if (goal.objectiveVersion !== expectedObjectiveVersion) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.stale };
+    const behind = this.store.activeBindingsForNote(noteKeyFor(session))
+      .map((binding) => this.store.activeRunForBinding(binding.id))
+      .filter((run): run is WorkflowRun => !!run && runIntentCurrency(run, goal).canApply);
+    if (!behind.length) return { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.current };
+    const adoptions: Array<{ runId: string; adoption: WorkflowRunIntentAdoption }> = [];
+    let refusal: { status: 404 | 409; error: string } | null = null;
+    for (const run of behind) {
+      const result = this.adoptIntent(run.id, expectedObjectiveVersion, by, now);
+      if (result.ok) adoptions.push({ runId: run.id, adoption: result.adoption });
+      else refusal ??= result;
+    }
+    return adoptions.length ? { ok: true, adoptions } : { ok: false, ...refusal! };
   }
 
   /**
@@ -6053,6 +6212,60 @@ export class WorkflowManager {
     return false;
   }
 
+  /**
+   * Whether the operator applied an intent to this run after its last full review (editable
+   * intent, phase 3). Such an adoption is new work for every judge, so an Inspector-only repair
+   * cannot settle it: the head that repair waits for starts a full round instead.
+   */
+  private adoptionAwaitsFullReview(run: WorkflowRun): boolean {
+    const adoption = run.intentAdoption;
+    if (!adoption) return false;
+    const lastFull = this.store.listSubmissions(run.id).findLast((submission) => submission.mode !== "inspector_only");
+    return !!lastFull && adoption.afterRound >= lastFull.round;
+  }
+
+  /**
+   * The full round an Inspector-only wait takes instead when an intent was applied since the last
+   * full review: the operator's **Restart full workflow** without its confirmation, keyed by the
+   * adoption so one adoption opens one round.
+   */
+  private async restartFullForAdoptedIntent(
+    run: WorkflowRun,
+    binding: WorkflowBinding,
+    latest: WorkflowSubmission,
+    headSha: string | null,
+    now: number,
+  ): Promise<void> {
+    if (latest.round > run.maxRepairRounds) {
+      this.store.blockForRoundLimit(run, now);
+      this.publishRun(run.id);
+      return;
+    }
+    const adoption = run.intentAdoption!;
+    const created = this.store.createRepairSubmission({
+      id: randomUUID(),
+      runId: run.id,
+      round: latest.round + 1,
+      triggerSource: "session" satisfies WorkflowTriggerSource,
+      triggerKey: `adoption:${run.id}:${adoption.sequence}:restart-full`,
+      context: {},
+      evidence: {},
+      now,
+    });
+    if (created.idempotent && created.submission.status !== "capturing") return;
+    if (!created.idempotent) {
+      this.store.setRunCheckBudgetEpoch(run.id, created.submission.round, now);
+      this.store.appendEvent(run.id, "inspector_only_abandoned_for_adopted_intent", {
+        adoptionSequence: adoption.sequence,
+        objectiveVersion: adoption.objectiveVersion,
+        headSha,
+        submissionId: created.submission.id,
+      }, now);
+    }
+    this.publishRun(run.id);
+    await this.captureAndActivate(binding, created.run, created.submission, latest.evidenceFingerprint, false);
+  }
+
   private async priorInspectorHeads(runId: string, root: string | null | undefined): Promise<Set<string>> {
     const resolve = this.options.resolveCommit ?? resolveCapturedCommit;
     return new Set(await Promise.all(this.store.listSubmissions(runId)
@@ -6502,8 +6715,20 @@ export class WorkflowManager {
         if (ledger.headSha !== newHead
           || loadInspectorComments(state.prKey!).some((row) => row.status !== "resolved")
           || (ledger.reviewPosture === "live" && ledger.cleanReviewHeadSha !== newHead)) return;
+        // Re-read: the Git reads above yield, so an intent applied meanwhile is not in `run`.
+        const current = this.store.getRun(run.id) ?? run;
+        if (this.adoptionAwaitsFullReview(current)) {
+          await this.restartFullForAdoptedIntent(current, binding, submission, newHead, now);
+          return;
+        }
       } else {
         if (priorHeads.has(newHead)) return;
+        // Re-read: the Git reads above yield, so an intent applied meanwhile is not in `run`.
+        const current = this.store.getRun(run.id) ?? run;
+        if (this.adoptionAwaitsFullReview(current)) {
+          await this.restartFullForAdoptedIntent(current, binding, submission, newHead, now);
+          return;
+        }
         if (submission.round > run.maxRepairRounds) {
           this.transitionInspectorGate(
             run,
@@ -8846,13 +9071,13 @@ export class WorkflowManager {
    * promise is handed back so the caller can release exactly the claim it registered rather
    * than whatever the map holds by the time it finishes.
    */
-  private openRunCriteriaClaim(runId: string): {
+  private openRunCriteriaClaim(claimKey: string): {
     promise: Promise<WorkflowRunCriteria | null>;
     settle: (criteria: WorkflowRunCriteria | null) => void;
   } {
     let settle!: (criteria: WorkflowRunCriteria | null) => void;
     const promise = new Promise<WorkflowRunCriteria | null>((resolve) => { settle = resolve; });
-    this.runCriteriaClaims.set(runId, promise);
+    this.runCriteriaClaims.set(claimKey, promise);
     return { promise, settle };
   }
 
@@ -8970,7 +9195,8 @@ export class WorkflowManager {
       // caller resolved some time ago, and the frozen intent is read here rather than passed
       // in so a resumed capture and a first one review against the same ask.
       freezeLocalPlanSubmission(this.registry, this, binding, submission);
-      const runRow = this.store.getRun(run.id) ?? run;
+      // As the round reviews it: an intent applied after this round was reserved waits for the next.
+      const runRow = this.store.getRunForRound(run.id, submission.round) ?? run;
       /*
        * A run whose frozen basis cannot be read is refused, not quietly reverted.
        *
@@ -9368,7 +9594,18 @@ export class WorkflowManager {
       // shells out to git and can take seconds; a concurrent capture of this same run can
       // have compacted and frozen the criteria in between, and reusing the stale null would
       // start a second compaction the claim below is meant to prevent.
-      const runCriteria = frozenIntent ? this.store.getRun(run.id)?.criteria ?? null : null;
+      /*
+       * The intent this capture is judged against is the one its round began with (`getRunForRound`
+       * above). An operator may apply a newer one while git runs, or while an earlier segment of
+       * this round ran (editable intent, phase 3); this round then finishes against its own intent,
+       * reads none of the new adoption's criteria and freezes none onto it. The next round
+       * compacts the new intent.
+       */
+      const adoptionSequence = runRow.intentAdoption?.sequence ?? 0;
+      const criteriaClaimKey = `${run.id}:${adoptionSequence}`;
+      const runCriteria = frozenIntent
+        ? this.store.getRunForRound(run.id, submission.round)?.criteria ?? null
+        : null;
       const reuseParent = !frozenIntent
         && submission.refinementReason === "evidence_preflight"
         && submission.parentSubmissionId
@@ -9396,7 +9633,7 @@ export class WorkflowManager {
        * against the same criteria the winner produced, which is what "one canonical set per
        * run" means, and it spends nothing to get there.
        */
-      const inFlight = frozenIntent && !runCriteria ? this.runCriteriaClaims.get(run.id) : undefined;
+      const inFlight = frozenIntent && !runCriteria ? this.runCriteriaClaims.get(criteriaClaimKey) : undefined;
       if (recovered) {
         context = { ...recovered, evidence: captured.raw.evidence };
         criteriaReused = true;
@@ -9447,7 +9684,7 @@ export class WorkflowManager {
          * A run with no frozen intent claims nothing - it compacts per submission by design,
          * and that is the pre-migration contract this must not change.
          */
-        const claim = frozenIntent ? this.openRunCriteriaClaim(run.id) : null;
+        const claim = frozenIntent ? this.openRunCriteriaClaim(criteriaClaimKey) : null;
         try {
           const compact = this.options.compactContext;
           if (compact) {
@@ -9494,7 +9731,9 @@ export class WorkflowManager {
           const frozen = frozenIntent
             ? workflowRunCriteriaFrom(context, submission.id, Date.now())
             : null;
-          const effective = frozen ? this.store.freezeRunCriteria(run.id, frozen) : null;
+          const effective = frozen
+            ? this.store.freezeRunCriteria(run.id, frozen, adoptionSequence)
+            : null;
           if (effective && effective.compactedFromSubmissionId !== submission.id) {
             context = reuseRunCriteria(effective, effective.compactedFromSubmissionId);
             criteriaReused = true;
@@ -9514,14 +9753,14 @@ export class WorkflowManager {
            * claim a later, healthy capture has already registered.
            */
           claim?.settle(null);
-          if (claim && this.runCriteriaClaims.get(run.id) === claim.promise) {
-            this.runCriteriaClaims.delete(run.id);
+          if (claim && this.runCriteriaClaims.get(criteriaClaimKey) === claim.promise) {
+            this.runCriteriaClaims.delete(criteriaClaimKey);
           }
         }
       }
       // Old runs already have their criterion identities. Classify only missing timing metadata,
       // against that frozen intent, rather than recompacting or reusing a broad override.
-      const fulfillmentSource = this.store.getRun(run.id)?.criteria;
+      const fulfillmentSource = frozenIntent ? this.store.getRunForRound(run.id, submission.round)?.criteria : undefined;
       if (context.compaction.status === "model" && fulfillmentSource && version
           && workflowHasPendingPullRequestAction(version.graph, submission.continuationNodeId)) {
         let classified = fulfillmentSource;
@@ -9536,7 +9775,7 @@ export class WorkflowManager {
           }), "capture");
           if (classifications && this.captureIsActive(run.id, submission.id)) {
             classified = this.store.freezeRunCriterionFulfillment({ runId: run.id, source: fulfillmentSource,
-              classifications, submissionId: submission.id, now: Date.now() }) ?? fulfillmentSource;
+              classifications, submissionId: submission.id, now: Date.now(), adoptionSequence }) ?? fulfillmentSource;
           }
         }
         // A recovery child's context may predate the successful classification. Copy only
@@ -11306,7 +11545,12 @@ export class WorkflowManager {
         reviewUpdatedDecisions = !!captured && this.operatorAnswersFreshness(currentRun, binding, captured)?.kind === "changed";
       }
     }
-    if (unchanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions) {
+    // An intent the operator applied after the newest round started is new work to judge, as
+    // updated decisions are: it lifts the unchanged-checkout hold and nothing else.
+    const adoption = unchanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions
+      ? this.store.getRun(runId)?.intentAdoption : undefined;
+    const reviewAdoptedIntent = !!adoption && adoption.afterRound >= latest.round;
+    if (unchanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions && !reviewAdoptedIntent) {
       this.recordResumptionWithheld(run, latest, "repository_unchanged", now);
       this.maybeRemindParkedRound(run, binding, latest, now);
       if (run.currentPhase === "pr_handoff") {

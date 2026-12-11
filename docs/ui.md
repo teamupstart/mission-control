@@ -2330,6 +2330,8 @@ show the *resolved* chord, so a rebind moves what they say and an unset action s
 A narrow Console or Board detail is the one place they come off on their own: the tabs' keycaps
 are the first thing that row gives up to stay on one line, and the chords keep working.
 
+Feedback from the footer buttons appears in a dismissible notice above the footer.
+
 **Settings → Keyboard → Show keybindings on buttons** turns them off once you've learnt
 them. Small icon-only controls (such as the ⚙ gear) never
 carry one - a keycap would be larger than the icon - and name their key in the tooltip

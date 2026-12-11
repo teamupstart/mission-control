@@ -1,6 +1,14 @@
 import { hasOperatorHandoffHold } from "./goal.ts";
 import type { SessionGoal } from "./types.ts";
-import type { WorkflowSteeringNote } from "./workflow.ts";
+import {
+  workflowRunIsOpen,
+  type WorkflowHumanDecision,
+  type WorkflowRun,
+  type WorkflowRunIntentCurrency,
+  type WorkflowRunIntentState,
+  type WorkflowRunStatus,
+  type WorkflowSteeringNote,
+} from "./workflow.ts";
 
 // The editable intent's shared names (docs/plans/editable-intent, contract C1). The intent is a
 // Goal's `objective`; this module names who may change it, how each change is logged, and what the
@@ -84,7 +92,56 @@ export interface SessionIntentRead {
   proposal: SessionIntentProposalSummary | null;
   /** The task's stop-asking grant (phase 2). */
   stopAsking: IntentStopAsking;
+  /** Each live workflow run of the conversation and the intent version it reviews (phase 3). */
+  runs: SessionIntentRun[];
 }
+
+/** A live workflow run as the Intent tab shows it (contract C6, phase 3). */
+export interface SessionIntentRun extends WorkflowRunIntentCurrency {
+  runId: string;
+  workflowName: string;
+  status: WorkflowRunStatus;
+  /** The repository the run reviews, for a conversation with more than one. */
+  repoRoot: string | null;
+  /** False for a run created before intents were frozen: it reads the live intent and never adopts. */
+  frozen: boolean;
+  /**
+   * The run's intent state: `never_frozen` for a run created before intents were frozen, and
+   * `unreadable` for one whose frozen intent cannot be read, which reviews nothing and adopts nothing.
+   */
+  intentState: WorkflowRunIntentState;
+  /** How many later intents the operator applied to this run. */
+  adoptions: number;
+  /** The decisions on record in the run's intent snapshot, newest last, read-only. */
+  decisions: WorkflowHumanDecision[];
+}
+
+/**
+ * Whether a run reviews its conversation's current intent (phase 3). A run is behind when its
+ * conversation has an intent and the run reviews an older version, or one with no version. Apply is
+ * offered on a behind run that is live and froze its intent; the caller adds the preview flag.
+ */
+export function runIntentCurrency(
+  run: Pick<WorkflowRun, "status" | "intent" | "intentState">,
+  goal: Pick<SessionGoal, "objective" | "objectiveVersion"> | null,
+): WorkflowRunIntentCurrency {
+  const reviewingVersion = run.intent?.intentSource?.objectiveVersion ?? null;
+  const liveVersion = goal?.objective?.trim() ? goal.objectiveVersion : null;
+  const frozen = run.intentState === "frozen" && !!run.intent;
+  const behind = frozen && liveVersion !== null && (reviewingVersion === null || reviewingVersion < liveVersion);
+  return { reviewingVersion, liveVersion, behind, canApply: behind && workflowRunIsOpen(run.status) };
+}
+
+/** Why **Apply to this run** was refused (`POST /api/workflow-runs/:id/adopt-intent`). */
+export const INTENT_ADOPT_ERRORS = {
+  noRun: "no such workflow run",
+  finished: "This run has finished, so it cannot adopt a new intent.",
+  notFrozen: "This run was created before intents were frozen, so it reads the live intent and adopts nothing.",
+  unreadable: "This run's frozen intent cannot be read, so it cannot adopt a new intent. Start a new run.",
+  noConversation: "This run's conversation cannot be read right now, so its intent was not applied.",
+  stale: "The intent changed since you opened it. Review the current version and try again.",
+  current: "This run already reviews the current intent.",
+} as const;
 
 export function isIntentActor(value: unknown): value is IntentActor {
   return typeof value === "string" && (
@@ -242,6 +299,10 @@ export interface IntentProposalDetails {
   /** The card offers "Stop asking about intent changes for this task". */
   canStopAsking: boolean;
   outcome: IntentProposalOutcome | null;
+  /** A Foreman card's blocking gaps (phase 4), shown above the two intents. Null on other cards. */
+  gaps: string[] | null;
+  /** What made Foreman file it (phase 4). Null on other cards. */
+  mismatchTrigger: IntentMismatchTrigger | null;
 }
 
 /** The open card a session's Intent tab links to (contract C6). */
@@ -287,6 +348,7 @@ export function intentKeptNotice(objectiveVersion: number): string {
 
 /** The card's title, so the inbox reads it as an intent card. */
 export function intentProposalTitle(source: IntentProposalSource): string {
+  if (source === "foreman") return "Foreman thinks this session's intent is out of date";
   return source === "session" ? "The session proposes a new intent" : "Change this session's intent?";
 }
 
@@ -297,3 +359,57 @@ export function intentProposalTitle(source: IntentProposalSource): string {
 export const INTENT_PROPOSAL_GUIDANCE = `## Proposing a change to your intent
 
 Mission Control judges this session's work against its intent. Read it with \`get_intent\`. If the work shows the intent cannot or should not be met as written, call \`propose_intent_change\` with the whole revised intent and a one-line reason; the operator decides. Do not use it to restate the operator's own steering, which Mission Control already reconciles. Keep working while a proposal waits.`;
+
+// ---- Foreman's mismatch card (phase 4: docs/plans/editable-intent/phase-4-foreman-mismatch.md) ----
+
+/**
+ * Why Foreman filed a mismatch card: its verifier judged the intent itself out of date (`stale`), or
+ * its pre-PR repair attempts for the episode ran out and it would escalate (`budget_spent`).
+ * Persisted in `intent_proposals.mismatch_trigger`; append-only.
+ */
+export const INTENT_MISMATCH_TRIGGERS = ["stale", "budget_spent"] as const;
+export type IntentMismatchTrigger = (typeof INTENT_MISMATCH_TRIGGERS)[number];
+
+/**
+ * An intent episode's mismatch state, as `GET /api/sessions/:id/intent/mismatch` answers it.
+ * `open`: an intent card of any source is open for the conversation. Otherwise `kept` when the
+ * episode's Foreman card was answered Keep (or dismissed), `closed` when it ended another way, and
+ * `none` when the episode has no Foreman card.
+ */
+export const INTENT_MISMATCH_STATES = ["none", "open", "kept", "closed"] as const;
+export type IntentMismatchState = (typeof INTENT_MISMATCH_STATES)[number];
+
+/** `GET /api/sessions/:id/intent/mismatch`: the Goal's current episode and its mismatch state. */
+export interface IntentMismatchRead {
+  episodeKey: string;
+  state: IntentMismatchState;
+  /** When the episode's Foreman card was answered or closed; null while `none` or `open`. */
+  answeredAt: number | null;
+}
+
+/** The most Foreman's reason may hold. */
+export const INTENT_MISMATCH_REASON_MAX = 2000;
+/** The most gaps one mismatch card carries, and the most each may hold. */
+export const INTENT_MISMATCH_GAPS_MAX = 10;
+export const INTENT_MISMATCH_GAP_MAX = 1200;
+
+/** The card's second button on a Foreman card. */
+export const INTENT_MISMATCH_KEEP_LABEL = "Keep intent and send the gaps to the session";
+
+/**
+ * The notice a session is sent when the operator keeps the current intent on Foreman's mismatch
+ * card (contract C4): the fixed lead, the version kept, and the gaps Foreman found, once. When a
+ * session's own wording had joined the card, it is also told not to propose that change again, so
+ * this is the one notice for the answer.
+ */
+export function intentKeptWithGapsNotice(objectiveVersion: number, gaps: readonly string[], sessionProposed: boolean): string {
+  const list = gaps.length > 0
+    ? gaps.map((gap, i) => `${i + 1}. ${gap}`).join("\n")
+    : "Foreman reported no specific gaps. Re-read the intent and finish what it asks.";
+  return [
+    `${INTENT_NOTICE_LEAD} Foreman asked whether this session's intent was out of date, and the operator kept the current intent (version ${objectiveVersion}). Keep working to it.`
+      + (sessionProposed ? " Do not propose the change you suggested again." : ""),
+    `Foreman found these gaps between the work and the intent:\n${list}`,
+    "Address them, then report completion and end the turn.",
+  ].join("\n\n");
+}

@@ -2460,3 +2460,20 @@ test("/api/inspector/resolve-findings refuses a pull request the ledger never ad
   });
   assert.equal(empty.status, 400, "an empty key is rejected by the schema, not looked up");
 });
+
+test("a Codex hook that reports its rollout through a session's private home is read as the operator's path", async (t) => {
+  const { sessionSkillsRoot } = await import("../src/server/skills/session-bundle.ts");
+  const { operatorCodexHome } = await import("../src/server/harness/codex/resident-home.ts");
+  const applied: Array<{ transcriptPath: string | null }> = [];
+  t.mock.method(registry, "applyHook", (evt: { transcriptPath: string | null }) => { applied.push(evt); });
+  const rollout = join("sessions", "2026", "12", "10", "rollout-2026-12-10T10-00-00-abc.jsonl");
+  for (const transcriptPath of [join(sessionSkillsRoot(), "launch-abc", "codex", rollout), "/elsewhere/rollout.jsonl"]) {
+    const res = await app.request("/hooks/Stop", {
+      method: "POST",
+      headers: authed,
+      body: JSON.stringify({ agent: "codex", env: { tmuxPane: "%9" }, sessionId: "codex-thread", transcriptPath }),
+    });
+    assert.equal(res.status, 204);
+  }
+  assert.deepEqual(applied.map((evt) => evt.transcriptPath), [join(operatorCodexHome(), rollout), "/elsewhere/rollout.jsonl"]);
+});

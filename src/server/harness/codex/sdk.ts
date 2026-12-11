@@ -50,6 +50,8 @@ import type {
   RequestId,
   SandboxMode,
   SandboxPolicy,
+  SkillsExtraRootsSetParams,
+  SkillsExtraRootsSetResponse,
   ThreadItem,
   ThreadResumeParams,
   ThreadStartedNotification,
@@ -1509,6 +1511,30 @@ function threadStartParams(config: LaunchConfig): ThreadStartParams {
   };
 }
 
+/**
+ * Add a session's private skill folder as a skill root of its own app-server
+ * (`sessionSkills.delivery.sdk`, `app-server-roots`). Measured against 0.172.0 and 0.174.0: the root is added
+ * beside the default ones, and its skills are listed under their frontmatter names.
+ *
+ * Fails OPEN, like the rest of session skill delivery: an app-server that refuses the call starts
+ * without the folder and keeps whatever the machine-wide links deliver. The refusal is reported
+ * through `refused` (`SdkLaunchOptions.sessionSkillsRefused`) before any thread opens, so the
+ * caller stops counting the folder's skills as delivered; whatever that throws ends the launch.
+ */
+async function addSessionSkillsRoot(
+  client: AppServerClient,
+  root: string,
+  refused: ((reason: string) => void) | undefined,
+): Promise<void> {
+  try {
+    await client.request<SkillsExtraRootsSetResponse>("skills/extraRoots/set", { extraRoots: [root] } satisfies SkillsExtraRootsSetParams);
+  } catch (err) {
+    const reason = `codex did not accept the session skill folder ${root}: ${err instanceof Error ? err.message : String(err)}`;
+    console.warn(`[sdk] ${reason}; this session starts without it`);
+    refused?.(reason);
+  }
+}
+
 /** The narrow part of `config/read` this adapter consumes before starting a thread. */
 interface ConfigReadResult {
   config: {
@@ -1641,6 +1667,10 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
           },
         };
         await client.request<InitializeResponse>("initialize", params);
+        // This session's private skill folder, as one more skill root of this app-server - one
+        // per session, so the root reaches this session alone. Before any thread opens, so the
+        // first turn already sees the skills; Codex's watcher carries later toggles.
+        if (opts.sessionSkillsDir) await addSessionSkillsRoot(client, opts.sessionSkillsDir, opts.sessionSkillsRefused);
         // `developerInstructions` REPLACES whatever the operator configured, so the value
         // has to be merged rather than set - which is why this reads the config first.
         //

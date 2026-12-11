@@ -18,6 +18,7 @@ Mission Control's product reference is organized by feature below.
 - [Recurring missions](recurring-missions.md)
 - [Multi-agent ensembles](ensembles.md)
 - [Residents](residents.md): long-running agents launched from resident profiles.
+- [Copilot](copilot.md): Mission Control's built-in guide, its generated knowledge digest and its docs lookup tools, behind the `copilot` preview.
 - [Pipelines (external SDLC engines)](pipelines.md)
 - [Archives](archives.md)
 - [Attention, alerts, and away mode](attention-and-alerts.md)
@@ -58,7 +59,7 @@ Mission Control's product reference is organized by feature below.
 - [Database and migrations](database-and-migrations.md)
 - [Event stream](event-stream.md)
 - [Feature flags](feature-flags.md): flag core, live gates and the three-release lifecycle.
-- [Claude-session control](headless-mode.md): setup, diagnostics and recovery for the headless preview.
+- [Claude-session control](headless-mode.md): setup, diagnostics and recovery for the headless preview, and the v2 mod that setup installs in place of v1.
 - [Desktop shell and packaging](desktop-and-packaging.md)
 - [Owned runtimes and integration repair](owned-runtimes.md)
 - [Signed release production and verification](release-verification.md)

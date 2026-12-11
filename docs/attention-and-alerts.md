@@ -83,8 +83,11 @@ than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so
 
 With the `editable-intent` preview on, an [intent card](sessions.md#intent-cards-preview) is filed
 by Mission Control, not by the agent: **Change this session's intent?** when the classifier reads
-your message in a judged session as replacing the intent or cannot tell, or **The session proposes
-a new intent** when the session asked. It is listed among that session's questions and counts in
+your message in a judged session as replacing the intent or cannot tell, **The session proposes
+a new intent** when the session asked, or **Foreman thinks this session's intent is out of date**
+when Foreman found the work and the intent do not match. Foreman's card shows its reason and the
+gaps it found above the two intents, and its second button is **Keep intent and send the gaps to
+the session**; the stop-asking setting never suppresses it. It is listed among that session's questions and counts in
 **to answer**. The card holds the session's completion like an open question (prompted
 completion, workflow resumption and evidence preparation wait, and a manual workflow submission
 and Foreman's completion claim are refused) while the session keeps working. Foreman never

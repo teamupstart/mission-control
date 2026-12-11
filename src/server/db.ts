@@ -2,7 +2,7 @@ import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-propos
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import {
   INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_LEDGER_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX, distinctIntentAlternatives,
-  INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
+  INTENT_MISMATCH_TRIGGERS, INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
   type IntentNoticeStatus, type IntentProposalAlternative, type IntentProposalDetails, type IntentProposalOutcome,
   type IntentProposalSource, type IntentStopAsking, type IntentSurface, type SessionIntentChange,
 } from "@shared/intent.ts";
@@ -455,7 +455,9 @@ let db: DatabaseSync | undefined;
 //      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
 // 131: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
 //      new empty tables written only while the `editable-intent` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 131;
+// 132: run intent adoptions (`workflow_run_intent_adoptions`), a new empty append-only table
+//      written only while the `editable-intent` flag is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 132;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6572,6 +6574,7 @@ function migrate(d: DatabaseSync): void {
 
   migrateIntentChangeLog(d);
   migrateIntentProposals(d);
+  migrateRunIntentAdoptions(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -6908,6 +6911,35 @@ function migrateIntentProposals(d: DatabaseSync): void {
     } catch {}
     throw error;
   }
+}
+
+/**
+ * Run intent adoptions (schema 132, docs/plans/editable-intent phase 3). Append-only: one row per
+ * later intent the operator applied to a run in progress, numbered by `sequence` within the run.
+ * `workflow_runs.intent_json` stays the write-once intent the run was created with; a run reads its
+ * newest adoption instead when it has one (`WorkflowStore.getRun`). `intent_json` is the snapshot
+ * `freezeWorkflowRunIntent` minted, `criteria_json` is null until the first round after the
+ * adoption compacts it (compare-and-set, like `run_criteria_json`), `change_id` is the change-log row
+ * that caused it, and `after_round` is the run's newest round when it was written: no judge pass
+ * from that round or earlier is reused. Rows are never rewritten except for their criteria, and go
+ * with their run.
+ */
+function migrateRunIntentAdoptions(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS workflow_run_intent_adoptions (
+      run_id             TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      sequence           INTEGER NOT NULL,
+      intent_json        TEXT NOT NULL,
+      criteria_json      TEXT,
+      objective_version  INTEGER NOT NULL,
+      change_id          INTEGER,
+      actor              TEXT NOT NULL,
+      surface            TEXT,
+      after_round        INTEGER NOT NULL,
+      created_at         INTEGER NOT NULL,
+      PRIMARY KEY (run_id, sequence)
+    );
+  `);
 }
 
 /**
@@ -15951,6 +15983,18 @@ export function loadOpenIntentProposal(noteKey: string): IntentProposalRecord | 
 }
 
 /**
+ * The Foreman card filed for one intent episode of a conversation, open or settled, with its review's
+ * status (phase 4). The unique index allows at most one.
+ */
+export function loadForemanIntentProposal(noteKey: string, episodeKey: string): (IntentProposalRecord & { reviewStatus: string | null }) | null {
+  const r = openDb().prepare(`SELECT p.*, r.status AS review_status FROM intent_proposals p LEFT JOIN reviews r ON r.id = p.review_id
+      WHERE p.note_key = ? AND p.episode_key = ? AND p.source = 'foreman' LIMIT 1`).get(noteKey, episodeKey) as
+    | unknown as (IntentProposalRow & { review_status: string | null }) | undefined;
+  const p = r ? rowToIntentProposal(r) : null;
+  return p ? { ...p, reviewStatus: r!.review_status } : null;
+}
+
+/**
  * Every card the operator answered with Keep at one intent version, so a session is not asked
  * twice. Scoped by version rather than capped by count: a cap applied before the text is matched
  * would let an old kept wording through once enough newer ones were kept. Each row took an
@@ -15989,6 +16033,8 @@ export function intentProposalDetails(p: IntentProposalRecord): IntentProposalDe
     // The grant covers classifier and session cards (plan D7). A session with no task has nowhere to keep it.
     canStopAsking: p.taskId !== null && p.source !== "foreman",
     outcome: p.outcome,
+    gaps: p.source === "foreman" ? p.gaps ?? [] : null,
+    mismatchTrigger: p.source === "foreman" ? readPersistedEnum(INTENT_MISMATCH_TRIGGERS, p.mismatchTrigger) : null,
   };
 }
 

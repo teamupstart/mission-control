@@ -358,6 +358,27 @@ test("the stop-asking checkbox is granted with either answer, logged once, and i
   assert.equal(history(t).some((c) => c.origin === "stop_asking_granted"), false);
 });
 
+test("a grant answered with Accept is logged at the accepted version, never one behind it", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "grant-accept");
+  const taskId = withTask(registry, s);
+  classifierCard(registry, reviews, s, "write the docs instead");
+  const review = card(registry, s);
+  proposals.resolveIntentProposal(registry, reviews, review.id,
+    answer("accept", { intentText: "Write the user docs", stopAskingIntent: true }), "human", OPERATOR);
+  assert.equal(db.loadIntentStopAsking(taskId).enabled, true);
+  const rows = history(s);
+  const accepted = rows.find((c) => c.origin === "proposal_accepted")!;
+  const granted = rows.find((c) => c.origin === "stop_asking_granted")!;
+  assert.deepEqual([accepted.objectiveVersion, accepted.objective], [2, "Write the user docs"]);
+  assert.deepEqual(
+    [granted.objectiveVersion, granted.previousVersion, granted.objective, granted.previousObjective],
+    [2, 2, "Write the user docs", "Write the user docs"],
+  );
+  assert.ok(rows.every((c) => c.objectiveVersion <= 2), "History never runs backwards");
+});
+
 test("under a grant a replace proceeds, an unclear is kept as steering, and a session's proposal applies unclicked", () => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);

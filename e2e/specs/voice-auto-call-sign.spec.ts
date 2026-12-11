@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { beListener, beVoiceShortcut, enableVoice, say, startSpeech, type VoiceShortcut } from "../fixtures/voice.ts";
+import { beListener, beVoiceShortcut, enableVoice, listenerDirective, say, startSpeech, type VoiceShortcut } from "../fixtures/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { AUTO_CALL_SIGN_DICTIONARY } from "../../src/shared/voice-call-signs.ts";
 import { namesSoundAlike } from "../../src/shared/voice-names.ts";
@@ -112,6 +112,8 @@ test("simultaneous dispatches get distinct automatic call signs, kept on the tas
     const state = await voiceState(daemon);
     expect(state.pushToTalkSession, "the dedicated mode opens a shortcut session").toBeTruthy();
     shortcut = await beVoiceShortcut(daemon, state);
+    // A real listener polls its directive right after its hello; without one no hold can capture.
+    await listenerDirective(daemon);
     for (const [index, phase] of (["waiting", "held", "released"] as const).entries()) {
       const held = phase === "held";
       await shortcut.set(held);

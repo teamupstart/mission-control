@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { voiceTray } from "../src/main/voice-tray.ts";
+import { heldTray, voiceTray } from "../src/main/voice-tray.ts";
 
 test("selected tray glyphs and native menu actions cover every mode", () => {
   assert.equal(voiceTray("off", false), null);
@@ -20,4 +20,14 @@ test("selected tray glyphs and native menu actions cover every mode", () => {
   }
   assert.equal(voiceTray("unavailable", true)?.action, "Unmute Voice");
   assert.equal(voiceTray("reconnecting", true)?.action, "Unmute Voice");
+});
+
+test("held spoken replies read as held during the call and to play after it, and are absent with none waiting", () => {
+  assert.equal(heldTray(undefined), null);
+  assert.equal(heldTray({ active: true, unread: 0 }), null, "a call with nothing held changes nothing");
+  assert.equal(heldTray({ active: false, unread: 0 }), null);
+  assert.deepEqual(heldTray({ active: true, unread: 4 }),
+    { title: "4 held", menu: "Held Replies: 4 held", tooltip: "4 spoken replies held during the call" });
+  assert.deepEqual(heldTray({ active: false, unread: 1 }),
+    { title: "1 to play", menu: "Held Replies: 1 to play", tooltip: "1 held spoken reply to play" });
 });

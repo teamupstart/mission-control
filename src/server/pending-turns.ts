@@ -65,7 +65,7 @@ import {
   expectHumanEcho,
   markHumanEchoCaptured,
   notePersonDelivery,
-  recordInjection,
+  confirmReservedInjection,
   releaseHumanEcho,
   releaseInjection,
   reserveInjection,
@@ -509,7 +509,20 @@ export class PendingTurnManager {
    * message, so a busy session gets it behind its current turn; authored `intent`.
    */
   submitIntentNotice(sessionId: string, text: string): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX);
+    // `onQueued` runs only once the row has committed. A refresh observer that throws after that
+    // has not unqueued the notice, which the drain still delivers, so it is accepted rather than
+    // recorded as skipped. A composer send keeps throwing there: its draft survives to retry.
+    let queued: string | null = null;
+    try {
+      return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX, undefined, (id) => {
+        queued = id;
+      });
+    } catch (error) {
+      if (queued === null) throw error;
+      console.error(`[intent] notice ${queued} queued, but refreshing ${sessionId} failed:`,
+        error instanceof Error ? error.message : String(error));
+      return { ok: true, pasted: false, submitVerified: false, delivery: "pending" };
+    }
   }
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
@@ -2029,8 +2042,10 @@ export class PendingTurnManager {
     // need one had not copied it.
     // A daemon-written row settles its reservation instead, which journals it under its own
     // origin through the injection observer; only the operator's words are journaled as human.
+    // `announceTurn` reserved it before the send, so this confirms that one entry: recording it
+    // again would owe a second echo for one delivery and swallow the operator's next identical turn.
     const author = daemonAuthorOf(turn);
-    if (author) recordInjection(sessionId, turn.text, author);
+    if (author) confirmReservedInjection(sessionId, turn.text, author);
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,

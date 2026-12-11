@@ -2397,6 +2397,14 @@ the drawer's accept button does. It is hidden while an [intent card](#intent-car
 open for the session, because the card is where that decision is made, and the daemon refuses
 the accept route with 409 until the card is answered.
 
+The box is tied to the text it was opened on. If the intent changes while it is open, even by the
+classifier's first reading of the opening request, which rewrites the text without a new version
+number, the box says so and saving is refused; **Start from version N** reopens it on the new text.
+Saving is also refused while an instruction that restricts handoff is still being reconciled and
+the new text leaves that restriction out: keep it in the text, or wait until it is reconciled. If
+the intent cannot be read at all, the tab says it could not load it and offers **Retry**; it says
+the session has no intent yet only when the daemon answers that way.
+
 **History** lists every change, newest first, with what made it (the opening request, the
 classifier's amendment or replacement, a relayed amendment, your edit, a revert) and a tag:
 **your click** for a change you made, **no click** for one made without you. **Diff** shows the

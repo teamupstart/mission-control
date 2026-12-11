@@ -142,3 +142,25 @@ test("mctl applies the task's intent to its runs as mctl, through the same gate"
   assert.equal((await adopt({ expectedObjectiveVersion: 1 })).status, 404);
   assert.equal(calls.length, 2);
 });
+
+for (const [kind, origin] of [
+  ["a dashboard task", (id: string) => openDb().prepare(`UPDATE tasks SET origin_surface = NULL, origin_repo = NULL WHERE id = ?`).run(id)],
+  ["another repository's task", (id: string) => openDb().prepare(`UPDATE tasks SET origin_repo = ? WHERE id = ?`).run(join(home, "elsewhere"), id)],
+] as const) test(`mctl can neither read nor edit ${kind}, and a refused edit writes nothing`, async () => {
+  const id = `door-scope-${kind.split(" ")[1]}`;
+  const sessionId = workerTask(id);
+  origin(id);
+  const before = structuredClone(registry.getGoal(sessionId)!);
+  const key = noteKeyFor(registry.getSession(sessionId)!);
+  const rowsBefore = loadSessionIntentChanges(key).length;
+  const noticesBefore = sent.length;
+
+  assert.equal((await app.request(path(id), { headers: cliHeaders })).status, 403);
+  const edit = await app.request(path(id), {
+    method: "POST", headers: cliHeaders, body: JSON.stringify({ objective: "Ship nothing", expectedObjectiveVersion: 1 }),
+  });
+  assert.equal(edit.status, 403);
+  assert.deepEqual(registry.getGoal(sessionId), before, "no edit");
+  assert.equal(loadSessionIntentChanges(key).length, rowsBefore, "no log row");
+  assert.equal(sent.length, noticesBefore, "no notice");
+});

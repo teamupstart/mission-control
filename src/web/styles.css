@@ -1188,6 +1188,15 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 
 .wt-diagnostic { color: var(--wt-attention); }
 
+.wt-layer ul {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
 /* Always stacked, so every quarantined card reads the same whether or not the pair would fit. */
 .wt-quarantine-meta {
   color: var(--dim);
@@ -3352,7 +3361,8 @@ button.wf-run-version:focus-visible {
   color: var(--muted);
 }
 
-.wf-run-card-body p {
+.wf-run-card-body p,
+.wf-run-review-summary p {
   font-size: 12px;
   line-height: 1.5;
 }
@@ -8179,6 +8189,14 @@ a.btn {
 .agent-report-meta {
   font-size: 11px;
   color: var(--muted);
+}
+/* Settings > Voice: the muted Reply speakers, read at the row's own size. */
+.voice-replies-muted {
+  width: 100%;
+  font-size: 13px;
+}
+.voice-reply-play-reason {
+  margin-top: 4px;
 }
 .agent-report-body {
   margin-top: 6px;
@@ -45239,6 +45257,10 @@ p.task-context-turn.is-degraded {
 }
 .vi-push-to-talk {
   --vi: var(--voice-talk);
+}
+/* A hold the daemon authorizes no capture for wears the not-listening color, never the talk color. */
+.vi-push-to-talk.vi-hold-blocked {
+  --vi: var(--voice-call);
 }
 .vi { color: var(--vi); -webkit-app-region: no-drag; }
 button.vi { cursor: pointer; }

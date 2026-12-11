@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, test, type TestContext } from "node:test";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
+import { openDb } from "../src/server/db.ts";
+import { buildClaimEnvironment } from "../src/server/worktrees/claim.ts";
+import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
+import {
+  WorktreeManager,
+  type WorktreeAcquireResult,
+  type WorktreeManagerDeps,
+} from "../src/server/worktrees/manager.ts";
+import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import type { WorktreePolicy } from "../src/server/worktrees/config.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
+import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// Lease-owned slot state, end to end through the real manager, real Git and real claim steps:
+// a slot keeps only its prepared layer between leases, and everything else ignored leaves with
+// the lease that made it.
+
+const db = openDb();
+
+afterEach(() => {
+  db.exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools; DELETE FROM app_config WHERE key = 'worktrees';");
+});
+
+function emptyOccupancy(paths: readonly string[]): Promise<Map<string, WorktreeOccupancy>> {
+  return Promise.resolve(new Map(paths.map((path) => [path, { status: "known", occupants: [] }])));
+}
+
+/** A repository whose claim installs into the ignored `deps/` and `.claim-cache/`. */
+function repository(prefix: string) {
+  const { origin, clone } = mkOriginAndClone(prefix);
+  writeFileSync(join(origin, ".gitignore"), ["deps/", ".claim-cache/", ".tools/", "dist/", ".yarn/", "node_modules/", ""].join("\n"));
+  writeFileSync(join(origin, "lock.txt"), "v1\n");
+  gitIn(origin, "add", "-A");
+  gitIn(origin, "commit", "-qm", "lockfile");
+  gitIn(clone, "fetch", "-q", "origin");
+  gitIn(clone, "reset", "-q", "--hard", "origin/main");
+  return { origin, clone, sha: gitIn(clone, "rev-parse", "HEAD") };
+}
+
+function advance(fixture: { origin: string; clone: string }, files: Record<string, string>): string {
+  for (const [file, content] of Object.entries(files)) writeFileSync(join(fixture.origin, file), content);
+  gitIn(fixture.origin, "add", "-A");
+  gitIn(fixture.origin, "commit", "-qm", "advance");
+  gitIn(fixture.clone, "fetch", "-q", "origin");
+  return gitIn(fixture.clone, "rev-parse", "origin/main");
+}
+
+const node = (code: string) => [process.execPath, "-e", code];
+
+/** Installs `deps/` and `.claim-cache/`, counts its runs in `deps/runs.log`, and fails while `fail.txt` exists. */
+const INSTALL = node(
+  `const fs=require("fs");if(fs.existsSync("fail.txt"))process.exit(3);` +
+    `fs.mkdirSync("deps/pkg",{recursive:true});fs.writeFileSync("deps/pkg/index.js","installed");` +
+    `fs.mkdirSync(".claim-cache",{recursive:true});fs.writeFileSync(".claim-cache/blob","cached");` +
+    `fs.appendFileSync("deps/runs.log","run\\n");`,
+);
+
+function claimOf(input: unknown): WorktreeClaim {
+  return WorktreeClaimSchema.parse(input);
+}
+
+function manager(policy: Partial<WorktreePolicy> = {}, deps: Partial<WorktreeManagerDeps> = {}): WorktreeManager {
+  return new WorktreeManager(db, {
+    occupancy: emptyOccupancy,
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: null, ...policy }),
+    claimEnvironment: async (names) => buildClaimEnvironment({ names, daemonEnv: process.env, daemonToken: "token", loginShell: {} }),
+    ...deps,
+  });
+}
+
+function leased(result: WorktreeAcquireResult): Extract<WorktreeAcquireResult, { outcome: "acquired" }> {
+  assert.equal(result.outcome, "acquired", JSON.stringify(result));
+  return result as Extract<WorktreeAcquireResult, { outcome: "acquired" }>;
+}
+
+function acquire(m: WorktreeManager, clone: string, sha: string, kind: "task" | "check" | "manual", key: string) {
+  return m.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind, key }, runClaim: true });
+}
+
+function onlySlot(m: WorktreeManager) {
+  const slots = m.store.slots();
+  assert.equal(slots.length, 1);
+  return slots[0]!;
+}
+
+function runs(path: string): number {
+  const file = join(path, "deps/runs.log");
+  return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0;
+}
+
+function on(t: TestContext): void {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+}
+
+test("a check that recreates a large node_modules and .yarn cache returns its slot available every time", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-check-");
+  let scans = 0;
+  const m = manager({}, { inspectCheckInputs: async () => { scans++; return { ok: true }; } });
+  for (const attempt of [1, 2]) {
+    const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", `check-${attempt}`)).lease;
+    // What `yarn install --immutable` leaves: thousands of files, and a cache the sweep never knew.
+    for (let directory = 0; directory < 40; directory++) {
+      const parent = join(lease.path, "node_modules", `pkg-${directory}`);
+      mkdirSync(parent, { recursive: true });
+      for (let file = 0; file < 250; file++) writeFileSync(join(parent, `f${file}.js`), "");
+    }
+    mkdirSync(join(lease.path, ".yarn/cache"), { recursive: true });
+    writeFileSync(join(lease.path, ".yarn/cache/pkg.zip"), "zip");
+    assert.equal((await m.release(lease)).outcome, "released", `attempt ${attempt}`);
+    const slot = onlySlot(m);
+    assert.equal(slot.state, "available", `attempt ${attempt}`);
+    assert.equal(slot.quarantineReason, null);
+    assert.equal(existsSync(join(lease.path, "node_modules")), false);
+    assert.equal(existsSync(join(lease.path, ".yarn")), false);
+  }
+  assert.equal(scans, 0, "the legacy Go scan never runs while the flag is on");
+});
+
+/**
+ * The sweep's real budget is 250,000 visits or 30 seconds per pass; a 141,000-file install plus a
+ * `.yarn` cache it walks file by file, twice, exhausts it. The same shape is reproduced here at a
+ * test's scale by giving the sweep a 2,000-visit budget, so its failure is not a matter of speed.
+ */
+function tightBudget() {
+  let visited = 0;
+  return (visits = 1) => {
+    visited += visits;
+    if (visited > 2_000) throw new Error("Ignored entry inventory exceeded its observation budget");
+  };
+}
+
+/** What a check command running `yarn install --immutable` leaves in its slot. */
+function reinstall(path: string): void {
+  for (let directory = 0; directory < 20; directory++) {
+    const parent = join(path, "node_modules", `pkg-${directory}`);
+    mkdirSync(parent, { recursive: true });
+    for (let file = 0; file < 100; file++) writeFileSync(join(parent, `f${file}.js`), "");
+  }
+  mkdirSync(join(path, ".yarn/cache"), { recursive: true });
+  for (let file = 0; file < 3_000; file++) writeFileSync(join(path, ".yarn/cache", `pkg-${file}.zip`), "zip");
+}
+
+test("reproduction: with the flag off, a check that reinstalls its dependencies quarantines its slot and withholds the return", async () => {
+  const fixture = repository("lease-owned-repro-off-");
+  const m = manager({}, { sweepObservation: { createBudget: tightBudget } });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", "check-off")).lease;
+  reinstall(lease.path);
+  const result = await m.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match("reason" in result ? result.reason : "", /exceeded its observation budget/);
+  const slot = onlySlot(m);
+  assert.equal(slot.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  // The next attempt has no slot: capacity 1 is held by the quarantine.
+  assert.notEqual((await acquire(m, fixture.clone, fixture.sha, "check", "check-off-retry")).outcome, "acquired");
+});
+
+test("fixed: with the flag on, the same check and the same budget return the slot available on every retry", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-repro-on-");
+  const m = manager({}, { sweepObservation: { createBudget: tightBudget } });
+  for (const attempt of [1, 2, 3]) {
+    const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", `check-on-${attempt}`)).lease;
+    reinstall(lease.path);
+    assert.equal((await m.release(lease)).outcome, "released", `attempt ${attempt}`);
+    const slot = onlySlot(m);
+    assert.equal(slot.state, "available");
+    assert.equal(slot.quarantineReason, null);
+    assert.equal(existsSync(join(lease.path, "node_modules")), false);
+    assert.equal(existsSync(join(lease.path, ".yarn")), false);
+  }
+});
+
+test("a matching fingerprint skips the claim, keeps the layer and deletes the rest at return", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-skip-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal(runs(first.path), 1);
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
+  mkdirSync(join(first.path, "dist"));
+  writeFileSync(join(first.path, "dist/out.js"), "built");
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(existsSync(join(first.path, "dist")), false);
+  assert.equal(readFileSync(join(first.path, "deps/pkg/index.js"), "utf8"), "installed");
+
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-2")).lease;
+  assert.equal(runs(second.path), 1, "same fingerprint and a recorded layer skip the claim");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
+  assert.equal((await m.release(second)).outcome, "released");
+});
+
+test("a deleted layer path forces a reinstall, and the healed layer records everything the claim produced", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-heal-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  rmSync(join(first.path, "deps"), { recursive: true, force: true });
+
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-2")).lease;
+  assert.equal(runs(second.path), 1, "the reinstall starts from nothing");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
+  assert.equal(readFileSync(join(second.path, ".claim-cache/blob"), "utf8"), "cached");
+  assert.equal((await m.release(second)).outcome, "released");
+});
+
+test("an unknown layer deletes every ignored entry, runs the claim and records a fresh layer", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-unknown-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  // As every slot reads on the first lease after the flag is turned on.
+  db.prepare("UPDATE worktree_slots SET prepared_layer = NULL").run();
+  mkdirSync(join(first.path, ".tools"));
+  writeFileSync(join(first.path, ".tools/stale"), "from before the flag");
+
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-2")).lease;
+  assert.equal(existsSync(join(second.path, ".tools")), false);
+  assert.equal(runs(second.path), 1, "the old install was deleted with the rest, so the claim ran from nothing");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
+  assert.equal((await m.release(second)).outcome, "released");
+});
+
+test("a failing claim clears the layer, grants the lease with its warning and never quarantines", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-fail-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+
+  const broken = advance(fixture, { "lock.txt": "v2\n", "fail.txt": "registry is down\n" });
+  const second = leased(await acquire(m, fixture.clone, broken, "task", "task-2"));
+  assert.ok(second.claimWarning, "the lease is granted with the claim warning");
+  let slot = onlySlot(m);
+  assert.equal(slot.state, "leased");
+  assert.equal(slot.preparedLayer, null);
+  assert.equal(slot.depsFingerprint, null);
+  assert.equal(existsSync(join(second.lease.path, "deps")), false, "the stale layer was removed");
+  assert.equal((await m.release(second.lease)).outcome, "released");
+  slot = onlySlot(m);
+  assert.equal(slot.state, "available");
+  assert.equal(slot.quarantineReason, null);
+});
+
+test("setup output is layer, and an unknown layer runs setup again", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-setup-");
+  const setupArgv = node(`const fs=require("fs");fs.mkdirSync(".tools",{recursive:true});fs.appendFileSync(".tools/runs","setup\\n");`);
+  const m = manager({ setupArgv, preservePaths: ["deps"] });
+  const setupRuns = (path: string) => readFileSync(join(path, ".tools/runs"), "utf8").trim().split("\n").length;
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.deepEqual(onlySlot(m).preparedLayer, [".tools"]);
+  assert.equal((await m.release(first)).outcome, "released");
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2")).lease;
+  assert.equal(setupRuns(second.path), 1, "setup runs once per slot while its layer is known");
+  assert.equal((await m.release(second)).outcome, "released");
+
+  db.prepare("UPDATE worktree_slots SET prepared_layer = NULL").run();
+  const third = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-3")).lease;
+  assert.equal(setupRuns(third.path), 1, "the unknown layer was deleted and setup ran again from nothing");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".tools"]);
+  assert.equal((await m.release(third)).outcome, "released");
+});
+
+test("Rebuild layer removes an idle slot's layer, and its next lease reinstalls it", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-rebuild-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  await assert.rejects(m.rebuildLayer(first.slotId, onlySlot(m).version), /only an available slot/);
+  assert.equal((await m.release(first)).outcome, "released");
+  const idle = onlySlot(m);
+  await m.rebuildLayer(idle.id, idle.version);
+  assert.equal(onlySlot(m).preparedLayer, null);
+  assert.equal(existsSync(join(first.path, "deps")), false);
+  assert.equal(existsSync(join(first.path, ".claim-cache")), false);
+
+  const second = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-2")).lease;
+  assert.equal(runs(second.path), 1);
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
+  assert.equal((await m.release(second)).outcome, "released");
+});
+
+test("with the flag off, nothing records a layer and the sweep keeps its own rules", async () => {
+  const fixture = repository("lease-owned-off-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }), preservePaths: ["deps", ".claim-cache"] });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal(onlySlot(m).preparedLayer, null);
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(onlySlot(m).preparedLayer, null);
+  await assert.rejects(m.rebuildLayer(onlySlot(m).id, onlySlot(m).version), /Lease-owned slot state is off/);
+});
+
+/**
+ * Occupancy that, once armed, turns occupied as soon as the slot's reset has run: the reset can
+ * take a while, and a process that enters meanwhile must stop the deletion that follows it.
+ */
+function occupiedAfterReset() {
+  let armed = false;
+  let entered = false;
+  class EnteredDuringReset extends NativeWorktreeGit {
+    override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
+      const reset = await super.reset(...args);
+      if (armed) entered = true;
+      return reset;
+    }
+  }
+  return {
+    git: new EnteredDuringReset(),
+    arm: () => { armed = true; },
+    occupancy: (paths: readonly string[]): Promise<Map<string, WorktreeOccupancy>> => Promise.resolve(new Map(paths.map((path) => [path, {
+      status: "known" as const,
+      occupants: entered ? [{ pid: 91, ppid: 1, startRaw: "now", startMs: 1, command: "node", cwd: path, knownOwner: null }] : [],
+    }]))),
+  };
+}
+
+test("a process that enters a returning slot during its reset stops the deletion: nothing is deleted", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-return-occupied-");
+  const occupied = occupiedAfterReset();
+  const m = manager({}, { git: occupied.git, occupancy: occupied.occupancy });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/out.js"), "built");
+
+  occupied.arm();
+  const released = await m.release(lease);
+  assert.equal(released.outcome, "refused", JSON.stringify(released));
+  if (released.outcome === "refused") assert.match(released.reason, /occupy the worktree/);
+  assert.equal(readFileSync(join(lease.path, "dist/out.js"), "utf8"), "built", "nothing is deleted beside a live process");
+  assert.equal(onlySlot(m).state, "returning", "the slot is never made available while its output remains");
+});
+
+test("a process that enters a reused slot during its reset cancels the reservation: nothing is deleted", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-acquire-occupied-");
+  const occupied = occupiedAfterReset();
+  const m = manager({}, { git: occupied.git, occupancy: occupied.occupancy });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  // Ignored output in an idle slot, from whoever was in it last: the next lease deletes it.
+  mkdirSync(join(first.path, "dist"), { recursive: true });
+  writeFileSync(join(first.path, "dist/out.js"), "left behind");
+
+  occupied.arm();
+  const second = await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2");
+  assert.notEqual(second.outcome, "acquired", JSON.stringify(second));
+  assert.match(JSON.stringify(second), /occupy the worktree/);
+  assert.equal(readFileSync(join(first.path, "dist/out.js"), "utf8"), "left behind", "nothing is deleted beside a live process");
+  const slot = onlySlot(m);
+  assert.equal(slot.state, "available", "the cancelled reservation leaves the slot available");
+  assert.equal(slot.activeLeaseId, null);
+});
+
+test("a resume whose exclusive access lapsed only observes: lease output that appeared since is kept", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-resume-observe-");
+  const m = manager();
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/first.js"), "deleted at return");
+  // The return resets and deletes its output, then stops short of publishing availability.
+  const held = await m.release(lease, { beforePublish: async () => "publication held" });
+  assert.notEqual(held.outcome, "released", JSON.stringify(held));
+  assert.equal(onlySlot(m).state, "returning");
+  assert.equal(existsSync(join(lease.path, "dist")), false, "the first attempt deleted the lease output");
+  // The resuming caller holds the same lease at the returning row's version.
+  const resumed = { ...lease, slotVersion: onlySlot(m).version };
+
+  // Exclusive access lapsed: something wrote into the slot before the return is resumed.
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/late.js"), "written after the reset");
+  const observed = await m.release(resumed, { accountingOnly: true });
+  assert.equal(observed.outcome, "refused", JSON.stringify(observed));
+  if (observed.outcome === "refused") assert.match(observed.reason, /Ignored files appeared in the slot after its interrupted reset/);
+  assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset", "an observing resume deletes nothing");
+  assert.equal(onlySlot(m).state, "returning", "the slot stays unavailable");
+
+  // A resume that holds exclusive access again deletes it and publishes the slot.
+  assert.equal((await m.release({ ...lease, slotVersion: onlySlot(m).version })).outcome, "released");
+  assert.equal(existsSync(join(lease.path, "dist")), false);
+  assert.equal(onlySlot(m).state, "available");
+});
+
+test("Rebuild layer refuses a slot path replaced by a link to another directory, and removes nothing there", async (t) => {
+  on(t);
+  const fixture = repository("lease-owned-rebuild-link-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  assert.equal((await m.release(lease)).outcome, "released");
+  const idle = onlySlot(m);
+  assert.deepEqual(idle.preparedLayer, [".claim-cache", "deps"]);
+  // Another idle directory on the same device, holding the same layer names.
+  const decoy = tempDir("lease-owned-rebuild-decoy-");
+  mkdirSync(join(decoy, "deps"), { recursive: true });
+  writeFileSync(join(decoy, "deps/keep.js"), "not the slot's");
+  const moved = `${lease.path}.moved`;
+  renameSync(lease.path, moved);
+  symlinkSync(decoy, lease.path);
+  t.after(() => { unlinkSync(lease.path); renameSync(moved, lease.path); });
+
+  await assert.rejects(m.rebuildLayer(idle.id, idle.version), /not an exact physical directory/);
+  assert.equal(readFileSync(join(decoy, "deps/keep.js"), "utf8"), "not the slot's");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"], "the record is kept");
+});

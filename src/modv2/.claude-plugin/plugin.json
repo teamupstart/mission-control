@@ -12,6 +12,12 @@
       "title": "Banner",
       "description": "Show running, needs-you and backlog counts above the prompt. /mission-control-banner overrides this.",
       "default": true
+    },
+    "inbox": {
+      "type": "boolean",
+      "title": "Inbox pane",
+      "description": "Open the Mission Control inbox pane beside the chat at start-up: sessions, what needs you and residents, each one a press from its conversation. /mission-control-inbox overrides this.",
+      "default": false
     }
   }
 }

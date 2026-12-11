@@ -225,6 +225,48 @@ test("a stale installed build is reinstalled by uninstall and install, never `pl
   }
 });
 
+test("a stale v2 beside a v1 is migrated in order: uninstall v1, uninstall the stale v2, install the fresh v2", async () => {
+  const r = await rig({ version: "2.3.0" });
+  try {
+    r.claude.setInstalledVersion("2.1.0");
+    r.claude.setInstalledVersion("2.1.0", V1_ID);
+    const result = await r.run("setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.match(result.out, /replaced 2\.1\.0 with the mod mission-controller@mission-control 2\.3\.0 at user scope .*; uninstalled mission-control@mission-control/);
+    const changes = r.claude.invocations().filter((i) => i.argv[0] === "plugin" && (i.argv[1] === "install" || i.argv[1] === "uninstall")).map((i) => i.argv[1] + " " + i.argv[2]);
+    assert.deepEqual(changes, ["uninstall " + V1_ID, "uninstall " + MOD_ID, "install " + MOD_ID]);
+    assert.deepEqual(r.claude.state().plugins.map((p) => [p.id, p.version]), [[MOD_ID, "2.3.0"]]);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a failure part way through migrating a stale v2 beside a v1 never leaves both installed", async () => {
+  for (const failing of ["stale v2 uninstall", "v2 install"] as const) {
+    const r = await rig({ version: "2.3.0" });
+    try {
+      r.claude.setInstalledVersion("2.1.0");
+      r.claude.setInstalledVersion("2.1.0", V1_ID);
+      if (failing === "stale v2 uninstall") {
+        // The first uninstall (v1) works; the second (the stale v2) fails.
+        const script = readFileSync(r.claude.path, "utf8");
+        const patched = script.replace('fail("uninstall");', 'if (String(argv[2]).startsWith("mission-controller@")) fail("uninstall");');
+        assert.notEqual(patched, script);
+        writeFileSync(r.claude.path, patched);
+        r.claude.update({ failures: { uninstall: { exitCode: 1, stderr: "cannot uninstall stale v2", times: 5 } } });
+      } else {
+        r.claude.update({ failures: { install: { exitCode: 1, stderr: "install failed", times: 5 } } });
+      }
+      const result = await r.run("setup");
+      assert.equal(result.code, 1, failing + ": " + result.out + result.err);
+      const ids = r.claude.state().plugins.map((p) => p.id);
+      assert.equal(ids.includes(V1_ID), false, failing + ": v1 was removed before the v2 swap started");
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
 test("staging refuses inconsistent marketplace and plugin versions", async () => {
   const dir = tempDir("mission-stage-versions-");
   try {

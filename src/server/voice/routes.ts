@@ -414,21 +414,27 @@ export function registerVoiceRoutes(
   app.get("/voice/speech/jobs/:id/audio", gate, c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     if (store.capturePausePending) return c.notFound();
-    const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER));
+    // A multi-part job names the part its directive handed off; any other part is not served.
+    const part = c.req.query("part");
+    if (part !== undefined && !/^[1-9]\d{0,3}$/u.test(part)) return c.notFound();
+    const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), part === undefined ? undefined : Number(part));
     if (!wav) return c.notFound();
     return c.body(wav, 200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
   });
   app.post("/voice/speech/jobs/:id/events", drainGate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, z.discriminatedUnion("type", [
-      z.object({ type: z.literal("started") }), z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]) }),
+      z.object({ type: z.literal("started"), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
+      // A multi-part job's part other than the last ended; the hold stays until `ended`.
+      z.object({ type: z.literal("part-ended"), part: z.int().min(1) }),
     ]));
     if (!parsed.ok) return parsed.res;
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled && (parsed.data.type !== "ended" || !store.disabledSpeech()?.held)) return disabled;
     const event = parsed.data;
     const result = store.speech.event(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.type,
-      event.type === "ended" ? event.outcome : undefined, store.capturePausePending);
+      event.type === "ended" ? event.outcome : undefined, store.capturePausePending, event.part);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
     if (result === "stopping") return c.json({ ok: false, speak: { id: c.req.param("id"), stop: true } }, 409);
     if (result === "capture_active") return c.json({ ok: false, error: "capture_active" }, 409);

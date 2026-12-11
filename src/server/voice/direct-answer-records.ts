@@ -7,7 +7,7 @@ import type { ReplyEvidencePage } from "../harness/types.ts";
 import type { Registry } from "../registry.ts";
 import { openDb } from "../db.ts";
 import type { Session, TranscriptMessage } from "@shared/types.ts";
-import { directAnswerLine, finalReceiptLine, parseRequestLine, parseWrittenReply, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
+import { directAnswerLine, finalReceiptLine, parseRequestLine, parseWrittenReply, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenAnswerLevel, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
 
 // A relaunched resident can retain a profile and a voice. Only the original run may settle its request.
 const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
@@ -15,19 +15,34 @@ const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
   WHERE r.id = resident_run_id AND r.ended_at IS NULL AND t.session_id = operator_request_deliveries.session_id))`;
 
 export function verifiedAnswerDelivery(sessionId: string, requestId: string) {
-  return openDb().prepare(`SELECT answer_policy, reply_kind, caller_identity, resident_run_id, staged_at, work_started_at FROM operator_request_deliveries
+  return openDb().prepare(`SELECT answer_policy, answer_level, reply_kind, caller_identity, resident_run_id, staged_at, work_started_at FROM operator_request_deliveries
     WHERE session_id = ? AND request_id = ? AND final_record_id IS NOT NULL`).get(sessionId, requestId) as {
       // Null only for an unstaged final settled as `unstaged-single-input`.
-      answer_policy: DirectAnswerPolicy | null; reply_kind: SpokenReplyKind | null; caller_identity: string; resident_run_id: string | null; staged_at: number | null; work_started_at: number | null;
+      answer_policy: DirectAnswerPolicy | null;
+      /** The answer length recorded at delivery while `voice-answer-length` was on; null reads as Brief. */
+      answer_level: SpokenAnswerLevel | null;
+      reply_kind: SpokenReplyKind | null; caller_identity: string; resident_run_id: string | null; staged_at: number | null; work_started_at: number | null;
     } | undefined;
 }
 
+/** The answer length a delivered request was given, or null (Brief) for one recorded without it. */
+export function deliveredAnswerLevel(requestId: string): SpokenAnswerLevel | null {
+  const row = openDb().prepare("SELECT answer_level FROM operator_request_deliveries WHERE request_id = ?").get(requestId) as
+    { answer_level: SpokenAnswerLevel | null } | undefined;
+  return row?.answer_level ?? null;
+}
+
 // Answer content lives in memory until final verification. A restarted daemon uses the generic cue.
-const takeaways = new Map<string, { line: string; expires: number }>();
-export function takeWrittenAnswerLine(requestId: string): string {
+const takeaways = new Map<string, { line: string; spokenAnswer: string | null; expires: number }>();
+/**
+ * The staged answer for a confirmed final, taken once: the takeaway as a direct answer speaks it
+ * (or the fallback), and the longer spoken answer as the agent wrote it, unchecked, or null.
+ */
+export function takeWrittenAnswer(requestId: string): { line: string; spokenAnswer: string | null } {
   const saved = takeaways.get(requestId);
   takeaways.delete(requestId);
-  return directAnswerLine(saved && saved.expires > Date.now() ? saved.line : null);
+  const live = saved && saved.expires > Date.now() ? saved : null;
+  return { line: directAnswerLine(live?.line ?? null), spokenAnswer: live?.spokenAnswer ?? null };
 }
 
 /** A fast responder can see the prompt while its outbox pickup or launch is still settling. */
@@ -130,8 +145,10 @@ export function stageWrittenReply(sessionId: string, identity: string, input: Sp
       input.kind, Date.now(), transcript?.read.snapshot?.(transcript.path)?.fileId ?? null, input.requestId, input.kind) as { receipt: string | null; proposed_final_hash: string | null } | undefined;
   if (!row) return null;
   if (input.afterAdditionalInput && !row.receipt) return { pending: true };
-  if (input.takeaway && !takeaways.has(input.requestId)) {
-    takeaways.set(input.requestId, { line: directAnswerLine(input.takeaway), expires: Date.now() + 120_000 });
+  // The first staging wins: a spoken answer is kept beside the takeaway it was given with.
+  if ((input.takeaway || input.spokenAnswer) && !takeaways.has(input.requestId)) {
+    takeaways.set(input.requestId, { line: directAnswerLine(input.takeaway), spokenAnswer: input.spokenAnswer?.trim() || null,
+      expires: Date.now() + 120_000 });
   }
   if (row.receipt) return { instruction: "append-receipt", receipt: row.receipt };
   return { instruction: row.proposed_final_hash ? "exact-prose" : "ordinary", receipt: null };

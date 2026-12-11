@@ -264,7 +264,8 @@ export class VoiceStateStore {
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;
         if (purpose === "announcement" || purpose === "reply") {
-          return instance && voice?.engine === "neural" && this.speakerUnavailable(voice.id, state) === null ? { instance, voice } : null;
+          return instance && voice?.engine === "neural" && this.speakerUnavailable(voice.id, state) === null
+            ? { instance, voice, parts: this.speechParts() } : null;
         }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
         // Checked again once the audio is prepared: a mute or a call that starts meanwhile silences it.
@@ -276,6 +277,14 @@ export class VoiceStateStore {
   }
 
   constructor(private readonly deps: VoiceStateDeps) {}
+
+  /**
+   * Whether the live speech listener plays one job as ordered parts (`audioParts` in its hello).
+   * A long spoken answer is offered only to such a listener; any other gets the brief takeaway.
+   */
+  speechParts(): boolean {
+    return this.liveHello()?.hello.speech?.audioParts === true;
+  }
 
   /**
    * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker

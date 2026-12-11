@@ -68,7 +68,7 @@ test("O1: the veto takes linear time on adversarial 64 KiB finals", () => {
 });
 
 test("Play speaks the stored takeaway through the spoken-line filter, or nothing", () => {
-  assert.deepEqual(replyPlaybackVersion({ takeaway, spokenAnswer: null }), { text: takeaway, version: "takeaway" });
+  assert.deepEqual(replyPlaybackVersion({ takeaway, spokenAnswer: null }), { text: takeaway, version: "takeaway", level: null });
   for (const unsafe of [null, "", "See https://example.com", "The token is secret.", "One. Two. Three."]) {
     assert.equal(replyPlaybackVersion({ takeaway: unsafe, spokenAnswer: null }), null, String(unsafe));
   }
@@ -103,7 +103,8 @@ test("the covers request line is written and read back only as a candidate varia
     assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", { explicit }))?.requestId, "req-1");
   }
   // Every shape requestLine can write is read back, from the one generated candidate list.
-  assert.equal(REQUEST_CANDIDATES.length, 5);
+  // None, and both explicit values across covers (two values) and the answer level (three, `voice-answer-length`).
+  assert.equal(REQUEST_CANDIDATES.length, 13);
   assert.equal(new Set(REQUEST_CANDIDATES.map(candidate => requestLine("req-1", candidate))).size, REQUEST_CANDIDATES.length);
   for (const candidate of REQUEST_CANDIDATES) {
     assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", candidate))?.requestId, "req-1", JSON.stringify(candidate));

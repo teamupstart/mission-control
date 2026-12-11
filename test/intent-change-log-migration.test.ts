@@ -32,7 +32,7 @@ test("a schema 126 database gains the change log and the new columns, and keeps 
 
   const upgraded = db.openDb();
   assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
-  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 127);
+  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 127, "schema 127 added the intent change log");
   assert.ok(columns("session_intent_changes").includes("origin"));
   assert.ok(columns("session_goals").includes("operator_confirmed_at"));
   assert.ok(columns("session_goals").includes("operator_confirmed_version"));

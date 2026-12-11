@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
+import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
+import type { PipelineStatusTone } from "./workflow-stage-status.ts";
 
 /**
  * Wire contracts for headless mode (FR-05), spec version 18, sections 2.3, 7.2, 7.5 to 7.8,
@@ -53,6 +55,11 @@ export const HomeSessionRegistrationSchema = z.object({
   interactive: z.boolean(),
   beforeFirstPrompt: z.boolean(),
   launcherDisabled: z.boolean(),
+  /**
+   * The client draws the modv2 launcher (one menu) instead of v1's Start dialog, so the daemon
+   * offers it only while the `modv2-launcher` flag is on. Optional so an older mod still parses.
+   */
+  launcherMenu: z.boolean().optional(),
 });
 export type HomeSessionRegistration = z.infer<typeof HomeSessionRegistrationSchema>;
 
@@ -72,6 +79,17 @@ export const HomeDispatchGlobalSchema = z.object({
 });
 export type HomeDispatchGlobal = z.infer<typeof HomeDispatchGlobalSchema>;
 
+/**
+ * Where the session's repository stands for workflows after registration. `autoTrusted` is true
+ * only on the registration that added it to the allowlist, so the mod announces it once.
+ */
+export const HomeSessionTrustSchema = z.object({
+  repoTrusted: z.boolean(),
+  autoTrusted: z.boolean(),
+  liveEnabled: z.boolean(),
+});
+export type HomeSessionTrust = z.infer<typeof HomeSessionTrustSchema>;
+
 export const HomeSessionRegistrationAnswerSchema = z.object({
   sessionId: Text,
   repoRoot: z.string().nullable(),
@@ -83,8 +101,20 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   daemonVersion: Text,
   minModApi: Count,
   dashboardUrl: z.string(),
+  /**
+   * Whether the `modv2-launcher` flag is on: the modv2 plugin registers `start_dispatch` only then.
+   * Optional so an older daemon's answer still parses; absent means off.
+   */
+  launcherMenu: z.boolean().optional(),
+  /**
+   * Whether the `modv2-keys` flag is on: the modv2 plugin's keyboard shortcuts answer, and the pane
+   * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
+   */
+  keyboardShortcuts: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
+  /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
+  trust: HomeSessionTrustSchema.optional(),
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 
@@ -147,6 +177,22 @@ export const HOME_DISPATCH_PENDING_KINDS = [
 export const HomeDispatchSubagentCountsSchema = z.object({ running: Count, finished: Count });
 export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCountsSchema>;
 
+/**
+ * A workflow stage's tone, the colour vocabulary the dashboard's stage meter draws: `stopped` is a
+ * stage carried from an earlier round, not a failure. Mirrors `PipelineStatusTone`, imported as a
+ * type only so the mod's bundle does not carry the stage fold: `satisfies` fails if a value here is
+ * not a tone, and `HomeDispatchStageTonesComplete` fails if a tone is missing here.
+ */
+export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed"] as const satisfies readonly PipelineStatusTone[];
+export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
+
+/** One stage of a workflow run's current round, as the dashboard's stage meter shows it. */
+export const HomeDispatchStageSchema = z.object({
+  name: z.string(),
+  tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+});
+export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
+
 export const HomeDispatchInboxItemSchema = z.object({
   taskId: Text,
   title: z.string(),
@@ -171,6 +217,12 @@ export const HomeDispatchInboxItemSchema = z.object({
   repoName: z.string().nullable().optional(),
   inThisRepo: z.boolean().optional(),
   changedAt: z.number(),
+  /**
+   * When the task was dispatched (its creation time when it never was), present for every item that
+   * has left the backlog. The plugin numbers sessions in this order, so a number holds while the
+   * session works. Optional and additive.
+   */
+  startedAt: z.number().optional(),
   queuePosition: Count.optional(),
   elapsedMs: z.number().nonnegative().optional(),
   costUsd: z.number().nonnegative().optional(),
@@ -178,6 +230,11 @@ export const HomeDispatchInboxItemSchema = z.object({
   canMessage: z.boolean(),
   agent: z.enum(AGENT_TYPES),
   runtime: z.enum(SESSION_RUNTIMES).nullable(),
+  /**
+   * The model the task's live session runs, by its friendly name ("Opus 4.8"), the name the
+   * dashboard's card shows. Absent when no live session has reported one. Optional and additive.
+   */
+  model: z.string().optional(),
   pr: z.object({
     number: Count,
     url: z.string(),
@@ -189,8 +246,18 @@ export const HomeDispatchInboxItemSchema = z.object({
     version: Count,
     status: z.enum(WORKFLOW_RUN_STATUSES),
     phase: z.string().nullable(),
+    /** The repair round, null at round 0. */
     step: Count.nullable(),
+    /** The most repair rounds the run allows, so `step` reads as "round 2 of 3". */
     of: Count.nullable(),
+    /**
+     * The current round's stages in order, with the tones the dashboard's stage meter draws.
+     * Absent when the run has no stage list (an Inspector-only round, or a version with no
+     * stage-shaped graph). Optional and additive.
+     */
+    stages: z.array(HomeDispatchStageSchema).optional(),
+    /** Index into `stages` of the stage the run is on; null when every stage has settled. */
+    stageIndex: Count.nullable().optional(),
     checks: z.array(z.object({
       name: z.string(),
       state: z.enum(["passed", "running", "failed", "pending"]),
@@ -220,15 +287,37 @@ export const HomeDispatchInboxItemSchema = z.object({
 });
 export type HomeDispatchInboxItem = z.infer<typeof HomeDispatchInboxItemSchema>;
 
+/**
+ * Foreman, the daemon's autopilot worker: switched on (`enabled`), and led by a live worker now
+ * (`running`). Enabled but not running is the case worth seeing: autopilot is meant to be on and
+ * nothing is doing it.
+ */
+export const HomeDispatchForemanSchema = z.object({ enabled: z.boolean(), running: z.boolean() });
+export type HomeDispatchForeman = z.infer<typeof HomeDispatchForemanSchema>;
+
 export const HomeDispatchInboxSchema = z.object({
   items: z.array(HomeDispatchInboxItemSchema),
   needsYou: z.array(Text),
   counts: z.record(InboxStateSchema, Count),
+  /**
+   * `counts` split by task kind: each kind's tasks in each state, counted as `counts` is, before the
+   * items are filtered, so a resident with no request open is counted though it is not an item.
+   * Optional so an older daemon's answer still parses.
+   */
+  kindCounts: z.record(z.enum(TASK_KINDS), z.record(InboxStateSchema, Count)).optional(),
   slots: z.object({ used: Count, ceiling: Count }),
   dashboardOnly: Count,
   global: HomeDispatchGlobalSchema.optional(),
   /** The person's own settings the mod follows, sent with the inbox it already polls. Optional so an older daemon's answer still parses. */
   prefs: z.object({ idleBandHidden: z.boolean() }).optional(),
+  /**
+   * Whether the `modv2-keys` flag is on, as the registration answer's `keyboardShortcuts` says, sent
+   * with every inbox so the pane's keycaps and order follow the flag at the next poll. Optional so an
+   * older daemon's answer still parses; absent leaves the registration's answer standing.
+   */
+  keyboardShortcuts: z.boolean().optional(),
+  /** Foreman's presence, sent with the inbox the mod already polls. Optional so an older daemon's answer still parses. */
+  foreman: HomeDispatchForemanSchema.optional(),
 });
 export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 
@@ -370,6 +459,8 @@ export const HomeDispatchResidentSchema = z.object({
   runRequestedAt: z.number().nullable(),
   contextPercent: z.number().nullable(),
   costUsd: z.number().nullable(),
+  /** The model the resident's live session runs, by its friendly name. Optional and additive. */
+  model: z.string().optional(),
 });
 export type HomeDispatchResident = z.infer<typeof HomeDispatchResidentSchema>;
 
@@ -431,6 +522,47 @@ export const HomeDispatchTranscriptSchema = z.object({
   subagents: z.array(HomeDispatchSubagentLineSchema),
 });
 export type HomeDispatchTranscript = z.infer<typeof HomeDispatchTranscriptSchema>;
+
+/**
+ * What a section of the launch card says happened to it. `sent` reached the worker; `absent` had
+ * nothing to send; `skipped` was found and refused (a task skill too large, say); `degraded` was
+ * sent in part, or not at all, because a shaper failed.
+ */
+export const LAUNCH_CONTEXT_STATES = ["sent", "absent", "skipped", "degraded"] as const;
+export type LaunchContextState = (typeof LAUNCH_CONTEXT_STATES)[number];
+
+/**
+ * One section of "Added by Mission Control": what one channel put in front of the worker at
+ * launch. The daemon writes every sentence; the pane only chooses a glyph and colour by `state`
+ * and draws `text` as `format` says, so it never branches on `id`.
+ *
+ * - `label`: the row's name ("Task skill"). `token`: the same thing as a short phrase for the
+ *   collapsed summary line ("bugfix skill").
+ * - `detail`: where it came from, or why there is none ("none · add .claude/skills/bugfix/SKILL.md").
+ * - `bytes`: what was delivered, or null when nothing was.
+ * - `text`: the section as the worker received it, or null when there is nothing to open or it
+ *   could not be separated from turn one (then `note` says so).
+ */
+export const HomeDispatchLaunchContextSectionSchema = z.object({
+  id: Text,
+  label: Text,
+  token: Text,
+  state: z.enum(LAUNCH_CONTEXT_STATES),
+  detail: z.string(),
+  bytes: Count.nullable(),
+  text: z.string().nullable(),
+  format: z.enum(["markdown", "text"]),
+  note: z.string().nullable(),
+});
+export type HomeDispatchLaunchContextSection = z.infer<typeof HomeDispatchLaunchContextSectionSchema>;
+
+/** `GET /dispatch/tasks/{taskId}/launch-context`: every section, in the card's order, and their total. */
+export const HomeDispatchLaunchContextSchema = z.object({
+  sessionId: Text,
+  bytes: Count,
+  sections: z.array(HomeDispatchLaunchContextSectionSchema),
+});
+export type HomeDispatchLaunchContext = z.infer<typeof HomeDispatchLaunchContextSchema>;
 
 export const HomeDispatchSendRequestSchema = z.object({
   sessionId: Text,
@@ -504,6 +636,44 @@ export const HomeDispatchConfigSchema = z.object({
 });
 export type HomeDispatchConfig = z.infer<typeof HomeDispatchConfigSchema>;
 
+/* -------------------------------------------------------------------- intent */
+
+/** The Goal fields an intent answer must carry; the rest of `SessionGoal` passes through. */
+const HomeDispatchIntentGoalSchema = z.looseObject({
+  noteKey: z.string(),
+  objective: z.string().nullable(),
+  objectiveVersion: z.number().int().nonnegative(),
+});
+
+/** One change-log row (`SessionIntentChange`), checked on the fields `mctl` prints. */
+const HomeDispatchIntentChangeSchema = z.looseObject({
+  id: z.number().int().positive(),
+  objectiveVersion: z.number().int().nonnegative(),
+  objective: z.string(),
+  origin: z.enum(INTENT_CHANGE_ORIGINS),
+  actor: z.string(),
+  clicked: z.boolean(),
+  createdAt: z.number(),
+});
+
+/** `GET /dispatch/tasks/{taskId}/intent`: the same read as `GET /api/sessions/:id/intent`. */
+export const HomeDispatchIntentReadSchema = z.object({
+  goal: HomeDispatchIntentGoalSchema,
+  history: z.array(HomeDispatchIntentChangeSchema),
+  opening: z.string().nullable(),
+  steering: z.array(z.unknown()),
+});
+
+/**
+ * `POST /dispatch/tasks/{taskId}/intent`: the Goal after the edit, its change-log row, and whether
+ * the session was sent the intent notice (`skipped` when it cannot take messages).
+ */
+export const HomeDispatchIntentEditResultSchema = z.object({
+  goal: HomeDispatchIntentGoalSchema,
+  change: HomeDispatchIntentChangeSchema.nullable(),
+  notice: z.enum(INTENT_NOTICE_STATUSES),
+});
+
 /* ------------------------------------------------------------------ route table */
 
 /**
@@ -526,5 +696,9 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/residents/:runId/:action", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
+  { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },
+  // The editable intent's `mctl` door (docs/plans/editable-intent, phase 1).
+  { method: "GET", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
+  { method: "POST", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
 ] as const;

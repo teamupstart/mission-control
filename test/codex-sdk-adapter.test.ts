@@ -348,7 +348,8 @@ test("a Codex SDK launch with an explicit input allowlist preserves developer in
   );
   assert.match(String(start.developerInstructions), /use Mission Control's `request_input` MCP tool/);
   assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
-  assert.match(String(start.developerInstructions), /Outside routine local command waits, use `report_blocker`/);
+  assert.match(String(start.developerInstructions), /Use `report_blocker` when you are waiting on someone other than the operator/);
+  assert.match(String(start.developerInstructions), /Always call `report_awaiting` before you wait on background work/);
   assert.match(String(start.developerInstructions), /Schedule the first check near the expected finish/);
   assert.match(String(start.developerInstructions), /back off between checks/);
 });
@@ -2323,7 +2324,7 @@ test("the activity line says what the session is doing, on one line", () => {
     "npm test --watch",
   );
   assert.equal(
-    itemActivity({ type: "agentMessage", id: "m", text: "\nI'll run that.\nThen report.", phase: null, memoryCitation: null, delivery: null, questions: null }),
+    itemActivity({ type: "agentMessage", moderation: null, id: "m", text: "\nI'll run that.\nThen report.", phase: null, memoryCitation: null, delivery: null, questions: null }),
     "I'll run that.",
   );
   assert.equal(itemActivity({ type: "reasoning", id: "r", summary: [], content: [] }), "Thinking");

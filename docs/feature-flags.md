@@ -2,13 +2,21 @@
 
 The flag core stores one set of operator choices for this machine. The registry includes
 [Bug Fix Inspector](residents.md#built-in-residents),
-**Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Claude Code launcher](headless-mode.md) (`modv2-launcher`), [Claude Code keyboard shortcuts](headless-mode.md) (`modv2-keys`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
-[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) as previews.
+[Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`) and
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
+[Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`) and
+[Achievements](achievements.md) (`achievements`) and
+[Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
+[Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
+[Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
+[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) and
+[Session-scoped skills](skills-and-settings.md#session-scoped-skills-preview) (`session-scoped-skills`) as previews.
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
@@ -78,6 +86,21 @@ retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is igno
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.
+
+**Claude Code launcher** (`modv2-launcher`) adds the v2 mod's first menu and its `start_dispatch`
+tool. It needs Headless mode, because both reach the daemon through `/dispatch/*`. The daemon reads
+it at registration: it offers the menu to a client that sends `launcherMenu: true` only while the
+flag is on, and answers `launcherMenu` with the flag's state, so the mod registers the tool only
+then. Turning it off takes effect at the next session start; a tool already registered in a running
+session stays until that session ends. v1's dialog launcher is not affected.
+
+**Claude Code keyboard shortcuts** (`modv2-keys`) adds the v2 mod's `ctrl+x` shortcuts, which open
+the inbox pane, the launcher, and a numbered session or resident. It needs Headless mode. The daemon
+answers `keyboardShortcuts` with the flag's state at registration and on every inbox read, so the
+pane follows a toggle on its next poll. While it is off the mod's
+shortcut commands say so and run nothing, and the pane draws no keycaps and keeps Running in its
+most recently changed order. A command reads the
+flag again when it runs, so a toggle applies to the next keypress.
 
 **Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them
@@ -253,6 +276,13 @@ Two brakes remain outside this registry:
 
 This exception does not change the rule for any other flag.
 
+### Voice practice ships behind the voice flag alone
+
+The operator chose to ship [voice practice](voice.md#voice-practice) gated only by `voice`, with no
+preview flag of its own. It is a tour of voice and has nothing to show without it: it is listed,
+routable and startable exactly while `voice` is on, and its practice agents can always be stopped.
+This exception does not change the rule for any other feature.
+
 A session reaches settings through MCP only after the operator turns on **Allow sessions to
 access Mission Control settings** in **Settings > Trust** in the desktop app. Trust starts off
 when there is no saved choice.
@@ -267,18 +297,27 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
+| `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
+| `outcome-ledger` | preview | The outcome ledger's completion write (one `task_outcomes` row per task completion, from both writers of `done`), the durable `session_retro_corrections` signal and its 180-day startup prune, the retro report route (`POST /mcp/retros/outcome`, behind `report_retro_outcome`), and `GET /api/outcomes`, `GET /api/outcomes/:id` and `GET /api/lessons`. Off, nothing is written, the routes answer 404, and completion behaves as before. Not gated: the schema 121 and 122 migrations that create the empty tables, the `report_retro_outcome` tool and its launch grant, the retro skill's reporting step, and the review id on a waited `request_plan_decisions` result | [Outcome ledger](outcome-ledger.md) |
 | `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
+| `inbox-launch-failures` | preview | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start (preview)](attention-and-alerts.md#did-not-start-preview) |
+| `session-scoped-skills` | preview | The private per-session skill folder for Claude, Pi and Gemini CLI sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Gemini CLI's private `GEMINI_CLI_HOME` with a real `.gemini/skills` on both runtimes; and the required-skill gate's per-session answer. Off, no folder is made and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills-preview) |
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
+| `lease-owned-slot-state` | preview | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, and **Rebuild layer** with each slot's layer in Settings > Worktrees. On, it takes precedence over `pooled-ignored-sweep` for native slots; disposable Git checkouts keep the sweep. Off, native slots follow the sweep and stored layer records are kept | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) |
 | `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
+| `modv2-launcher` | preview | The v2 mod's first menu (`offerLauncher` for a `launcherMenu` client), the registration answer's `launcherMenu`, and with it the mod's `start_dispatch` tool | [The v2 mod's launcher](headless-mode.md) |
+| `modv2-keys` | preview | The v2 mod's `ctrl+x` shortcut commands, the pane's keycaps and launch order, and the registration answer's `keyboardShortcuts` | [Keyboard shortcuts](headless-mode.md) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
-| `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, and the Setup panel's Voice family. A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
+| `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice family, and [voice practice](voice.md#voice-practice) (`#/voice/practice`, its tour rows and its start route; its stop route stays open). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
 | `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
 | `voice-first-preview-hold` | preview | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
+| `editable-intent` | preview | The session detail's **Intent** tab and its Shift+I key, the Goal line as a link to it, the Foreman drawer's short intent summary, `GET` and `PUT /api/sessions/:id/intent`, `mctl`'s `GET` and `POST /dispatch/tasks/:taskId/intent` (also behind `headless-mode`), the intent notice an edit or revert sends, and an operator's **Accept intent as is** recording the operator-confirmed version. Off, the tab, key and routes are gone, the drawer and Goal line are as they were, and accept records nothing new. Not gated: the schema 127 migration, the change log written for every objective change, and `intentEditedAt` on a task whose prompt is edited | [The Intent tab (preview)](sessions.md#the-intent-tab-preview) |
+| `gemini-integration` | preview | Exposes Google Gemini CLI across Setup (`gemini-cli`, plus `agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini CLI sessions on the terminal runtime or the embedded Agent SDK runtime (`gemini --acp`), which is the default once the flag is on. On, it also registers Mission Control's MCP server in Gemini CLI when **Install Claude integrations** runs and the `gemini` CLI is installed, offers the `gemini-mcp-trust` Setup row, offers Gemini as an Ensemble candidate and as a Resident harness (with its global MCP servers in the Resident catalog), and links enabled skills into `~/.gemini/skills`. Off, Gemini is hidden from new-selection controls, refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, nothing is registered with Gemini CLI, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.
 `e2e/specs/feature-flags.spec.ts` covers the shipped rows, and
@@ -304,6 +343,9 @@ in every open window.
 Settings > Reports is what the guidance route answers, a muted agent's row and to read count go
 and its next report raises no notification, Unmute brings the row back, Mark all read clears what
 was listed, and a notification raised before a mute still opens its report.
+`e2e/specs/intent-tab-edit.spec.ts` checks the `editable-intent` preview: the Intent tab second,
+an edit tagged **your click**, the session's **Intent notice**, a classifier amendment tagged
+**no click** and reverted, and no tab with the flag off.
 `e2e/specs/voice-flag-and-settings.spec.ts` checks the `voice` row, its Settings category and Setup
 family, and the voice state reaching the mode line. `e2e/specs/voice-call-sign.spec.ts` and
 `e2e/specs/voice-reference-name.spec.ts` check that the Call sign and Reference name fields appear

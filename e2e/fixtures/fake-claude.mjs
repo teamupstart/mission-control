@@ -32,7 +32,7 @@ import { tmpdir } from "node:os";
  * None of those frames carry conversation text to the browser. The dashboard reads the
  * transcript from a FILE, re-derived on every poll by `resolveTranscriptPath`:
  *
- *     ~/.claude/projects/<cwd with every "/" and "." replaced by "-">/<session_id>.jsonl
+ *     ~/.claude/projects/<cwd with every character outside [a-zA-Z0-9] replaced by "-">/<session_id>.jsonl
  *
  * So a fake that only wrote to stdout would produce a live, idle, correctly-modelled card
  * with a permanently empty conversation. Writing that file is half of what this does.
@@ -907,6 +907,22 @@ function headlessAnswer(prompt) {
         goal: "Ship the steering context feature", focus: objective,
         reason: "The human deferred a step while its harness is broken" });
     }
+    // An amendment that keeps the current objective as its prefix: the classifier's own change
+    // to the intent, with no click, which the Intent tab logs and offers to revert.
+    if (objective.includes("E2E_AMEND_EXTEND")) {
+      const current = prompt.match(/## Current durable objective\n([\s\S]*?)\n\n## /)?.[1]?.trim() || "Complete the e2e task";
+      const amended = `${current} and its changelog`;
+      return JSON.stringify({ relationship: "amend", objective: amended, goal: amended,
+        focus: "Add the changelog", reason: "The human added the changelog to the deliverable" });
+    }
+    // Steering that keeps the current objective. Paired with a handoff restriction such as
+    // "Do not open a PR." in the same turn, the refiner adds the operator's hold to the intent
+    // itself: a change with no click whose revert would lift that hold.
+    if (objective.includes("E2E_STEER_KEEP")) {
+      const current = prompt.match(/## Current durable objective\n([\s\S]*?)\n\n## /)?.[1]?.trim() || "Complete the e2e task";
+      return JSON.stringify({ relationship: "steer", objective: current, goal: current,
+        focus: "Keep going", reason: "The human steered without changing the deliverable" });
+    }
     // A pick between offered options, misread as an amendment whose objective does not keep
     // the current one as its prefix: the shape that used to latch a session's goal for good.
     if (objective.includes("E2E_AMEND_SHRINK")) {
@@ -1035,7 +1051,10 @@ function runSession() {
 
 // --- the transcript file the dashboard actually renders -------------------------------
 
-const projectDir = join(homedir(), ".claude", "projects", process.cwd().replace(/[/.]/g, "-"));
+// Claude's own encoding (every non-alphanumeric to `-`), spelled out here rather than imported
+// from `claudeProjectDir`: this stands in for Claude, so it must not agree with the daemon's
+// helper by construction. Claude's 200-character cut never applies to a fixture's cwd.
+const projectDir = join(homedir(), ".claude", "projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
 mkdirSync(projectDir, { recursive: true });
 const transcriptPath = join(projectDir, `${SESSION_ID}.jsonl`);
 // Created eagerly: `resolveTranscriptPath` returns null for a path that does not exist yet,
@@ -1105,6 +1124,30 @@ function appendQueuedCommand(prompt) {
       attachment: { type: "queued_command", commandMode: "prompt", origin: null, prompt, timestamp },
     })}\n`,
   );
+}
+
+/**
+ * The records Claude Code writes between a request and its final when the model runs two
+ * tools at once and a hook reports back, in the CLI's own shapes: each tool result hangs
+ * off its own `tool_use` record, the later-finishing result is written last, and a
+ * scaffolding attachment continues the parent chain. Returns the record the final follows.
+ */
+function appendParallelChecks(parentUuid) {
+  const tool = (id, command, parent) => appendTurn("assistant",
+    [{ type: "tool_use", id, name: "Bash", input: { command } }], { parentUuid: parent }, { stop_reason: "tool_use" });
+  const result = (id, source) => appendTurn("user", [{ type: "tool_result", tool_use_id: id, content: "ok" }],
+    { parentUuid: source, sourceToolAssistantUUID: source, toolUseResult: { stdout: "ok" } });
+  const lint = tool("toolu_parallel_lint", "npm run lint", parentUuid);
+  const typecheck = tool("toolu_parallel_typecheck", "npm run typecheck", lint);
+  result("toolu_parallel_typecheck", typecheck);
+  const finishedLast = result("toolu_parallel_lint", lint);
+  turn += 1;
+  const attachment = `attachment-${turn}`;
+  appendFileSync(transcriptPath, `${JSON.stringify({
+    type: "attachment", uuid: attachment, parentUuid: finishedLast, isSidechain: false, userType: "external",
+    timestamp: new Date().toISOString(), attachment: { type: "edited_text_file", filename: "README.md", snippet: "" },
+  })}\n`);
+  return attachment;
 }
 
 // --- the control protocol -------------------------------------------------------------
@@ -2314,8 +2357,13 @@ rl.on("line", (line) => {
       return;
     }
     if (prompt.includes("spoken adapter probe")) {
+      const finalRecord = workProbe ? { parentUuid: userId } : {};
+      const parallelChecks = workProbe && prompt.includes("with parallel checks");
       beginHeldTurn(import("./spoken-reply-probe.mjs").then(({ probeFinal, stdioBridge }) =>
-        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))), { stop_reason: "end_turn" }, workProbe ? { parentUuid: userId } : {});
+        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))).then((text) => {
+        if (parallelChecks) finalRecord.parentUuid = appendParallelChecks(userId);
+        return text;
+      }), { stop_reason: "end_turn" }, finalRecord);
       return;
     }
     if (prompt.startsWith("Show the fixture receipt example")) {

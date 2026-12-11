@@ -37,6 +37,7 @@ const CONFIG: LlmConfig = {
   runner: "",
   claudeTransport: "",
   codexTransport: "",
+  geminiTransport: "",
   models: {},
   runners: {},
 };
@@ -46,6 +47,7 @@ function status(over: Partial<LlmStatus> = {}): LlmStatus {
     runner: { id: "claude", source: "default", unknown: null },
     claudeTransport: "print",
     codexTransport: "exec",
+    geminiTransport: "headless",
     models: Object.fromEntries(
       LLM_JOB_IDS.map((job) => [
         job,
@@ -300,8 +302,8 @@ test("an empty box advertises the model the daemon RESOLVED, not the shipped fal
   );
 });
 
-test("a shipped default says so, so an empty box is never mistaken for an unset one", () => {
-  assert.match(render(), /Shipped default\./);
+test("an inherited default is identified in the model source note", () => {
+  assert.match(render(), /class="foreman-model-source">Default model\.<\/p>/);
 });
 
 test("a config override renders in the box and explains nothing further", () => {
@@ -317,14 +319,60 @@ test("a config override renders in the box and explains nothing further", () => 
   assert.match(html, /value="claude-sonnet-5"/);
 });
 
-test("Task kinds lead the page and there is no app-wide provider selector", () => {
+test("Task kinds lead the page, and the default provider sits with the jobs it governs", () => {
   const html = render();
+  const jobs = html.indexOf('data-anchor="models/jobs"');
   assert.ok(
-    html.indexOf('data-anchor="models/task-kinds"') < html.indexOf('data-anchor="models/jobs"'),
+    html.indexOf('data-anchor="models/task-kinds"') < jobs,
     "Task kinds should be the first configurable group",
   );
+  const picker = html.indexOf('aria-label="Default provider"');
+  assert.ok(picker > jobs, "the default provider is inside the Background jobs group");
+  assert.ok(
+    picker < html.indexOf("<table", jobs),
+    "and above the rows that inherit it",
+  );
   assert.doesNotMatch(html, /name="llm-runner"/);
-  assert.doesNotMatch(html, /data-anchor="models\/provider"/);
+});
+
+test("the default provider names what Default resolves to and offers every live provider", () => {
+  const select = decoded(sliceSelect(render(), "Default provider"));
+  assert.match(select, /<option value="" selected="">Default - Claude Code<\/option>/);
+  assert.match(select, /<option value="codex">Codex<\/option>/);
+  assert.doesNotMatch(select, /value="gemini"/, "a preview provider is not offered while its flag is off");
+});
+
+test("a stored default provider is selected, and an environment one is said to be outranked", () => {
+  const chosen = decoded(render({
+    config: { ...CONFIG, runner: "codex" },
+    status: status({ runner: { id: "codex", source: "config", unknown: null } }),
+  }));
+  assert.match(sliceSelect(chosen, "Default provider"), /<option value="codex" selected="">/);
+  assert.match(chosen, /Running as: Codex/);
+
+  const env = decoded(render({
+    status: status({ runner: { id: "codex", source: "env", unknown: null } }),
+  }));
+  assert.match(env, /From MISSION_LLM_RUNNER in the daemon's environment\. Choosing a provider here outranks it\./);
+});
+
+test("a saved Gemini default whose flag is off stays selected and says what runs instead", () => {
+  const html = decoded(render({
+    config: { ...CONFIG, runner: "gemini" },
+    status: status({
+      runner: { id: "claude", source: "default", unknown: "gemini" },
+      runners: [
+        { id: "claude", label: "Claude Code" },
+        { id: "codex", label: "Codex" },
+        { id: "gemini", label: "Gemini", available: false },
+      ],
+    }),
+  }));
+  assert.match(sliceSelect(html, "Default provider"), /<option value="gemini" selected="">Gemini<\/option>/);
+  assert.match(
+    html,
+    /"gemini" is turned off by its preview feature flag, so every Inherit row is running on Claude Code instead\./,
+  );
 });
 
 test("with no answer from the daemon, the panel says so rather than showing defaults as fact", () => {

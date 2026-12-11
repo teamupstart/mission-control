@@ -5,7 +5,18 @@ import { INSPECTOR_MODEL_SPEC, inspectorEffortShown } from "@shared/inspector.ts
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { liveLlmJobIds, LLM_JOB_SPECS } from "@shared/llm-jobs.ts";
 import type { LlmJobId } from "@shared/llm-jobs.ts";
-import type { ResolvedLlmRunner } from "@shared/llm.ts";
+import {
+  GEMINI_TRANSPORT_ENV_VAR,
+  GEMINI_TRANSPORTS,
+  isGeminiTransport,
+  isLlmRunnerId,
+  LLM_RUNNER_ENV_VAR,
+  pickableLlmProviders,
+  unreadableLlmProviderReason,
+} from "@shared/llm.ts";
+import type { GeminiTransport, LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { Tooltip } from "./Tooltip.tsx";
 import type { ForemanConfigPatch, InspectorConfigPatch } from "@shared/protocol.ts";
 import type { ForemanState } from "../useForeman.ts";
 import type { InspectorState } from "../useInspector.ts";
@@ -122,6 +133,20 @@ export function LlmSettingsPanel({
           leave that row alone. Changing a row's OWN provider works the other way and sends that
           row's model back to Inherit, unless the new provider offers the same id.
         </p>
+        <AppWideProviderField
+          stored={config?.runner ?? ""}
+          resolved={status?.runner}
+          providers={runners}
+          geminiEnabled={resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, flags)}
+          disabled={!config}
+          onCommit={async (runner) => {
+            await update({ runner });
+            // Foreman's roles and the Inspector's review inherit this too, but live behind
+            // their own hooks; re-read them so their Inherit rows name the new provider now
+            // rather than a poll interval later.
+            await Promise.all([foreman.refresh(), inspector.refresh()]);
+          }}
+        />
         <SettingsMatrix
           caption="Background jobs, and what each one runs on"
           columns={columns}
@@ -185,6 +210,15 @@ export function LlmSettingsPanel({
       <InspectorModelGroup
         inspector={inspector} providers={runners} appWide={status?.runner}
       />
+
+      {resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, flags) && (
+        <GeminiTransportGroup
+          stored={config?.geminiTransport ?? ""}
+          resolved={status?.geminiTransport}
+          disabled={!config}
+          onCommit={(geminiTransport) => void update({ geminiTransport })}
+        />
+      )}
 
       <p className="settings-hint llm-elsewhere">
         A Persona's model, and an Ensemble judge's, stay on the Persona - there is one per row
@@ -280,7 +314,7 @@ function ForemanModelsGroup({
             note: unreadableGroup
               ? (
                 <span className="settings-matrix-reset">
-                  {`"${unreadableGroup}" is not a provider this build has, so Foreman's roles are inheriting the app-wide one instead.`}
+                  {`${unreadableLlmProviderReason(unreadableGroup)}, so Foreman's roles are inheriting the app-wide one instead.`}
                 </span>
               )
               : undefined,
@@ -403,6 +437,129 @@ function InspectorModelGroup({
         ]}
       />
       {error && <p className="settings-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+/**
+ * The app-wide provider: what every row on this page that says Inherit runs on, unless a
+ * group in between (Foreman's All roles) has chosen. "Default" stores nothing and follows
+ * `MISSION_LLM_RUNNER`, then the shipped default; a provider chosen here outranks the
+ * environment. A preview provider is offered only while its flag is on, and a saved one stays
+ * selected (with a note) while it is off, so turning the flag back on restores it untouched.
+ */
+function AppWideProviderField({
+  stored,
+  resolved,
+  providers,
+  geminiEnabled,
+  disabled,
+  onCommit,
+}: {
+  stored: string;
+  resolved: ResolvedLlmRunner | undefined;
+  providers: LlmProviderView[];
+  geminiEnabled: boolean;
+  disabled: boolean;
+  onCommit: (next: LlmRunnerId | "") => Promise<void>;
+}): React.JSX.Element {
+  const trimmed = stored.trim();
+  const selected = isLlmRunnerId(trimmed) ? trimmed : "";
+  const pickable = pickableLlmProviders(providers, geminiEnabled, trimmed);
+  const labelOf = (id: string | undefined): string =>
+    providers.find((provider) => provider.id === id)?.label ?? id ?? "";
+  const running = resolved ? labelOf(resolved.id) : null;
+  return (
+    <div className="llm-app-wide-provider">
+      <label className="persona-chip-field">
+        <span>Default provider</span>
+        <Tooltip label={`What every Inherit row runs on. Default follows ${LLM_RUNNER_ENV_VAR}, then Claude Code; a provider chosen here outranks the environment.`}>
+          <select
+            aria-label="Default provider"
+            className="field-input"
+            value={selected}
+            disabled={disabled}
+            onChange={(event) => {
+              const next = event.target.value;
+              void onCommit(isLlmRunnerId(next) ? next : "");
+            }}
+          >
+            <option value="">Default{running && !selected ? ` - ${running}` : ""}</option>
+            {pickable.map((provider) => (
+              <option key={provider.id} value={provider.id}>{provider.label}</option>
+            ))}
+          </select>
+        </Tooltip>
+      </label>
+      {resolved?.unknown ? (
+        <p className="settings-matrix-reset">
+          {`${unreadableLlmProviderReason(resolved.unknown)}, so every Inherit row is running on ${running} instead.`}
+        </p>
+      ) : resolved?.source === "env" ? (
+        <p className="settings-hint">{`From ${LLM_RUNNER_ENV_VAR} in the daemon's environment. Choosing a provider here outranks it.`}</p>
+      ) : null}
+      {running && <p className="settings-hint">Running as: {running}</p>}
+    </div>
+  );
+}
+
+const GEMINI_TRANSPORT_LABEL: Record<GeminiTransport, string> = {
+  headless: "Gemini CLI (headless)",
+  sdk: "Gen AI SDK",
+};
+
+/**
+ * How a call that runs on Gemini reaches it: the operator's own `gemini` CLI, or the Gen AI
+ * SDK in-process. One control for every row above that resolves to Gemini, shown only while
+ * the `gemini-integration` preview flag is on. The stored value survives the flag being
+ * turned off; this is simply not drawn then, because nothing runs on Gemini.
+ */
+function GeminiTransportGroup({
+  stored,
+  resolved,
+  disabled,
+  onCommit,
+}: {
+  /** The saved choice, or "" to follow `MISSION_GEMINI_TRANSPORT` and then the default. */
+  stored: string;
+  /** What the daemon will use, or undefined until it answers. */
+  resolved: GeminiTransport | undefined;
+  disabled: boolean;
+  onCommit: (next: GeminiTransport | "") => void;
+}): React.JSX.Element {
+  const selected = isGeminiTransport(stored) ? stored : "";
+  return (
+    <div className="foreman-models" data-anchor="models/gemini-transport">
+      <p className="settings-group-label">Gemini transport</p>
+      <p className="settings-hint foreman-models-hint">
+        How any call above that runs on Gemini reaches it. The Gemini CLI uses its own sign-in,
+        with every tool switched off. The Gen AI SDK needs <code>GEMINI_API_KEY</code> (or Vertex
+        AI settings) in Mission Control's environment, and in return validates structured replies
+        and accepts image evidence.
+      </p>
+      <label className="persona-chip-field">
+        <span>Transport</span>
+        <Tooltip label={`How calls on Gemini are made. Default follows ${GEMINI_TRANSPORT_ENV_VAR}, then the Gemini CLI.`}>
+          <select
+            aria-label="Gemini transport"
+            className="field-input"
+            value={selected}
+            disabled={disabled}
+            onChange={(event) => {
+              const next = event.target.value;
+              onCommit(isGeminiTransport(next) ? next : "");
+            }}
+          >
+            <option value="">Default{resolved && !selected ? ` - ${GEMINI_TRANSPORT_LABEL[resolved]}` : ""}</option>
+            {GEMINI_TRANSPORTS.map((transport) => (
+              <option key={transport} value={transport}>{GEMINI_TRANSPORT_LABEL[transport]}</option>
+            ))}
+          </select>
+        </Tooltip>
+      </label>
+      {resolved && (
+        <p className="settings-hint">Running as: {GEMINI_TRANSPORT_LABEL[resolved]}</p>
+      )}
     </div>
   );
 }

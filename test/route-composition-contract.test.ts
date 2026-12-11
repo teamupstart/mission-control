@@ -50,6 +50,7 @@ const keepAwakeStub = { status: () => KEEP_AWAKE_STATUS } as unknown as KeepAwak
 const INVENTORY = { pools: [], orphans: [], legacy: [] };
 const worktreeOperationsStub = {
   inventory: async () => INVENTORY,
+  leftoverInventory: async () => null,
 } as unknown as WorktreeOperationsService;
 
 /** Call through an untyped view, to reach shapes the signature already rejects. */

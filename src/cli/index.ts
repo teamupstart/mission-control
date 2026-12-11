@@ -27,5 +27,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     io.stderr(`mctl: unknown command ${name}\n${usageText()}`);
     return 2;
   }
+  // `mctl <command> --help` answers for every command here, so no command has to parse it. Only a
+  // lone help argument counts: anything after the command name otherwise belongs to the command.
+  if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
+    io.stdout(`usage: ${command.usage}\n\n${command.summary}\n`);
+    return 0;
+  }
   return command.run(rest, io);
 }

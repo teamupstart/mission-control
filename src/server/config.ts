@@ -181,6 +181,16 @@ export function mcpServerPath(): string {
 }
 
 /**
+ * The bundled voice practice agent (`dist/server/voice-practice-agent.mjs`): the scripted
+ * player the Agent SDK runtime starts in place of `claude` for a practice task. Here beside
+ * `mcpServerPath()` for the same bundling reason, and overridable as it is
+ * (`MISSION_VOICE_PRACTICE_AGENT`), so a test can start a fixture player without a build.
+ */
+export function voicePracticeAgentPath(): string {
+  return envVar("VOICE_PRACTICE_AGENT") ?? fileURLToPath(new URL("../../dist/server/voice-practice-agent.mjs", import.meta.url));
+}
+
+/**
  * The bundled Codex hook bridge (`dist/satellites/codex-hook.mjs`) - the command a
  * dispatched Codex session's `-c hooks.*` overrides invoke.
  *
@@ -192,6 +202,15 @@ export function mcpServerPath(): string {
  */
 export function codexHookPath(): string {
   return envVar("CODEX_HOOK") ?? fileURLToPath(new URL("../../dist/satellites/codex-hook.mjs", import.meta.url));
+}
+
+/**
+ * The bundled Gemini hook bridge (`dist/satellites/gemini-hook.mjs`) - the command a
+ * dispatched Gemini session's launch-scoped `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` invokes.
+ * Resolved here beside `codexHookPath()` so `import.meta.url` matches the collapsed daemon bundle.
+ */
+export function geminiHookPath(): string {
+  return envVar("GEMINI_HOOK") ?? fileURLToPath(new URL("../../dist/satellites/gemini-hook.mjs", import.meta.url));
 }
 
 export { resumeGuardPath } from "./resume-guard-path.ts";

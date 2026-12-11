@@ -187,7 +187,8 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
       await modal.getByRole("radio", { name: "Keep current Goal" }).check();
       await modal.getByRole("button", { name: /^Submit/ }).click();
       await expect(modal.getByRole("heading", { name: "Amend this session's Goal?" })).toHaveCount(0);
-      await expect(modal.getByText("Nothing to answer", { exact: true })).toBeVisible();
+      // That submit left nothing at all in the inbox, so it closes.
+      await expect(modal).toBeHidden();
       expect(await api(daemon, `/api/reviews/${declinedId}`)).toMatchObject({
         status: "answered", resolvedBy: "human", selections: [{ selected: ["decline"] }],
       });

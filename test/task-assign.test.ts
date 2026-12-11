@@ -26,6 +26,7 @@ const shapingFlags = await import("../src/server/feature-flags/index.ts");
 const { currentShaping, SHAPING_SECTION_PREAMBLE } = await import("../src/shared/shaping.ts");
 const { getTaskShapingText } = await import("../src/server/db.ts");
 const workUnitHandOver = await import("../src/server/terminal-launch-work-units.ts");
+const { onAchievementSignal } = await import("../src/server/achievements/signals.ts");
 
 /** Every git fixture this file built, removed together - they are whole checkouts. */
 const roots: string[] = [];
@@ -414,6 +415,39 @@ test("an unnamed task handed to a running agent takes a distinct call sign in th
     assert.notEqual(sign, firstChoice, "the name claimed while typing was not taken");
     assert.equal(namesSoundAlike(sign, firstChoice), false, "never heard as a name claimed before the commit");
     assert.equal(r.getTask(id)!.callSign, sign, "the Registry holds the stored name");
+  }
+});
+
+test("Shelved for later: a backlog task handed to a running agent is the moment; a refused hand-over and a tour's own task are not", async () => {
+  const heard: unknown[] = [];
+  const stop = onAchievementSignal((signal) => heard.push(signal));
+  try {
+    const refused = setupInRepo("mission-assign-shelved-refused-");
+    refused.r.upsertTask(mkTask({ id: "refused", repoRoot: refused.clone }));
+    const notTyped = await refused.tasks.assign("refused", refused.sessionId, {
+      paneReady,
+      reset: cleanReset,
+      inject: async () => ({ ok: false, pasted: false, submitVerified: false, error: "the pane went away" }),
+    });
+    assert.equal(notTyped.ok, false);
+    const tour = setupInRepo("mission-assign-shelved-tour-");
+    tour.r.upsertTask(mkTask({ id: "tour", repoRoot: tour.clone, labels: ["tour-demo"] }));
+    const tourAssign = await tour.tasks.assign("tour", tour.sessionId, {
+      paneReady, reset: cleanReset, inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+    });
+    assert.equal(tourAssign.ok, true, tourAssign.ok ? undefined : tourAssign.error);
+    assert.deepEqual(heard, [], "a hand-over that never reached the agent, and a tour's own task");
+
+    const shelved = setupInRepo("mission-assign-shelved-");
+    shelved.r.upsertTask(mkTask({ id: "shelved", repoRoot: shelved.clone }));
+    const handed = await shelved.tasks.assign("shelved", shelved.sessionId, {
+      paneReady, reset: cleanReset, inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+    });
+    assert.equal(handed.ok, true, handed.ok ? undefined : handed.error);
+    assert.equal(shelved.r.getTask("shelved")?.status, "running");
+    assert.deepEqual(heard, [{ type: "achieved", key: "shelved-for-later" }]);
+  } finally {
+    stop();
   }
 });
 

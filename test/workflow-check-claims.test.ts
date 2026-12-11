@@ -13,7 +13,7 @@ import type {
 } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView } from "../src/shared/workflow.ts";
 import type { LlmRunner, LlmRunnerId } from "../src/shared/llm.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
 import { CHECK_WORKTREES_DIR } from "../src/server/config.ts";
 import { verifyPinnedBase } from "../src/server/dispatcher.ts";
@@ -871,6 +871,7 @@ const policy = () => ({
   retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
   checksEnabled: true,
   skipPassedJudges: true,
+  autoTrustRepos: false,
 });
 
 const catalog = (slot: WorkflowCheckSlot): WorkflowCommandView => ({
@@ -1651,6 +1652,74 @@ test("a refused observation quarantine returns the unused reservation and preser
   assert.equal(leaseRows.listLive().length, 0);
 });
 
+// ---- #2088: a check command that reinstalls its dependencies -------------------------------
+
+/**
+ * The sweep's real budget is 250,000 visits or 30 seconds per pass, which a 141,000-file
+ * `yarn install --immutable` plus its `.yarn` cache exhausts. The same shape is reproduced at a
+ * test's scale by giving the sweep a 2,000-visit budget.
+ */
+function reinstallBudget() {
+  let visited = 0;
+  return (visits = 1) => {
+    visited += visits;
+    if (visited > 2_000) throw new Error("Ignored entry inventory exceeded its observation budget");
+  };
+}
+
+/** The check's own Command: installs a node_modules tree and a .yarn cache, then exits 0. */
+const REINSTALLING_CHECK = [process.execPath, "-e", `
+  const fs = require("node:fs");
+  for (let d = 0; d < 20; d++) {
+    fs.mkdirSync("node_modules/pkg-" + d, { recursive: true });
+    for (let f = 0; f < 100; f++) fs.writeFileSync("node_modules/pkg-" + d + "/f" + f + ".js", "");
+  }
+  fs.mkdirSync(".yarn/cache", { recursive: true });
+  for (let f = 0; f < 3000; f++) fs.writeFileSync(".yarn/cache/pkg-" + f + ".zip", "zip");
+  console.log("installed");
+`];
+
+function reinstallingCheck(t: TestContext, leaseOwned: boolean) {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, leaseOwned);
+  const { origin, clone } = repository(`mission-check-reinstall-${leaseOwned ? "on" : "off"}-`);
+  writeFileSync(join(origin, ".gitignore"), "deps/\nnode_modules/\n.yarn/\n");
+  writeFileSync(join(origin, "package.json"), "{}");
+  gitIn(origin, "add", ".gitignore", "package.json");
+  gitIn(origin, "commit", "-qm", "a yarn workspace");
+  gitIn(clone, "fetch", "-q", "origin");
+  const sha = gitIn(clone, "rev-parse", "origin/main");
+  const manager = worktrees(null, steps(() => ok).runClaimStep, true, { sweepObservation: { createBudget: reinstallBudget } });
+  const runtime = new CheckRuntime(checkLeases(manager), { leaseStore: leaseRows, timeoutMs: 60_000 });
+  const run = () => runtime.executorFor(attempt())({ slot: "test", repoRoot: clone, headSha: sha, workingSubpath: "", command: REINSTALLING_CHECK });
+  return { manager, run };
+}
+
+test("#2088 reproduction: with the flag off, a passing check that reinstalls its dependencies is withheld and its slot quarantined", async (t) => {
+  const { manager, run } = reinstallingCheck(t, false);
+  const checked = await run();
+  assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
+  assert.match("reason" in checked ? String(checked.reason) : "",
+    /ran and exited 0, but its result is withheld because its pooled worktree could not be accounted for: .*exceeded its observation budget/);
+  const [slot] = manager.store.slots();
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot?.quarantineCategory, "observation");
+});
+
+test("#2088 fixed: with Lease-owned slot state on, the same check passes and returns its slot on every retry", async (t) => {
+  const { manager, run } = reinstallingCheck(t, true);
+  for (const retry of [1, 2, 3]) {
+    const checked = await run();
+    assert.equal(checked.kind, "exited", `retry ${retry}: ${JSON.stringify(checked)}`);
+    assert.equal(checked.kind === "exited" && checked.exitCode, 0);
+    const [slot] = manager.store.slots();
+    assert.equal(slot?.state, "available", `retry ${retry}`);
+    assert.equal(slot?.quarantineReason, null);
+    assert.equal(existsSync(join(slot!.path, "node_modules")), false);
+    assert.equal(existsSync(join(slot!.path, ".yarn")), false);
+  }
+});
+
 async function targetCommitCheck(t: TestContext, scenario: "enforce" | "report-only" | "report-only-before-reset" | "incomplete" | "selective-clean") {
   overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone } = repository("mission-check-sweep-");
@@ -1800,7 +1869,7 @@ test("report-only check acquisition reports outgoing debris and releases the res
   });
   assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
   assert.equal(checked.started, false);
-  assert.match(checked.reason, /Report-only sweep found ignored residue\. Check deferred/);
+  assert.match(checked.reason, /Report-only sweep found ignored residue\. Slot not used/);
   const prefix = "[worktrees] ";
   const manifests = log.mock.calls.map(call => call.arguments[0])
     .filter(line => typeof line === "string" && line.startsWith(prefix))

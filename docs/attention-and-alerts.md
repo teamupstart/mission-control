@@ -9,9 +9,10 @@ obligation:
    **Open dossier**. Nothing else in that run moves until it is answered.
 2. **Questions from agents** - every pending [review](sessions.md#review-channel-mcp), grouped by the
    session that raised it and **answered right here**: the same card the per-session review
-   modal draws, diff/plan/question and option menus included. A checkout path in a question links
-   here exactly as it does in that modal: clicking it closes the inbox and opens the file in the
-   session's Files tab, and the question stays pending. A member of an ensemble carries
+   modal draws, diff/plan/question and option menus included. A checkout path in a question, or a
+   link to a mock-up in a plan or decisions form, links here exactly as it does in that modal:
+   clicking it closes the inbox and opens the file in the session's Files tab, previewed when it is
+   an HTML page or an image, and the question stays pending. A member of an ensemble carries
    its run context on the header line - *Best of N "Fix the parser" - candidate 3 of 5* - so
    whoever answers can tell they are steering one competitor of a comparison.
 3. **Session control requests** - each request shows who asked and why.
@@ -35,7 +36,10 @@ obligation:
 8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
 9. **Stuck finalizations** - a promotion that stopped on an error.
-10. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+10. **Did not start** - a dispatch that did not start, with the `inbox-launch-failures` preview on.
+   See [Did not start (preview)](#did-not-start-preview). These rows are counted by the top bar's
+   **did not start**, never in **to answer**.
+11. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -145,6 +149,11 @@ nothing waits on it.
   the inbox does not clear it; Mission
   Control records only when you first opened it, with no visible count. A report row has no
   **Dismiss**: one of those is how it leaves.
+- **Mark read** is an open report's default action. It leads the card's one row of controls as
+  the primary button, followed by **Send reply** (or **Start a follow-up task**), with **Mute** at
+  the far end. Press **Cmd+Enter** (**Ctrl+Enter** also works) anywhere in the inbox but the reply
+  box to mark the selected report read: it leaves the list and the next row opens, as described
+  in [Moving on](#unified-split-inbox). Marking the last thing in the inbox read closes it.
 - An agent that posts again with `replaces` set to its earlier report's id replaces it: the inbox
   shows only the latest, with a note such as **updated 2 times**, and it keeps the first report's
   place in the queue. Reports posted without `replaces` stack.
@@ -156,7 +165,10 @@ nothing waits on it.
 An open report offers the answer its agent can take now, read from the live sessions and resident
 runs:
 
-- **The agent is running.** A reply box with **Send reply**. The reply is delivered through the
+- **The agent is running.** Use **Send reply**, or press **Cmd+Enter** (**Ctrl+Enter** also
+  works) while typing in the reply box. In the box the shortcut belongs to the reply: it sends
+  what you wrote, does nothing while the box is empty, and never marks the report read instead.
+  Plain Enter adds a line in the reply box. The reply is delivered through the
   session's outbox as your own message, exactly like one typed in the composer: queued behind a
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
   report it answers and restates it, then gives your words:
@@ -165,12 +177,13 @@ runs:
   agent replaces the report while you are writing, the new version takes its place on screen
   and keeps your words; a reply to a version that was replaced or already read is refused. A
   session that cannot take the message refuses it, and the report stays in **to read**. A
-  resident's reply goes to whichever run of that resident is up now.
+  resident's reply goes to whichever run of that resident is up now. In the inbox a reply moves
+  on to the next row like any other submit; see [Moving on](#unified-split-inbox).
 - **A resident that is not running.** The card says "Steve isn't running" and that you can launch
   it again from the Residents drawer. That is text, not a control.
 - **A standard session that has ended.** A box with **Start a follow-up task**, which stays
   disabled until you write what the follow-up should do: a follow-up task is never filed without
-  your instructions. It files a new task in the repository the report recorded, with your words
+  your instructions. **Cmd+Enter** in its box starts it, as in a reply box. It files a new task in the repository the report recorded, with your words
   followed by the report as its
   intent, and dispatches it. When the report's own task can still be found, the follow-up keeps
   its harness and model, and its kind if that is a shipping kind (ship, bugfix or document;
@@ -244,6 +257,20 @@ section and the **to read** figure as they were. A mute stops only later notific
 
 **Mute** has the spoken form "Steve, mute reports". **Mark all read** names no agent, so it is
 click-only.
+
+### Replies (preview)
+
+With the **Voice replies in the inbox** preview (`voice-inbox-replies`) on, the written reply to a
+voice request that was not fully spoken is filed under **Replies**, directly before **Reports**.
+Like reports, Replies are something to read: one row per agent, agents in the order of their
+oldest Reply, each counted in the neutral **to read** figure and never in **need you**. In the
+split inbox each Reply is its own entry under the **To read** tab. Opening one shows the written
+reply with **Mark read**, **Play** and **Mute <name>'s replies**. Mark read is how a Reply leaves;
+it has no Dismiss. A Replies mute hides that agent's Replies without marking them read, and a
+report mute never hides a Reply. Under the inbox categories preview they are their own
+**Replies** category. Replies raise no notification. See
+[Replies in the inbox](voice.md#replies-in-the-inbox-preview) for when a reply files, Play, and
+how long its text is kept.
 
 ### Stuck rows
 
@@ -337,8 +364,17 @@ and **2 of 2**, and each report is its own row with a dot while it is unread. Th
 opens in the pane with its card and controls, so answering, **Mark read**, **Accept**, **Nudge** and the rest work exactly as described above.
 
 - **Moving on.** When the open row is settled and leaves the list (you answered it, accepted it,
-  marked it read or dismissed it), the row after it opens on its own and the pane says so. With
-  nothing after it, the row before it opens.
+  marked it read or dismissed it), the row below it opens on its own and the pane says so. When
+  it was the last row, the row at the top of the list opens. Both refer to the list on the
+  selected tab. When the row was the last one its tab listed and other rows remain, such as a
+  report after the last question on **To answer**, the inbox switches to **All** and opens the top
+  row there.
+- **Submitting never closes the inbox early.** Submitting the open row with **Cmd+Enter**
+  (**Ctrl+Enter** also works) or with its own button (**Send answer**, **Submit**, **Submit &
+  chat**, **Approve**, **Send reply**, **Start a follow-up task**, or a report's **Mark read**) moves on as above while anything is left, reports and
+  snoozed rows included. Only a submit that leaves nothing at all closes the inbox. A question
+  moved to chat is settled here like any other answer: the inbox does not leave for the
+  conversation, as the review modal does.
 - **Moving around.** Click a row, or press **J** for the next row and **K** for the previous one
   (not while typing in a field). The arrow keys move through the list when it has focus.
   **Previous** and **Next** in the pane do the same, and **Up next** lists the next two rows.
@@ -372,6 +408,11 @@ opens in the pane with its card and controls, so answering, **Mark read**, **Acc
 
 Nothing is stored by the split view itself. `e2e/specs/inbox-split.spec.ts` covers selecting,
 moving on after an answer and a **Mark read**, **J**, the tabs and the narrow layout.
+`e2e/specs/inbox-submit-moves-on.spec.ts` covers **Cmd+Enter** and **Send reply** moving on,
+wrapping at the end, switching to **All** from an emptied tab, and closing only when nothing is left.
+`e2e/specs/inbox-report-mark-read-default.spec.ts` covers **Cmd+Enter** marking the selected
+report read and opening the next one, from the list row or the pane, while the reply box keeps the
+shortcut for its reply.
 
 ### Dismiss a row without resolving it
 
@@ -474,6 +515,36 @@ from its report card, stops its notifications. Its reports stay listed in the in
 tab and in the Inbox mark's neutral unread-reports badge; use the Reports category or a report's
 **Dismiss** to take them out.
 
+### Did not start (preview)
+
+With the `inbox-launch-failures` [preview](feature-flags.md#shipped-flags) on, every open
+[launch failure](dispatch-and-backlog.md#when-a-dispatch-does-not-start) is also a row in the
+**Did not start** section, after **Stuck finalizations**. Attempts of the same work that failed
+for the same reason share one row, as they share one tile. Each row names the task, its kind and
+the phase it stopped in, prints the whole reason, says how many attempts failed that way and how
+long ago the last one did, and says what Mission Control will do next:
+
+- **Back in Backlog**: it starts again on its next dispatch.
+- **Did not start** with nothing kept: nothing retries it until you press **Retry** (or, for a
+  resident, **Launch again**).
+- **Session kept** or **worktree kept**: nothing retries it, because a retry would reclaim the
+  worktree the agent may still be using or discard the kept checkout. Open the session, or look at
+  the checkout, before you retry or cancel the task.
+
+The row carries the same **Retry**, **Launch again**, **Open profile**, **Open**, **Report bug**
+and **Dismiss** buttons as the board, plus **Show**, which closes the inbox and shows the failure
+on the board. **Dismiss** dismisses the launch failure itself, so the row, the board tile and
+**did not start** clear together, and the task keeps its reason. The inbox's own dismissal store
+is not used. Inbox categories do not filter these rows, and they are listed even while your inbox
+dismissals are still loading.
+
+A row is never counted in **to answer** or the Inbox mark, because **did not start** already
+counts it, and it is listed under the inbox's **All** tab only, never **To answer**. The inbox header adds **N did not start** instead. With the preview on, clicking
+**did not start** in the top bar opens the inbox on the newest failure's row instead of the board.
+With the preview off, the inbox and **did not start** are unchanged.
+`e2e/specs/inbox-launch-failures.spec.ts` covers a real failed dispatch reaching the row and
+Dismiss clearing the row and the top bar figure.
+
 ### Inbox in the title bar (preview)
 
 With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, the title bar ends in an
@@ -520,6 +591,10 @@ way into an ask opens the Inbox on that ask:
 
 Without the preview, these routes open the session's review queue. A Board card's ask flags open
 it too; before, they were labels only.
+
+An Inbox opened while it is held lists no question yet. Once it can be read, it selects the item
+that open asked for, as if it had just opened. If you picked a row or a tab in the meantime, your
+choice stays.
 
 **Focus.** At full width, the selected row takes focus and scrolls into view. When the Inbox is
 narrow enough that the selected item fills it, the item pane takes focus instead. With nothing to
@@ -849,6 +924,14 @@ of sentences written by Haiku over what actually happened, a deterministic rollu
 beneath it ("1 stuck · 3 finished"), and the per-event lines with what needs you
 first. Repeats coalesce, so a session that finished twice is one line with a count,
 not two notifications. A quiet window produces nothing at all.
+
+With the [Achievements](achievements.md) preview on, achievements earned while you were away are
+lines in the same card, before the event lines, and no celebration follows: a level reached leads
+on a gold band, the rollup gains "2 achievements · 1 level", and **Open achievements** opens your
+track. Unlike the rest of the digest these lines are not read once: the daemon rebuilds them from
+the achievements store on every read until a dashboard has shown them, so a lost response or a
+restart never loses them, and a dashboard opened after you came back still shows them (see
+[Celebrations](achievements.md#celebrations)).
 
 Away state lives in the daemon, not the browser, so it survives closing the tab -
 which is the case it exists for. The digest is read once; a refresh won't re-announce

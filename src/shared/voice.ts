@@ -10,6 +10,8 @@
 import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
+import type { HeardCaptureMode } from "./voice-heard-log.ts";
+import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 
@@ -32,6 +34,13 @@ export const VOICE_FIRST_PREVIEW_HOLD_FLAG = "voice-first-preview-hold" as const
  * plausible, and leaves everything else dropped. Routes that work with it off never change.
  */
 export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
+
+/**
+ * The preview flag for filling the focused card without a call sign. With a question or plan
+ * card focused in the dashboard, unnamed speech that no agent's name claims answers that card,
+ * as "reply, ..." does. Speech that starts with a call sign is unchanged.
+ */
+export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
 
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
@@ -94,6 +103,23 @@ export type DirectAnswerScope = (typeof DIRECT_ANSWER_SCOPES)[number];
 export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
 export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
 
+/**
+ * When a reply to a voice request is filed in the inbox's Replies section
+ * (`voice-inbox-replies`): only when it was not fully spoken, or every time.
+ */
+export const REPLY_FILING_MODES = ["unspoken", "always"] as const;
+export type ReplyFilingMode = (typeof REPLY_FILING_MODES)[number];
+
+/**
+ * Which requests can file a Reply: those delivered by voice; those plus typed requests whose start
+ * or final line was spoken; or every delivered operator request with a confirmed final.
+ */
+export const REPLY_SCOPES = ["voice", "voice-and-cued", "all"] as const;
+export type ReplyScope = (typeof REPLY_SCOPES)[number];
+
+/** How many whole days a Reply's stored text is kept, counted from filing, handled or not. */
+export const REPLY_RETENTION_DAYS = { min: 1, max: 30, default: 7 } as const;
+
 const spokenReplyFields = {
   workStarted: z.boolean(),
   completionAcknowledgment: z.boolean(),
@@ -103,6 +129,17 @@ const spokenReplyFields = {
   inboxQuestions: z.boolean(),
   reports: z.boolean(),
   privateAnnouncements: z.boolean(),
+  /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
+  sayCallSign: z.boolean(),
+  /**
+   * While a call is detected, keep every line a session or resident would speak in the held list
+   * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
+   * spoken during a call either way.
+   */
+  holdDuringCalls: z.boolean(),
+  replyFiling: z.enum(REPLY_FILING_MODES),
+  replyScope: z.enum(REPLY_SCOPES),
+  replyRetentionDays: z.int().min(REPLY_RETENTION_DAYS.min).max(REPLY_RETENTION_DAYS.max),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
@@ -113,6 +150,11 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   inboxQuestions: spokenReplyFields.inboxQuestions.default(true),
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
+  sayCallSign: spokenReplyFields.sayCallSign.default(false),
+  holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
+  replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
+  replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
+  replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
@@ -169,6 +211,18 @@ export const VoiceConfigSchema = z.object({
   whenUnsure: z.enum(VOICE_WHEN_UNSURE).default("show"),
   /** Whether speech may fill a plan-decision form. Voice stays on elsewhere when this is off. */
   planFormsByVoice: z.boolean().default(true),
+  /**
+   * "Bring Mission Control forward": a voice focus may take focus from another app. Off, the
+   * conversation is prepared behind it and a notice says to switch (plan D6).
+   */
+  focusBringsForward: z.boolean().default(false),
+  /** "Say who you focused": a voice focus speaks one short line in Mission Control's voice (D11). */
+  focusSpoken: z.boolean().default(true),
+  /**
+   * Whether the text of what voice heard is kept on this machine for seven days (the heard log,
+   * `src/server/voice/heard-log.ts`). Never audio. On by default: the operator asked for it.
+   */
+  heardLog: z.boolean().default(true),
   /** `built-in`, `system-default`, or a device id from a listener's hello. */
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars).default(VOICE_INPUT_DEVICE_BUILT_IN),
   /** Null means automatic: the first key present, in the order contract E fixes. */
@@ -203,6 +257,9 @@ export const VoiceConfigPatchSchema = z.object({
   spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
+  focusBringsForward: z.boolean(),
+  focusSpoken: z.boolean(),
+  heardLog: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable(),
   backend: z.enum(VOICE_BACKEND_CHOICES),
@@ -289,6 +346,25 @@ export const VoiceUiConfigPatchSchema = z.object({
 export const VOICE_MODES = ["off", "unavailable", "listening", "muted", "auto-muted", "push-to-talk", "waiting-for-key"] as const;
 export type VoiceMode = (typeof VOICE_MODES)[number];
 
+/**
+ * How speech heard in each voice mode was captured, as the heard log records it: null where voice
+ * does not capture. Keyed by every mode, so a new mode is a type error here until it is mapped.
+ */
+const HEARD_CAPTURE_MODE_BY_VOICE_MODE: Record<VoiceMode, HeardCaptureMode | null> = {
+  off: null,
+  unavailable: null,
+  listening: "always-on",
+  muted: null,
+  "auto-muted": "push-to-talk",
+  "push-to-talk": "push-to-talk",
+  "waiting-for-key": "push-to-talk",
+};
+
+/** The capture mode of speech heard in `mode`. A capture held on the key is Push-to-talk in any mode. */
+export function heardCaptureMode(mode: VoiceMode, held = false): HeardCaptureMode | null {
+  return held ? "push-to-talk" : HEARD_CAPTURE_MODE_BY_VOICE_MODE[mode];
+}
+
 export function awaitingVoiceHold(mode: VoiceMode): boolean {
   return mode === "auto-muted" || mode === "waiting-for-key";
 }
@@ -297,10 +373,50 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
-export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">, callActive: boolean): boolean {
-  return !!state.localHoldPolicy && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
-    (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
+/**
+ * Whether the shortcut may open the listener's microphone over the private pipe. Only dedicated
+ * Push-to-talk publishes a policy, and a hold there captures during a call, as a daemon-directed
+ * hold does: call auto-mute applies to Always-on alone (Settings disables its row in Push-to-talk).
+ */
+export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">): boolean {
+  return !!state.localHoldPolicy && (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
 }
+
+/**
+ * Why a dedicated Push-to-talk hold that the desktop reports down has no capture the daemon will
+ * accept: `grant` the hold's grant was withdrawn or never covered this press, `speaker` a spoken
+ * reply still holds the speaker, `listener` no listener reading is fresh enough to serve the hold,
+ * `microphone` the listener has no microphone access.
+ */
+export const VOICE_HOLD_BLOCKS = ["grant", "speaker", "listener", "microphone"] as const;
+export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
+
+/** What the indicator says during such a hold (`now`), and what Recently heard says after it (`notSent`). */
+export const VOICE_HOLD_BLOCK_TEXT: Record<VoiceHoldBlock, { now: string; notSent: string }> = {
+  grant: {
+    now: "Voice capture changed during this hold. Release and press again.",
+    notSent: "Not sent: voice capture changed during this hold, so it was not heard. Say it again.",
+  },
+  speaker: {
+    now: "Waiting for the spoken reply to stop.",
+    notSent: "Not sent: a spoken reply held the speaker for this whole hold. Say it again.",
+  },
+  listener: {
+    now: "The voice listener is not ready.",
+    notSent: "Not sent: the voice listener was not ready during this hold. Say it again.",
+  },
+  microphone: {
+    now: "The voice listener has no microphone access.",
+    notSent: "Not sent: the microphone was not available during this hold. Say it again.",
+  },
+};
+
+/**
+ * After key-up, how long the daemon waits for the listener's own outcome for a hold it could not
+ * authorize (a post or a drop report) before it records the hold as not sent itself. Open dictation
+ * extends the wait, up to the hold limit plus `VOICE_DICTATION_HANDOFF_GRACE_MS`.
+ */
+export const VOICE_HOLD_NOT_SENT_GRACE_MS = 1500;
 
 /**
  * Whether cards title agents by the names a person says to them: while Always-on listens, and in
@@ -449,13 +565,28 @@ export interface VoiceState {
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
   holdLimitMs?: number;
+  /**
+   * Present while dedicated Push-to-talk can capture over the desktop's private pipe. An older
+   * desktop requires `autoMuteDuringCalls` and withholds a hold during a call when it is on, so
+   * this build publishes it as `false` whatever is saved, and never reads it.
+   */
   localHoldPolicy?: { autoMuteDuringCalls: boolean };
   /** Present only in dedicated push-to-talk. The desktop echoes this generation on each edge. */
   pushToTalkSession?: string;
+  /**
+   * Dedicated Push-to-talk only, while the desktop reports the key down: why the daemon authorizes
+   * no capture for this press. The indicators must not say they are listening while it is set.
+   */
+  pushToTalkBlocked?: VoiceHoldBlock;
   /** Saved manual mute for Always-on, including while unavailable. */
   muted?: boolean;
   planFormsByVoice?: boolean;
   speech: VoiceSpeechState;
+  /**
+   * Spoken replies held during a call: present while the Spoken inbox announcements preview is
+   * on. The list itself is read from `GET /api/voice/held` whenever `revision` changes.
+   */
+  callHold?: CallHoldSummary;
   mode: VoiceMode;
   /** Orders mode transitions within one daemon across HTTP replies and the event stream.
    * Absent on the off state and on snapshots from older daemons. */
@@ -594,6 +725,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.localHoldPolicy?.autoMuteDuringCalls,
     state.holdLimitMs,
     state.pushToTalkSession,
+    state.pushToTalkBlocked,
     state.planFormsByVoice ?? true,
     state.reasons,
     capabilities,
@@ -609,6 +741,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     canonicalVoiceModel(state.model),
     voice && [voice.engine, voice.id], reason, job && [job.id, job.purpose, job.state, job.cardId],
     entries(catalog.neural), entries(catalog.system), canonicalVoiceModel(model), lastAudition && [lastAudition.id, lastAudition.state],
+    state.callHold ?? null,
   ]);
 }
 
@@ -660,6 +793,15 @@ export const VOICE_SPEECH_START_HEADER = "x-voice-speech-start-host-us";
 export const VOICE_FOCUS_UNCONFIRMED_HEADER = "x-voice-focus-unconfirmed";
 export const VOICE_HELD_REVISION_HEADER = "x-voice-held-revision";
 export const VOICE_DRAINING_REVISIONS_HEADER = "x-voice-draining-revisions";
+/** Directive request header: how many captures still hold dictation the daemon has not received. */
+export const VOICE_DICTATION_OPEN_HEADER = "x-voice-dictation-open";
+/** Directive request header: the sequence of that observation, so an older one never replaces a newer. */
+export const VOICE_DICTATION_SEQ_HEADER = "x-voice-dictation-seq";
+/**
+ * The longest a spoken reply waits, past the hold limit, for open dictation to be posted. A
+ * listener that stops reporting cannot hold speech back for longer.
+ */
+export const VOICE_DICTATION_HANDOFF_GRACE_MS = 30_000;
 export const VoiceListenerIdSchema = z.uuid();
 
 /** The values macOS reports for a media permission, which a Linux listener can also name. */
@@ -722,6 +864,13 @@ export const VoiceShellReportSchema = z.object({
   /** Physical key event on the same monotonic microsecond clock as the snapshot. */
   pushToTalkPressedAtHostUs: z.number().int().nonnegative().optional().catch(undefined),
   pushToTalkReleasedAtHostUs: z.number().int().nonnegative().optional().catch(undefined),
+  /**
+   * The desktop did not hand the press it reports down to the listener's private hold pipe: no
+   * listener, a closed pipe, or a shell reading that did not allow a direct hold. Sent only when
+   * true. The daemon reads it only while it publishes `localHoldPolicy`, where the listener opens a
+   * hold on that pipe alone, and an older daemon drops the unknown key.
+   */
+  pushToTalkUndelivered: z.boolean().optional().catch(undefined),
   registeredHotkey: ChordSchema.nullable().optional(),
   hotkeyError: z.object({
     reason: z.string().min(1).max(VOICE_LIMITS.reasonChars),

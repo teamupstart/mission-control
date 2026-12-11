@@ -8,6 +8,7 @@ import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { ANNOUNCED_TOURS } from "../../src/shared/protocol.ts";
 
 /**
  * Meet your residents, driven through the real dashboard against a real daemon.
@@ -23,6 +24,11 @@ const EVIDENCE = artifactsDir("residents-tour");
 const TOUR_COMMAND = /Start Meet your residents tour, command/;
 const SHEPHERD_HASH = "#/residents/builtin%3Aagent-shepherd";
 const PICKER = "Explore Mission Control";
+/**
+ * A fresh profile's record: born with every announced tour already seen. Voice practice is among
+ * them even with voice off, so a fresh profile is never told it is new.
+ */
+const FRESH = [...ANNOUNCED_TOURS];
 
 test.describe.configure({ timeout: 120_000 });
 
@@ -102,6 +108,20 @@ async function rejectAnnouncementWrites(page: Page): Promise<{
     } else await route.continue();
   });
   return { rejected, count: () => count, release: () => page.unroute("**/api/ui/config") };
+}
+
+/**
+ * Hold every read of the settings until the returned release, whichever document sends it: a page
+ * being reloaded can still send one as it goes, so the first read is not always the next window's.
+ */
+async function holdSettingsReads(page: Page): Promise<() => void> {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/ui/config", async (route) => {
+    if (route.request().method() === "GET") await released;
+    await route.continue();
+  });
+  return release;
 }
 
 /** Every `announcedTours` write this page sends to the daemon, by method and body. */
@@ -310,7 +330,7 @@ test("under Board and Console the tour borrows the drawer and gives it back", as
   expect(config.residentPlacement).toBe("fleet");
   expect(config.residentDrawerPinned).toBe(false);
   // Exit on the last stop is seeing it through, not dismissing it midway: still announced.
-  expect(config.announcedTours).toEqual(["residents"]);
+  expect(config.announcedTours).toEqual(FRESH);
   // The top bar's button still opens the dock in this placement.
   await residentsButton(page).click();
   await expect(page.getByRole("button", { name: "Manage residents" })).toBeVisible();
@@ -383,7 +403,7 @@ test("dismissing the tour midway shows it again in the next window, and seeing i
 }) => {
   // The dashboard fixture's profile: picker opted out, every tour already announced.
   const picker = page.getByRole("dialog", { name: PICKER });
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   const writes = recordAnnouncementWrites(page);
   await startFromPalette(page);
   await tourStep(page, "Agents that stay on the job").getByRole("button", { name: "Next" }).click();
@@ -396,7 +416,7 @@ test("dismissing the tour midway shows it again in the next window, and seeing i
   await expect.poll(() => owedAnnouncements(page)).toEqual(["residents"]);
   await expect.poll(() => hash(page)).toBe("#/fleet");
   expect(writes()).toEqual([]);
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   expect((await uiConfig(daemon)).showToursOnStartup).toBe(false);
   await expect(picker).toBeHidden();
 
@@ -429,7 +449,7 @@ test("dismissing the tour midway shows it again in the next window, and seeing i
   const last = tourStep(page, "Pin it open");
   await last.getByRole("button", { name: "Finish tour" }).click();
   await expect(last).toBeHidden();
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   await page.reload();
   await expectDashboardReady(page);
   await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
@@ -514,7 +534,7 @@ test("a midway dismissal in one window cannot undo another window's announcement
   // Window A never sent anything that could arrive afterwards, so the announcement stands: the
   // daemon still reads it as seen, and the next window honors the opt-out.
   expect(writes()).toEqual([]);
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   const third = await context.newPage();
   await third.goto(`${daemon.baseURL}/#/fleet`);
   await expectDashboardReady(third);
@@ -538,7 +558,7 @@ test("a midway dismissal in one window cannot undo another window's announcement
   expect(writes()).toEqual([]);
   await firstPicker.getByRole("button", { name: "Dismiss", exact: true }).click();
   expect(writes()).toEqual([]);
-  expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+  expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
 });
 
 test("a picker save still in flight cannot clear a midway dismissal made after it began", async ({
@@ -611,16 +631,7 @@ test("a startup opening that waited behind a dialog honors a debt another window
   ));
   expect((await uiConfig(daemon)).showToursOnStartup).toBe(false);
   // Hold A's settings until a dialog is open, so its startup opening has to wait behind it.
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  let holding = true;
-  await page.route("**/api/ui/config", async (route) => {
-    if (holding && route.request().method() === "GET") {
-      holding = false;
-      await held;
-    }
-    await route.continue();
-  });
+  const release = await holdSettingsReads(page);
   await page.reload();
   await expectDashboardReady(page);
   await page.keyboard.press("Meta+k");
@@ -668,16 +679,7 @@ test("a startup opening that waited behind a dialog re-reads an announcement ano
   });
   // Window A loads that record, but its settings arrive only once a dialog is open, so its
   // startup opening has to wait behind it.
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  let holding = true;
-  await page.route("**/api/ui/config", async (route) => {
-    if (holding && route.request().method() === "GET") {
-      holding = false;
-      await held;
-    }
-    await route.continue();
-  });
+  const release = await holdSettingsReads(page);
   const writes = recordAnnouncementWrites(page);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expectDashboardReady(page);
@@ -770,15 +772,23 @@ test("a re-check that was out while a dialog came and went is read again before 
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
   });
-  // Window A hydrates normally. Its pre-opening re-check is answered by the daemon at once -
-  // the tour still owed - but that answer is delivered only when the test releases it.
+  // Window A's settings answer only once its first snapshot is in, so its reads come in a fixed
+  // order: hydration, the preference refresh that snapshot deferred, then the pre-opening re-check.
+  const HYDRATION = 0;
+  const RECHECK = 2;
+  // The re-check is answered by the daemon at once - the tour still owed - but that answer is
+  // delivered only when the test releases it.
   let reads = 0;
+  let hydrate!: () => void;
+  const hydrating = new Promise<void>((resolve) => { hydrate = resolve; });
   let arrived!: () => void;
   const checking = new Promise<void>((resolve) => { arrived = resolve; });
   let release!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/ui/config", async (route) => {
-    if (route.request().method() === "GET" && reads++ === 1) {
+    const read = route.request().method() === "GET" ? reads++ : null;
+    if (read === HYDRATION) await hydrating;
+    if (read === RECHECK) {
       const answer = await route.fetch();
       arrived();
       await released;
@@ -789,6 +799,7 @@ test("a re-check that was out while a dialog came and went is read again before 
   const picker = page.getByRole("dialog", { name: PICKER });
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expectDashboardReady(page);
+  hydrate();
   await checking;
 
   // While that answer is out, a dialog opens in A, window B announces the tour and records it,
@@ -812,7 +823,7 @@ test("a re-check that was out while a dialog came and went is read again before 
   // count: A reads again, finds the tour announced, and honors the opt-out - no picker, and no
   // second announcement write.
   release();
-  await expect.poll(() => reads).toBeGreaterThan(2);
+  await expect.poll(() => reads).toBeGreaterThan(RECHECK + 1);
   await expect.poll(() => cachedAnnouncedTours(page)).toEqual(["residents"]);
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
   await expect(picker).toBeHidden();
@@ -844,6 +855,6 @@ test.describe("a fresh profile", () => {
     await expect(picker).toBeHidden();
     // Nothing was owed, so nothing was recorded.
     expect(writes()).toEqual([]);
-    expect((await uiConfig(daemon)).announcedTours).toEqual(["residents"]);
+    expect((await uiConfig(daemon)).announcedTours).toEqual(FRESH);
   });
 });

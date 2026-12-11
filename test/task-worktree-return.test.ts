@@ -1,7 +1,7 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture.ts";
@@ -9,15 +9,18 @@ import type { Task } from "../src/shared/types.ts";
 import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { tempDir } from "./temp-root.mjs";
+import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-task-return-");
 process.env.MISSION_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
+const { preserveDisposableIgnored } = await import("../src/server/worktrees/ignored-sweep.ts");
 const { disposableWorktreeCensus } = await import("../src/server/worktrees/disposable-census.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath, teardownWorktree } = await import("../src/server/dispatcher.ts");
 const { run } = await import("../src/server/util/exec.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { worktreeReturnBlocker } = await import("../src/server/git/worktree-return-safety.ts");
 const { reserveWorktreeUse } = await import("../src/server/worktrees/use-reservation.ts");
 const { reserveSessionTransfer, updateSessionTransfer } = await import("../src/server/session-transfers/store.ts");
@@ -362,6 +365,153 @@ for (const flag of ["assume-unchanged", "skip-worktree"] as const) {
     assert.match(w.row()?.lastError ?? "", /index has hidden changes/);
   });
 }
+
+test("due disposable retention preserves ignored files before removing the published checkout", async (t) => {
+  const log = t.mock.method(console, "info", () => {});
+  const w = world(t, { deps: { teardown: teardownWorktree } });
+  writeFileSync(join(w.path, ".gitignore"), "node_modules/\nprivate-notes/\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore local files");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  for (const dir of ["node_modules", "private-notes"]) mkdirSync(join(w.path, dir));
+  writeFileSync(join(w.path, "node_modules", "local-patch"), "locally patched dependency");
+  writeFileSync(join(w.path, "private-notes", "draft"), "private local work");
+  await w.observer.runPass();
+  assert.ok(existsSync(w.path), "the checkout gets its full retention window");
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), [[
+    `[worktrees] ${JSON.stringify({ event: "retention", taskId: w.task.id, outcome: "removed", blocker: null })}`,
+  ]]);
+  assert.equal(existsSync(w.path), false);
+  assert.equal(gitIn(w.primary.repoRoot, "rev-parse", w.primary.branch), gitIn(w.primary.origin, "rev-parse", w.primary.branch));
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const [batch] = readdirSync(evidence);
+  assert.ok(batch);
+  assert.equal(readFileSync(join(evidence, batch, "node_modules", "local-patch"), "utf8"), "locally patched dependency");
+  assert.equal(readFileSync(join(evidence, batch, "private-notes", "draft"), "utf8"), "private local work");
+});
+
+for (const blocker of ["flag off", "unpublished", "occupied"] as const) {
+  test(`due disposable retention leaves ignored files in place when ${blocker}`, async (t) => {
+    if (blocker === "flag off") overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
+    const log = t.mock.method(console, "info", () => {});
+    const w = world(t, { deps: { teardown: teardownWorktree } });
+    writeFileSync(join(w.path, ".gitignore"), "private-notes\n");
+    gitIn(w.path, "add", ".gitignore");
+    gitIn(w.path, "commit", "-m", "ignore local notes");
+    if (blocker !== "unpublished") gitIn(w.path, "push", "origin", w.primary.branch);
+    writeFileSync(join(w.path, "private-notes"), "local work");
+    await w.observer.runPass();
+    if (blocker === "occupied") w.state.occupancy = { status: "known", occupants: [{} as never] };
+    w.state.now += WEEK;
+    assert.deepEqual((await w.observer.runPass()).cleanups, { "validation-unknown": 1 });
+    assert.equal(readFileSync(join(w.path, "private-notes"), "utf8"), "local work");
+    assert.equal(existsSync(join(home, "worktree-ignored-evidence", w.task.id)), false);
+    const expected = blocker === "unpublished" ? "checkout has unpublished commits"
+      : blocker === "occupied" ? "a process still uses a checkout" : "checkout has uncommitted, untracked or ignored work";
+    assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), [[
+      `[worktrees] ${JSON.stringify({ event: "retention", taskId: w.task.id, outcome: "held", blocker: expected })}`,
+    ]]);
+  });
+}
+
+test("disposable retention holds the checkout when the evidence directory is indirect", async (t) => {
+  const w = world(t, { deps: { teardown: teardownWorktree } });
+  writeFileSync(join(w.path, ".gitignore"), "notes\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore notes");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  writeFileSync(join(w.path, "notes"), "keep these notes");
+  const redirect = tempDir("mission-indirect-evidence-");
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  mkdirSync(dirname(evidence), { recursive: true });
+  symlinkSync(redirect, evidence);
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { failed: 1 });
+  assert.equal(w.row()?.lastError, "ignored checkout files could not be preserved");
+  assert.equal(readFileSync(join(w.path, "notes"), "utf8"), "keep these notes");
+  assert.deepEqual(readdirSync(redirect), []);
+});
+
+test("ignored preservation keeps evidence and can retry after a partial move", async (t) => {
+  const w = world(t);
+  writeFileSync(join(w.path, "first-notes"), "first local edit");
+  writeFileSync(join(w.path, "last-notes"), "last local edit");
+  assert.equal(await preserveDisposableIgnored(w.path, ["first-notes", "missing-notes", "last-notes"], () => null),
+    "ignored checkout files could not be preserved (ENOENT)");
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const [firstBatch] = readdirSync(evidence);
+  assert.ok(firstBatch);
+  assert.equal(existsSync(join(w.path, "first-notes")), false);
+  assert.equal(readFileSync(join(evidence, firstBatch, "first-notes"), "utf8"), "first local edit");
+  assert.equal(readFileSync(join(w.path, "last-notes"), "utf8"), "last local edit");
+
+  assert.equal(await preserveDisposableIgnored(w.path, ["last-notes"], () => null), null);
+  const [retryBatch] = readdirSync(evidence).filter((batch) => batch !== firstBatch);
+  assert.ok(retryBatch);
+  assert.equal(existsSync(join(w.path, "last-notes")), false);
+  assert.equal(readFileSync(join(evidence, retryBatch, "last-notes"), "utf8"), "last local edit");
+  assert.equal(readFileSync(join(evidence, firstBatch, "first-notes"), "utf8"), "first local edit");
+});
+
+for (const nested of [false, true]) test(`disposable retention holds new children under an ignored ${nested ? "nested repository" : "directory"}`, async (t) => {
+  let inProvider = false;
+  const w = world(t, { deps: {
+    occupancy: async (paths) => {
+      if (inProvider) writeFileSync(join(w.path, "cache", "new"), "late local work");
+      return new Map(paths.map((path) => [path, { status: "known", occupants: [] }]));
+    },
+    teardown: async (...args) => {
+      inProvider = true;
+      await teardownWorktree(...args);
+    },
+  } });
+  writeFileSync(join(w.path, ".gitignore"), "cache/\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore cache");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  mkdirSync(join(w.path, "cache"));
+  if (nested) gitIn(join(w.path, "cache"), "init", "-q");
+  writeFileSync(join(w.path, "cache", "old"), "existing local work");
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { failed: 1 });
+  assert.equal(w.row()?.lastError, "checkout ignored work changed during cleanup");
+  assert.equal(readFileSync(join(w.path, "cache", "new"), "utf8"), "late local work");
+  assert.equal(readFileSync(join(w.path, "cache", "old"), "utf8"), "existing local work");
+  assert.equal(existsSync(join(home, "worktree-ignored-evidence", w.task.id)), false);
+});
+
+test("disposable retention rechecks for ignored files after preservation", async (t) => {
+  let providerReads = 0;
+  let inProvider = false;
+  const w = world(t, { deps: {
+    occupancy: async (paths) => {
+      if (inProvider && ++providerReads === 2) writeFileSync(join(w.path, "late-notes"), "work arrived after the sweep");
+      return new Map(paths.map((path) => [path, { status: "known", occupants: [] }]));
+    },
+    teardown: async (...args) => {
+      inProvider = true;
+      await teardownWorktree(...args);
+    },
+  } });
+  writeFileSync(join(w.path, ".gitignore"), "*-notes\n");
+  gitIn(w.path, "add", ".gitignore");
+  gitIn(w.path, "commit", "-m", "ignore notes");
+  gitIn(w.path, "push", "origin", w.primary.branch);
+  writeFileSync(join(w.path, "initial-notes"), "work from before the sweep");
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { failed: 1 });
+  assert.match(w.row()?.lastError ?? "", /ignored work/);
+  assert.equal(readFileSync(join(w.path, "late-notes"), "utf8"), "work arrived after the sweep");
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const [batch] = readdirSync(evidence);
+  assert.ok(batch);
+  assert.equal(readFileSync(join(evidence, batch, "initial-notes"), "utf8"), "work from before the sweep");
+});
 
 test("a provider reset refuses ignored data created during the final occupancy scan", async (t) => {
   let inProvider = false;

@@ -769,8 +769,23 @@ than briefly missed, ends it sooner: a terminal session left out of discovery fo
 its eight-second exit linger, or a session that ends for good, is evicted, and eviction orphans
 its binding. The run is blocked straight away (**session gone**), and the action then blocks as
 `session_lost` because the binding no longer names its session. Neither the automatic re-check
-nor **Check the action again** applies there, because both need an active binding. Reattach the
-workflow to a live session or cancel the run.
+nor **Check the action again** applies there, because both need an active binding. To resume
+the run, open **Bind workflow** on a live session in the same checkout, with the same agent, and
+choose **Reattach only**. The run then waits at `reattached_resubmit_required` and offers its next
+round. Otherwise cancel it. The run page and the resubmit refusal both name this way out. A
+step the session already did by hand, such as opening the pull request, is seen by that next
+round's evidence and its Pull Request action, so it is not lost.
+
+An instruction the session positively **refused** was never typed: its driver or pane turned the
+write away. The action blocks as `delivery_refused`, and a restart never sends it again on its
+own, because nobody re-authorized the write. The run's next move is **Send the action again**,
+offered through `retry`. The Deliveries tab's **Retry** does the same. Both re-arm the same packet,
+return the action to waiting and send the packet once, spending no repair round. They are offered
+on a Live binding, while it still names the session and conversation the packet was addressed
+to. A write
+that may have landed is **Delivery uncertain** instead, and is never offered this way. A refusal
+caused by the daemon itself stopping is not a refusal at all; see
+[Live repair delivery](#live-repair-delivery-and-foreman-completion).
 
 The re-check follows the binding, not the conversation. When the session the binding names is
 running again in the same conversation, Mission Control checks the action again by itself. So
@@ -1299,7 +1314,9 @@ The steering log consumes accepted revisions from the Goal pipeline, whose autho
 suppresses daemon-delivered prompt echoes before they enter the pending queue. A later human
 retype remains an accepted instruction even if the transcript still labels the earlier delivery
 as automation. Accepted pending revisions and recorded steering survive restarts. Amendments,
-replacements and unclear instructions are not steering. No historical steering is backfilled.
+replacements and an unclear instruction that pauses wrap-up are not steering. An unclear instruction
+judged while a newer one is already waiting is [kept as steering](sessions.md#goal). No historical
+steering is backfilled.
 
 Creating a run also CLASSIFIES the ask it just froze, in the same transaction, so no run can
 exist without a verdict. The verdict is one of `automation` (the ask matches a payload Mission
@@ -1916,6 +1933,13 @@ result envelope with the normal verdict parser. An incomplete fence or an envelo
 with unparseable result text leaves the final call unspent.
 An unparseable legacy record with no evidence of clipping keeps its original generic retry.
 Every new reply must pass frozen-manifest validation.
+
+Direct Claude SDK Persona reviews allow three turns with built-in tools disabled. If the SDK
+reports that the turn limit was reached, the attempt records `persona_turn_limit` and the SDK
+diagnostic. A frozen review with a correction available retries once with an instruction to
+answer directly, if it fits the prompt. If the limit still prevents a verdict, the workflow follows the Persona's failure edge with no model verdict. Session
+feedback identifies the incomplete review so the next round can use a smaller scope or a
+different Persona model.
 
 A host that sleeps mid-call does not spend that budget. Model call timeouts count only time the
 host was awake, so a Mac that idle-sleeps on battery no longer times a call out on the next wake.
@@ -3017,6 +3041,17 @@ pre-write refusal can be retried explicitly; a lost or possibly-landed write bec
 mark it delivered or type the required confirmation to discard it and create a new repair
 round.
 
+A write that the daemon's own shutdown cuts off is neither. From the moment the daemon starts
+to stop, no packet begins a write, including one whose claim came just before the stop. A send
+already in flight that the stopping driver then turns away goes back to **Prepared**, with a
+`delivery_interrupted` event, instead of being recorded as refused. A refusal the pane or a
+delivery guard makes during shutdown is still a refusal. A Deliveries retry asked for while the
+daemon is stopping is refused before anything is recorded, so the same request works after the
+restart. The next daemon's startup recovery offers that prepared packet once,
+through the same consent gates, so a run interrupted mid-delivery resumes without operator
+action. A write that may have landed before the process exited still becomes **Delivery
+uncertain** and waits for you.
+
 A completed review can continue to own the author's CI turns on the primary checkout. When
 the confirmed Pull Request action includes CI follow-through, a pending check observation
 can extend its handoff by one consecutive generation. Each claim verifies the action's own
@@ -3026,6 +3061,17 @@ commit ID before the checkout probe and again when it spends the handoff. A diff
 commit starts a fresh review even if it has the same tree. Another pending observation
 can extend the handoff again. A passing observation spends the final handoff. An explicit
 **Run again** starts a separate review.
+
+The author's idle after End belongs to the completed publication while the session's intent is
+still the run's frozen intent, or that intent has advanced only by recorded steering. Steering
+never changes acceptance criteria, so a message such as "I bypassed what was blocking you",
+typed while the run is in flight or after it publishes, does not make unchanged accepted content
+earn a second review. The objective version must still match, and every later revision must be in
+the durable steering log. An amendment, a replacement, or an unclear instruction that paused
+wrap-up has no steering row, so it breaks that run and starts a fresh review, even when steering
+follows it. An unclear instruction judged while a newer one was already waiting is
+[kept as steering](sessions.md#goal), and counts like any other steering. A pruned note proves
+nothing either.
 
 Without an Inspector head, the published head comes from the completed Pull Request action. That
 action completes on adoption and keeps the head the adoption ledger held at that moment. The
@@ -3714,7 +3760,9 @@ processed, the stage pauses for operator action even when its exhaustion policy 
 Submission capture records whether local review is enabled. When the preview, Inspector or
 local review is off, the stage skips with a note. An enabled stage blocks for operator action
 if the repository lacks Commands permission, the submitted worktree is unavailable, the
-provider fails, the diff is oversized, or findings cannot be retained.
+provider fails, the diff is oversized, or findings cannot be retained. When the provider refuses
+the login the review copied, the stage reads the login again and retries the review once before
+it asks you to sign in; see [provider sign-in](repository-review-workloads.md#provider-sign-in).
 
 ### Local review replaces the GitHub round
 

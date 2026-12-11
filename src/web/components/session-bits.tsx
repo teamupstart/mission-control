@@ -1451,7 +1451,17 @@ export function ScheduleOriginRailMark({
  * status line. Distinct from `.activity`, the ticker ("running Bash"): what it is FOR versus
  * what it is doing this second, so the goal reads as primary text and the ticker stays muted.
  */
-export function GoalLine({ session }: { session: Session }): React.JSX.Element | null {
+export function GoalLine({
+  session,
+  onOpen,
+}: {
+  session: Session;
+  /**
+   * Opens the session's Intent tab (`editable-intent` preview). Given, the line is a button
+   * that goes there and its paused-state hint names the tab; absent, it is unchanged.
+   */
+  onOpen?: () => void;
+}): React.JSX.Element | null {
   const unsupported = GOAL_UNSUPPORTED[session.agent];
   if (unsupported) {
     return (
@@ -1465,8 +1475,11 @@ export function GoalLine({ session }: { session: Session }): React.JSX.Element |
     (session.goal.resolvedPromptRevision ?? 0) < (session.goal.promptRevision ?? 0);
   const unclear = session.goal.relationship === "unclear";
   const stateClass = resolving ? "resolving" : unclear ? "unclear" : session.goal.source ?? "heuristic";
-  // Both paused states name their exit, which lives in the Foreman drawer.
-  const exit = "Open Foreman intent to accept the objective as is.";
+  // Both paused states name their exit: the Intent tab when the line opens it, otherwise
+  // the Foreman drawer.
+  const exit = onOpen
+    ? "Open the Intent tab to accept the intent as is."
+    : "Open Foreman intent to accept the objective as is.";
   const detail = resolving
     ? `${session.goal.text} (reconciling the latest instruction with this objective) ${exit}`
     : unclear
@@ -1476,7 +1489,15 @@ export function GoalLine({ session }: { session: Session }): React.JSX.Element |
         : session.goal.text;
   return (
     <Tooltip label={detail}>
-      <p className={`goal goal-${stateClass}`}>{session.goal.text}</p>
+      <p className={`goal goal-${stateClass}`}>
+        {onOpen ? (
+          <button type="button" className="goal-open" aria-label={`Open intent: ${session.goal.text}`} onClick={onOpen}>
+            {session.goal.text}
+          </button>
+        ) : (
+          session.goal.text
+        )}
+      </p>
     </Tooltip>
   );
 }
@@ -2092,7 +2113,7 @@ export function CostChip({ cost }: { cost: SessionCost | null }): React.JSX.Elem
           ? `${fmtUsd(cost.costUsd)} API-equivalent estimate - ${compactTokens(cost.input)} uncached input, ` +
             `${compactTokens(cost.cacheRead)} cached input, ${compactTokens(cost.cacheWrite)} cache write, ` +
             `${compactTokens(cost.output)} output${cost.reasoningOutput ? ` (${compactTokens(cost.reasoningOutput)} reasoning, already included)` : ""}.\n` +
-            `Model: ${models}. Pricing: ${versions}. Calculated by Mission Control; not ChatGPT plan spend or an invoice.`
+            `Model: ${models}. Pricing: ${versions}. Calculated by Mission Control; not subscription-plan spend or an invoice.`
           : `${fmtUsd(cost.costUsd)} API-equivalent estimate - ${compactTokens(tokensIn)} in / ` +
             `${compactTokens(cost.output)} out.\nCalculated by Claude Code; not subscription-plan spend or an invoice.`
       }

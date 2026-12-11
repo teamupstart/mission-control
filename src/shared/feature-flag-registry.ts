@@ -1,10 +1,25 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
+/**
+ * The one owner of the modv2 launcher's id: the first menu a fresh Claude Code session shows,
+ * and the `start_dispatch` tool, in the modv2 plugin. The daemon offers the menu, and tells the
+ * plugin it may register the tool, only while it is on. See `docs/headless-mode.md`.
+ */
+export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
+/**
+ * The one owner of the modv2 keyboard shortcuts' id: the `ctrl+x` chords that open the pane, the
+ * launcher, and a numbered session or resident, in the modv2 plugin. The daemon reports it in the
+ * registration answer (`keyboardShortcuts`). See `docs/headless-mode.md`.
+ */
+export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
+
+/** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 
@@ -29,9 +44,29 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const DEFERRED_CRITERION_FLAG_ID = "deferred-workflow-criterion" as const;
 
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
+/**
+ * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
+ * routes, `mctl`'s intent door and the intent notice. The change log records either way. See
+ * `docs/sessions.md#the-intent-tab-preview`.
+ */
+export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+/**
+ * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
+ * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
+ * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
+ */
+export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
+
+/**
+ * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
+ * previews removing, worktree directories, registrations and pool folders no owner holds.
+ * See `docs/worktrees-and-checks.md#leftover-checkouts-preview`.
+ */
+export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
 /**
  * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
@@ -40,9 +75,53 @@ export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
  */
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 
+/**
+ * The one owner of the inbox's Did not start preview: one inbox row per open launch failure,
+ * saying why it did not start and what Mission Control will do next. See
+ * `docs/attention-and-alerts.md#did-not-start-preview`.
+ */
+export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
+
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
+/**
+ * The one owner of the Gemini CLI and SDK preview's id. Persisted schemas and registries
+ * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
+ * dispatches, Setup checks, and dashboard pickers gate on this flag live.
+ */
+export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
+
+/**
+ * The one owner of the Achievements preview's id. The daemon's tracker, `GET /api/achievements`
+ * and the dashboard's achievements store gate on it. See `docs/achievements.md`.
+ */
+export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
+
+/**
+ * The one owner of the Outcome ledger preview's id. Gates the completion write, the durable
+ * retro-correction signal, the retro report route and the read routes;
+ * `src/shared/outcome-ledger.ts` re-exports it for the FR-05 contract. See
+ * `docs/outcome-ledger.md`.
+ */
+export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
+
+/**
+ * The one owner of the Session-scoped skills preview's id. While it is on, a Claude, Pi or
+ * Gemini CLI session Mission Control launches or resumes receives the enabled skills from its own
+ * private folder (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links,
+ * which stay as they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ */
+export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: SESSION_SCOPED_SKILLS_FLAG_ID,
+    label: "Session-scoped skills",
+    description: "Give each Claude, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change how skills reach sessions.",
+    keywords: ["skills", "session", "claude", "pi", "gemini", "add-dir", "global", "private folder"],
+  },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
     label: "Inbox in the title bar",
@@ -50,6 +129,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["inbox", "badge", "title bar", "questions"],
+  },
+  {
+    id: INBOX_LAUNCH_FAILURES_FLAG_ID,
+    label: "Did not start in the inbox",
+    description: "List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,
@@ -74,6 +161,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can authorize a change to the human Goal.",
     keywords: ["goal", "relay", "amendment", "session control"],
+  },
+  {
+    id: EDITABLE_INTENT_FLAG_ID,
+    label: "Editable intent",
+    description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on editing the intent sessions are judged against.",
+    keywords: ["intent", "goal", "objective", "history", "foreman"],
   },
   {
     id: ENTERPRISE_PACKAGES_FLAG,
@@ -128,6 +223,22 @@ export const FEATURE_FLAGS = [
     keywords: ["workflow", "deployment", "evidence", "follow-up"],
   },
   {
+    id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
+    label: "Lease-owned slot state",
+    description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
+    stage: "preview",
+    sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
+    keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
+  },
+  {
+    id: LEFTOVER_CHECKOUTS_FLAG_ID,
+    label: "Leftover checkouts",
+    description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
+    stage: "preview",
+    sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
+    keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
+  },
+  {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",
     description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",
@@ -176,6 +287,24 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
+  },
+  {
+    id: MODV2_LAUNCHER_FLAG_ID,
+    label: "Claude Code launcher",
+    description:
+      "Shows a menu of Mission Control tasks when a Claude Code session starts, and lets Claude start one you ask for after you confirm it. Needs Headless mode and the mission-controller plugin.",
+    stage: "preview",
+    sessionSetting: "Changes how terminal sessions dispatch work.",
+    keywords: ["launcher", "menu", "terminal", "claude code", "dispatch", "plugin"],
+  },
+  {
+    id: MODV2_KEYS_FLAG_ID,
+    label: "Claude Code keyboard shortcuts",
+    description:
+      "Adds ctrl+x shortcuts to Claude Code that open the inbox pane, the launcher, and a running session or resident by its number. Needs Headless mode and the mission-controller plugin.",
+    stage: "preview",
+    sessionSetting: "Changes how terminal sessions open Mission Control work.",
+    keywords: ["keyboard", "shortcuts", "keybindings", "terminal", "claude code", "plugin", "sessions", "residents"],
   },
   {
     id: "task-shaping",
@@ -227,12 +356,25 @@ export const FEATURE_FLAGS = [
     id: VOICE_PREFIX_RECOVERY_FLAG,
     label: "Voice prefix recovery",
     description:
-      "When a stray word comes before the call sign, look past it: \"Um, Steve, check the build.\" goes to Steve. " +
-      "When the word might be part of the sentence, such as a cough heard as \"The\", the card asks who it is for " +
-      "instead. Speech that only mentions a name stays unrouted, and routes that already work never change.",
+      "Look for the call sign in the first five words, not only the first: \"Yeah. Sidekick, check the build.\" goes to " +
+      "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
+      "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
+      "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
     stage: "preview",
     sessionSetting: "read-write",
-    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name"],
+    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
+      "first five words", "phantom", "push-to-talk", "who is this for"],
+  },
+  {
+    id: VOICE_CARD_FILL_FLAG,
+    label: "Voice card fill without a name",
+    description:
+      "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
+      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
+      "Starting with a call sign still sends a message to that agent.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,
@@ -242,6 +384,41 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: VOICE_INBOX_REPLIES_FLAG,
+    label: "Voice replies in the inbox",
+    description:
+      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, " +
+      "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
+      "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
+    keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play"],
+  },
+  {
+    id: ACHIEVEMENTS_FLAG_ID,
+    label: "Achievements",
+    description: "Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["achievements", "levels", "goals", "progress"],
+  },
+  {
+    id: OUTCOME_LEDGER_FLAG_ID,
+    label: "Outcome ledger",
+    description: "Record a learning outcome for every finished task, for headless mode and other harnesses to read.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change whether task outcomes are recorded.",
+    keywords: ["ledger", "retro", "lesson", "outcome", "learning"],
+  },
+  {
+    id: GEMINI_INTEGRATION_FLAG_ID,
+    label: "Gemini CLI and SDK",
+    description: "Enable Google Gemini CLI sessions across Setup, Harnesses, Dispatch, and backlog pickers.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Gemini CLI integration.",
+    keywords: ["gemini", "google", "harness", "agent", "sdk", "cli"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

@@ -27,12 +27,17 @@ import { PERSONA_WORKLOAD_PROMPT_CHARS } from "../src/shared/repository-access.t
 import { REVIEW_LIMITS } from "../src/shared/review.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { HostSuspendClock } from "../src/server/host-suspend.ts";
+import { deferred } from "./helpers/deferred.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 import { withProcessEnv } from "./helpers/process-env.ts";
 
 const home = tempDir("mission-workflow-engine-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // A directory for the one test that needs a real one, kept OUTSIDE the state dir. The daemon
 // owns what lives under `MISSION_HOME` and sweeps parts of it at startup; a test's stand-in
@@ -247,7 +252,7 @@ test("concurrent provider-neutral Personas share one snapshot and Join aggregate
 
   let active = 0;
   let maxActive = 0;
-  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [] };
+  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [], gemini: [] };
   const runner = (id: LlmRunnerId): LlmRunner => ({
     id,
     label: id,
@@ -1022,6 +1027,96 @@ test("provider retry delays double through the sixty second cap", async () => {
   }
 });
 
+test("a turn-limited persona can return a verdict on its bounded correction", async () => {
+  const store = seedSubmission("turn-limit-correction", providerRetryGraph);
+  let calls = 0;
+  const runner = providerRetryRunner(async prompt => {
+    if (++calls === 1) throw new ProviderFailure("error_max_turns", null, "turn_limit");
+    assert.match(prompt, /prior call reached its turn limit/);
+    return JSON.stringify({ verdict: "pass", confidence: 1, summary: "Reviewed",
+      approvalDetails: { reason: "Intent is met", evidence: [] } });
+  });
+  const engine = providerRetryEngine(store, runner, Date.now);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-turn-limit-correction");
+    await waitFor(() => store.getRun("run-turn-limit-correction")?.status === "completed");
+    assert.deepEqual(personaCallCodes("run-turn-limit-correction"), ["persona_turn_limit", null]);
+  } finally {
+    await engine.stop();
+  }
+});
+
+for (const outcome of ["pass", "turn_limit", "already_exhausted"] as const)
+test(`restart preserves the turn-limit budget, frozen evidence and diagnostic: ${outcome}`, async () => {
+  const id = `turn-limit-restart-${outcome}`;
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const artifact = { id: "txt_frozen_review", ordinal: 0, displayName: "review.txt", caption: "Review evidence",
+    repositoryScope: "repo-01" as const, mimeType: "text/plain" as const, bytes: 2, content: "ok",
+    sha256: createHash("sha256").update("ok").digest("hex"), availability: "retained" as const, createdAt: 1, prunedAt: null };
+  const frozen = { ...context, evidence: { ...context.evidence, artifacts: [artifact] } };
+  const store = seedSubmission(id, providerRetryGraph, frozen);
+  seedPinnedTextArtifact(store, submissionId, artifact);
+  const inactive = new WorkflowEngine(store);
+  inactive.activateSubmission(submissionId);
+  const attempt = store.latestAttemptForNode(submissionId, "p")!;
+  store.claimAttempt(attempt.id, "claude", "fake", 4);
+  const replacement = { ...frozen.evidence, artifacts: [{ ...artifact, id: "txt_replacement_review" }] };
+  store.updateSubmissionCapture(submissionId, { context: workflowJson({ ...frozen, evidence: replacement }), evidence: workflowJson(replacement) }, 5);
+  const diagnostic = "Claude Agent SDK error_max_turns: Reached maximum number of turns (3)";
+  const spent = outcome === "already_exhausted" ? 2 : 1;
+  for (let number = 1; number <= spent; number++) {
+    const callId = `${id}-${number}`;
+    store.insertLlmCall({ id: callId, runId, submissionId, nodeAttemptId: attempt.id,
+      purpose: "persona_review", runner: "claude", model: "fake", attempt: number, state: "running",
+      startedAt: number + 5, finishedAt: null, durationMs: null, inputBytes: 100, outputBytes: 0, costUsd: null, errorCode: null });
+    store.finishLlmCall(callId, "failed", 0, "persona_turn_limit", number + 6, `${diagnostic} on call ${number}`);
+  }
+  const prompts: string[] = [];
+  const engine = providerRetryEngine(store, providerRetryRunner(async prompt => {
+    prompts.push(prompt);
+    if (outcome === "turn_limit") throw new ProviderFailure(`${diagnostic} on call 2`, null, "turn_limit");
+    return JSON.stringify({ verdict: "pass", confidence: 1, summary: "Reviewed",
+      approvalDetails: { reason: "Intent is met", evidence: [] } });
+  }), Date.now);
+  engine.start();
+  try {
+    await waitFor(() => store.getRun(runId)?.status === (outcome === "pass" ? "completed" : "waiting_for_session"));
+    assert.equal(prompts.length, 2 - spent);
+    for (const prompt of prompts) {
+      assert.match(prompt, /prior call reached its turn limit/);
+      assert.match(prompt, /txt_frozen_review/);
+      assert.doesNotMatch(prompt, /txt_replacement_review/);
+    }
+    assert.deepEqual(personaCallCodes(runId), ["persona_turn_limit", outcome === "pass" ? null : "persona_turn_limit"]);
+    if (outcome !== "pass") assert.ok(store.latestAttemptForNode(submissionId, "p")?.error?.includes(`${diagnostic} on call 2`));
+  } finally {
+    await engine.stop();
+  }
+});
+
+test("a turn-limited persona leaves its verdict absent and the round follows its failure edge", async () => {
+  const store = seedSubmission("turn-limit", providerRetryGraph);
+  const runner = providerRetryRunner(async () => {
+    throw new ProviderFailure("Claude Agent SDK error_max_turns: Reached maximum number of turns (3)", null, "turn_limit");
+  });
+  const engine = providerRetryEngine(store, runner, Date.now);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-turn-limit");
+    await waitFor(() => store.getRun("run-turn-limit")?.status === "waiting_for_session");
+    const attempt = store.latestAttemptForNode("submission-turn-limit", "p")!;
+    assert.equal(attempt.verdict, null);
+    assert.match(attempt.error ?? "", /different persona model.*error_max_turns/);
+    assert.deepEqual(personaCallCodes("run-turn-limit"), ["persona_turn_limit", "persona_turn_limit"]);
+    assert.ok(store.listReceipts("submission-turn-limit").some(receipt => receipt.edgeId === "p-fail"));
+    assert.ok(!store.listEvents("run-turn-limit").some(event => event.kind === "persona_infrastructure_exhausted"));
+  } finally {
+    await engine.stop();
+  }
+});
+
 test("provider token exhaustion blocks immediately without scheduling a retry", async () => {
   const store = seedSubmission("provider-token", providerRetryGraph);
   let calls = 0;
@@ -1783,6 +1878,7 @@ const passingExecution = (snapshot: { runner: LlmRunnerId | null; model: string 
  */
 const checkPolicy = (over: Record<string, unknown> = {}) => ({
   skipPassedJudges: true,
+  autoTrustRepos: false,
   liveEnabled: false,
   repoAllowlist: ["/repo"],
   kindWorkflowDefaults: { ship: null },
@@ -5873,6 +5969,7 @@ for (const { id, description, query, severity } of [
   { id: "local-inspector-saved-severity", description: "uses the saved minor threshold to fail before Pull Request", query: true, severity: "minor" },
   { id: "local-inspector-revoked", description: "does not dispatch if Commands permission is revoked while waiting for a review slot", query: false, severity: "major" },
   { id: "local-inspector-retention", description: "spends the allowance after review and blocks a skip retry when retention failed", query: true, severity: "major" },
+  { id: "local-inspector-live-sol", description: "waits for live Codex discovery before dispatching the inherited model", query: true, severity: "major" },
 ] as const) {
   test(`Local Inspector ${description}`, async t => {
     const { execFileSync } = await import("node:child_process");
@@ -5885,7 +5982,8 @@ for (const { id, description, query, severity } of [
     const { InspectorConfigPatchSchema, WorkflowCheckOutcomeSchema } = await import("../src/shared/protocol.ts");
     const prior = InspectorConfigPatchSchema.parse(getInspectorConfig());
     applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
-    setInspectorConfig({ enabled: true, localReview: true, runner: "codex", model: "gpt-5.6-sol" });
+    const liveCatalog = id === "local-inspector-live-sol" ? await installCodexCatalog(t) : null;
+    setInspectorConfig({ enabled: true, localReview: true, runner: "codex", model: liveCatalog ? "" : "gpt-5.6-sol" });
     t.after(() => {
       setInspectorConfig(prior);
       applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
@@ -5974,6 +6072,7 @@ for (const { id, description, query, severity } of [
           providerCalls++;
           assert.equal(request.accounting.purpose, "inspector_review");
           assert.equal(request.execution.provider, "codex");
+          if (liveCatalog) assert.equal(request.execution.model, LIVE_CODEX_SOL);
           assert.equal(request.persona, undefined);
           assert.equal(store.hasActiveRepositoryClaim(request.submissionId), true);
           let next = 0;
@@ -6028,6 +6127,20 @@ for (const { id, description, query, severity } of [
     t.after(async () => { await engine.stop(); });
     engine.start();
     engine.activateSubmission(first);
+    if (liveCatalog) {
+      try {
+        await waitFor(() => liveCatalog.probes() > 0);
+        assert.equal(providerCalls, 0);
+        liveCatalog.release();
+        await waitFor(() => store.getRun(runId)?.status === "waiting_for_session");
+        assert.equal(providerCalls, 1);
+        assert.equal(store.runExportDetail(runId)?.llmCalls?.find(call => call.purpose === "inspector_review")?.model, LIVE_CODEX_SOL);
+        assert.equal(liveCatalog.probes(), 1);
+      } finally {
+        liveCatalog.release();
+      }
+      return;
+    }
     if (severity === "minor") {
       await waitFor(() => store.latestAttemptForNode(first, "inspect")?.state === "completed");
       const outcome = WorkflowCheckOutcomeSchema.parse(store.latestAttemptForNode(first, "inspect")?.output);
@@ -6108,3 +6221,95 @@ for (const { id, description, query, severity } of [
     assert.match(JSON.stringify(store.latestAttemptForNode(third, "inspect")?.output), /"status":"passed"/);
   });
 }
+
+const LIVE_CODEX_SOL = "gpt-6.10-sol";
+
+async function installCodexCatalog(t: TestContext) {
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { configureDaemonModelCatalogs } = await import("../src/server/harness/model-catalog-service.ts");
+  const { promise: catalogReady, resolve: release } = deferred();
+  const models = HARNESSES.codex.models;
+  const liveChoice = { ...models.shipped[0]!, id: LIVE_CODEX_SOL, label: "GPT-6.10 Sol" };
+  const originalDiscover = models.discover;
+  let probes = 0;
+  models.discover = async () => {
+    probes++;
+    await catalogReady;
+    return { ok: true, choices: [liveChoice] };
+  };
+  const catalog = configureDaemonModelCatalogs(() => {});
+  t.after(async () => {
+    release();
+    await catalog.stop();
+    models.discover = originalDiscover;
+  });
+  return { probes: () => probes, release };
+}
+
+async function testPersonaWhileDiscovering(t: TestContext, action: "none" | "disable" | "stop"): Promise<void> {
+  const pinnedModel = "gpt-6-sol";
+  const catalog = await installCodexCatalog(t);
+  const id = `persona-live-sol-${action}`;
+  const submissionId = `submission-${id}`;
+  const executionGraph = overrideGraph();
+  for (const node of executionGraph.nodes) {
+    if (node.kind !== "persona") continue;
+    node.persona = { ...node.persona, model: null };
+    if (node.executionOverride) node.executionOverride = { runner: "codex", model: pinnedModel };
+  }
+  const store = seedSubmission(id, executionGraph);
+  const launches: Array<{ runner: LlmRunnerId; model: string | undefined }> = [];
+  const engine = new WorkflowEngine(store, undefined, {
+    concurrency: 3,
+    runnerFor: capturingRunner(launches),
+  });
+  await withProcessEnv({
+    MISSION_WORKFLOW_PERSONA_MODEL: undefined,
+    FLEET_WORKFLOW_PERSONA_MODEL: undefined,
+    HARNESS_WORKFLOW_PERSONA_MODEL: undefined,
+  }, async () => {
+    engine.start();
+    try {
+      engine.activateSubmission(submissionId);
+      await waitFor(() => catalog.probes() > 0);
+      await waitFor(() => store.latestAttemptForNode(submissionId, "overrides")?.state === "completed");
+      assert.deepEqual(launches, [{ runner: "codex", model: pinnedModel }]);
+      assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model ?? null, null);
+
+      if (action === "stop") {
+        const stopping = engine.stop();
+        catalog.release();
+        await stopping;
+        assert.deepEqual(launches, [{ runner: "codex", model: pinnedModel }]);
+        assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.state, "queued");
+        assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model ?? null, null);
+        return;
+      }
+      if (action === "disable") {
+        store.setRunDisabledNodes(`run-${id}`, ["inherits"], [], Date.now());
+      }
+      catalog.release();
+      await waitFor(() => store.getRun(`run-${id}`)?.status === "completed");
+      assert.deepEqual(launches, [
+        { runner: "codex", model: pinnedModel },
+        ...(action === "disable" ? [] : [{ runner: "codex", model: LIVE_CODEX_SOL }]),
+      ]);
+      assert.equal(store.latestAttemptForNode(submissionId, "overrides")?.model, pinnedModel);
+      assert.equal(store.latestAttemptForNode(submissionId, "inherits")?.model, action === "disable" ? null : LIVE_CODEX_SOL);
+      assert.equal(catalog.probes(), 1);
+    } finally {
+      catalog.release();
+      await engine.stop();
+    }
+  });
+}
+
+// Install the process-owned daemon catalog after the other engine fixtures have finished.
+test("a Codex Persona waits for live Sol before claim and launch while a pinned node runs",
+  (t) => testPersonaWhileDiscovering(t, "none"));
+
+test("a Persona disabled while Codex discovery is pending is skipped before launch",
+  (t) => testPersonaWhileDiscovering(t, "disable"));
+
+test("a Persona awaiting Codex discovery stays queued when the engine stops",
+  (t) => testPersonaWhileDiscovering(t, "stop"));

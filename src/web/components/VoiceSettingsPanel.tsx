@@ -5,6 +5,9 @@ import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
 import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
+import { HeldReplies } from "./HeldReplies.tsx";
+import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
+import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
   VOICE_CANCEL_WINDOW_SECONDS,
   VOICE_CAPTURE_SECONDS,
@@ -40,6 +43,7 @@ import {
 } from "@shared/voice-names.ts";
 import type { ResidentProfile } from "@shared/residents.ts";
 import type { Session } from "@shared/types.ts";
+import type { ReplyMute } from "@shared/voice-replies.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import {
   rosterAgentName,
@@ -55,6 +59,40 @@ import { SpokenReplies } from "./SpokenReplies.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
 import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
+
+/**
+ * The heard log's switch and Clear log, above Recently heard. On by default: the operator asked
+ * for a record of dropped speech to improve routing. Clear log deletes the stored text only.
+ */
+function HeardLogSetting({ state }: { state: VoiceConfigState }): React.JSX.Element {
+  const { config, update } = state;
+  const { clearingLog, logError } = useVoiceSettingsActions();
+  return <div className="settings-group" role="group" aria-labelledby="voice-heard-log-heading">
+    <p className="settings-group-label" id="voice-heard-log-heading">Heard log</p>
+    <div className="kb-row" data-anchor="voice/heard-log">
+      <div className="kb-row-text">
+        <span className="kb-row-label">Keep a log of what voice heard</span>
+        <span className="kb-row-desc">
+          Keeps the text of what voice heard on this Mac for {HEARD_LOG_RETENTION_DAYS} days, never audio, to improve routing.
+        </span>
+      </div>
+      <div className="kb-row-controls">
+        <Tooltip label="Clear log deletes every saved entry now">
+          <button type="button" className="btn rh-btn-sm" disabled={clearingLog} onClick={() => void clearHeardLog()}>
+            {clearingLog ? "Clearing…" : "Clear log"}
+          </button>
+        </Tooltip>
+        <Tooltip label={`Keep the text of what voice heard on this Mac for ${HEARD_LOG_RETENTION_DAYS} days`}>
+          <label className="skill-switch">
+            <input type="checkbox" checked={config?.heardLog ?? true} disabled={!config}
+              onChange={(e) => void update({ heardLog: e.target.checked })} aria-label="Keep a log of what voice heard" />
+          </label>
+        </Tooltip>
+      </div>
+    </div>
+    {logError && <p role="alert" className="settings-error">{logError}</p>}
+  </div>;
+}
 
 /** The lengths the cancel window offers. A stored length outside the list is offered as well. */
 const CANCEL_WINDOW_CHOICES = [2, 3, 4, 5, 6, 8, 10, 15, 20, 30] as const;
@@ -515,6 +553,7 @@ function MuteHotkey({ state, voice }: { state: VoiceConfigState; voice: VoiceSta
 export function VoiceSettingsPanel({
   state,
   voice,
+  replyMutes,
   sessions = [],
   residentProfiles = [],
   onNavigate,
@@ -523,6 +562,8 @@ export function VoiceSettingsPanel({
 }: {
   state: VoiceConfigState;
   voice: VoiceState | null;
+  /** Speakers whose voice Replies are muted; absent while `voice-inbox-replies` is off. */
+  replyMutes?: readonly ReplyMute[];
   sessions?: readonly Session[];
   residentProfiles?: readonly ResidentProfile[];
   onNavigate: SettingsNavigate;
@@ -717,12 +758,30 @@ export function VoiceSettingsPanel({
           </div>
         </div>
       </div>
+      <div className="kb-row" data-anchor="voice/focus-bring-forward">
+        <div className="kb-row-text">
+          <span className="kb-row-label">Bring Mission Control forward</span>
+          <span className="kb-row-desc">
+            When you say “focus”, “switch to” or “swap to” and a name while another app is in
+            front, bring Mission Control forward with the cursor in that message box. Off: the conversation is prepared and a
+            notice says to switch.
+          </span>
+        </div>
+        <div className="kb-row-controls">
+          <Tooltip label="Let a voice focus bring Mission Control in front of another app">
+            <label className="skill-switch">
+              <input type="checkbox" checked={config?.focusBringsForward ?? false} disabled={!config}
+                onChange={(e) => void update({ focusBringsForward: e.target.checked })} aria-label="Bring Mission Control forward" />
+            </label>
+          </Tooltip>
+        </div>
+      </div>
     </FasterRoutingGroup>
     <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} />
   </>;
 
   const replies = <>
-    <SpokenReplies state={state} voice={voice} />
+    <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} />
     <div className="settings-group" role="group" aria-labelledby="voice-answering-heading">
       <p className="settings-group-label" id="voice-answering-heading">Answering by voice</p>
       <div className="kb-row" data-anchor="voice/plan-forms">
@@ -806,7 +865,11 @@ export function VoiceSettingsPanel({
     routing,
     replies,
     screen,
-    heard: <RecentlyHeard roster={voice?.roster ?? []} />,
+    heard: <>
+      <HeardLogSetting state={state} />
+      <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
+      <RecentlyHeard roster={voice?.roster ?? []} />
+    </>,
   };
 
   return (

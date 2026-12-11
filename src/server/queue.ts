@@ -2,7 +2,7 @@ import { recordAutomationTransition, operationObservation } from "./telemetry/ex
 import { automationOutcome } from "./telemetry/automation.ts";
 import { randomUUID } from "node:crypto";
 import type { SessionQueue, WorkItem } from "@shared/types.ts";
-import type { SetWorkItemState } from "@shared/protocol.ts";
+import type { SetWorkItemState, Wrapup } from "@shared/protocol.ts";
 import { isTerminalItem } from "./registry.ts";
 import type { Registry } from "./registry.ts";
 import { nextQueueSeq } from "./db.ts";
@@ -415,14 +415,24 @@ export class QueueManager {
     );
   }
 
-  setWrapupAnswer(key: string, answer: string | null, now = Date.now(), retire = false): void {
+  setWrapupAnswer(
+    key: string,
+    answer: string | null,
+    now = Date.now(),
+    options: { retire?: boolean; expectedDirectHandoff?: Wrapup["expectedDirectHandoff"] } = {},
+  ): boolean {
     // Every writer of an answer comes through here: Foreman's automatic wrap-up once its
     // instruction landed, the Ship it? card, and a skipped wrap-up's marker. What an answer
     // durably owes commits with it, so a daemon that stops right after cannot lose it.
     const recorders = answer !== null ? [...this.wrapupRecorders] : [];
-    this.registry.setQueueWrapup(key, { wrapupAnswer: answer, ...(retire ? { wrapupAskedAt: now } : {}) }, now,
+    const saved = this.registry.setQueueWrapup(key, {
+      wrapupAnswer: answer,
+      ...(options.retire ? { wrapupAskedAt: now } : {}),
+      expectedDirectHandoff: options.expectedDirectHandoff,
+    }, now,
       recorders.length > 0 ? () => { for (const record of recorders) record(key); } : undefined);
-    if (answer !== null) for (const listener of this.wrapupListeners) listener(key);
+    if (saved && answer !== null) for (const listener of this.wrapupListeners) listener(key);
+    return saved;
   }
 
   private readonly wrapupListeners = new Set<(key: string) => void>();

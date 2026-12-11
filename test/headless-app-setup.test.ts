@@ -15,11 +15,11 @@ import { run as runModStep } from "../src/cli/setup-steps/mod.ts";
 import { MODS_CHECK_NAMES, checkForemanLaunchAgent, createModsProbeMemo } from "../src/cli/setup-steps/mods-checks.ts";
 import { runSetup } from "../src/cli/setup-steps/run.ts";
 import type { SetupStep } from "../src/cli/setup-steps/types.ts";
-import { bundledModSource, headlessFlagOnAt, stageBundledModAtStart, stageModAtStart } from "../src/main/headless-mod-stage.ts";
+import { bundledModSource, featureFlagsAt, headlessFlagOnAt, stageBundledModAtStart, stageModAtStart } from "../src/main/headless-mod-stage.ts";
 import {
   installMctlShim, MCTL_SHIM_MISSING_APP_MESSAGE, mctlCommandState, mctlShimPath, ownedMctlShim, renderMctlShim,
 } from "../src/main/mctl-shim.ts";
-import { headlessReadiness, registerHeadlessSetupRoutes, type HeadlessSetupDeps } from "../src/server/headless-setup.ts";
+import { APP_KNOWN_CHECKS, headlessReadiness, registerHeadlessSetupRoutes, type HeadlessSetupDeps } from "../src/server/headless-setup.ts";
 import { HEADLESS_SETUP_ROUTES, HeadlessReadinessSchema, headlessSetupDisplay, HeadlessSetupReadSchema } from "../src/shared/headless-setup.ts";
 import { createFakeClaude, createFakeDaemon } from "./helpers/home-dispatch-fakes.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -233,6 +233,29 @@ test("the flag is read from the flag route, and an unreachable daemon rejects", 
   } finally { await daemon.close(); }
 });
 
+test("the installer's flag predicate reads the daemon, and answers every flag unknown when it cannot", async () => {
+  // Install Claude integrations registers a preview harness only while its flag is on; a
+  // daemon that cannot answer must never register one on a guess, nor be reported as off.
+  const reply = (body: unknown, status = 200): typeof fetch =>
+    (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
+  const on = await featureFlagsAt("http://daemon", reply({ config: { overrides: { "gemini-integration": true } } }));
+  assert.equal(on("gemini-integration"), true);
+  const off = await featureFlagsAt("http://daemon", reply({ config: { overrides: {} } }));
+  assert.equal(off("gemini-integration"), false);
+  const empty = await featureFlagsAt("http://daemon", reply({ config: {} }));
+  assert.equal(empty("gemini-integration"), false, "an empty configuration is an answer: every flag at its default");
+  for (const failing of [
+    reply({ error: "no" }, 500),
+    reply({ config: "not a config" }),
+    reply({}),
+    reply({ error: "no config here" }),
+    reply(null),
+    (async () => { throw new Error("refused"); }) as typeof fetch,
+  ]) {
+    assert.equal((await featureFlagsAt("http://daemon", failing))("gemini-integration"), null);
+  }
+});
+
 async function machine(version = "2.2.0") {
   const home = tempDir("mission-app-setup-");
   const state = join(home, "state");
@@ -282,10 +305,11 @@ test("the readiness rows are the doctor's own results for the same machine, in m
       assert.deepEqual(readiness.display, headlessSetupDisplay({ rows: readiness.rows }));
       assert.deepEqual(readiness.rows.map((r) => r.id), [
         "mctl", "claude", ...MODS_CHECK_NAMES,
-        "mod-enabled", "mod-current", "mod-calls", "foreman-launch-agent",
+        "mod-enabled", "mod-current", "mod-calls", "keys", "foreman-launch-agent",
       ]);
-      // Every doctor check but the daemon and the flag is a row: none is left out.
-      assert.deepEqual(readiness.rows.slice(1).map((r) => r.id), doctor.map((c) => c.name).filter((n) => n !== "daemon" && n !== "flag"));
+      // Every doctor check but the ones the app answers by being the daemon is a row: none is left out.
+      assert.deepEqual(readiness.rows.slice(1).map((r) => r.id), doctor.map((c) => c.name).filter((n) => !APP_KNOWN_CHECKS.has(n)));
+      assert.deepEqual([...APP_KNOWN_CHECKS].filter((n) => !doctor.some((c) => c.name === n)), [], "every app-known check is one doctor runs");
       if (phase === "stale") {
         const current = readiness.rows.find((r) => r.id === "mod-current")!;
         assert.equal(current.state, "missing");
@@ -345,17 +369,17 @@ test("full setup runs the mctl setup steps in order with the same skip rules", a
     run: async () => { seen.push(real.id); return { id: real.id, status: real.id === "mod" ? "failed" : "ok", message: real.id + " done" }; },
   });
   const steps = SETUP_STEPS.map(fake);
-  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "mod", "agents", "codex", "doctor"]);
+  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
   const lines: string[] = [];
   const result = await runSetup({ live: false }, (line) => lines.push(line.id + ":" + line.status), steps);
   // List order, a failed step not stopping the rest, and a stub reported and never run.
-  assert.deepEqual(seen, ["daemon", "flag", "mod", "doctor"]);
-  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "mod:failed", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
+  assert.deepEqual(seen, ["daemon", "flag", "trust", "mod", "keys", "doctor"]);
+  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "mod:failed", "keys:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
   assert.equal(result.failed, 1);
   seen.length = 0;
   const off = await runSetup({ live: false, off: true }, undefined, steps);
-  assert.deepEqual(seen, ["daemon", "flag"]);
-  assert.deepEqual(off.lines.map((l) => l.id), ["daemon", "flag"]);
+  assert.deepEqual(seen, ["daemon", "flag", "keys"]);
+  assert.deepEqual(off.lines.map((l) => l.id), ["daemon", "flag", "keys"]);
 });
 
 test("the setup actions install the shim, run one step and run the whole setup", async () => {
@@ -383,7 +407,7 @@ test("the setup actions install the shim, run one step and run the whole setup",
     assert.match(step.line.message, /installed the mod 2\.2\.0/);
 
     const full = await (await post("/api/headless/setup/run", {})).json() as { ok: boolean; lines: { id: string; status: string }[] };
-    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "mod", "agents", "codex", "doctor"]);
+    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
     assert.equal(full.ok, true, JSON.stringify(full));
 
     assert.ok(HeadlessReadinessSchema.safeParse(await (await app.request("/api/headless/setup")).json()).success);
@@ -473,7 +497,7 @@ test("a mod install that fails twice through the run route reports a failed line
     assert.match(mod.message, /plugin install mission-control@mission-control --scope user/);
     // Retried once, then stopped: two install attempts, and the other steps still ran.
     assert.equal(m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "install").length, 2);
-    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "mod", "agents", "codex", "doctor"]);
+    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
   } finally { await m.cleanup(); }
 });
 
@@ -627,14 +651,14 @@ test("a warning mods-can-load never fails the doctor run, and an installed Forem
   } finally { await m.cleanup(); }
 });
 
-test("the run route honors off: only the daemon and flag steps run and the mod step does not", async () => {
+test("the run route honors off: only the daemon, flag and keys steps run and the mod step does not", async () => {
   const m = await machine();
   try {
     const app = new Hono();
     registerHeadlessSetupRoutes(app, m.deps, async (_c, next) => next());
     const res = await app.request("/api/headless/setup/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ off: true }) });
     const body = await res.json() as { ok: boolean; lines: { id: string }[] };
-    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag"]);
+    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "keys"]);
     assert.equal(m.claude.invocations().length, 0, "claude was never run, so the mod step did not run");
     assert.equal(existsSync(join(m.state, "mod")), false, "nothing was staged");
   } finally { await m.cleanup(); }

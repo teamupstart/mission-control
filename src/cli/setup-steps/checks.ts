@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
-import { daemonBaseUrl } from "../../mod/daemon-link.ts";
+import { daemonBaseUrl, tokenFileCandidates, type DaemonEnv } from "../../mod/daemon-link.ts";
+import { daemonCall, readCliToken } from "../daemon-call.ts";
 import { MOD_NAME } from "../../mod/constants.ts";
 import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
 import type { SetupDeps } from "./context.ts";
+import { checkKeys } from "./keys.ts";
 import { checkForemanLaunchAgent, checkModsCanLoad } from "./mods-checks.ts";
 import type { DoctorCheck } from "./types.ts";
 
@@ -185,6 +187,39 @@ export function checkFlag(health: unknown): DoctorCheck {
   return { name: "flag", status: "fail", message: "the headless-mode preview flag is off", fix: "Turn on `headless-mode` under Settings, Preview features, in Mission Control." };
 }
 
+/**
+ * Whether the daemon accepts the token the mod will send. The health read is unauthenticated, so
+ * a mod reading the wrong state directory passed every other check and then showed "refused the
+ * token" in Claude. This asks a `/dispatch/` route, which is the one place the token is checked.
+ */
+export async function checkToken(health: unknown, deps: SetupDeps): Promise<DoctorCheck> {
+  if (daemonHealthCompatibility(health, DAEMON_PROTOCOL_CAPABILITIES.homeDispatch) !== "compatible") {
+    return { name: "token", status: "fail", message: "cannot be checked until the daemon answers with the flag on", fix: "Fix the daemon and flag checks first." };
+  }
+  const env: DaemonEnv = { ...deps.env, MISSION_HOME: deps.stateDir };
+  const token = await readCliToken(env);
+  const source = env.MISSION_API_TOKEN?.trim() ? "MISSION_API_TOKEN" : tokenFileCandidates(env).join(" or ");
+  const fromEnv = Boolean(env.MISSION_API_TOKEN?.trim());
+  // MISSION_API_TOKEN wins over the state directory, so pointing MISSION_HOME elsewhere would not change which token is sent.
+  const pointState = "Point MISSION_HOME at the state directory the running Mission Control uses, then run `mctl doctor` again.";
+  const fromFile = !fromEnv && Boolean(env.MISSION_API_TOKEN_FILE?.trim());
+  // A token file override is listed before the state directory's, so it too outranks MISSION_HOME.
+  const pointHere = fromEnv
+    ? "Unset MISSION_API_TOKEN, or set it to the token the running Mission Control uses, then run `mctl doctor` again."
+    : fromFile ? "Unset MISSION_API_TOKEN_FILE, or point it at the token file the running Mission Control uses, then run `mctl doctor` again." : pointState;
+  if (!token) return { name: "token", status: "fail", message: `no daemon token in ${source}`, fix: fromFile ? pointHere : pointState };
+  let reply: Awaited<ReturnType<SetupDeps["fetch"]>>;
+  try {
+    reply = await daemonCall({ env, fetch: deps.fetch, path: "/dispatch/inbox?repo=*", timeoutMs: HEALTH_TIMEOUT_MS, token });
+  } catch (error) {
+    const detail = isTimeout(error) ? `no answer within ${HEALTH_TIMEOUT_MS / 1000} s` : error instanceof Error ? error.message : String(error);
+    return { name: "token", status: "fail", message: `the token could not be checked (${detail})`, fix: "Run `mctl doctor` again once Mission Control answers." };
+  }
+  if (reply.ok) return { name: "token", status: "ok", message: "the daemon accepts the token the mod sends" };
+  if (reply.status === 401) return { name: "token", status: "fail", message: `the daemon refused the token in ${source}`, fix: pointHere };
+  return { name: "token", status: "fail", message: `the token could not be checked (HTTP ${reply.status})`, fix: "Run `mctl doctor` again; if it repeats, restart Mission Control." };
+}
+
 /** `mod-enabled` and `mod-current`, from one listing and the staged `plugin.json`. */
 export async function checkInstalled(claude: ClaudeCli, deps: SetupDeps, listing?: Promise<Awaited<ReturnType<typeof readInstalledMod>>>): Promise<DoctorCheck[]> {
   // Inside `mctl setup` the mod step has just read this listing after installing; reuse it.
@@ -284,25 +319,89 @@ export async function checkModCallsAt(claude: ClaudeCli | null, deps: SetupDeps,
   return { name: "mod-calls", status: "ok", message: paths.length > 0 ? `the staged mod calls only these daemon paths, all allowed: ${paths.join(", ")}` : "the staged mod names no daemon paths" };
 }
 
-/** Every kept check, in the order `mctl doctor` prints them. */
-export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
+/**
+ * Whether a built hooks module exports `register`, the name Claude Code calls: `export { x as register }`
+ * counts, `export { register as x }` does not, and an export that only appears in a comment does not.
+ * This reads the text rather than parsing it: the CLI bundle carries no JavaScript parser, and the
+ * module is the output of `build:modv2`, so the check is for a missing or stale build, not hostile source.
+ */
+export function exportsRegister(source: string): boolean {
+  // Block comments, and line comments that start a line or follow whitespace or a statement end (a
+  // `//` inside a URL string follows a colon, so a minified bundle's code is never cut off).
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[\s;{}])\/\/.*$/gm, "$1");
+  if (/\bexport\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+register\b/.test(code)) return true;
+  for (const [, list] of code.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+    for (const specifier of list!.split(",")) {
+      if (specifier.trim().split(/\s+as\s+/).pop() === "register") return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * `mod-dev`: the folder Claude loads the mod from with `--plugin-dir` holds a plugin whose
+ * hooks.json names modules that exist and export `register`. It stands in for the installed-mod checks while
+ * `devPluginDir` is set, because nothing is installed then.
+ */
+export async function checkDevPlugin(pluginDir: string): Promise<DoctorCheck> {
+  const fix = "Build the mod (`npm run build:modv2`), then run `mctl setup` again.";
+  try {
+    await readFile(join(pluginDir, ".claude-plugin", "plugin.json"), "utf8");
+    const { modules } = JSON.parse(await readFile(join(pluginDir, "hooks", "hooks.json"), "utf8")) as { modules?: unknown };
+    if (!Array.isArray(modules) || modules.length === 0) return { name: "mod-dev", status: "fail", message: `${pluginDir} names no hooks module`, fix };
+    for (const name of modules) {
+      if (typeof name !== "string" || name === "") return { name: "mod-dev", status: "fail", message: `${pluginDir} names a hooks module that is not a path`, fix };
+      const source = await readFile(join(pluginDir, "hooks", name), "utf8");
+      if (!exportsRegister(source)) return { name: "mod-dev", status: "fail", message: `${join(pluginDir, "hooks", name)} does not export register`, fix };
+    }
+  } catch {
+    return { name: "mod-dev", status: "fail", message: `no built mod at ${pluginDir}`, fix };
+  }
+  return { name: "mod-dev", status: "ok", message: `Claude loads the mod from ${pluginDir} with --plugin-dir; the installed mod is left as it is` };
+}
+
+/**
+ * The checks every doctor run starts with, in order: claude, the daemon, the flag, the token and the
+ * mods-can-load family. `modsListing` is the installed-mod listing those last checks read; a run with
+ * nothing installed passes `null`. `claude` is returned for the checks that follow.
+ */
+async function baselineChecks(deps: SetupDeps, modsListing: (claude: ClaudeCli | null) => Parameters<typeof checkModsCanLoad>[2]): Promise<{ checks: DoctorCheck[]; claude: ClaudeCli | null; listing: Parameters<typeof checkModsCanLoad>[2] }> {
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
+  const listing = modsListing(claude);
+  return { claude, listing, checks: [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...(await checkModsCanLoad(claude, deps, listing))] };
+}
+
+/** Every kept check, in the order `mctl doctor` prints them. */
+export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
+  if (deps.devPluginDir) return runDevChecks(deps, deps.devPluginDir);
   // mods-can-load and mod-enabled need the same installed-mod listing, so it is read once per run.
   // Inside `mctl setup` the mod step's own reading is already in runCache and is used instead.
   // A listing that cannot run (the spawn fails or times out) is an error answer both checks report, never a thrown read.
-  const listing = claude
-    ? deps.runCache?.installed
-      ? Promise.resolve(deps.runCache.installed)
-      : readInstalledMod(claude, deps).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
-    : null;
-  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body), ...(await checkModsCanLoad(claude, deps, listing))];
+  const { checks, claude, listing } = await baselineChecks(deps, (found) =>
+    found
+      ? deps.runCache?.installed
+        ? Promise.resolve(deps.runCache.installed)
+        : readInstalledMod(found, deps).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
+      : null);
   if (claude) checks.push(...(await checkInstalled(claude, deps, listing!)));
   else {
     checks.push({ name: "mod-enabled", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
     checks.push({ name: "mod-current", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
   }
   checks.push(await checkModCalls(claude, deps));
+  checks.push(await checkKeys(deps));
   checks.push(checkForemanLaunchAgent(deps));
   return checks;
+}
+
+/**
+ * The checks for a mod loaded with `--plugin-dir`: the same baseline as `runChecks`, minus
+ * `mods-can-load` (nothing is installed to load), with `mod-dev` in place of the installed and staged mod checks.
+ */
+async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorCheck[]> {
+  // Nothing is installed in dev mode, and the `mods-can-load` row is dropped below, so hand it an
+  // answer rather than let it run `claude plugin list` to produce a row nobody reads.
+  const { checks } = await baselineChecks(deps, () => Promise.resolve({ mod: null }));
+  return [...checks.filter((c) => c.name !== "mods-can-load"), await checkDevPlugin(pluginDir), await checkKeys(deps), checkForemanLaunchAgent(deps)];
 }

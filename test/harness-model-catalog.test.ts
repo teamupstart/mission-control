@@ -5,7 +5,7 @@ import {
   HARNESS_CAPABILITIES,
   type ModelDiscoverySpec,
 } from "../src/shared/harness-capabilities.ts";
-import { MODEL_CATALOG } from "../src/shared/model.ts";
+import { MODEL_CATALOG, providerModelDefault } from "../src/shared/model.ts";
 import { AGENT_TYPES, type AgentType } from "../src/shared/types.ts";
 import {
   HARNESS_MODEL_CATALOG_LIMITS,
@@ -34,6 +34,7 @@ function specs(piDiscover: ModelCatalogSpecs["pi"]["discover"]): ModelCatalogSpe
     claude: { shipped: MODEL_CATALOG.claude, discover: null },
     codex: { shipped: MODEL_CATALOG.codex, discover: null },
     pi: { shipped: MODEL_CATALOG.pi, discover: piDiscover },
+    gemini: { shipped: MODEL_CATALOG.gemini, discover: null },
   };
 }
 
@@ -44,7 +45,12 @@ test("the shared response is exhaustive and rejects every bounded field outside 
     refreshedAt: "2026-08-18T15:00:00.000Z",
     problem: null,
   } as const;
-  const valid = { claude: { ...catalog, source: "shipped", refreshedAt: null }, codex: { ...catalog, source: "shipped", refreshedAt: null }, pi: catalog };
+  const valid = {
+    claude: { ...catalog, source: "shipped", refreshedAt: null },
+    codex: { ...catalog, source: "shipped", refreshedAt: null },
+    pi: catalog,
+    gemini: { ...catalog, source: "shipped", refreshedAt: null },
+  };
   assert.equal(HarnessModelCatalogsSchema.safeParse(valid).success, true);
   assert.equal(HarnessModelCatalogsSchema.safeParse({ ...valid, pi: undefined }).success, false);
   assert.equal(HarnessModelCatalogsSchema.safeParse({ ...valid, extra: catalog }).success, false);
@@ -90,6 +96,7 @@ test("every harness explicitly owns shipped models and a discovery decision", ()
   assert.equal(typeof HARNESSES.claude.models.discover, "function");
   assert.equal(typeof HARNESSES.codex.models.discover, "function");
   assert.equal(typeof HARNESSES.pi.models.discover, "function");
+  assert.equal(typeof HARNESSES.gemini.models.discover, "function");
 });
 
 test("the browser's discovery flag and the server's probe are one fact in two files", () => {
@@ -282,6 +289,49 @@ test("failure returns shipped fallback before success and stale cache after succ
   assert.equal(stale.pi.refreshedAt, live.pi.refreshedAt);
   assert.deepEqual(stale.pi.choices, [liveChoice]);
   assert.equal(calls, 4);
+});
+
+test("Codex execution follows fresh discovery and falls back when the probe fails", async () => {
+  let available = false;
+  let probes = 0;
+  let now = 1_000;
+  const changes: string[] = [];
+  const service = new HarnessModelCatalogService({
+    specs: {
+      ...specs(null),
+      codex: {
+        shipped: MODEL_CATALOG.codex,
+        discover: async () => {
+          probes++;
+          return available
+            ? { ok: true, choices: [{ ...liveChoice, id: "gpt-6.10-sol", provider: null }] }
+            : { ok: false, problem: "process_failed" };
+        },
+      },
+    },
+    now: () => now,
+    freshForMs: 100,
+    onCodexDefaultChange: () => changes.push(resolveDefault()),
+  });
+  function resolveDefault(): string {
+    return providerModelDefault("codex", "deep", service.codexModelIds());
+  }
+
+  await service.ensureCodexCatalog();
+  assert.equal(resolveDefault(), "gpt-6.2-sol");
+  await service.ensureCodexCatalog();
+  assert.equal(probes, 1, "repeated status reads reuse a recent failed probe");
+  available = true;
+  now += 100;
+  await service.ensureCodexCatalog();
+  assert.equal(resolveDefault(), "gpt-6.10-sol");
+  assert.equal(probes, 2);
+  available = false;
+  const stale = (await service.getCatalogs({ refresh: true })).codex;
+  assert.equal(stale.source, "cached");
+  assert.equal(stale.choices[0]?.id, "gpt-6.10-sol");
+  assert.equal(resolveDefault(), "gpt-6.2-sol");
+  assert.deepEqual(changes, ["gpt-6.10-sol", "gpt-6.2-sol"]);
 });
 
 test("an oversized discovered collection degrades to fallback or stale cache", async () => {

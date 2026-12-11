@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandName, toolChip, toolLineTarget, transcriptRows } from "../src/web/lib/tools.ts";
+import { commandName, toolChip, toolLineTarget, transcriptRows } from "../src/shared/transcript-tools.ts";
 import type { ToolCall, TranscriptMessage } from "../src/shared/types.ts";
 
 // The Console detail's tool-call presentation. The inputs below are real shapes lifted

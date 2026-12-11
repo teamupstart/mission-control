@@ -40,8 +40,10 @@ import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { activePaneDialog, reportBucket, settledIdle } from "@shared/session.ts";
 import {
   ForemanClient,
+  WrapupAnswerError,
   foremanClaudeTransportFallback,
   foremanCodexTransportFallback,
+  foremanGeminiTransportFallback,
   flushPendingSpend,
   loadSpendOutbox,
   sweepSpendOutbox,
@@ -91,6 +93,7 @@ import {
   decidePromptedWrapup,
   planPromptedWrapup,
   promptedVerificationHistory,
+  promptedWrapupBlock,
 } from "./prompted-wrapup.ts";
 import type { PromptedCandidate, PromptedConfig } from "./prompted-wrapup.ts";
 import {
@@ -126,7 +129,15 @@ import type { StandardsBundle } from "../standards.ts";
 import { DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
 import { configureClaudeRunnerTransport } from "../llm/claude.ts";
 import { configureCodexRunnerTransport } from "../llm/codex.ts";
-import { resolveLlmEffort, type ClaudeTransport, type CodexTransport, type LlmRunnerId } from "@shared/llm.ts";
+import { configureGeminiRunnerTransport } from "../llm/gemini.ts";
+import {
+  resolveLlmEffort,
+  visibleLlmRunners,
+  type ClaudeTransport,
+  type CodexTransport,
+  type GeminiTransport,
+  type LlmRunnerId,
+} from "@shared/llm.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import { installForemanShutdown } from "./shutdown.ts";
 import {
@@ -135,7 +146,8 @@ import {
   tryWorkflowCompletionClaim,
 } from "./workflow-claim.ts";
 import { operatorAnswersDigest } from "../workflows/operator-answers.ts";
-import { automaticWrapupBlock } from "./wrapup-eligibility.ts";
+import { automaticWrapupBlock, diffChangedPaths as changedPaths, diffReviewPaths } from "./wrapup-eligibility.ts";
+import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
 import {
@@ -255,7 +267,7 @@ function observeModel<T>(
 ): Promise<T> {
   const runner = roleRunnerIds[role];
   return workerHealth.observe({
-    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner).id, session,
+    operation, runner, model: resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id, session,
   }, run);
 }
 /** Per-session cooldown so a flapping marker can't trigger back-to-back reviews. */
@@ -422,6 +434,8 @@ async function main(): Promise<void> {
   // silently ignore it on the other - which is worse than not offering the choice, because
   // the panel says the choice took.
   configureCodexRunnerTransport(() => codexTransport);
+  // And Gemini's, for the same reason again.
+  configureGeminiRunnerTransport(() => geminiTransport);
   // This process's half of usage accounting, installed before anything can spend. The
   // worker never opens the database, so its runs reach the ledger the way everything else
   // it does reaches it - over a route. `void` rather than await: the runner reports on the
@@ -478,6 +492,11 @@ async function main(): Promise<void> {
     // app-wide answer so a Settings edit reaches both processes on the next pass. One status
     // request carries both facts, and a transient failure retains both last-known values.
     const llmSelection = await client.llmSelection().catch(() => null);
+    // Before the role resolution below, which walks past any provider missing from it.
+    if (llmSelection) {
+      availableRunners = llmSelection.availableRunners;
+      codexModelIds = llmSelection.codexModelIds;
+    }
     // PER ROLE. The app-wide rung is whatever the daemon last told us; the two above it -
     // the role's own provider and Foreman's group-level one - are read straight off the
     // config this pass already fetched. When the daemon cannot answer, this role's previous
@@ -490,18 +509,19 @@ async function main(): Promise<void> {
           id: llmSelection?.runner ?? roleRunnerIds[role],
           source: "config",
           unknown: null,
-        }).id,
+        }, (runner) => availableRunners.includes(runner)).id,
       ]),
     ) as Record<ForemanModelRole, LlmRunnerId>;
     for (const role of FOREMAN_MODEL_ROLES) {
       const runner = roleRunnerIds[role];
-      const model = resolveForemanModel(role, cfg, process.env, runner).id;
+      const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
       workerHealth.useModel(role, runner, model);
       if (role === "review") workerHealth.useModel("ship-recovery", runner, model);
     }
     if (llmSelection) {
       claudeTransport = llmSelection.claudeTransport;
       codexTransport = llmSelection.codexTransport;
+      geminiTransport = llmSelection.geminiTransport;
     }
     await syncBacklogPlanner(client, cfg, roleRunnerIds.backlog);
     if (isLeader) await publishBacklogPlannerHealth(client);
@@ -719,7 +739,7 @@ async function syncBacklogPlanner(
   cfg: ForemanConfig,
   runner: LlmRunnerId,
 ): Promise<void> {
-  const identity = { runner, model: backlogModel(cfg, runner) };
+  const identity = { runner, model: backlogModel(cfg, runner, codexModelIds) };
   const changed = backlogPlanner.setIdentity(identity);
   if (changed === "changed") {
     lastBacklogNote = "";
@@ -1925,6 +1945,41 @@ async function sweepOrphanedQueues(client: ForemanClient): Promise<void> {
 }
 
 /**
+ * The evidence read a drained queue's completion takes before any card or Workflow claim.
+ *
+ * The pure machines catch durable task kind and explicit output contracts before reaching
+ * this point. This read adds the last case they cannot see: a completed diff made entirely of
+ * conventional review artifacts. It runs whether or not the session has a resolved Goal - with
+ * none, the drain judges the completed items, and a ship task's artifact-only diff is the only
+ * thing that can retire it - and it must stay before `tryWorkflowCompletionClaim`, because
+ * even an `ask-wrapup` action claims an existing Foreman-complete binding before it would
+ * render the card.
+ */
+export async function drainCompletionEvidence(
+  client: Pick<ForemanClient, "diff" | "transcriptSize">,
+  cfg: Pick<ForemanConfig, "skipScoutWrapup" | "skipReviewArtifactWrapup">,
+  session: Pick<Session, "id" | "task">,
+  objective: string | null,
+): Promise<{ diff: SessionDiff | null; transcriptAnchor: number | null; block: AutomaticWrapupBlock | null }> {
+  const [diff, transcriptAnchor] = await Promise.all([
+    client.diff(session.id).catch(() => null),
+    client.transcriptSize(session.id).catch(() => null),
+  ]);
+  const block = automaticWrapupBlock({
+    taskKind: session.task?.kind ?? null,
+    workflowId: session.task?.workflowId ?? null,
+    objective,
+    // A truncated patch is not a complete file list. Treating its visible prefix as
+    // exhaustive could hide a later source file and incorrectly classify a mixed change.
+    // A block the parser cannot name is the same: the unseen file could be source.
+    changedPaths: diff?.ok && !diff.truncated ? diffReviewPaths(diff.patch) : null,
+    skipScoutWrapup: cfg.skipScoutWrapup,
+    skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
+  });
+  return { diff, transcriptAnchor, block };
+}
+
+/**
  * One session's tick: ask the pure machine what to do, then do it. All the policy
  * lives in `decideQueueTick` - this only performs I/O, so the precedence can never
  * drift into the loop.
@@ -2039,37 +2094,28 @@ async function processTarget(
     const completionIntent = action.kind === "auto-wrapup"
       ? action.intentGuard
       : resolvedSessionIntent(intent);
+    const { diff, transcriptAnchor, block } = await drainCompletionEvidence(
+      client,
+      cfg,
+      fresh,
+      completionIntent?.objective ?? null,
+    );
+    if (block) {
+      // The same settled-idle evidence the queue machine's own retirement waits for: an
+      // `ask-wrapup` reaches here without it, and a skip consumes the drain, so retiring an
+      // artifact-only diff mid-turn would leave later source work with no wrap-up at all.
+      if (!settledIdle(fresh, Date.now(), qcfg.settleMs)) return false;
+      const outcome = await applyQueueAction(
+        actions,
+        fresh,
+        { kind: "skip-wrapup", queue: action.queue, reason: block.reason },
+        qcfg,
+        Date.now(),
+      );
+      log(`${fresh.name}: ${block.reason}; skipped automatic wrap-up`);
+      return outcome.kind !== "noop";
+    }
     if (completionIntent) {
-      const [diff, transcriptAnchor] = await Promise.all([
-        client.diff(fresh.id).catch(() => null),
-        client.transcriptSize(fresh.id).catch(() => null),
-      ]);
-      // The pure machines catch durable task kind and explicit output contracts before
-      // reaching this point. The evidence read adds the last case they cannot see: a
-      // completed diff made entirely of conventional review artifacts. This check must stay
-      // before `tryWorkflowCompletionClaim`, because even an `ask-wrapup` action claims an
-      // existing Foreman-complete binding before it would render the card.
-      const block = automaticWrapupBlock({
-        taskKind: fresh.task?.kind ?? null,
-        workflowId: fresh.task?.workflowId ?? null,
-        objective: completionIntent.objective,
-        // A truncated patch is not a complete file list. Treating its visible prefix as
-        // exhaustive could hide a later source file and incorrectly classify a mixed change.
-        changedPaths: diff?.ok && !diff.truncated ? changedPaths(diff.patch) : null,
-        skipScoutWrapup: cfg.skipScoutWrapup,
-        skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
-      });
-      if (block) {
-        const outcome = await applyQueueAction(
-          actions,
-          fresh,
-          { kind: "skip-wrapup", queue: action.queue, reason: block.reason },
-          qcfg,
-          Date.now(),
-        );
-        log(`${fresh.name}: ${block.reason}; skipped automatic wrap-up`);
-        return outcome.kind !== "noop";
-      }
       const claim = await tryWorkflowCompletionClaim(
         client,
         fresh.id,
@@ -2435,14 +2481,12 @@ export async function processPromptedWrapup(
   // adds a content-shaped backstop for terse prompts whose only changes landed in the
   // repository's review-artifact paths. Retire before transcript gathering or verification:
   // the result cannot become eligible for automatic shipping later in this generation.
-  const block = automaticWrapupBlock({
-    taskKind: session.task?.kind ?? null,
-    workflowId: session.task?.workflowId ?? null,
-    objective: candidate.objective,
-    changedPaths: diff.truncated ? null : changedPaths(diff.patch),
-    skipScoutWrapup: cfg.skipScoutWrapup,
-    skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
-  });
+  const block = promptedWrapupBlock(
+    session,
+    candidate.objective,
+    cfg,
+    diff.truncated ? null : diffReviewPaths(diff.patch),
+  );
   if (block) {
     const current = await refreshPromptedCandidate(client, pcfg, candidate);
     if (
@@ -2819,7 +2863,23 @@ export async function processPromptedWrapup(
   // that trigger's once-only guard and has to be written. This trigger's guard is
   // the consumed work-cycle generation, already stamped above, so there is nothing
   // forcing the same trade-off: leaving the ask unstamped means no card can ever double-offer.
-  await client.setWrapupAnswer(current.session.id, plan.payload).catch(() => {});
+  const expectedDirectHandoff = {
+    logicalKey: current.candidate.logicalKey,
+    generation: current.candidate.generation,
+  };
+  // The daemon checks this guard on every write, including when the first response was lost.
+  // Retry transport and server failures once. A refusal such as 409 ends the attempt.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await client.setWrapupAnswer(current.session.id, plan.payload, expectedDirectHandoff);
+      break;
+    } catch (err) {
+      const retry = attempt === 0 && (!(err instanceof WrapupAnswerError) || err.status >= 500);
+      log(`${session.name}: could not record the prompted wrap-up receipt (${String(err)})${retry ? " - retrying receipt" : ""}`);
+      if (!retry) break;
+      await sleep(BETWEEN_MS);
+    }
+  }
   log(`${session.name}: prompted work complete - sent "${plan.payload}"`);
   return true;
 }
@@ -3109,16 +3169,6 @@ async function judgingContext(
     readInstructions(client),
   ]);
   return { standards, instructions };
-}
-
-/** The repo-relative paths a unified diff touches - what standards docs apply. */
-function changedPaths(patch: string): string[] {
-  const out = new Set<string>();
-  for (const m of patch.matchAll(/^\+\+\+ b\/(.+)$/gm)) {
-    const p = m[1]?.trim();
-    if (p && p !== "/dev/null") out.add(p);
-  }
-  return [...out];
 }
 
 /** Collapse whitespace and cap a string to one short line for a log. */
@@ -3607,7 +3657,7 @@ function roleEffort(
 
 function roleModelOptions(cfg: ForemanConfig, role: ForemanModelRole): [string, LlmRunnerId, ThinkingLevel?] {
   const runner = roleRunnerIds[role];
-  const model = resolveForemanModel(role, cfg, process.env, runner).id;
+  const model = resolveForemanModel(role, cfg, process.env, runner, codexModelIds).id;
   return [model, runner, roleEffort(cfg, role, runner, model)];
 }
 
@@ -3628,6 +3678,17 @@ let claudeTransport: ClaudeTransport = foremanClaudeTransportFallback();
  * and splitting their refresh is how one of them goes stale unnoticed.
  */
 let codexTransport: CodexTransport = foremanCodexTransportFallback();
+
+/** The Gemini transport, refreshed from the same status read as the two above. */
+let geminiTransport: GeminiTransport = foremanGeminiTransportFallback();
+
+/**
+ * The providers the daemon last said may run new work, so a role saved on a provider whose
+ * preview flag is now off inherits instead of spawning it. Seeded with every flag OFF: until
+ * the daemon has answered, a preview provider is not assumed to be on.
+ */
+let availableRunners: LlmRunnerId[] = visibleLlmRunners(false);
+let codexModelIds: readonly string[] | undefined;
 
 /**
  * Adapt the daemon client to the cheap tier's read-only dependency surface.

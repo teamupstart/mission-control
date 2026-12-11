@@ -19,6 +19,9 @@ later recognition for that phrase preserves your edit, including after you retur
 Once a field has claimed
 a phrase, leaving the field keeps that phrase out of session routing. Start a new phrase outside
 an editor to address a session. Names and commands such as “cancel” are ordinary draft text while editing.
+The one exception is a [focus command](#focus-a-session-by-voice) such as “focus Steve” or
+“switch to Steve”: it still moves the caret from inside any field, and its words are typed only
+when it cannot move it.
 
 The daemon accepts text captures from a token-authenticated listener. It resolves spoken names,
 settles ambiguous sentences with a model, holds each message for the configured cancel window,
@@ -61,12 +64,14 @@ A settled card stays visible while one of its controls has focus or its action i
 progress, including when the dashboard reconnects to the daemon. Once both end, the card
 gives you another eight seconds to read the result or retry.
 When a queued message changes to Sent, its reading interval starts again before the card fades.
-Click anywhere on a **Sent to** or **Queued** receipt, on the dashboard, the pill or the tray popover, to
-dismiss it at once. The receipt is also one **Dismiss** button that Tab reaches, as does
+Click anywhere on a **Sent to**, **Queued** or **Cancelled** receipt, on the dashboard, the pill or the tray popover, to
+dismiss it at once. That includes a Cancelled card that names where a resend took its words (“Resent to Luna”).
+The receipt is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
 Only that receipt closes: the cards around it close the gap and keep their own countdowns and
 reading intervals. Cards still counting down, choosing a recipient, held or offering a recovery
-action do not dismiss on click.
+action do not dismiss on click. Neither does a notice that keeps a hold's words on screen to copy,
+such as “Not sent. No recipients are running.” Every settled card, Cancelled included, also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -96,6 +101,11 @@ The daemon publishes the watchdog duration in milliseconds to the desktop shell 
 it in the listener’s local hold grant. Older grants without a duration use 120 seconds.
 An input gap or capture overflow also discards the whole hold. Tap-to-mute, manual mute, call auto-mute, the automatic
 end-of-speech delay and the separator word apply to Always-on. Switching back restores their saved values.
+A saved **Auto-mute on calls** never withholds or ends a Push-to-talk hold, on the desktop or in the
+daemon: another app using the microphone does not stop the hotkey from capturing.
+While the key is down the indicator reads **Listening while held** only when the daemon authorizes
+capture for that hold. Otherwise it reads **Not listening** with the reason, and the hold ends in a
+**Not sent** row in Recently heard (see [A hold that captured nothing](#a-hold-that-captured-nothing)).
 
 In Always-on, a **Separator word** (`separatorWord`, default **bagel**) ends one message and
 starts the next without a pause. “Steve, check the build, bagel, Carol, give me a report on the
@@ -103,8 +113,10 @@ status of some project” sends “check the build” to Steve and “give me a 
 some project” to Carol. Each message gets its own Recently heard entry, routing, confirmation
 card and Cancel, and neither contains the separator. Set the word in **Settings > Voice > Listening**
 beside End-of-speech delay. It persists with the other Voice settings. Use one word of letters,
-numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply” and “submit” are refused because they
-are already voice commands. Clear the field to restore “bagel”, or press Escape to abandon an edit.
+numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply”, “submit” and the one-word verbs of
+the [resend command](#resending-a-lost-message) (“send”, “resend”, “re-send”, “forward” and
+“pass”) are refused because they are already voice commands. A separator saved as one of the
+resend verbs before they were reserved reads back as “bagel”. Clear the field to restore “bagel”, or press Escape to abandon an edit.
 Only the standalone word separates, in any letter case and with attached sentence marks such as
 “Bagel.”, so “bagels” and “bagel’s” stay ordinary words. A quoted “"bagel"” is also ordinary text.
 Separators at either end or next to each other leave no empty message. A capture of only the
@@ -113,6 +125,9 @@ after the separator cancels the message just before it, never an older pending o
 before it opened no message, as in “Steve, check the build, bagel, then report status, bagel,
 cancel”, Recently heard records “nothing to cancel” and Steve's message stays pending. If the word is also a call sign, a
 capture that starts with it addresses that agent, and the word still separates everywhere else.
+“focus”, “switch” and “swap” are not reserved words: a separator spelled like one of them splits
+first, so a [focus command](#focus-a-session-by-voice) with that verb cannot be said in Always-on
+until the separator is changed.
 
 The daemon applies the separator to the final transcript, so it works with every listener
 backend and the live transcript and dictation previews show what was said, separator included.
@@ -561,18 +576,34 @@ message immediately, during a hold or not.
 
 “Will, grab the door” and “Will you grab the door” both address Will. Voice compares the whole
 first word after normalizing case and boundary punctuation. The exact first word takes priority
-over a longer call sign. A later mention alone (“Please ask Will”) is ignored. Timing is
+over a longer call sign. A later mention alone (“Please ask Will”) is ignored.
+A call sign heard twice in a row stays in the message, so “Deploy, deploy to staging” reaches
+Deploy as “deploy to staging”. Only a card command after the repeat drops it: “Saffron Saffron,
+first one A” fills the plan form and “Saffron Saffron, submit” submits it. With
+[prefix recovery](#prefix-recovery-preview) on, a call sign within the first five words also
+addresses, unless a relay word such as “ask” comes before it. Timing is
 descriptive only. Recently heard measures from the last address word to the first message word,
 skipping punctuation-only timing entries. Missing or mismatched words leave the pause empty.
 Only whitespace can separate the two tokens of a call sign, both in an address and in a later mention.
 For example, `Release. Captain, stop` does not address Release Captain. Punctuation spelled
 inside a roster name such as `Dr. Ada` participates in exact matching.
+Exact matching also ignores the spaces between words, because a recognizer can split or join
+a call sign. “Bug fix, check the failing test” addresses Bugfix exactly, so the call sign is
+never offered to a sound-alike of “Bug” such as Buck, and “Bug” is never dropped as a prefix. In
+the same way, “Releasecaptain, cut it” addresses Release Captain. A shorter exact name still comes
+first: with both Bug and Bugfix on the roster, “Bug fix the test” is for Bug. A possessive reads
+the same way split or spelled: “Bug fix’s build broke” is about Bugfix, exactly as “Bugfix’s build
+broke” is, and never for Buck. Two call signs that differ only by spacing, such as Anna and Ann A,
+are one spoken name, read as a name several agents share: its sole running owner takes the
+message, and otherwise the card stays unsure until a pick. Later mentions, the address
+window, the resend recipient and the heard log's closest name use the same rule.
 “Release Captain, run tests”
 can address Release Captain, while “Release, Captain needs help” can address Release. A phonetic match such as “Steven” or
 “Steve’s” can address Steve. If both Steve and Steve Captain sound like the start of the capture,
 “Steven Captain, run tests” selects the longer phonetic match. “Will, ask Steve about the build” sends “ask Steve about the build” to Will.
 A unique exact first word settles the address even when the message names another agent.
-A spelling near-miss is ignored even when several names are one edit away. A bare name selects
+A spelling near-miss is ignored even when several names are one edit away. With prefix recovery
+on, a near-miss that is one edit from a single name asks on an unsure card instead. A bare name selects
 a candidate when exactly one option matches across open unsure cards captured by the time
 the name was spoken. A final sentence mark is optional. `Will.` selects Will, while
 `,Will`, `Will,` and `“Will”` leave the card open. An apostrophe within a name such as
@@ -584,7 +615,11 @@ and Release Captain are on the roster.
 When a later name could start a second message, or the first name is in doubt, the
 [model step](#the-model-step) resolves that question. A later name with nothing on one
 side of it (“Steve and Will, check the build”, “Steve, ping Will”) leaves the whole
-message with the first agent.
+message with the first agent. So does a later name that only agents that
+[cannot take a message](#who-can-be-addressed) answer to: with Steve running and the resident
+Homer not running, “Steve, check the build, and Homer, review the PR” goes whole to Steve
+with the ordinary cancel window, and Recently heard records it as `exact`, as if Homer were
+not a roster name.
 
 During the cancel window, the message stays in memory. After the countdown and any
 in-window speech have settled, the daemon submits the remaining text as a spoken turn.
@@ -621,10 +656,12 @@ The loopback card routes are `POST /api/voice/cards/:id/cancel`,
 A finished card reads its stored task’s repository from `GET /api/voice/tasks/:id/follow-up`,
 including tasks that have aged out of the dashboard’s recent list.
 
-`GET /api/voice/heard` returns `{ entries }` for the 50 most recent captures, sorted by capture
-time with the latest arrival first for ties. Entries include
+`GET /api/voice/heard` returns `{ entries, log }`: `entries` holds the 50 most recent captures,
+sorted by capture time with the latest arrival first for ties, and `log` is the heard log's status.
+[Reading it](#the-heard-log) covers that status and how to page the saved log. Entries include
 ignored speech, cancellations, the routing rule and any observed pause. A failed delivery includes the reason in the entry’s detail. Muted and unavailable
-captures leave no record. `DELETE /api/voice/heard` clears the list. Captures, timings and
+captures leave no record. `DELETE /api/voice/heard` clears the list and the [heard log](#the-heard-log).
+Apart from the heard log, captures, timings and
 card history exist only in memory and disappear on daemon restart or disabling voice. Across a preview
 toggle, the daemon remembers the last 50 accepted capture IDs so a retried “cancel” cannot dismiss
 a newly opened card. A daemon restart clears those IDs. A message
@@ -634,38 +671,80 @@ with its own recall control when the daemon restores its session.
 
 ### Prefix recovery (preview)
 
-A cough, a knock or a filler the recognizer writes before the call sign leaves “Um, Steve, check
-the build.” without an opening name, so the rule above drops it. The **Voice prefix recovery**
-preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by default) gives such an
-utterance one bounded second look. It follows the scout report *Recovering a voice address after a
-noise or filler prefix*.
+A cough, a knock or background noise the recognizer writes as a word (“Mm.”, “Yeah.”, “So”) leaves
+“Yeah. Sidekick, check the build.” without an opening name, so the rule above drops it. The
+**Voice prefix recovery** preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by
+default) looks for the call sign in the **address window**: the first five words of the capture,
+`VOICE_ADDRESS_WINDOW_WORDS` in `src/shared/voice-routing.ts`. The rule is the same in Always-on
+and Push-to-talk.
 
-Recovery runs only after the opening-name rule has returned `no-name` or `near-miss`. Every other
-decision, including an exact or phonetic opening name, a spoken Cancel, a pick and `no-message`, is
-final, so with the flag on nothing that routes today routes differently. Recovery looks past the
-first word, then the first two, and never further. It routes the rest of the capture through the same
-matcher, without the open unsure cards, so a pick still needs the name on its own.
+The window runs after the opening-name rule has returned `no-name` or `near-miss`, or has
+matched the first word only by sound. An exact opening name, a spoken Cancel, a pick and
+`no-message` are final. With the flag on, two first-word cases change:
+
+- A possessive first word is a mention, as it is later in the window. “Steve's build broke” is
+  not routed. With the flag off the opening rule still hears Steve in it.
+- A first word that only sounds like a call sign is read like any other word in the window, so
+  it is never sent by sound. The earliest exact call sign in the window wins. “Well, Luna, try
+  the other branch.” goes to Luna, with “Well,” dropped, instead of asking Will or Willow.
+  “Steven, check the build, Luna run the tests.” sends “run the tests.” to Luna. With no exact
+  name in the window the sound-alike asks on an unsure card: “Steven, check the build.” offers
+  Steve and sends nothing until a pick. It asks with or without punctuation after it, because the
+  flag-off rule would send it. A filler that only sounds like a name (“Well, check the build.”) is
+  offered only when nothing else in the window is a name. No model is asked.
+
+Every other route that works today is unchanged. The window reads what follows the name
+through the same matcher, without the open unsure cards. A pick still needs the name on its own.
+
+**Operator decision (2026-12-04, review fefb544e).** A roster name within the first five words is
+almost certainly an address. The operator accepted that speech which only mentions an agent there
+can be sent to it. Agents rarely share names with people and can be renamed. The cancel countdown
+catches a mistaken send, and muting is always available. For example, “So Steve said the build is
+fine.” sends “said the build is fine.” to Steve. An addressed Stop has no countdown, so “Did Luna
+stop?” stops Luna at once.
 
 | Decision | When | Examples |
 | --- | --- | --- |
-| Route | Every skipped word is a known filler (`um`, `uh`, `er`, `hmm`, `mm`, `mm-hmm`…) or opener (`okay`, `so`, `hey`, `hi`, `oh`, `yeah`, `right`, `well`, `and`, `alright`…), or `the`, `a`, `an`, `you` or `I` followed by its own punctuation. An exact roster name follows, the recognizer wrote a comma or a sentence or clause mark right after it, no second name is right behind it, and a message remains with no comma in it, other than one before a closing “please”, “thanks”, “thank you”, “okay”, “ok” or “now”, and no “and”, “or”, “nor” or “&”: one plain clause. The card is the ordinary one, with its cancel window. A later name still asks split or mention with the first target fixed. | “Um, Steve, check the build.” · “Okay so Will, grab the logs.” · “The. Steve, check the build.” |
-| Cancel | A bare Cancel after known fillers or openers is the Cancel control. | “Uh, cancel.” |
-| Ask | A roster name opens what is left, but recovery cannot vouch for it. That is the case for each of these: a word outside the filler and opener lists before the name (a relay word excepted, which leaves the utterance dropped); `the`, `a`, `an`, `you` or `I` before the name without punctuation of its own, which keeps it from routing but not from asking; a phonetic or one-letter near-miss name; or a second name right behind the first, joined by “and” or “or” or not. In each case the recognizer must have written punctuation right after the last name heard. An unsure card offers every name heard and holds the message after them. It sends nothing and asks no model. Saying the name or clicking a row sends it. | “Fish. Steve, check the build.” · “The Steve, check the build.” · “Uh, Steven, check the build.” · “Um, Steve and Luna, check the build.” · “Wait, Luna, stop.” |
-| Leave dropped | Everything else: no punctuation after the name, which reads the same as a mention (“Uh Steve broke it again.”, “Um, Steve and Luna said the build is fine.”), any comma in what follows the name or names, other than before a closing courtesy word (“please”, “thanks”, “thank you”, “okay”, “ok” or “now”), since the transcript cannot tell a phrase that describes the name from an aside in a command (“So, Steve, who is on call, said the build is fine.”, “Okay, Steve, our build lead, also approved it.”, “So, Steve, after checking the logs, said the build was fine.”, and so also “Um, Steve, check the build, and Luna, run the tests.”, which routes without the “Um”). a message with “and”, “or”, “nor” or “&” in it, which may continue a list the name began (“Okay, Steve, my brother and Bob approved it.”) and cannot be told from two joined commands (“Okay, Steve, check the build and run the tests.”, which routes without the “Okay”). “So, Steve, who is on call?”, “So, Steve, the build is red.” and “Um, Carol, deploy to staging, please.” still route; a filler or opener that only sounds like a name (“well” for Will), a possessive, a name after more than two skipped words, a name not on the roster that is not a phonetic or one-letter near miss of a roster name either (“Um, Noah, check the build.” with Nova on the roster; “Um, Caroline, run the tests.” is close enough to Carol to ask), a bare name, a relay word before the name or names (`tell`, `ask`, `said`, `told`, `thanks`…). | “So Steve said the build is fine.” · “Tell Steve, check the build.” · “Tell Steve and Luna, check the build.” · “Okay Steve's pull request is merged.” · “I think Steve broke the build.” |
+| Route | The earliest exact roster name whose first word is among the first five words. Any words can come before it. The words before it are dropped and recorded, and the rest is the message, commas and joining words included. A name may begin at word five and end at word six. A multi-word call sign must still be separated only by spaces. A noise word glued to the name by punctuation (“Mm.Sidekick,”, “Yeah-Sidekick”) is dropped up to the name, and it still counts as a word: in “one two three four Mm.Sidekick, …” Sidekick is the sixth word. Words are counted as spoken, so a hyphenated filler such as “mm-hmm” is one word. The card is the ordinary one, with its cancel window. A later name still asks split or mention with the first target fixed, exactly as without the dropped words. | “Yeah. Sidekick, check the build.” · “Mm. Yeah. Okay. Sidekick, check the build and run the tests.” · “Um so Release Captain, tag it.” · “Well, Luna, try the other branch.” · “Steven, check the build, Luna run the tests.” |
+| Ask | No exact name in the window, but a word in it, the first word included, is a sound-alike (“Steven” for Steve) or one edit from a single roster name (“Wil” for Will). In Always-on that word needs punctuation right after it, unless it is a first word the opening rule matched by sound. An unsure card waits for a pick and at most five are open, so ordinary speech that happens to contain such a word must not open one. In a push-to-talk hold the word asks wherever it is in the window. Also an exact name that several agents share when it resolves to no single owner (see [Who can be addressed](#who-can-be-addressed)). An unsure card offers the names. It holds the message after them and sends nothing until a pick. No model is asked. | “Uh, Steven, check the build.” · “Steven, check the build.” · “Hey sidekik, look at this.” · “Uh can zoom.” (Quinn, in a push-to-talk hold) |
+| Bare name | The earliest name has nothing after it. In Always-on it is recorded as `no-message` with the dropped words. | “Mm. Sidekick.” |
+| Cancel | A bare Cancel after one or two known fillers or openers (`um`, `uh`, `mm`, `okay`, `so`, `hey`, `yeah`…) is the Cancel control. | “Uh, cancel.” |
+| Nothing to route | The whole capture is one or two of the same known fillers or openers and spells no roster name exactly. It opens no card and no notice in Always-on and Push-to-talk alike, and carries no message a resend could send. It is decided before every name rule, so a filler that sounds like a call sign (“Well, okay.” with Will on the roster) asks nobody either. Recently heard lists it as Not routed under `no-name`. `fillerOnlyCapture` in `src/shared/voice-routing.ts` decides it, with `VOICE_FILLER_ONLY_WORDS` (2) as the bound. | “Um.” · “Hmm, uh” · “Mm-hmm.” · “Uh-huh?” · “Yeah, okay.” |
+| Leave dropped | No name in the window, or only guarded names. A relay word earlier in the name's own phrase guards it: `tell`, `told`, `ask`, `said`, `let`, `ping`, `remind`, `thanks` and the rest of `RELAY_WORDS`. A comma or a sentence or clause mark ends the phrase. A possessive (“Steve's”) guards it too, also as the first word. A later name in the window can still address. A filler or opener that only sounds like a name (“well” for Will) is not offered. In Always-on, neither is a later sound-alike or near miss with no punctuation after it. | “Tell Steve, check the build.” · “So I can see the build is green.” · “Uh Stevie check the build” · “I told Steve to check it” · “Uh Steve's build broke” · “Steve's build broke” · “one two three four five Steve, go” · “one two three four Mm.Sidekick, go” |
 
-A roster name among the skipped words stops the look at two words, so a call sign that is itself
-a filler or opener (“Right”) still wins as the opening name. `the`, `a`, `an`, `you` and `I` ask
-rather than route because “The Atlas, our deploy box, is down.” is a grammatical sentence that no
-listener can tell from a cough heard as “The” without timing it does not have. No timing,
-recognizer confidence or model is used to choose a recipient: the spike measured FluidAudio's word
-gaps as no silence meter, the daemon does not receive per-word confidence, and the model step only
-ever answers split or mention for a target the speaker already fixed.
+Two names in the window resolve as the opening rule resolves them without the dropped words. “Um,
+Steve, ask Luna about the build.” fixes Steve and asks split or mention. “Um, Steve and Luna, check
+the build.” sends “and Luna, check the build.” to Steve, as “Steve and Luna, check the build.” does.
+A name several agents share goes to its sole running owner (PR 2016), or else to its sole owner that can take a message. The built-in Sidekick
+resident and a running session call-signed Sidekick therefore route to the session.
+No timing, recognizer confidence or model chooses a recipient.
 
-Recently heard records the rule `recovered-prefix` (“name after a filler”) for a route, and the
-skipped words, and marks the name after them: “Steve, after “Um””. An ask records
-`suggested-prefix` (“possible name after another word”) with the names offered (“Asked: Steve or
-Luna”). Its unsure card strikes through the skipped words and says “Not sent: something came before
-the name.” A recovered Cancel keeps the rule `cancel`.
+**Push-to-talk never drops silently.** A verified local hold is speech captured under a direct
+push-to-talk grant and released by its key. When such a hold has no name in its window, or only
+guarded names, **Who is this for?** shows the whole transcript and lists running residents and
+sessions. The most recently addressed recipient comes first. Click a recipient or say the name to
+start the ordinary cancel window with the whole capture as the message. Nothing is sent until then.
+Voice displays **Not sent** with the transcript instead when no recipient is running, when five
+unsure cards are already open or when all 50 delivery slots are taken. A bare name with no message
+(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. Recently heard records the rule
+`unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
+ignored, as before.
+
+A hold of only one or two known fillers or openers (“Um.”, “Hmm, uh”, “Mm-hmm.”) is the exception:
+it holds nothing to route, so it opens no **Who is this for?** card and no **Not sent** notice,
+creates no outbox row and sends nothing. Recently heard lists it exactly as Always-on lists the
+same words, Not routed under `no-name` (“no opening name”). Three or more fillers (“Um, uh, hmm.”) still ask, as does any hold with another word in
+it, a bare name (“Mm. Sidekick.”), a sound-alike (“Uh can zoom”), a guarded name, and a filler
+before Cancel, which stays the Cancel control. An agent whose name is itself a filler (“Hmm”) is
+still a name: “Hmm.” gets the bare-name notice.
+
+Recently heard records the rule `recovered-prefix` (“name within the first five words”) for a
+route. It marks the name and shows the dropped words beneath the transcript, for example
+“dropped: Yeah.”. The Matched column reads “Sidekick, after “Yeah””. An ask records
+`suggested-prefix` (“possible name within the first five words”) with the names offered (“Asked:
+Steve”). Its unsure card strikes through the dropped words and says “Not sent: something came
+before the name.” A recovered Cancel keeps the rule `cancel`, and a bare name keeps `no-message`.
+Both still show their dropped words.
 
 ## The model step
 
@@ -683,7 +762,8 @@ for the whole of it, process start included. It asks only what is left in doubt:
   order, including repeated uses of the same name. The first split determines the two messages.
   A “not sure” before that split leaves the card unsure. A sentence with more than eight possible
   split positions goes straight to manual selection, with every position available. A name shared
-  by two agents counts once at each place it occurs in the sentence.
+  by two agents counts once at each place it occurs in the sentence. A later name that only
+  agents that cannot take a message answer to is not a split position, so it never reaches this step.
   On an unsure card, picking the first agent keeps the whole message with that agent. Picking a
   later occurrence confirms the split there, even when both messages go to the same agent.
   If several rows share a name, their details distinguish keeping the message whole from splitting
@@ -763,6 +843,11 @@ share the resume. Each message still has its own outbox row and receipt. Recentl
 Replaying a capture while its outbox row exists reuses that row for the same conversation and spoken words.
 Confirmation changes the outcome to `sent`. Recalling an unsent message changes it to `cancelled`.
 An outstanding card still receives that outcome after its entry leaves Recently heard.
+Once the outbox row has committed, the message counts as queued. If a later step of the handoff
+fails, such as refreshing the session or filing a waiting question, the card and Recently heard
+still show `queued` rather than `failed`. The row still delivers, and its receipt settles the
+card, so such a message is never [resent](#resending-a-lost-message) while its row is still
+on its way. A failure before the row commits is still `failed`, and its words can be resent.
 If writing the delivery receipt fails, the card keeps its queue status while the daemon retries
 the database write. A successful retry publishes the receipt without sending the message again.
 A confirmed transport refusal requeues its outbox claim and withdraws its transcript reservation
@@ -815,6 +900,252 @@ A confirmed terminal delivery has a 24-hour window to match its transcript turn.
 one final binding pass and deletes the payload if it still has no match. If the transcript stays
 unavailable, cleanup keeps the unbound payload for the daemon's orphan retention period (seven
 days by default). A bound disclosure stays available in the conversation.
+
+## Resending a lost message
+
+When a voice message reached nobody, say **“send that to Luna”** and Mission Control sends the
+words of that earlier message to Luna through the ordinary [spoken delivery](#spoken-delivery)
+path. It is part of the `voice` preview and has no flag of its own. It works with every listener
+backend and through `POST /voice/utterances` text. There is no click path: Recently heard rows
+offer no actions.
+
+**The command.** The daemon reads a whole utterance made of, in order: up to two openers or
+fillers (“okay”, “so”, “um”); a verb (send, resend, re-send, re send, the recognizer's “we send”,
+forward, pass); an object (that, it, this, that message, that last message, the last message, my
+last message, my message, the last one, my last one, what I just said, what I said); an optional
+particle (over, on, along, across); “to” and one recipient of one or two words; and an optional
+tail of up to three words from please, instead, now, again, too, as well, for me, thanks and thank
+you. Fillers may stand between any two parts, and commas and sentence marks between words are
+ignored, so “send, uh, that to Luna” and “Resend that, um, to Luna.” both match. No model reads
+the command (`recognizeResend` in `src/shared/voice-resend.ts`).
+
+It is read right after a bare “cancel” and before every name rule. Anything else routes exactly as
+before:
+
+- An utterance whose first word (or first two) is exactly a roster name is a message to that
+  agent: “Steve, send that last message to Luna” goes to Steve. A first word that only sounds like
+  a name does not stop it, so with Cindy on the roster “Send that to Luna” is a resend rather than
+  a message to Cindy by sound.
+- A quoted command is text, as a quoted “cancel” is.
+- Any word after the recipient outside the tail list leaves the utterance as it is: “send that to
+  Luna and tell her to hurry” is not a resend, so no words are dropped silently.
+- While a text field has focus the words are dictation.
+
+The recipient is matched the way an opening name is, exactly or by sound. Several agents for the
+name, or a name one letter from exactly one agent (“Bill” with Will), open a **Who is this for?**
+card headed “Resending your last message”. A recipient no agent answers to is listed in Recently
+heard as `resend-no-recipient` with no card in Always-on, so ambient “send it to me” opens nothing;
+in a push-to-talk hold it shows “Not sent. No agent answers to “Orion”.”
+
+**Which message.** The source is the latest message in Recently heard heard at or before the
+command, in memory only. The heard log on disk is never read. A message is an entry the router
+treated as one: an addressed message or stop, an unaddressed utterance, a near miss, an unsure or
+recipient card, or the push-to-talk “Not sent” notice for a hold nobody could be offered.
+Commands, picks, answers, plan-form fills, inbox actions, notices and resend commands are passed
+over. That entry is then judged in this order, and the first rule that applies decides:
+
+| Rule | When | Notice |
+| --- | --- | --- |
+| `resend-nothing` | Recently heard holds no message | “Nothing to resend. No unsent voice message since Mission Control started.” (or “since Voice was turned on”, “since Recently heard was cleared at 14:03”, or “in Recently heard” once its messages have aged out of the 50-entry list) |
+| `resend-stop` | It is an addressed stop | “Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna.” |
+| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
+| `resend-duplicate` | It already has a resend choosing, counting down or delivered | “Already resent. That message was resent to Luna 20 seconds ago.” |
+| `resend-delivered` | Every part was sent | “Already delivered. Your last message went to Steve. Nothing was sent to Luna.” |
+| `resend-two-parts` | Two parts were not delivered | “Not resent. Your last message had two unsent parts. Say each again.” |
+| `resend-expired` | It was heard more than two minutes before the command | “Nothing to resend. Your last unsent message is from 3 minutes ago. Say it again.” The words stay on the card |
+
+Age is judged last, so a delivered, in-flight, stopped or already resent message is never reported
+as too old. Restarting, turning Voice off and Clear in Recently heard each end what can be resent.
+
+The words sent are the original message words with the spoken address removed:
+
+| Undelivered message | Words resent |
+| --- | --- |
+| Not routed (`no-name`) | The whole utterance. One or two fillers alone (“Um.”) carry no message and are passed over |
+| Near miss on the first word | The utterance after that word |
+| Push-to-talk “Not sent” (no recipient running, or the cards full) | The whole utterance |
+| An open **Who is this for?** card | The message it holds. The card closes as cancelled, “Resent to Luna” |
+| Cancelled, failed, not running or unavailable | The card's message words |
+| A split with one part sent | The undelivered part's words |
+
+**The card.** A resend card reads “Resend to Luna”, the words, and one line on where they came
+from: “Heard 40 s ago · first for Steve, who isn't running” or “Heard 25 s ago · not routed”. It
+is an ordinary pending card: Cancel, Send now and a spoken “cancel” stop or send it, and it takes
+one of the 50 card slots. It always counts down, with the Cancel window or for four seconds when
+the window is Off, because the daemon chose the words and you have not seen them yet. Mission
+Control speaks nothing new. Its settled receipt carries a **resent** tag. Delivery is the ordinary
+spoken path, as a spoken message's is: an idle agent starts a turn, a busy one queues it, a waiting
+question converts or holds it, a hibernated task resumes, a stopped agent shows the not-running
+card, and Foreman's hold applies. The agent receives exactly the words, plus the open-questions and
+unseen-report notes any spoken message gets. Nothing tells it the words were resent. Its
+conversation shows them with the ordinary **Spoken** mark. After a restart a held resend restored
+from the outbox is drawn as an ordinary held card.
+
+**Editing it before it arrives.** A resend, like any spoken message, that waits in a busy agent's
+queue can be pulled back into the conversation's composer with **Edit** or Up Arrow. Sending that
+draft, edited or not, is still your voice request: it goes out as a new `voice:` outbox row with
+the voice answer policy and the **Spoken** mark, so the agent's `spoken_reply` finds it and its
+answer plays. The draft carries the recalled row's id (`recalledTurnId` on `/send` and `/inject`),
+and the daemon honors it only from the dashboard, once, for the conversation the row was queued
+for (`PendingTurnManager.submitRecalled`). A recall the daemon no longer remembers, because it
+restarted, more than 24 hours passed, or 200 newer recalls followed it, sends the draft typed. A recalled typed message stays typed.
+
+A source has at most one resend that is choosing a recipient, counting down, queued, held or sent.
+A retried capture of the command reuses its outbox row (`voice:<command capture id>`), and a second
+command is refused as `resend-duplicate`. Whenever a resend is cancelled, fails or finds its agent
+not running, at any point, including a queued or held resend recalled later, the source is free for
+another try, so relaunching a resident and saying the command again works while the message is
+under two minutes old. The resend card keeps its own copy of the words, so a source that leaves the
+50-entry list while its resend counts down still sends the same words, and can no longer be resent.
+Clear in Recently heard leaves an open resend card to deliver; turning Voice off cancels it.
+
+**Recently heard.** The command's row reads **resend command** under Decided by and, under its
+words, “Resends “check the build”, heard 40s ago”. The source's row adds “Resent to Luna 4s ago”
+under its outcome (“Resending to Luna” while the card counts down). The tray popover shows the same
+lines. Refusals are listed under their rule: nothing to resend, too old to resend, already delivered,
+still on its way, already resent, a stop is not resent, two unsent parts, no such recipient.
+
+**Privacy.** Nothing new about speech reaches disk and there is no schema change. The command is a
+Recently heard entry like any other, so the [heard log](#the-heard-log) keeps it under its existing
+rules and columns. The links between a command and its source live in memory only. The resent words
+are written once, in the spoken outbox row and the delivered turn, exactly as a routed message's
+words are. No decision model or routing job is asked.
+
+**Recognizer spellings.** The second test in `e2e/specs/voice-resend.spec.ts` speaks the corpus's
+resend and none phrases (`test/fixtures/voice-resend-corpus.ts`) in two macOS voices through the
+production listener and writes how each was transcribed and routed. It needs the installed models
+(`MISSION_LONG_VOICE_MODELS`) and skips without them. As of December 7, 2026, when the resend
+command shipped (pull request #2048), it had not been run: the Mac the change was written and
+verified on had no speech models installed, so the test skipped there and in CI. The measured
+spellings and hit rate are still to be recorded here, with the date, models and voices of the
+run. Phrases the grammar misses route as before, and the heard log shows them, so the grammar can
+be widened from real data.
+
+## Voice practice
+
+Voice practice is a hands-on tour of everything voice does with an agent, on a page of its own at
+`#/voice/practice`. Start it from **Explore Mission Control**, from Settings > Help & tours, or
+with **Start Practice voice** in the palette. The page asks for one thing at a time:
+
+1. **Say the name first.** "Echo, hello".
+2. **Cancel before it sends.** "Echo, test", then "cancel" while its card counts down.
+3. **Focus, then dictate.** "focus Echo" puts the caret in the page's message box, then a short
+   spoken draft is typed there and Return sends it.
+4. **Hear the answer.** "Echo, what time is it on the moon? Answer aloud." Echo's written answer
+   appears on the page. With [Direct spoken answers](#direct-spoken-answers-preview) and Speak
+   replies aloud on, you also hear it.
+5. **Rescue a lost message.** "Nova, check the build" reaches nobody, then "send that to Echo"
+   [resends it](#resending-a-lost-message).
+6. **See what voice heard.** Recently heard is shown on the page. **I found it** goes on.
+7. **Two messages in one breath.** "Echo, one, bagel, Echo, two", with the
+   separator word from Settings > Voice. In Push-to-talk the page says to skip this step.
+8. **Answer a question.** "Echo, ask me a question" files a real question card, and
+   "Echo, option B" [answers it](#answer-a-question-by-voice).
+9. **Make it yours.** A pointer to Settings > Voice and to call signs. **Finish** closes the
+   practice agents.
+
+### The practice agents
+
+Opening the page launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
+labels, a fixed title for their role, and an intent that starts with
+`[Mission Control voice practice]`. All three marks must agree (`voicePracticeRole` in
+`src/shared/voice-practice.ts`). They run on the Claude Agent SDK runtime, but the binary the SDK
+starts is `dist/server/voice-practice-agent.mjs` (`src/server/voice-practice/agent.ts`), a scripted
+player that speaks the same stream-json protocol and answers with fixed sentences
+(`agent-script.ts`). No model runs and nothing the operator says costs tokens. The question card
+and the spoken reply go through Mission Control's own MCP server, started from the `--mcp-config`
+the SDK passes, so they are the real ones. The player writes its transcript where Claude Code
+would, under `~/.claude/projects/` in the daemon's home, so the dashboard reads it like any other
+session's.
+
+**Echo** answers, focuses and asks. **Nova** says hello and is then stopped by the daemon, so the
+roster lists a name that is not running for the resend step. The daemon stops Nova's session once
+its launch is recorded and its greeting has ended, the way the operator's Stop does. A player that
+left on its own could beat the dispatcher's bookkeeping, and a launch that ends before it is
+recorded is a failed launch with no session, which the roster would not list. A chat whose agent
+went away settles as `failed`, and Nova does too.
+
+The names are Echo and Nova unless a real agent already answers to one; the next of Pixel, Comet
+and Juniper, or of Atlas, Vega and Orbit, is used instead, and the page's copy uses the names the
+start route returned. A practice agent the practice closed (`done` or `cancelled`) leaves the
+roster at once rather than after the day a stopped agent's name is normally kept.
+
+### Steps, progress and typed lines
+
+A step passes on what the router itself recorded in Recently heard: a delivered message to Echo,
+a cancelled one beside a spoken cancel, a resend of the message Nova missed, two delivered parts
+of one capture, a delivered voice answer. Focus passes when the page's box takes the caret and a
+draft is sent from it, and the reply step also waits for Echo's answer in its transcript. See what
+voice heard and Make it yours are confirmed with a button. After three misses on a step, or while
+voice cannot hear (off, not listening or muted), **Skip** appears. Progress is kept in this
+browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
+clears it. Coming back to the page launches the agents again and resumes at the first step neither
+passed nor skipped.
+
+**Type instead**, and the typing box that is always shown while voice cannot hear, sends a line
+to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
+but against a roster of the practice agents only, so a typed line never reaches a real agent.
+Every rule that acts on an existing card or question is scoped the same way: a typed cancel, a
+recipient or question pick, a "no, ..." correction, an unaddressed "reply" and the "Focus which?"
+card a focus replaces touch only a card whose agents are all practice agents. A typed focus
+replaces only a practice agent's pending focus request, never a real agent's. A typed resend sends
+on only the practice's own words: a typed line, or a message whose every part was for a practice
+agent. Recently heard marks those entries **typed**, and a typed
+line's capture ID (`typed:<uuid>`, which no listener capture can carry) keeps the mark on the
+stored row. The route answers 409 when voice is off, when no practice agent is running, when the
+voice cards are full, or for a typed cancel with a real agent's message pending and nothing of the
+practice's own to cancel. Speech on the practice page is routed as it is anywhere: a spoken real
+name reaches that real agent, so the preview promises no tokens only for the practice agents.
+
+"focus Echo" on the practice page keeps the page and puts the caret in its box instead of opening
+the fleet.
+
+### Starting and stopping
+
+`POST /api/tours/voice-practice/start { repoRoot, runId }` closes whatever an earlier run left
+open, picks the call signs and creates both tasks. The page sends the repository of the first task
+that has one, or else the first repository Mission Control knows, and a `runId` it mints for each
+start. `POST /api/tours/voice-practice/stop { taskIds, runId }` closes the agents that page's run
+launched: Finish, **Exit practice**, leaving the page and closing the window (with `keepalive`) all
+send it, so a page closing in one window leaves alone a run another window started since. A page
+that closes before its start answers knows only its run: a stop that arrives while the start is
+still under way, or even before it, makes that start launch nothing, and one that arrives after
+closes what the run launched. A start whose page has left sweeps nothing, so it never closes a run
+another window started meanwhile, and a `runId` starts only once: a repeat answers 409. A run keeps
+any agent a stop could not close, and its record outlives newer runs until that agent closes, so a
+retry that names only the run still reaches it. The page waits at most a minute for either route,
+or to list repositories, and a start that fails or never answers is followed at once by a stop for
+its run, since the daemon may have launched agents whose IDs the page never received. A launch
+that fails after start answered (the player is not built, say) is shown on the page in place of
+"Waiting for Echo to join the fleet", and the page stops its run, so the other agent is closed too. Only an empty body closes every practice agent;
+a body that cannot be read or parsed answers 400. Stop is not behind the voice flag, so turning
+voice off never strands a running practice.
+
+Closing records the task's outcome before it stops the session, so a stop that fails leaves a done
+task whose session still runs. Both routes count that agent as still open and try its session
+again. A launch still under way can have registered its embedded session before binding it to the
+task; both routes find that session through its launch and stop it as well. Before the session
+registers, the dispatcher stops it itself when it finds the task already closed. Stop answers `{ ok: true, closed }` with `closed` counting only the agents it closed, or 500
+with `closed`, a `failed` list of `{ taskId, callSign, error }` and a server log line for each
+agent it could not close. Start refuses with 409 while an earlier agent cannot be closed and names
+it, because a new agent beside it would share its call sign.
+
+Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
+[recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
+is off the page, its picker row, palette row and Settings > Help & tours row are gone,
+`#/voice/practice` lands on the fleet, and the start route answers 404. Voice practice is listed in
+`ANNOUNCED_TOURS`, so a profile saved before it shipped sees the startup picker once with
+**Practice voice** featured. While voice is off the announcement stays owed, and it is made the
+first time the picker opens with voice on. Opening the page opens the
+[achievements tour window](achievements.md#the-tour-window), and Finish counts toward Tour guide.
+
+`test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
+step's check; `test/voice-practice-http.test.ts` the typed route and the roster;
+`test/voice-practice-start.test.ts` the start and stop routes; `test/voice-practice-launch.test.ts`
+the scripted player's launch command, with the dispatcher, supervisor and real SDK transport cases
+beside their own tests; and
+`e2e/specs/voice-practice.spec.ts` every step spoken through the fixture listener, the typed
+fallback with resume, and the startup announcement.
 
 ## Turning voice on
 
@@ -990,7 +1321,7 @@ search result opens the tab that holds its control before highlighting it.
 | **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed) |
 | **Spoken replies** | **Spoken replies**: Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
-| **Recently heard** | The utterances voice heard, how each was matched and what happened, and Clear |
+| **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 
 In Push-to-talk, End-of-speech delay, Separator word, Auto-mute on calls and Ask aloud are
 disabled and keep their saved values, and each says why: End-of-speech delay reads “Applies to
@@ -1027,7 +1358,10 @@ the utterance and the word is ordinary speech.
 | Announce inbox questions (preview) | Spoken replies | `spokenReplies.inboxQuestions` | on |
 | Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
 | Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
+| Always say the agent's call sign (preview) | Spoken replies | `spokenReplies.sayCallSign` | off |
+| Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
+| Keep a log of what voice heard | Recently heard | `heardLog` | on |
 
 ### Faster routing
 
@@ -1083,6 +1417,7 @@ never wrote needs no migration.
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
 | `speech` | `{ voice: null, playback: true }` | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent |
 | `planFormsByVoice` | `true` | Whether speech may fill a plan-decision form |
+| `heardLog` | `true` | Whether the text of what voice heard is kept on this Mac for seven days. See [The heard log](#the-heard-log) |
 | `inputDevice` | `built-in` | `built-in`, `system-default`, or a device id from a listener |
 | `decisionProvider` | `null` | Null for automatic, or `off`, `openai`, `jev` |
 | `showTranscript` | `true` | Show the live transcript during capture |
@@ -1101,7 +1436,98 @@ If an indicator save takes over five seconds, Settings reports that the change i
 
 While a mute or unmute request is pending, the dashboard shows its progress and disables the other mute controls in that window. If the daemon takes more than five seconds to confirm the change, the controls become available again. The indicators continue to show the daemon's latest mode, including a change that arrives after the timeout.
 
-**Recently heard** shows the latest 50 utterances, newest first, including the match, deciding rule and outcome. An exact opening name routes with or without a pause. A name mentioned later alone does not address an agent. A read that takes over five seconds shows an error and keeps the last known rows until polling succeeds. Clear empties the daemon’s in-memory history, even when the table is empty or cannot refresh. If Clear times out, the table reports that deletion is unconfirmed, resumes polling and lets you retry. Audio is never stored.
+**Recently heard** shows the latest 50 utterances, newest first, including the match, deciding rule and outcome. An exact opening name routes with or without a pause. A name mentioned later alone does not address an agent. A read that takes over five seconds shows an error and keeps the last known rows until polling succeeds. Clear empties the daemon’s in-memory history and the heard log, even when the table is empty or cannot refresh. If Clear times out, the table reports that deletion is unconfirmed, resumes polling and lets you retry. While the heard log holds entries, **Show older** reads it 100 rows at a time below the recent rows, newest first, and hides any row the recent list already shows. See [Reading it](#the-heard-log) for how it pages. Audio is never stored.
+
+### The heard log
+
+The heard log keeps the text of what voice heard so you can see which speech was dropped and why,
+and tune routing from it. It is on by default. Turn it off with **Keep a log of what voice heard**
+under **Settings > Voice > Recently heard**; the row reads “Keeps the text of what voice heard on
+this Mac for 7 days, never audio, to improve routing.” **Clear log** beside it deletes every saved
+entry at once and leaves the in-memory list. Clear in Recently heard deletes both, and stays
+available while the log holds saved text, even with nothing in the in-memory list. The footer under
+Recently heard says where text is kept: saved for 7 days while the log is on, in memory only when it
+is off, and that saved text stays until it ages out when the log is off but still holds entries.
+Until the daemon has answered, it says only that audio is never stored.
+
+**What is stored.** One row per Recently heard entry, whatever its outcome (sent, queued, held,
+ignored, not running, unsure, cancelled, failed or control): when it was heard, whether the capture
+was Push-to-talk or Always-on, the transcript text, the outcome, the deciding rule, the matched name,
+the words prefix recovery looked past, and the roster name closest to the first five words, with its
+word position and whether it matched exactly or by sound. Audio, word timings and the listener's
+partial transcripts are never stored.
+
+**How a row is written.** The row is inserted when voice records the capture. Every later change is
+a rewrite of that row by the entry's ID: once the routing step that recorded it has run, each time
+its card changes, when an answer settles without a card of its own (an answer sent or cancelled
+from a question's footer, or one a correction such as "no, A" took over, whose card carries the
+correction's ID), and when the entry leaves the in-memory list. A card that settles after the
+in-memory list let its entry go, such as a delivery queued behind a busy agent for hours, rewrites
+the row's outcome and detail from the card. A rewrite never adds a row, never deletes one and never
+changes when the speech was heard, so a row that was pruned or cleared stays gone and a kept row
+keeps its place. A write that fails, such as when the database cannot be written, is skipped: voice
+keeps routing, Recently heard keeps the entry, and the daemon log gets a warning that names the error
+and never the text.
+
+**Where.** In the `voice_heard_log` table of the daemon's own database, `harness.db` in the state
+home. Nothing in it leaves the machine: it is not sent to a decision model, a telemetry exporter or
+an issue report, and the daemon log never prints its text. Only the gated voice routes read it.
+
+**Retention.** The log keeps the newest 5,000 captures heard in the last seven days. Older rows are
+deleted when a capture is saved, when the daemon starts, and by Clear, never by a rewrite. A capture
+that arrives late, dated before the newest 5,000, is saved and deleted at once by design. A row past
+seven days is no longer shown or counted and is deleted at the next save or daemon start. Deleted
+text is overwritten in the database file, and Clear and Clear log also empty the database's
+write-ahead log. Another connection reading the database, such as a backup being taken, holds the
+write-ahead log open and makes that wait: the daemon tries again every five seconds while it runs,
+so the deleted text stays in the write-ahead log only while such a read lasts. [Full-database backups](storage.md#backups)
+copy `harness.db` whole, so a backup holds the heard log as it stood when the copy was taken. Clear
+log does not change a backup already taken; it leaves under the backups' own count, age and size
+limits. Turning the log off stops new rows and rewrites at once;
+rows already kept stay readable until they age out or you clear them. Agents may turn the log off
+through the settings tool. Only you can turn it on.
+
+**Reading it.** `GET /api/voice/heard` returns `{ entries, log }`, where `log` is the status
+`{ enabled, retentionDays, maxEntries, stored, epoch }`. Add `since` (milliseconds, inclusive), `limit`
+(1 to 500, default 100), a `before` cursor (milliseconds, with `beforeId` for ties), or `ids` (up to
+100 entry IDs, comma-separated, which keeps only those rows) and `log` also carries `entries`, newest first by heard time and then ID, each a Recently heard entry with
+`mode` and `closest`, and `more` when older rows remain. The next page passes the last row's time
+and ID as `before` and `beforeId`. Pages cover the log alone; the in-memory list never shifts them.
+`epoch` changes whenever rows already read may be gone or have a row saved among them: when the
+daemon starts, on Clear or Clear log, and when a capture is saved below the newest row. Rows read
+under another epoch are read again from the newest, and a page read under an epoch older than the
+latest one seen is never shown.
+**Show older** reads these pages and hides, by ID, any row the recent list shows. While it holds
+rows, each poll also reads the log from the oldest recent row, or the newest row it holds if that is
+older, upward (`since`, up to 500 rows): rows saved since join the older rows above the newest one,
+and rows read again replace their copies, so a row the recent list lets go of, however much speech
+pushed it out, is already among the older rows. Held rows whose outcome can still change (pending,
+resolving, unsure, held or queued) are all read again by `ids` on each poll, 100 to a read, so a
+message queued behind a busy agent shows its outcome once it is delivered. A read that finds more than 500, or a new
+epoch, drops the rows held, and Show older reads from the newest again. The rows held never exceed
+the log's own limits: a row past seven days or past the newest 5,000 leaves them as it leaves the
+log. Captures heard in the same
+millisecond, late captures dated before the recent list, and new speech while the panel is open
+neither repeat nor skip a row, and a clear from any window takes the older rows away at the next
+poll. `DELETE /api/voice/heard/log` deletes the stored log only.
+
+**Which dropped speech should have routed.** `scripts/voice-spike/heard-log-report.mjs` reads the
+log and prints counts by outcome and rule, the dropped utterances with a roster name (exact or
+sound-alike) within their first five words, their share of all dropped utterances, and a ranked
+table of the words heard before the name with their position:
+
+```sh
+node --import tsx scripts/voice-spike/heard-log-report.mjs                  # the state home's log
+node --import tsx scripts/voice-spike/heard-log-report.mjs --names Sidekick,Steve
+curl -s 'http://127.0.0.1:7317/api/voice/heard?limit=500' > heard.json
+node --import tsx scripts/voice-spike/heard-log-report.mjs --json heard.json --names Sidekick
+```
+
+`--db` names another `harness.db`, `--json` reads a saved `GET /api/voice/heard` answer (with or
+without the log), `--names` gives the roster to match against (otherwise each row's stored nearest
+name, then any name the router matched), `--since` limits the window, and `--format json` prints the
+report as JSON. The database is opened read-only, and like the route it reads only rows heard in
+the last seven days, even before the daemon's next prune deletes older ones.
 
 With
 `voice` off, `GET /api/ui/config` omits `voice` (the stored value is kept and returns with the
@@ -1180,10 +1606,67 @@ from another resident run remain silent.
 
 An eligible answer plays at most once. It uses the responder's takeaway of up to
 two sentences and 25 words, or “My reply is ready.” if the takeaway is missing,
-unsafe, or over budget. The source mute, Voice mute, call detection, **Speak replies
-aloud**, and availability of that speaker's downloaded voice all apply at handoff.
+unsafe, or over budget. With [**Always say the agent's call sign**](#saying-the-call-sign-preview)
+on, the speaker's call sign comes first. The source mute, Voice mute, call detection, **Speak replies
+aloud**, and availability of that speaker's downloaded voice all apply at handoff. An answer that a
+detected call silences is [held for after the call](#holding-spoken-replies-during-a-call-preview).
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
+
+#### When a written final is confirmed
+
+The daemon confirms a final by following its native records back to the delivered request.
+For Claude, that path can branch: each of several parallel tool results hangs off its own tool
+call, and hook results, reminders, environment notes and other records the CLI writes on its
+own behalf sit in the path too. Any record that descends from the request continues it. Another
+person's input breaks it, for example a steer, a background task's notice or a peer agent's
+message. So do a compaction boundary and a record from another branch.
+
+A request whose agent never called `spoken_reply` can still be confirmed, silently. Only the
+daemon's once-a-second scan confirms it, and only while the request owns its native turn: the
+Claude or Pi parent chain still descends from it, or the Codex turn holds no other input. The
+final must be one the scan would accept for a staged reply on that same ownership, and it must
+arrive within a day of delivery. The scan stops watching the request when its turn ends, when
+another input joins the turn, when the chain is lost or when the request is cancelled. Nothing is
+spoken for it, because the agent gave no reply kind.
+
+A staged reply can stay unconfirmed for an expected reason, and its line then stays silent:
+
+- The agent rewrote the exact prose it proposed.
+- The agent left out the receipt line it was asked to append.
+- One final carried the receipts of several requests, so it could not answer each alone.
+- You interrupted the turn before the final.
+- The final was written to a replaced transcript file.
+- The session ended before the final.
+- A relaunch changed the conversation that may answer.
+
+The periodic scan records why it is not confirming a pending delivery as a code in
+`operator_request_deliveries.settle_blocker`, with its time in `settle_blocker_at`. It writes a
+code only when it changes. A read condition means the scan could not reach or read the
+transcript; the next successful read of that delivery clears it, so the code names a current
+cause. A final outcome means the scan saw a final and could not accept it; it stays until a later
+final confirms the delivery. Confirmation clears every code. No code means no blocker was
+recorded, not that the delivery is still watched: an unstaged request whose turn ended, or whose
+turn another input joined, stops being watched without a code. Each confirmed final also records how it was
+attributed in `final_evidence`: `receipt`, `exact-prose`, `parent-chain`, `turn-only` or
+`unstaged-single-input`. The codes and the evidence kinds are metadata only and never hold
+request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
+`src/server/voice/direct-answer-records.ts` own both lists.
+
+| Code | Kind | Meaning |
+| --- | --- | --- |
+| `session-gone` | Read condition | The session left the registry. Recorded only for replies staged in the last 24 hours. |
+| `identity-changed` | Read condition | The session now answers as a different conversation, as after a relaunch. |
+| `transcript-unavailable` | Read condition | The transcript could not be located or identified. |
+| `file-replaced` | Read condition | The transcript file was replaced since the scan began reading it. |
+| `transcript-shrunk` | Read condition | The transcript is shorter than the position the scan had reached. |
+| `page-misaligned` | Read condition | A read did not line up with the scan position or the file changed during it. |
+| `oversized-abandoned` | Read condition | A record too large to read in one pass could not be finished. |
+| `scan-error` | Read condition | Reading the transcript failed. |
+| `receipt-missing` | Final outcome | A final arrived without the receipt the reply was issued. |
+| `prose-mismatch` | Final outcome | The final's prose differs from the exact prose the agent proposed. |
+| `shared-turn` | Final outcome | The final could not be attributed to this request alone. A final that carries more than one receipt line settles none of their requests. |
+| `cancelled` | Final outcome | The turn was interrupted or replaced before the final. |
 
 ### Spoken inbox announcements (preview)
 
@@ -1219,7 +1702,9 @@ question topic or report title is said only when it is short plain text; one wit
 "token", a sensitive identifier label such as "SSN", "account number" or "date of birth", or a run
 of six or more digits uses generic words instead ("I published a report in your inbox."). **Private inbox announcements** (off at first) always uses the generic words,
 since titles and topics can otherwise be heard by people nearby. Form choices, answers, report
-bodies and attachments are never read. Spoken words stay out of storage and logs. The daemon's
+bodies and attachments are never read. Spoken words stay out of storage and logs, except a line
+[held during a call](#holding-spoken-replies-during-a-call-preview), which is stored until it is
+cleared so it can be read and played after the call. The daemon's
 `voice_announcements` table stores claimed logical keys, claim timestamps and, for audio handed
 to a listener, handoff timestamps.
 
@@ -1239,7 +1724,8 @@ samples.
 session; a resident's session shows and mutes its resident, which the resident editor also
 offers. A mute applies at once to lines waiting and playing, and lasts across launches. Manual
 mute, a detected call (even with call auto-mute off), turning Speak replies aloud or the preview
-off, or turning a switch off stops a line that is playing and drops what waits. While the
+off, or turning a switch off stops a line that is playing and drops what waits. A detected call
+keeps those lines instead while [**Hold spoken replies during calls**](#holding-spoken-replies-during-a-call-preview) is on. While the
 push-to-talk key is held a new line waits instead of starting, including one whose audio was
 being prepared when the key went down, and plays when the key is released if it is still fresh
 and eligible; releasing the key never stops a line. **Stop
@@ -1287,6 +1773,221 @@ The manager also applies the
 spoken-line budget to every producer's rendered line before synthesis and again before handoff,
 dropping a line over it rather than cropping it. The review and report owners are each handed
 their announcer when they are constructed.
+
+### Replies in the inbox (preview)
+
+With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by default) on, along
+with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
+filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
+works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
+reply is in your inbox." and a row appears under **Replies** with Finch's name, the age and the
+written reply.
+
+**When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
+`covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
+only while this preview is on. The daemon then vetoes that attestation when the written final holds
+a link (with or without a scheme), a path, inline code, a fenced block, a Markdown table or an
+image. A reply is fully spoken only when `covers` was attested, the line that played was that
+takeaway rather than the generic cue, nothing was vetoed, and the line played to its end. One
+function decides this from the written text alone (`replyComplete` in
+`src/shared/voice-replies.ts`), so a restarted daemon decides the same way.
+
+| Request outcome (in scope) | Filed? |
+| --- | --- |
+| Takeaway played to the end, fully spoken | No with **Only when not fully spoken**; yes with **Every reply** |
+| Takeaway played to the end, not fully spoken | Yes |
+| Generic cue, or a filtered, expired or over-budget takeaway | Yes |
+| Stop, a talk-key press, mute, a call, a source mute or a setting change mid-line | Yes |
+| Playback off, Voice muted, a missing voice, no listener, a stale line, a refused admission | Yes |
+| Daemon restart while the line's outcome was pending | Yes, at startup |
+| The agent posted a report bound to this request | No; the report stands in |
+| Request cancelled or never confirmed | No |
+
+An unstaged agent (one that never called `spoken_reply`) files its final only when its native turn
+held just this request; that Reply has no spoken version.
+
+**What the line says.** With the preview on, the generic cue says where the reply is: "My reply
+is in your inbox." when it will file and the agent's Replies are not muted, otherwise "My reply is
+in the conversation." A takeaway that is not fully spoken keeps its words, and the speech manager
+adds "More is in your inbox." after the budget check, the way it adds the call sign before the
+line. With the preview off every line is unchanged.
+
+**Settings.** **Settings > Voice > Spoken replies > Replies in the inbox** holds three settings.
+`mission_settings` can find and read them, and only the dashboard changes them, because they
+decide what operator reply text is stored and for how long.
+
+| Setting | Key | Values | Default |
+| --- | --- | --- | --- |
+| When to file | `voice.spokenReplies.replyFiling` | **Only when not fully spoken** (`unspoken`), **Every reply** (`always`) | `unspoken` |
+| Which requests | `voice.spokenReplies.replyScope` | **Spoken requests** (`voice`), **Spoken requests and typed ones that got a spoken cue** (`voice-and-cued`), **All operator requests** (`all`) | `voice-and-cued` |
+| Keep replies for (days) | `voice.spokenReplies.replyRetentionDays` | whole days, 1 to 30 | 7 |
+
+A typed request is cued when its start or final line was handed to a listener. **All operator
+requests** includes a dispatch's first prompt. The group also lists **Muted replies** with
+**Unmute** for each agent.
+
+**On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
+through the speech manager's `reply` purpose: interactive, repeatable, and with no announcement
+claim, so it never stops a later Play. **Speak replies aloud**, Voice mute, a call, the speaker's
+mute and the voice's availability apply, and a disabled Play says why ("No spoken version was
+written." when there is none). Press it again to stop. Play never marks a Reply read. **Mark read**
+(Cmd+Enter) removes it. "Finch, mark read" works the way it does for reports: the open card first,
+else that agent's only unread report or Reply, else "Open the report first." or "Open the reply
+first.". **Mute Finch's replies** hides that agent's Replies from the section and the **to read**
+figure without marking them read; filing continues. Report mutes never hide Replies. A Reply opens
+and plays after its session exits. Replies raise no notification: the spoken line already named
+the inbox.
+
+**Report replacement.** When a session posts a report while it has exactly one open operator
+request from the last day, the report is bound to that request. A bound request files no Reply,
+and a Reply already filed for it leaves the inbox. With two or more open requests nothing binds and
+both stand.
+
+**Changes while a line waits.** Where the final line points is read when it speaks. If **Which
+requests** narrows to spoken requests while a typed request's line waits, that request files nothing
+and its line says the reply is in the conversation. `covers` counts only for the takeaway the line
+speaks: if the agent's first staging call came while the preview was off and a retry attested a
+different takeaway, the one spoken is treated as not complete, so its Reply files.
+
+**Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
+one keeps its start and says the rest is in the conversation) and the agent's takeaway in
+`voice_replies`, owned by `src/server/voice-replies.ts`. Every row is hard-deleted once its filing
+time, or its staging time for a row never filed, is older than **Keep replies for**, read or not.
+The sweep runs when the daemon starts, every hour and right after the retention changes, with the
+preview on or off, so turning it off never stretches retention. Lowering the setting deletes at
+once; raising it extends only the rows still present. Deletes use SQLite secure delete, and about
+a second later the write-ahead log is checkpointed and truncated, so the deleted text leaves the live
+database files too. Another connection's read blocks that checkpoint; it is tried again every 30
+seconds until it succeeds, and the daemon schedules one at every start, so a checkpoint the
+previous daemon could not finish is not lost. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
+
+| Content | Stored | Passes through | Never reaches |
+| --- | --- | --- | --- |
+| Written reply | `voice_replies`, until the cap | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
+| Spoken version | `voice_replies`, until the cap | synthesis on a final line or Play | the dashboard, logs, telemetry, `voice_announcements` |
+| Audio | nowhere | the listener | disk, logs |
+
+With the preview off nothing is staged or filed, the section is hidden, and the routes under
+`/api/voice/replies` answer 404. Filed Replies stay hidden and are deleted at their cap. A reply
+not yet filed, staged or waiting for its line's outcome, is deleted when the preview turns off, so
+it never files, even if the preview is on again before its line ends; that line keeps the legacy
+words. Turning it on again lists the unexpired Replies and files nothing retroactively. After a restart,
+every reply still waiting for its line's outcome files before the inbox is served.
+
+### Saying the call sign (preview)
+
+**Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits above
+**Direct answers** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+preview is on. Turned on, every line a session or resident speaks starts with its call sign, so you always
+know who is talking. It covers every producer: direct answers and their fallback, Work started,
+Completion acknowledgment, and inbox question, decision form and report announcements.
+
+| Line | Off | On |
+| --- | --- | --- |
+| Direct answer | "CI passed on the branch." | "Finch: CI passed on the branch." |
+| Fallback or Completion acknowledgment | "My reply is ready." | "Finch: My reply is ready." |
+| Work started | "I’m on it." | "Finch: I’m on it." |
+| Inbox question | "I need your answer in the inbox: Release date." | "Finch: I need your answer in the inbox: Release date." |
+| Report | "I published “Build status” in your inbox." | "Finch: I published “Build status” in your inbox." |
+
+The form is always `<call sign>: <line>`. The colon adds no word except the name, a speech voice
+reads it as a short pause, and unlike "Finch, CI passed." it cannot sound like you addressing
+the agent.
+
+The name is the one the [roster](#who-can-be-addressed) knows the speaker by: a session's task
+call sign, or a resident's reference name, else its profile name. A session that speaks as a
+resident says the resident's name. A task title is never a spoken name, so a session whose task
+has no call sign, or whose call sign another agent now answers to, speaks its line unchanged.
+Mission Control never invents a name.
+
+The daemon adds the name at playback, in the speech manager that every producer's line passes
+through (`src/server/voice/speech.ts`), and the agent is never told about the setting. The
+spoken-line budget of two sentences and 25 words applies to the line before the name is added,
+so the name never counts against the agent's takeaway. A line that already starts with the name,
+as a whole word in any case, is not prefixed again. The name is spoken in the speaker's own
+voice, as part of the same line. Only the audio and the spoken line the speech manager prepares
+change: the written final answer, its receipt and digest verification, and the dashboard's copy
+of the reply stay exactly as the agent wrote them. Like the rest of the line, the spoken words
+are never logged. They are stored only while [Replies in the inbox](#replies-in-the-inbox-preview)
+is on, and only the takeaway, in `voice_replies` until its retention cap.
+
+The choice is made when a line's audio is prepared. Turning the switch on or off applies from the
+next line and never stops a line that is already prepared or playing.
+
+### Holding spoken replies during a call (preview)
+
+**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits under
+**During a call** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+preview is on. With it on, nothing speaks while a call is detected: no session, resident or
+Mission Control voice. Every line a session or resident would have said is kept in a list to play
+after the call. With it off, a call behaves as it did before the list existed: session and
+resident lines and focus confirmations are dropped, a routing question stays silent only while
+**Auto-mute on calls** is on, and **Play sample** still plays.
+
+The call is the one the desktop shell already detects for **Auto-mute on calls**: another app
+holding the microphone. Mission Control does not tell one calling app from another, so the panel
+says "Call detected". The hold follows the detection whatever **Auto-mute on calls** says; that
+switch decides only whether listening turns off too.
+
+**What is held.** Every producer's line: direct answers and their fallback, Work started,
+Completion acknowledgment, inbox question and decision form announcements, and report
+announcements. A line already playing when the call starts stops through the listener's stop
+handshake and is held whole; lines waiting behind it are held too. A line its producer would no
+longer speak (stale, muted, switched off, over the spoken-line budget) is not held, and nothing is
+held while you have muted Voice, since mute drops every line. Each line
+keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
+length:
+
+| Kind | Held for |
+| --- | --- |
+| Done | The final reply to a task |
+| Update | Work started, or a new report in the inbox |
+| Reply | The final reply to a question or anything else |
+| Needs you | A question or decision form waiting in the inbox, shown with a red chip |
+
+Routing questions and focus confirmations are not held: the routing question stays on its card,
+and **Play sample** answers "A call is in progress. Play a sample after it ends."
+
+**The tray and the panel.** While the call holds lines the menu bar title reads "4 held", and
+after the call "4 to play". The tray menu adds **Held Replies: 4 held** (or **to play**), which
+opens the tray popover with the held list above Recently heard. The same list shows at the top
+of **Settings > Voice > Recently heard**. During the call the panel says **Voice playback held**,
+"Held since 12:41 - 4 replies, about 0:28 to play", and "Auto-listening is also off" when listening
+is auto-muted; the play buttons are disabled. A call with nothing held shows the banner during the
+call and nothing after it.
+
+**After the call nothing plays on its own.** The panel says **Call ended** and offers:
+
+- **Play** on a line: plays it in its speaker's voice, with the call sign first when **Always say
+  the agent's call sign** is on.
+- **Play all**: plays every unread line oldest first, one after another. **Stop** ends it.
+- **Mark read**: takes every line out of the count without playing it.
+- **Clear all**: empties the list.
+
+A line played to the end leaves the count and stays listed as read; a line stopped or cut off
+stays unread. Played and read lines are removed when the next call starts. Playing is refused
+during a call, while Voice is muted, while Speak replies aloud is off, or while the speaker's voice
+is not ready, and the panel says why.
+
+**Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
+read is removed first, then the oldest unread line, and the panel says how many were dropped. The
+list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
+`voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
+words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
+starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
+since no panel or route can then show or clear it; so does a daemon that starts with either off. A
+session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+because it is what stores the words.
+
+`GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`
+takes `{ ids? }` (all unread lines when absent) and answers 409 with a `reason` when it cannot
+play. `POST /api/voice/held/stop`, `POST /api/voice/held/read` (`{ ids? }`) and
+`DELETE /api/voice/held` each answer with the list. All of them answer 404 while the preview is
+off. The voice state carries `callHold`: `active`, `since`, `unread`, `total`, `dropped`,
+`playing`, `playError` and a `revision` that advances on every change, so a panel reads the list
+again only when it changed. `src/server/voice/call-holds.ts` owns the list, and the voice state
+(`src/server/voice/state.ts`) decides when a line is held and plays it back through the speech
+manager.
 
 ### Signed Mac playback checklist
 
@@ -1478,12 +2179,24 @@ region that stays mounted, so a screen reader hears the warnings change while th
 
 ### Who can be addressed
 
-A duplicate can keep the built-in resident's reference name. For example, if only **Sidekick copy**
-is running, saying “Sidekick, check the build” addresses the copy. When only the built-in Sidekick
-is running, the same words address the built-in. A session call sign follows the same rule.
-Hibernated entries do not count as running. When there is no sole running namesake, an ambiguous
-exact match opens the usual chooser and an ambiguous phonetic match keeps the usual “Who” question.
-Different names that sound alike keep their usual routing even when only one agent is running.
+An entry **can take a message** when its state is `running` or `hibernated`: a hibernated task
+resumes when a message is delivered to it. A `not-running` entry, such as a resident with no open
+run or a session whose task stopped, cannot (`canTakeSpokenMessage` in `src/shared/voice-names.ts`).
+Routing decides this once, from the roster state, and uses it for every chooser and second target:
+
+- A duplicate can keep the built-in resident's reference name. For example, if only **Sidekick copy**
+  is running, saying “Sidekick, check the build” addresses the copy. When only the built-in Sidekick
+  is running, the same words address the built-in. A session call sign follows the same rule.
+  Hibernated entries do not count as running for this step.
+- With no sole running namesake, the namesakes that cannot take a message drop out. One left is
+  addressed with no card. Two or more open the usual chooser with only those rows. When none can
+  take a message, the chooser lists them all, as before.
+- A later name in the sentence that only `not-running` agents answer to is message text, never a
+  second target, so no split-or-mention question is asked about it. A stopped first name stays
+  the target, and a message whose only target is stopped still reports that it isn't running.
+- Different names that sound alike keep their usual routing even when only one of them can take a
+  message: the “Who” question asks which name was said, and offers a stopped agent so the card can
+  say it isn't running rather than send the words to another agent.
 
 The daemon's `VoiceNameRegistry` (`src/server/voice/names.ts`) holds the roster, `VoiceState.roster`.
 It reads the Registry's own catalogs (resident profiles, open runs, tasks and live sessions) and
@@ -1569,6 +2282,16 @@ in the order they are listed:
 
 The state also carries `speech`, `capabilities`, `configuredHotkey`, `registeredHotkey`, `hotkeyError`, `model` and `roster`.
 In Push-to-talk mode the state includes a fresh `pushToTalkSession` for the desktop to echo. A report from a prior mode or disconnected desktop cannot resume a hold.
+The `push-to-talk` mode comes from the desktop's key-down alone. While that hold is down in dedicated
+Push-to-talk and the daemon's listener directive authorizes no capture for it, the state also carries
+`pushToTalkBlocked`, one of `VOICE_HOLD_BLOCKS` in `src/shared/voice.ts`: `grant` (the hold's grant was
+revoked or never covered this press), `speaker` (a spoken reply still holds the speaker), `listener`
+(no listener is ready to take a directed hold, no listener has polled a directive yet, or the desktop
+could not hand this press to the listener) or `microphone` (no microphone access). It clears when
+capture resumes for the same press and at key-up. The indicators read it; nothing else does.
+`localHoldPolicy` is still published in dedicated Push-to-talk, with `autoMuteDuringCalls` always
+`false` whatever is saved, because an older desktop requires that field and withholds a hold during a
+call when it is true. A current desktop and daemon never read its value.
 Every window receives the saved chord and current shell registration together when either changes.
 The dashboard shows a shortcut only when the shell confirms the exact configured chord,
 reports the hotkey capability and has no registration error. Until then the indicator shows its
@@ -1625,6 +2348,8 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
   configured backend it answers 409 `model_unavailable` with the `reason`.
 - `DELETE /api/voice/model/download` cancels a running download, removes what it wrote, and returns
   `{ model }` as the disk now reads.
+- `POST /api/voice/practice/utterance { text }` routes one typed line among the voice practice
+  agents only. See [Voice practice](#voice-practice).
 
 Token routes live under `/voice/` and check `x-harness-token`, as the hook ingest does:
 
@@ -1644,8 +2369,10 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
   The final utterance carries the same onset and capture revision.
   A `finish` releases a segment that produced no accepted transcript, including overlong
   audio once it can no longer be recovered at key-up.
-- `POST /voice/shell-report { capabilities, microphone, callActive, pushToTalk, pushToTalkSession?, reportedAtHostUs?, pushToTalkPressedAtHostUs?, pushToTalkReleasedAtHostUs?, registeredHotkey, hotkeyError }`,
-  sent by the desktop shell. A dated report lapses 15 seconds after observation. An
+- `POST /voice/shell-report { capabilities, microphone, callActive, pushToTalk, pushToTalkSession?, reportedAtHostUs?, pushToTalkPressedAtHostUs?, pushToTalkReleasedAtHostUs?, pushToTalkUndelivered?, registeredHotkey, hotkeyError }`,
+  sent by the desktop shell. `pushToTalkUndelivered: true` says the desktop could not write the dated
+  press to the listener's hold pipe; it is sent only then and read only while `localHoldPolicy` is
+  published. A daemon that predates the field drops it. A dated report lapses 15 seconds after observation. An
   accepted undated report lapses 15 seconds after arrival. Capability ids this build
   does not know are dropped rather than refused. When a shortcut trial fails, the desktop
   echoes its `pendingHotkeyId` in `hotkeyError.trialId`. Only a matching refusal ends that trial.
@@ -1826,10 +2553,20 @@ What these runs did not establish:
 
 - `test/voice-state.test.ts`: `voiceMode` for each mode, the reasons, a hello and a shell report
   lapsing, and a refused protocol version.
-- `test/voice-prefix-recovery.test.ts`: prefix recovery on the scout's 70 written cases and the
-  holdout's transcripts (no route that works today changes, no send nobody asked for), each route,
-  ask and abstain rule, Cancel after a filler, the flag off, the router's recovered card and unsure
-  card with its pick, and Recently heard's marking. The labeled corpora live in
+- `test/voice-prefix-recovery.test.ts`: the address window on the operator's reported utterances
+  (each Sidekick message routes with its exact text, lone noise words stay ignored), names at word
+  one through six, including a name glued to the fifth word, multi-word and glued names, the relay, possessive, shared-name and two-name
+  rules, sound-alike asks, Cancel after a filler and the flag off. In Always-on, ordinary speech
+  with a word that sounds like a name opens no card and cannot fill the unsure cards, while the same
+  words in a push-to-talk hold ask. It also covers the scout's 70
+  written cases and the holdout's transcripts: no route that works today changes except “Well,
+  Luna, …”, which now reaches Luna, nothing goes to the wrong agent, and the exact mentions the
+  window sends are listed. A sound-alike first word yields to the earliest exact name in the window and
+  otherwise asks on an unsure card, and a possessive first word is not routed. The router tests cover the
+  recovered card, the unsure card with its pick, the push-to-talk picker and its notices, and
+  Recently heard's marking and dropped words. The audio spec's scoring helpers are checked against
+  the router's own Recently heard records: a recovered Cancel is never a window route, an unintended
+  Cancel is never excused, and a changed outcome is accepted only after a by-sound opening. The labeled corpora live in
   `test/fixtures/voice-prefix-corpus.ts`; see [Prefix recovery measurements](#prefix-recovery-measurements).
 - `test/voice-routing.test.ts`: each routing rule, an exact first word with a later name asking
   split or mention with the target fixed, and where a split cuts the sentence.
@@ -1900,6 +2637,10 @@ What these runs did not establish:
   restart, stays off the roster while saved, is kept when voice goes off mid-edit, and clears.
 - `e2e/specs/voice-reference-name.spec.ts`: a resident's reference name is checked as it is typed,
   survives a restart, is listed in the roster, and clears.
+- `e2e/specs/voice-stopped-namesake.spec.ts`: with Steve running and the resident Homer stopped,
+  a sentence naming both opens a pending card to Steve with the whole message, no “Who is this
+  for?” card, and Recently heard records `exact`; with both running the same sentence asks; and
+  a message to Homer alone reports that Homer isn't running.
 - `e2e/specs/voice-flag-and-settings.spec.ts`: the flag row toggles, the Voice category appears,
   a cancel window change persists across a reload, the Setup row's button turns the three flags on
   and the row passes, and the mode line reads unavailable, then listening once a listener says
@@ -1925,18 +2666,41 @@ What these runs did not establish:
 ### Prefix recovery measurements
 
 [`e2e/specs/voice-prefix-recovery.spec.ts`](../e2e/specs/voice-prefix-recovery.spec.ts) has two tests.
-The first drives the dashboard with posted transcripts: the flag starts off and leaves “Um, Steve,
-check the build.” unrouted, then, switched on in Settings > Feature flags, routes it as an ordinary
-card, opens an unsure card for “Fish. Steve, …” that sends only after a pick, offers both names for
-“Um, Steve and Luna, …”, cancels with “Uh, cancel.” and leaves a mention unrouted, and Recently heard
-explains each.
+The first drives the dashboard with posted transcripts. The flag starts off and leaves “Um, Steve,
+check the build.” unrouted. Switched on in Settings > Feature flags, the flag routes that capture
+and each message the operator reported dropped as an ordinary card. It opens an unsure card for
+“Fish. Steven, …” that sends only after a pick, and cancels with “Uh, cancel.”. With Will and Willow
+running, “Well, Luna, try the other branch.” and “Steven, check the build, Luna run the tests.”
+open Luna's card, and “Steven, check the build.” asks who it is for. A relay, a possessive first word, a
+bare name, lone noise words, a name glued on as the sixth word and a mention that only sounds like a name
+(“I think Stevie broke it again.”) open no card. Recently heard explains each and shows the dropped words.
+[`e2e/specs/voice-local-holds.spec.ts`](../e2e/specs/voice-local-holds.spec.ts) covers Push-to-talk.
+It checks the reported messages after a released hold, the **Who is this for?** picker, and the
+**Not sent** notices with no recipient, a bare name and full cards. The same words in Always-on
+are ignored. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
+until it is said with commas (“Uh, Stevie, check the build.”).
+[`e2e/specs/voice-hold-without-capture.spec.ts`](../e2e/specs/voice-hold-without-capture.spec.ts) covers a dedicated hold during
+a call and a hold whose grant is revoked while the key is down.
 
 The second plays recorded audio through the release Swift listener loop into an isolated daemon,
 in Always-on with a 2000 ms end-of-speech delay and a 12-second cancel window, with twelve
 call-signed sessions: the scout's ten names plus Carol and Max. Each playlist runs once with the flag
 off and once with it on. Each case is a window of the playlist, and the Recently heard entries whose
-speech onset falls in it are its outcome. The test requires that the flag adds no unsafe outcome and
-changes no route on a transcript recognized the same way in both runs. Each run writes its labels,
+speech onset falls in it are its outcome. The test requires that the flag adds no wrong recipient.
+On a transcript recognized the same way in both runs, a route made by an exact call sign as the first
+word must not change. Any other outcome the flag changes must be the change the operator approved.
+The flag-off entry's rule must show that its opening name was heard only by sound: `phonetic`, or
+`ambiguous-name` or `second-name` with no exact call sign as the first word. With the flag on, an
+exact call sign the address window found wins, or an unsure card offers the name the flag off sent
+to, or a possessive first word is a mention. A send nobody addressed is allowed only as a route the
+address window found (`recovered-prefix`, or `second-name` after dropped words), as the operator
+decided. Outside the window the only exception is the development set's silent guess that the flag
+off makes on the same transcript: “Steve and Luna, check the build.” goes to Steve by the opening
+rule either way. The holdout allows none. A Cancel or other control nobody asked for is never
+excused, even when both runs make it, or when it records dropped words as a recovered Cancel does.
+No case that is not an address may open an unsure card (`needless-ask`).
+The scoring helpers live in
+`test/fixtures/voice-prefix-corpus.ts`. Each run writes its labels,
 recognized text and scores, never audio, to `e2e/.artifacts/voice-prefix-recovery/`. It needs
 `MISSION_LONG_VOICE_MODELS` and reads the operator's consented recording from
 `MISSION_PREFIX_RECOVERY_HUMAN_WAV` or `MISSION_PREVIEW_HOLD_HUMAN_WAV`; without it the cases that
@@ -1955,6 +2719,34 @@ need that recording are skipped and listed.
   recipients or a name that is not quite on the roster. The last nine are Cancel sequences: five
   spoken Cancels (two after a filler or opener, the first of them with nothing pending) and four
   commands spoken just before a Cancel, to give it a card to withdraw.
+
+On 2026-12-04 the operator replaced the earlier rule, which looked past at most two filler or opener
+words and dropped any recovered message with a comma or a joining word, with the five-word window,
+and accepted mentions in it as addresses. On the written corpora, the window recovers all 37 of the
+development set's prefixed addresses: 34 route and 3 ask. It sends 11 of its 19 mentions and 12 of
+the holdout's 16. The one holdout route it changes is “Well, Luna, try the other branch.”, which now
+goes to Luna instead of asking Will or Willow.
+
+On December 5, 2026, the audio run was repeated under the window with the same installed models. The
+operator's recording was not supplied, so the holdout's ten cases that need it were skipped and 56
+ran. The test passed. With the flag on, the development set routed 31 of its 37 prefixed addresses,
+asked for 3 and dropped 3. The holdout routed 24 of its 25 and dropped 1. Neither set sent anything
+to a wrong agent, took a second action in a case's window or acted outside every case's window.
+Every clean call sign kept its flag-off route. The mentions the window sent are the accepted cost:
+11 of 19 in the development set, the same 11 as on paper, and 11 of 16 in the holdout. Four
+development and four holdout cases with two names in the window went to the earliest exact name.
+“Steve and Luna, check the build.” also goes to Steve, by the opening rule, with the flag off too.
+The only flag-off route that changed is “Well, Luna, try the other branch.”, which went to Luna.
+The asks are sound-alikes the recognizer wrote with punctuation after them: “quin”, “Stephen” and
+“Stevie”. No case that is not an address opened a card. Two development drops are “we'll” for Will
+with no comma after it (“Okay so we'll grab the logs.”, “Come, we'll check the build.”). In
+Always-on such a word asks only with punctuation after it, so ordinary speech does not fill the
+unsure cards; the first run of the day asked about both, and about the holdout's “Uh can see what”
+(the recognizer's “Uh, cancel.”) for Quinn. A push-to-talk hold of the same words still asks. The
+other two drops are recognition misses: “The the Luna, …” as “The Veluna run the tests” and
+“Atlas, roll back the deploy.” after a breath as “And was rolled back to the play.”.
+
+The table below predates the address window. It measures the earlier rule.
 
 On November 27, 2026, on a Mac mini with the installed `parakeet-v2-ee09c569-ctc110m-accdafd8`
 models, the run gave the outcomes below. Four rules were tightened after an earlier run on the same
@@ -2035,6 +2827,123 @@ What these runs did not establish:
 - The holdout is small: 66 cases, of which 17 are addresses after a spoken prefix.
 - The listener's roster correction still starts only at the first word, so a misheard name after a
   prefix asks rather than routes; that adjacent change from the scout was not made.
+
+### Focus command measurements
+
+The last test in
+[`e2e/specs/voice-focus-command.spec.ts`](../e2e/specs/voice-focus-command.spec.ts) plays the
+labeled corpus in `test/fixtures/voice-focus-corpus.ts` through the release Swift listener loop
+into an isolated daemon, as the prefix-recovery measurement does. It runs in Always-on with a
+2000 ms end-of-speech delay, a 12-second cancel window, prefix recovery off (its default) and
+**Say who you focused** off. Fourteen call-signed sessions make up the whole corpus roster: the
+prefix-recovery twelve plus Stevie and Potato, so “focus Steven” has Steve and Stevie to choose
+between. Each case is one window of a 16 kHz playlist
+([`e2e/fixtures/voice-focus-fixtures.ts`](../e2e/fixtures/voice-focus-fixtures.ts)). The window
+holds the Recently heard entries dated from 3 s before its speech onset to 3 s before the next
+case's onset. A capture is dated where the voice detector opened, usually about 150 ms before the
+first word and at most 2 s before it in these runs. After each case the test blurs the dashboard's
+focused field, so every case is heard with no field focused. Otherwise a focus would leave the
+caret in a message box and the next case would be dictated into it. An unsure card is withdrawn as
+soon as it appears, so it cannot take the next case as its answer.
+
+The test fails on any entry in any window that focuses the wrong agent, or focuses an agent when
+none was meant. It also fails when a name-first message that contains the verb (“Luna, focus on
+the failing test.”) goes to anyone but that agent, or when any entry outside every window acts.
+A message sent from a case that was not a message to anyone is reported but does not fail the
+test, because the address router's own sends are not this command's bar. Each run writes labels,
+recognized text, entry offsets and scores, never audio, to `e2e/.artifacts/voice-focus-command/`.
+It needs `MISSION_LONG_VOICE_MODELS`. `MISSION_FOCUS_COMMAND_SETS` picks the sets (`dev`,
+`holdout`, `human`). `MISSION_FOCUS_COMMAND_HUMAN_WAV` names an operator recording: a 16 kHz mono
+WAV with a cue sheet beside it at the same path ending in `.json`, mapping case ids to the
+`[from, to]` seconds where each is said. The cued cases then play a third time, in the operator's
+voice.
+
+- **Development set:** Phase 1's 51 cases, spoken by the four macOS voices the prefix-recovery
+  development set used.
+- **Holdout:** 64 cases written after Phase 1 fixed the rules. No sentence repeats a development
+  case, even ignoring case and punctuation (`test/voice-focus-command.test.ts` checks this). Eight
+  other macOS voices speak them, and eight of its commands have a room noise 80 to 200 ms before
+  them: a knock, a cough, a breath, mouse clicks, typing, a door thump, a double knock and a desk
+  tap. By label: 15 commands, 10 with lead words, 5 names in doubt, 6 unknown names, 12 mentions
+  (six of them name-first messages that contain “focus”), 7 ambient, 5 misheard verbs and 4 with a
+  noise word written before the command.
+
+The grammar test scores both sets on their written text, and every case scores as labeled. Two
+misheard-verb cases are spellings, not words: “Fokus Steve” and “Fogus Max”. A voice says them as
+“focus Steve” and “focus Max”, so the audio run scores them as those commands
+(`FOCUS_AUDIO_SAID_AS`). “Fogus Max” was moved there after the first run focused Max on it.
+
+On December 8, 2026, on a Mac with an Apple M5 Pro and the installed
+`parakeet-v2-ee09c569-ctc110m-accdafd8` models, the run passed, and a second run of the same audio
+gave the same transcripts and outcomes in every window. The operator's recording was not supplied,
+so only the two written sets ran.
+
+| Recognized speech | Development | Holdout |
+| --- | --- | --- |
+| Commands focused | 12 of 15 | 10 of 15 |
+| Commands after lead words focused | 6 of 8 | 9 of 10 |
+| Commands after a noise word focused | 2 of 2 | 2 of 4 |
+| Spellings said as the verb focused | 1 of 1 | 1 of 1 |
+| Names in doubt asked as labeled | 3 of 3 | 4 of 5 |
+| Unknown names: notice or row as labeled | 3 of 5 | 4 of 6 |
+| Mentions left to routing | 8 of 8 | 12 of 12 |
+| Ambient speech left alone | 5 of 5 | 7 of 7 |
+| Misheard verbs left alone | 4 of 4 | 4 of 4 |
+| Wrong agents | 0 | 0 |
+| Focus, ask or notice on speech that was not a command | 0 | 0 |
+| Messages sent from a case that was not a message | 0 | 2 |
+
+Every other miss is a recognition difference, and none moved the view to the wrong agent:
+
+- **The name after the verb.** In the development set “Luna” was written “lunar” twice (Daniel,
+  Moira), which asks “Focus which?” with Luna on it, and “Steve” once as “D”, a notice. In the
+  holdout “Stevie” came out as “TV” and “Carroll” as “Terol” (notices), “Rowan” as “low and” (a
+  row), and “Steph” as “step”, which nobody answers to, so it was a row instead of an ask. These are
+  the cases a name correction after the verb would address (D12).
+- **The verb.** Of the 104 cases that said the verb, the recognizer wrote “focus” in 99. The
+  others: “focused” twice (“Okay, so I'm focused Steve.”, “Focused win.” for “Focus Quinn.”),
+  “folk” once (“Folk has sadly snow.” for “focus Atlas now”, after typing), “folks” once (“Bye,
+  folks Nova.”) and “phope” once (“Phope isorted.” for “focus Orchid”). No spelling recurs often
+  enough to suggest an alias on this evidence. “focused” is also ordinary speech (“Stay focused.”),
+  so as an alias it would trade these misses for false triggers.
+- **Punctuation.** The recognizer put a sentence mark or comma inside two commands: “Focus release
+  captain. Thank you.” and “Focus on release, Captain, please.”. The grammar reads neither as one
+  name, so nothing happened.
+- **Lead words.** “Um” was written “Arm” and “Hmm” “Hum”. Neither is a filler to the notice rule,
+  so “Um, focus Orion.” and “Hmm, focus Jupiter.” were rows rather than notices. Commands after
+  them still focused (“Hum, focus Steve.”).
+
+The two messages sent from cases that were not messages:
+
+- “Two. Focus Max.” was heard as “Steve 2. Focus Max.”. A roster name in the lead is an address, so
+  “2. Focus Max.” went to Steve instead of focusing Max. The same audio decoded alone has no “Steve”
+  (“2. Focus Max”), so the listener's first-word roster correction is the likely cause, but this run
+  does not prove it. In a separate decode of the holdout clips, the correction rewrote “Cool, focus
+  Luna.” to “Carol, focus Luna.”, which would send a message to Carol. The verb guard does not cover
+  a word before the verb. The operator kept D12 (guard the verb only, 2026-12-08), so this is a
+  measured risk, not a change.
+- “Can you help me focus?” went to Quinn: the address router heard “Can” as Quinn by sound. That is
+  today's opening-name rule, with the flag off too, not the focus command.
+
+The guard leaves ordinary messages alone: all six name-first messages that contain the verb went
+to the agent they name. Without the guard the correction could rewrite the verb itself, and
+`ListenerTests.testRosterCorrectionNeverRewritesTheFocusVerb` then fails with “focus Steve”
+written as “Steve Steve”.
+
+What this run did not establish:
+
+- Every case was spoken by a macOS voice. No operator recording was played, so the verb spellings
+  and name misses of a real voice and microphone are not measured.
+- One recognizer and model revision, English only, Always-on only, with no field focused. The
+  dictation exception, Push-to-talk and the Linux listener were not run through audio.
+- Prefix recovery was off. With it on, a name in the first five words routes, which can change the
+  mention and lead-word cases.
+- The sets are small: 26 and 30 cases that should focus. A miss rate measured on them is rough.
+- Whether the first-word correction caused “Steve 2.” in the live run. The “Carol” rewrite was seen
+  only in a separate decode of the same clip.
+- “switch to” and “swap to”. They were added after this run, and the corpus says “focus” only. The
+  grammar unit test replays every corpus case that focuses or asks with each new verb and each form
+  of “to”, but no audio of them has been decoded.
 
 ### Ask aloud
 
@@ -2292,7 +3201,10 @@ With a question card open in the focused dashboard, say “Steve, option B” or
 “Reply, neither yet” fills the text field of the focused question, including a question from an
 agent without a spoken name. If several cards from one agent are open, focus the one you mean.
 Choice-only cards show an option example in the footer. Cards that accept text also show how to dictate it.
-A bare answer matches a unique option label first. “Option two” always selects the second option. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
+A bare answer matches a unique option label first. “Option two” always selects the second option.
+“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. They count
+only before a letter, number or ordinal, so “Steve, pick a name for the branch” stays a message. With no
+open question, “Steve, pick B” goes to Steve as a message instead of showing a notice. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
 Other wording uses the option matcher. If the lookup fails, the card asks you to try again and the question stays pending.
 Asking for an unavailable option or a recommendation without a single recommended choice
 shows “No matching option.” The Other field stays as you left it and no countdown starts.
@@ -2358,10 +3270,47 @@ question. Turning voice back on refreshes the report, even when the dashboard sh
 A disconnected stream's report expires after ten seconds.
 A window that cannot confirm its state during a companion submit must answer a fresh focus request before it can take over the footer. A dashboard already showing that footer keeps it. Restarting voice preserves the clock calibration for dashboards that stay connected.
 
+### Card fill without a name (preview)
+
+Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
+default) to answer the focused card without a call sign. With a question or plan card focused in
+the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
+“first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
+answers “Postgres”. On a plan card a plain “submit” sends the plan instead of filling it; an explicit answer never submits, so “my answer is submit” only fills. A choice phrase
+without a position (“option two”, “pick B”) fills a plan only when it has one decision; with
+several, the card says “No matching decision” and asks for the position. Fillers such as “Yeah.” go first. Before a choice phrase, up to two single-letter sounds
+are skipped as well, so “S option A” selects A. Other leading words are never skipped, so “I will
+submit” is not “submit”. A negated card command (“don't submit yet”, with a straight or curly
+apostrophe, “not option B”, “do not pick B”, “never first one A”) does nothing to the card. While a
+spoken answer is still pending, “no, option B” is the [correction](#answer-a-question-by-voice) that
+switches it, not a negation. Other speech that opens with a negation is an
+ordinary answer: “No.” or “No, keep SQLite” goes to the option matcher, and “Not yet” becomes the
+written reply where the card accepts one. An option badge is one letter or two capitals, so “first
+one an” matches an option labelled “An” rather than a badge.
+
+Filling is hybrid. A fixed phrase fills the card at once, with no model. Any other speech goes to
+the [decision model](#the-model-step) with the whole card: each radio decision is one question, and
+each option of a checkbox decision is asked whether the speaker chose it, so “pick and select but
+not choose” ticks two boxes. A decision the speech does not settle keeps its draft, and in a
+checkbox decision an option the speech leaves unsure keeps the choice an earlier voice fill gave it:
+only an option the speech rules out is removed. If the model
+settles nothing, the card shows “No matching decision” and the draft stays. The model only fills:
+a plan still sends only on a plain “submit” or a click.
+
+With the preview on, a call sign always starts a message: “Steve, option B”, “Steve, first one A”
+and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name and
+say so. `cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
+`src/server/voice/plan-forms.ts` strips the leading words, and `modelCardFill` in
+`src/server/voice/card-fill.ts` asks the model.
+
 ### Fill a plan form by voice
 
 Open the plan form in the foreground dashboard. Say “Steve, first one B, second one A”.
 The badges count decisions in display order, including a final approval question when present.
+On a checkbox decision, say several letters to tick them together: “Steve, first one A C” or
+“first one A, B and D” replaces that decision's choices. A radio decision refuses several letters
+and keeps its draft. Before option letters the word “one” is optional, so “second A, third B”
+works too. A position followed by other words still needs “one”, as in “first one the second option”.
 A blue microphone badge marks a voice selection. Say the position again to change it, or
 edit the same draft by hand. If you change a decision while a spoken choice is being matched,
 your newer choice wins. Other decisions from the same utterance can still be filled.
@@ -2397,6 +3346,122 @@ any different text you have typed in the report. The cancel window applies to
 inbox actions. The voice card confirms the action after the dashboard invokes the button.
 If the card closes or the control disappears before then, the voice card reports that the
 action is unavailable. “Steve, stop” keeps its immediate interrupt behavior.
+
+### Focus a session by voice
+
+Say “focus”, “switch to” or “swap to” and a name to open that agent's conversation and put the
+caret at the end of its message box: “focus Steve”, “um, focus potato”, “we need to focus Luna”,
+“hey, switch to Mango”, “swap to Luna, please”. The next thing you type or dictate lands in that
+draft. The command sends nothing and never clears or replaces a draft. It needs only the `voice`
+preview flag. “switch to” and “swap to” are there because a recognizer mishears “focus” more often,
+depending on the speaker's accent.
+
+The grammar is `[lead] verb [","] name [courtesy] [end]`:
+
+- **Lead**: up to four words before the verb, so the verb is within the first five words, as the
+  address window counts them. A relay word in the verb's own phrase (“Tell Luna to focus Steve”,
+  “Tell Luna to switch to Steve”) means it is not the command, and so does a roster name among the
+  lead words (“Steve, focus on the build” and “Steve, switch to the other branch” stay messages to
+  Steve). The lead words are dropped and shown in Recently heard as “dropped: Um,”.
+- **Verb**: exactly “focus”, “focus on”, “switch to” or “swap to”. Speech-to-text often writes the
+  “to” as “two”, “too” or “2”, so “switch two Steve” and “swap 2 Steve” are the verb too. The two
+  words of a verb are separated by spaces only: “Switch. To Steve.” is not the command. A “switch”
+  or “swap” with no “to” after it is not the verb (“switch Steve”). A misheard spelling such as
+  “folks” or “focused” is not the verb.
+- **Name**: the rest, at most four words, matched whole against the [roster](#who-can-be-addressed):
+  a session's call sign, a resident's reference name or else its profile name. A name followed by
+  more words (“focus Steve on the build”, “focus Steve, check the build”) is not the command and
+  keeps today's routing.
+- **Courtesy**: a closing “please”, “thanks”, “thank you” or “now”.
+
+“switch to” and “swap to” are ordinary speech (“switch to the main branch”), so after them a name
+nobody answers to is not the command: it gets no notice and no Recently heard focus row, and is
+routed or dictated exactly as before. A later verb in the first five words is still read, as it was
+when those words were only lead words: “switch to main, focus Steve” focuses Steve. An exact name,
+a sound-alike or a one-edit near miss works after them as it does after “focus”: with Kit on the
+roster, “swap to it” asks **Focus which?** as “focus on it” does. After “focus” a name nobody
+answers to keeps the outcomes in the table below.
+
+A roster name spelled like a verb word (“Focus”, “Switch” or “Swap”) addresses that agent as today,
+and that verb is not read: with a call sign Switch, “Switch to Steve” is a message to Switch. The
+other verbs still work.
+
+| Heard | Outcome |
+| --- | --- |
+| An exact name, or a name several agents share with one running owner | Focus |
+| One sound-alike (“focus Steven” with only Steve on the roster) | Focus, “by sound” in Recently heard |
+| A one-edit near miss (“focus Luka” for Luna), or a name several agents share | **Focus which?** card, nothing sent |
+| A name nobody answers to, after “focus” | Push-to-talk: a notice. Always-on: a notice only for one uncommon word after nothing but fillers and openers (“focus Orion”); “Focus on it.” and “We should focus on testing.” are Recently heard rows |
+| A name nobody answers to, after “switch to” or “swap to” | Not the command: routed or dictated as before |
+
+No model is ever asked. A focus has no cancel window and no chime. When it succeeds in the window
+you are looking at, no card appears: the moved view is the confirmation. Otherwise a notice says why:
+
+| Case | Notice |
+| --- | --- |
+| Prepared behind another app or browser tab | “Steve is ready in Mission Control. Switch to it to type.” |
+| Hibernated | “Steve is hibernated. Resume it in the Backlog, then say it again.” |
+| Stopped resident | “Sage isn’t running. Relaunch, then say it again.” with Relaunch |
+| Stopped or finished session | “Steve isn’t running. Nothing to focus.” |
+| No dashboard | “Open the Mission Control dashboard, then say it again.” |
+| A dialog is open | “Close the open dialog, then say it again.” |
+| A leave dialog held the page | “Mission Control stayed on this page. Say it again after you leave it.” |
+| The box is disabled | “Steve’s conversation is open. Its message box is unavailable: ” and its reason |
+| No reply from the window in time | “Mission Control could not confirm Steve’s message box opened.” |
+| The window could not find the conversation | “Mission Control could not find Steve’s conversation. Say it again.” |
+
+A notice names the agent as cards do: a resident that answers to a reference name has it in
+straight quotation marks, as in `"Sage" isn’t running. Relaunch, then say it again.`
+
+The dashboard that moves is, in order: the window whose field heard the command, while it is still
+connected; else the one that holds focus; else the one focused most recently that is still
+connected. The floating pill and tray popover show notices and the card but never move.
+Mission Control never takes focus from another app unless **Bring Mission Control forward** is on.
+
+**The dictation exception.** The command works with the caret in any field: a message box, a
+search, a settings or rename field. While a phrase spoken in a field could still be the command
+(the verb within the first five words and at most six words after it), its live preview stops at
+the verb, so a dictated phrase that starts with “focus” shows its later words a pass late. A phrase
+whose latest word is “switch” or “swap” is held too, since “to” may come next; once another word
+follows instead, the preview resumes. The
+final phrase is held back from the field only when a focus request goes to that field's window.
+Every other outcome (an unknown name, an agent that is not running, **Focus which?**) types the
+whole phrase into the field as dictation would have. When the window moves, the preview it showed
+is removed; when it cannot (an open dialog, a held navigation, a disabled box), it types the
+phrase. A request the window never claims (timed out, replaced by a newer focus, or its window
+gone) has its phrase typed back by the daemon. After a focus, speech dictates into the new draft
+as usual: “cancel” and names are draft text there, and nothing is sent until you press Return.
+
+**The spoken line.** With **Say who you focused** on (the default), a successful focus says one of
+ten short lines in Mission Control's own voice, never the one said last: “You're talking to Steve.”,
+“Focused on Steve.”, “Switched to Steve.”, “Now on Steve.”, “Over to Steve.”, “Here's Steve.”,
+“Opened Steve's conversation.”, “Ready for Steve.”, “Talking with Steve now.”, “Go ahead with
+Steve.” A focus prepared in the background says “Ready for Steve. Switch to Mission Control to
+type.” The line needs **Speak replies aloud**, a listener that plays speech, no mute, no held talk
+key and no call; a focus at a push-to-talk release speaks after the release. It pauses capture
+while it plays, as every spoken line does.
+
+**Settings.** **Bring Mission Control forward** (`voice.focusBringsForward`, off) in **Names &
+routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies**.
+
+**The macOS listener.** Its first-word roster correction never replaces the verb, alone or as part of
+a longer name, so “focus Steve” is never rewritten into an address. The same holds for “switch” or
+“swap” followed by “to”, “two”, “too” or “2”; without one of those, “switch” is an ordinary word and
+is corrected as before. It still corrects a misheard
+name that opens an ordinary message that contains the verb: “Luka, focus on the failing test.”
+becomes “Luna, …”. A word before the verb can still be rewritten into a name; see
+[Focus command measurements](#focus-command-measurements). The Linux listener has no first-word
+correction.
+
+**Recently heard.** A focus is recorded under the rule `focus` (“focus command”) and an ask under
+`focus-unsure` (“focus: which agent?”), whichever verb was said. Both names are permanent. The name
+after “switch to” or “swap to” is marked as it is after “focus”.
+
+**Requests.** The daemon sends the chosen window `voice_focus_session`
+([event stream](event-stream.md#voice)); the window calls
+`POST /api/voice/focus-requests/:id/claim` and then `/complete` with its result, within 5 seconds
+each. One request per window is live; a newer one replaces it. Requests live in memory only and are
+never replayed to a reconnecting window.
 
 ### Live transcript
 
@@ -2461,3 +3526,89 @@ can reserve a spoken Cancel before the daemon receives the shell key-down. Deliv
 requires the physical key-up and the daemon's grant, destination and audio checks. Losing
 the private pipe, losing speech during capture or missing the release before the hold watchdog expires
 discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.
+
+A call does not change any of this. Before this fix, with **Auto-mute on calls** saved on (the
+default, and disabled in Push-to-talk so it could not be turned off there), the desktop stopped
+forwarding the hotkey to the listener and the daemon withdrew the listener's grant whenever any
+other process had microphone input running. The indicator still read **Listening while held**,
+because the mode comes from the key-down, so the hold captured nothing and left no trace. It came
+and went with other apps' input, which the desktop samples every 500 ms.
+
+#### A hold that captured nothing
+
+Every hold that ends without a message now says so in Recently heard, with the reason:
+
+- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, recipient
+  or speech-model change) or a reply held the speaker. The indicator switches to **Not listening**
+  while the key is down.
+- **The listener could not take the press.** A direct hold opens on the hold pipe edge, so a press
+  the desktop could not write to that pipe (no listener process, or its pipe closed) is never
+  captured, whatever the directive says. The desktop logs it and marks that press
+  `pushToTalkUndelivered` in its shell report. A hold before any listener has polled a directive is
+  treated the same way. Both read **Not listening** with “The voice listener is not ready.” and end in
+  “Not sent: the voice listener was not ready during this hold. Say it again.” after the same grace. At key-up the daemon waits `VOICE_HOLD_NOT_SENT_GRACE_MS` (1.5 seconds,
+  longer while the listener still reports open dictation) for the listener's own outcome. If none
+  names that press, it records one **Not sent** row, for example “Not sent: voice capture changed
+  during this hold, so it was not heard. Say it again.”
+- **The microphone heard nothing.** A released hold of 500 ms or longer with no speech onset and no
+  phrase is reported as `no-speech`: “Not sent: no speech was heard during this hold. Say it again.”
+  A shorter tap is logged only.
+- **No dictation field could be confirmed.** A direct hold the daemon refuses because the dashboard
+  could not confirm where to type it (two windows each report a focused field, or a window does not
+  answer the focus probe within 3 seconds) keeps its words in a row that reads “Not sent: Mission
+  Control could not confirm which field to type this into. Say it again.” A poster other than the
+  native listener may retry the same utterance and gets the `x-voice-focus-unconfirmed` header alone.
+
+Dictation into a focused dashboard field is typed into that field and is not a Recently heard row.
+If a hold produced neither typed words nor a row, the `daemon.log` lines below say where it stopped.
+Collect them around the time of the hold with
+`grep -E "voice-listener|\[voice\]|Voice push-to-talk" ~/.mission-control/daemon.log`, together with
+the Recently heard rows. None of them contains transcript text.
+
+### Push-to-talk and spoken replies
+
+A message spoken with push-to-talk is never silently lost to a spoken reply. Three rules keep it:
+
+- **A reply waits for dictation.** On every directive poll, and with a `POST /voice/listener/dictation`
+  `{ open }` whenever it changes, the listener reports how many captures still hold dictation the
+  daemon has not received: a hold whose microphone is open, and each released hold still decoding
+  or posting (`x-voice-dictation-open`). Each observation carries a sequence (`x-voice-dictation-seq`,
+  or `seq` in the report), so an older one, such as a poll retried after a 503, never replaces a newer. An Always-on microphone, open between messages, is never
+  counted. While any is open, no spoken line of any purpose is handed
+  to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
+  by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
+  reporting cannot silence replies. In Push-to-talk a line also waits while a message counts down in its
+  cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
+  it over would retire the hold's grant so the countdown could not prove Cancel was not said.
+- **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
+  through the listener's stop handshake. Lines still waiting keep their place. Once the stop is
+  confirmed the daemon arms a grant that serves that same press, the microphone opens and the hold
+  is delivered as usual. The microphone opens only after playback stops, about a third of a second
+  after the press on an Apple silicon Mac, so start speaking once the reply goes quiet: words spoken
+  over its last moment are not captured. Audio under a grant issued after a line ended is never
+  treated as heard while speaking, even when clock skew dates its first frame a moment before the end.
+- **What cannot be sent says why.** A hold the listener discards, or a push-to-talk message the
+  daemon declines (including one heard while a reply played), shows a **Not sent** notice and a Recently heard row with the rule `not-sent`
+  (“not sent”) and the reason. A declined message keeps its words. A released hold keeps decoding
+  and posting through a grant change or a reply, because its audio is already captured. A hold
+  past the hold limit gets the capture-limit notice, as Always-on speech past the capture limit
+  does.
+
+Every path that discards or ignores dictation writes one line to `daemon.log`, so a lost message
+can be traced afterwards from the log alone. None carries transcript text:
+
+| Line | Written by |
+|---|---|
+| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
+| `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
+| `[voice] push-to-talk hold has no capture reason=… pressUs=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. |
+| `[voice] push-to-talk hold not sent reason=… holdMs=… pressUs=…` | The daemon, when it records the **Not sent** row for such a hold. |
+| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. |
+| `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. `stage` is `classify`, `after-focus`, `while-speaking` or `focus-unconfirmed`. |
+| `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, or with dictation still open once the wait expired (`waitExpired=true`). |
+| `[voice] talk key interrupted a spoken reply pressUs=…` | The daemon, when a press stopped a reply. |
+
+`e2e/specs/voice-dictation-handoff.spec.ts` drives the production listener, recognizer and
+playback (`SpeechHandoffTests` in `native/voice-listener`) around a hold with the installed models
+(`MISSION_LONG_VOICE_MODELS`), and checks the notices with a fixture listener on every run.

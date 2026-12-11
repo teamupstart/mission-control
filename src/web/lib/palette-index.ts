@@ -21,7 +21,8 @@
 // Pure data and pure functions - no React - for the same reason `settings-search.ts` is: the
 // providers, the component and the tests all read the SAME rows.
 
-import type { FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
 import { ensembleStageWord, type EnsembleStrategyId, type EnsembleSummary } from "@shared/ensemble.ts";
 import { creatableStrategies } from "@shared/ensemble-strategies.ts";
 import type { MissionSchedule } from "@shared/schedules.ts";
@@ -38,7 +39,7 @@ import { personaRoutingLabel } from "../library/library-model.ts";
 import { runTriageRound, runTriageSentence } from "../workflows/run-model.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import type { TourId } from "../tour/contracts.ts";
-import { TOUR_ENTRIES, tourEntry } from "../tour/entries.ts";
+import { availableTourEntries, tourEntry } from "../tour/entries.ts";
 import { visibleSettingsCategories, settingsCategory } from "./settings-registry.ts";
 import { settingsControls, type SettingsBindings } from "./settings-search.ts";
 
@@ -211,6 +212,11 @@ export interface PaletteStores {
    * offered exactly while the flag is on - through the same gate the rail reads.
    */
   featureFlags: FeatureFlagsConfig;
+  /**
+   * Whether achievements are shown: the `achievements` preview flag is on and Settings >
+   * Achievements has not turned them off. Absent means not shown, so the page has no row.
+   */
+  achievements?: boolean;
 }
 
 /** One live resident, as the palette names and finds it. */
@@ -247,7 +253,7 @@ const byName = (a: string, b: string): number => a.localeCompare(b, "en-US");
  */
 const pageProvider: PaletteProvider = {
   id: "pages",
-  rows: () => [
+  rows: ({ achievements }) => [
     {
       id: "page:shipped",
       kind: "page",
@@ -298,8 +304,22 @@ const pageProvider: PaletteProvider = {
       glyph: "⌂",
       target: { kind: "route", route: { page: "residents" } },
     },
+    // Offered only while achievements are shown. Hiding the ✦ glyph in Display > Title bar
+    // keeps this row: the palette is one of the ways to the page that remain.
+    ...(achievements ? [{
+      id: ACHIEVEMENTS_PALETTE_ROW_ID,
+      kind: "page" as const,
+      title: "Achievements",
+      detail: "Your level, the next stop, and every achievement, locked or unlocked.",
+      keywords: ["achievement", "level", "career track", "goals", "progress", "ladder", "unlock", "badge"],
+      glyph: "✦",
+      target: { kind: "route" as const, route: { page: "achievements" as const } },
+    }] : []),
   ],
 };
+
+/** The palette's Achievements page row. Selecting it records no telemetry. */
+export const ACHIEVEMENTS_PALETTE_ROW_ID = "page:achievements";
 
 /**
  * Library workflows.
@@ -555,7 +575,7 @@ const strategyProvider: PaletteProvider = {
  */
 const commandProvider: PaletteProvider = {
   id: "commands",
-  rows: () => [
+  rows: ({ featureFlags }) => [
     {
       id: "command:browse-tours",
       kind: "command",
@@ -564,7 +584,8 @@ const commandProvider: PaletteProvider = {
       keywords: ["tour", "learn", "help", "onboarding", "startup"],
       target: { kind: "browse-tours" },
     },
-    ...TOUR_ENTRIES.map((tour): PaletteRow => ({
+    // A tour that needs a preview (voice practice needs voice) has a row only while it is on.
+    ...availableTourEntries({ voice: resolveFeatureFlag(VOICE_FLAG, featureFlags) }).map((tour): PaletteRow => ({
       id: tour.palette.rowId,
       kind: "command",
       title: tour.palette.title,
@@ -737,6 +758,7 @@ export function paletteRows(stores: PaletteStores): PaletteRow[] {
 function routeDestination(route: MissionRoute): string {
   switch (route.page) {
     case "voice-card": return "the confirmation card";
+    case "voice-practice": return "Voice practice";
     case "library":
       return "the Library";
     case "runs":
@@ -753,6 +775,8 @@ function routeDestination(route: MissionRoute): string {
       return "the Fleet";
     case "residents":
       return "Residents";
+    case "achievements":
+      return "Achievements";
   }
 }
 

@@ -10,7 +10,7 @@ import { cp, rename } from "node:fs/promises";
 import { findClaude, realExec } from "../src/cli/claude-cli.ts";
 import { runCli } from "../src/cli/index.ts";
 import type { CliIo } from "../src/cli/commands/index.ts";
-import { checkDaemon, fetchHealth } from "../src/cli/setup-steps/checks.ts";
+import { checkDaemon, checkToken, fetchHealth } from "../src/cli/setup-steps/checks.ts";
 import { defaultModSource, resolveDeps } from "../src/cli/setup-steps/context.ts";
 import { calledPaths, recoveryCommands, shellArg } from "../src/cli/setup-steps/checks.ts";
 import { run as runDoctorStep } from "../src/cli/setup-steps/doctor.ts";
@@ -181,7 +181,7 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.match(result.out, /ok {4}mod: installed the mod 2\.2\.0 at user scope/);
     assert.match(result.out, /- agents: step not available in this build/);
     assert.match(result.out, /- codex: step not available in this build/);
-    assert.match(result.out, /ok {4}doctor: all 14 checks passed/);
+    assert.match(result.out, /ok {4}doctor: all 16 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
   } finally {
     await r.cleanup();
@@ -324,7 +324,7 @@ test("doctor passes on an installed machine and changes nothing", async () => {
     const files = readdirSync(r.state);
     const result = await r.run("doctor");
     assert.equal(result.code, 0, result.out + result.err);
-    for (const name of ["claude", "daemon", "flag", "mod-enabled", "mod-current", "mod-calls"]) assert.match(result.out, new RegExp("ok {4}" + name + ": "));
+    for (const name of ["claude", "daemon", "flag", "token", "mod-enabled", "mod-current", "mod-calls"]) assert.match(result.out, new RegExp("ok {4}" + name + ": "));
     const added = r.claude.invocations().slice(calls).filter((i) => i.argv[0] === "plugin").map((i) => i.argv.slice(1).join(" "));
     assert.ok(added.every((c) => c === "list --json" || c.startsWith("validate ") || c === "--help" || c === "test" || c === "marketplace list --json"), added.join(","));
     assert.deepEqual(readdirSync(r.state), files);
@@ -348,13 +348,53 @@ test("setup enables the preview and setup --off disables it without uninstalling
   } finally { await r.cleanup(); }
 });
 
+test("setup turns on the Claude Code launcher, and --off turns it off", async () => {
+  const r = await rig({ flag: false });
+  const launcherWrites = () => r.daemon.requests
+    .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags" && (q.body as { id?: string }).id === "modv2-launcher")
+    .map((q) => (q.body as { enabled: boolean }).enabled);
+  try {
+    const setup = await r.run("setup");
+    assert.equal(setup.code, 0, setup.out + setup.err);
+    assert.match(setup.out, /ok {4}flag: the headless-mode preview flag is on; the Claude Code launcher is on/);
+    assert.deepEqual(launcherWrites(), [true]);
+    // The flag step calls the daemon the way every other mctl command does.
+    const writes = r.daemon.requests.filter((q) => q.method === "PUT" && q.path === "/api/feature-flags");
+    assert.ok(writes.length > 0 && writes.every((q) => q.headers["x-harness-surface"] === "cli"), "the flag step sends the CLI surface header");
+    // Already on: a second run reads it and writes nothing.
+    assert.equal((await r.run("setup")).code, 0);
+    assert.deepEqual(launcherWrites(), [true]);
+    const off = await r.run("setup", "--off");
+    assert.match(off.out, /the Claude Code launcher is off/);
+    assert.deepEqual(launcherWrites(), [true, false]);
+  } finally { await r.cleanup(); }
+});
+
+test("setup still turns the launcher on when headless-mode is already on", async () => {
+  // The two flags are independent: a headless-mode that already matches must not skip the launcher.
+  const r = await rig({ flag: true });
+  const writes = () => r.daemon.requests
+    .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags")
+    .map((q) => `${(q.body as { id: string }).id}=${(q.body as { enabled: boolean }).enabled}`);
+  try {
+    const setup = await r.run("setup");
+    assert.equal(setup.code, 0, setup.out + setup.err);
+    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"], "only the launcher and the shortcuts needed a write");
+    assert.match(setup.out, /ok {4}flag: .*the Claude Code launcher is on/);
+    // Now both match: nothing is written, and the message still names the launcher.
+    const again = await r.run("setup");
+    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"]);
+    assert.match(again.out, /ok {4}flag: .*the Claude Code launcher is on/);
+  } finally { await r.cleanup(); }
+});
+
 test("setup reports an unauthorized preview flag change", async () => {
   const r = await rig({ flag: false });
   try {
     r.env.MISSION_API_TOKEN = "wrong-token";
     const result = await r.run("setup");
     assert.equal(result.code, 1);
-    assert.match(result.out, /FAIL {2}flag: could not change the headless-mode flag: HTTP 401/);
+    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode, the launcher and the keyboard shortcuts\): HTTP 401/);
     assert.equal((await r.run("doctor")).code, 1);
   } finally { await r.cleanup(); }
 });
@@ -413,6 +453,98 @@ test("doctor names each failing check with its fix and exits 1", async () => {
     const down = await r.run("doctor");
     assert.match(down.out, /FAIL {2}daemon: no Mission Control daemon answered/);
     assert.match(down.out, /FAIL {2}flag: the flag cannot be read/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("doctor fails the token check when the daemon refuses the token the mod would send", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    const good = await r.run("doctor");
+    assert.match(good.out, /ok {4}token: the daemon accepts the token the mod sends/);
+    assert.ok(
+      r.daemon.requests.some((q) => q.path === "/dispatch/inbox" && q.headers["x-harness-token"] === "fake-token" && q.query.repo === "*"),
+      "the check asks a token-checked route with the token the mod reads",
+    );
+
+    // A token from another state directory: health still answers, so every other check passes.
+    r.env.MISSION_API_TOKEN = "stale-token";
+    const refused = await r.run("doctor");
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Unset MISSION_API_TOKEN, or set it to the token the running Mission Control uses/);
+    assert.match(refused.err, /1 of 16 checks failed/);
+
+    // No token anywhere: named by the file the mod would read.
+    delete r.env.MISSION_API_TOKEN;
+    const missing = await r.run("doctor");
+    assert.ok(missing.out.includes("FAIL  token: no daemon token in " + join(r.state, "token")), missing.out);
+
+    // A token file override outranks the state directory, so MISSION_HOME is not the fix.
+    const stale = join(r.state, "stale-token-file");
+    writeFileSync(stale, "stale-token\n");
+    r.env.MISSION_API_TOKEN_FILE = stale;
+    const staleFile = await r.run("doctor");
+    assert.match(staleFile.out, /FAIL {2}token: the daemon refused the token in .*stale-token-file[^\n]*\n {8}fix: Unset MISSION_API_TOKEN_FILE/);
+    r.env.MISSION_API_TOKEN_FILE = join(r.state, "no-such-token-file");
+    const unreadable = await r.run("doctor");
+    assert.match(unreadable.out, /FAIL {2}token: no daemon token in [^\n]*\n {8}fix: Unset MISSION_API_TOKEN_FILE/);
+    delete r.env.MISSION_API_TOKEN_FILE;
+
+    // Flag off: the check cannot run, and says which checks to fix first.
+    r.env.MISSION_API_TOKEN = "fake-token";
+    r.daemon.setFlag(false);
+    assert.match((await r.run("doctor")).out, /FAIL {2}token: cannot be checked until the daemon answers with the flag on\n {8}fix: Fix the daemon and flag checks first\./);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("a token file that cannot be read is a failed token row, not a crash", async () => {
+  const r = await rig();
+  try {
+    // The token path is a directory: reading it fails with EISDIR, which must not stop doctor.
+    mkdirSync(join(r.state, "token"));
+    delete r.env.MISSION_API_TOKEN;
+    const result = await r.run("doctor");
+    assert.ok(result.out.includes("FAIL  token: no daemon token in " + join(r.state, "token")), result.out);
+    assert.match(result.out, /ok {4}daemon: /, "the other checks still print");
+    assert.match(result.out, /foreman-launch-agent/, "doctor runs to its last check");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("the token check says it could not check, and why, when the daemon does not answer it with a yes or a 401", async () => {
+  const r = await rig();
+  try {
+    const health: unknown = await (await fetch(`http://127.0.0.1:${r.env.MISSION_PORT}/api/health`)).json();
+    const check = (fetchImpl: ReturnType<typeof resolveDeps>["fetch"]) =>
+      checkToken(health, resolveDeps({ env: r.env, fetch: fetchImpl, stateDir: r.state, modSource: r.source, home: r.home }));
+    const reply = (status: number) => async () => new Response("{}", { status });
+
+    // The request fails outright: the error text is the reason, and the fix is to try again.
+    const refused = await check(async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:1"); });
+    assert.equal(refused.status, "fail");
+    assert.equal(refused.message, "the token could not be checked (connect ECONNREFUSED 127.0.0.1:1)");
+    assert.equal(refused.fix, "Run `mctl doctor` again once Mission Control answers.");
+
+    // No answer in time reads as a timeout, not as the raw abort error.
+    const timedOut = await check(async () => { throw Object.assign(new Error("The operation timed out"), { name: "TimeoutError" }); });
+    assert.equal(timedOut.status, "fail");
+    assert.equal(timedOut.message, "the token could not be checked (no answer within 3 s)");
+
+    // Any status other than 2xx or 401 is neither a pass nor a refused token.
+    const broken = await check(reply(500));
+    assert.equal(broken.status, "fail");
+    assert.equal(broken.message, "the token could not be checked (HTTP 500)");
+    assert.equal(broken.fix, "Run `mctl doctor` again; if it repeats, restart Mission Control.");
+    assert.match((await check(reply(404))).message, /HTTP 404/);
+
+    // The two answers that do decide it.
+    assert.equal((await check(reply(200))).status, "ok");
+    assert.match((await check(reply(401))).message, /the daemon refused the token in MISSION_API_TOKEN/);
   } finally {
     await r.cleanup();
   }
@@ -1063,7 +1195,7 @@ test("a passing mod-calls check lists the daemon paths the bundle actually names
 });
 
 test("doctor always prints all six checks, saying so when one cannot run", async () => {
-  const names = ["claude", "daemon", "flag", "mod-enabled", "mod-current", "mod-calls"];
+  const names = ["claude", "daemon", "flag", "token", "mod-enabled", "mod-current", "mod-calls"];
   const lines = (out: string) => names.map((n) => out.split("\n").find((l) => l.includes(" " + n + ": ")));
   const r = await rig();
   try {
@@ -1071,7 +1203,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const fresh = await r.run("doctor");
     assert.ok(lines(fresh.out).every(Boolean), fresh.out);
     assert.match(fresh.out, /FAIL {2}mod-current: cannot be checked: the mod is not installed/);
-    assert.match(fresh.err, /of 14 checks failed/);
+    assert.match(fresh.err, /of 16 checks failed/);
 
     // An unreadable listing.
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "boom", times: 5 } } });
@@ -1084,7 +1216,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const none = await r.run("doctor");
     assert.ok(lines(none.out).every(Boolean), none.out);
     assert.match(none.out, /FAIL {2}mod-current: cannot be checked without claude/);
-    assert.match(none.err, /of 14 checks failed/);
+    assert.match(none.err, /of 16 checks failed/);
   } finally {
     await r.cleanup();
   }
@@ -1109,12 +1241,12 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
     rmSync(staged, { recursive: true, force: true });
     const missing = await r.run("doctor");
     assert.equal(missing.code, 1);
-    for (const name of ["claude", "daemon", "flag", "mod-enabled", "mod-current", "mod-calls"]) {
+    for (const name of ["claude", "daemon", "flag", "token", "mod-enabled", "mod-current", "mod-calls"]) {
       assert.ok(missing.out.split("\n").some((l) => l.includes(" " + name + ": ")), name + " is still reported");
     }
     assert.match(missing.out, /ok {4}mod-enabled: /);
     assert.match(missing.out, /FAIL {2}mod-current: no staged mod at /);
-    assert.match(missing.err, /2 of 14 checks failed/, "mod-current and mod-calls both fail");
+    assert.match(missing.err, /2 of 16 checks failed/, "mod-current and mod-calls both fail");
   } finally {
     await r.cleanup();
   }

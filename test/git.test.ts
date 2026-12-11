@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gitInfo, mainRepoRoot, worktreeRepositoryIdentity } from "../src/server/util/git.ts";
+import { gitInfo, mainRepoRoot, readCheckoutBranch, worktreeRepositoryIdentity } from "../src/server/util/git.ts";
 import {
   ensureWorktreePoolMarker,
   findWorktreePoolMarker,
@@ -205,4 +205,36 @@ test("the native pool marker refuses a symlinked pool root", async () => {
     () => ensureWorktreePoolMarker(pool, "pool-identity-1"),
     /not an exact physical directory/,
   );
+});
+
+test("async checkout branch follows unborn, nested, bare and detached HEADs", async () => {
+  const root = tempDir("async-checkout-branch-");
+  const repo = join(root, "repo");
+  const bare = join(root, "bare");
+  execFileSync("git", ["init", "-q", "-b", "topic/test", repo]);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "topic/bare", bare]);
+  const nested = join(repo, "nested");
+  mkdirSync(nested);
+  for (const cwd of [repo, nested, bare, join(root, "missing")]) {
+    assert.deepEqual(await readCheckoutBranch(cwd), { branch: gitInfo(cwd).branch });
+  }
+  writeFileSync(join(repo, ".git", "HEAD"), "0".repeat(40) + "\n");
+  assert.deepEqual(await readCheckoutBranch(repo), { branch: null });
+});
+
+test("readCheckoutBranch reads the linked worktree's own HEAD through its gitfile", async () => {
+  const { worktree } = makeRepoWithWorktree();
+  assert.deepEqual(await readCheckoutBranch(worktree), { branch: "mancej/dispatch-mission-report" });
+});
+
+test("readCheckoutBranch returns a null branch for a malformed gitfile", async () => {
+  const cwd = tempDir("malformed-gitfile-");
+  writeFileSync(join(cwd, ".git"), "ref: refs/heads/misleading\n");
+  assert.deepEqual(await readCheckoutBranch(cwd), { branch: null });
+});
+
+test("readCheckoutBranch returns a null branch for a dangling gitdir pointer", async () => {
+  const cwd = tempDir("dangling-gitfile-");
+  writeFileSync(join(cwd, ".git"), "gitdir: missing-admin-directory\n");
+  assert.deepEqual(await readCheckoutBranch(cwd), { branch: null });
 });

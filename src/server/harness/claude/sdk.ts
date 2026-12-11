@@ -6,8 +6,6 @@ import { CompactionCompletion } from "../compaction.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type {
   PaneOption,
   PermissionMode,
@@ -51,6 +49,7 @@ import { boundedAuthDetail, claudeAuthProblem, isClaudeAuthFailureText } from ".
 import { withAgentTraceContext } from "../../agent-trace-context.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { CLAUDE_PROJECTS_DIR } from "./project-dir.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import { sdkAskChannel } from "../../ask-channel-prompt.ts";
 import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
@@ -147,9 +146,6 @@ export function claudeSdkRateLimits(
   return { fiveHour, sevenDay, updatedAt: now };
 }
 
-/** Root of Claude's per-project transcript store, mirrored from `transcript.ts`. */
-const PROJECTS_DIR = join(homedir(), ".claude", "projects");
-
 /**
  * The permission modes this driver can ask the SDK for.
  *
@@ -187,7 +183,7 @@ export function sdkPermissionMode(mode: PermissionMode | null): ClaudeSdkPermiss
 export function claudeSdkTranscriptPath(
   cwd: string,
   agentSessionId: string,
-  projectsDir: string = PROJECTS_DIR,
+  projectsDir: string = CLAUDE_PROJECTS_DIR,
 ): string | null {
   return resolveTranscriptPath({ cwd, agentSessionId, transcriptPath: null }, projectsDir);
 }
@@ -1489,6 +1485,16 @@ function withArtifactTool(env: Record<string, string | undefined>): Record<strin
 }
 
 /**
+ * The unchecked action stays refused; this only stops 2.1.337 failing the turn, which ends the session.
+ * Set in every mode because a session can switch into `auto` after launch. An operator's value wins.
+ */
+function withUncheckedActionsKept(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  return env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR === undefined
+    ? { ...env, CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR: "1" }
+    : env;
+}
+
+/**
  * The task's advisor pin as session environment: `off` sets the one switch that also beats
  * an inherited user setting. Inherit (`null`) and a model pin leave the env as it was.
  */
@@ -1796,7 +1802,10 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
         .filter((part): part is string => !!part)
         .join("\n\n");
-      const executable = await deps.executable();
+      // A voice practice task runs the scripted player instead of `claude`; every other launch
+      // pins the operator's own binary.
+      const executable = opts.scriptedAgent?.script ?? await deps.executable();
+      const scriptedRuntime = opts.scriptedAgent?.runtime;
       // This session's trace context, which also clears any `TRACEPARENT` the daemon
       // inherited. Claude Code reads it at each interaction span in an SDK session; it
       // needs no `CLAUDE_CODE_PROPAGATE_TRACEPARENT`, which governs OUTBOUND headers.
@@ -1805,7 +1814,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // value and is not a new decision.
       const env = withWorkUnit(
         withAgentTraceContext(
-          withAdvisorEnv(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) }), opts.advisorModel),
+          withAdvisorEnv(withUncheckedActionsKept(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) })), opts.advisorModel),
           opts.traceContext,
         ),
         opts.workUnitId,
@@ -1845,7 +1854,16 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // control request requires its argument to be a strict subdirectory of cwd or of
         // a directory named here, so a sibling checkout is unreachable to a session that
         // did not start with it.
-        ...((opts.extraDirs.length > 0 || opts.residentStateDir) ? { additionalDirectories: [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])] } : {}),
+        //
+        // This session's private skill folder rides the same option: Claude loads the
+        // `.claude/skills` of every additional directory (`sessionSkills` in the capability).
+        ...((opts.extraDirs.length > 0 || opts.residentStateDir || opts.sessionSkillsDir)
+          ? { additionalDirectories: [
+            ...opts.extraDirs,
+            ...(opts.residentStateDir ? [opts.residentStateDir] : []),
+            ...(opts.sessionSkillsDir ? [opts.sessionSkillsDir] : []),
+          ] }
+          : {}),
         // Makes `bypassPermissions` REACHABLE for this session. It does not enter it, and
         // reading it as "skip permissions" is the mistake to avoid: the CLI has two
         // separate flags, and this option compiles to the weaker one.
@@ -1891,7 +1909,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ childOwner: opts.childOwner, onFailedStartClosure, prompt, options: {
+        const fresh = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), onFailedStartClosure, prompt, options: {
           ...base,
           ...claudeFlagOptions(opts),
           // The original options predate any accepted live model change.
@@ -1905,7 +1923,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       if (opts.residentMcp) {
         session.configureStartCheck((query, observed) => verifyResidentMcp(query, opts, settleMs, outcomeMs, observed));
       }
-      const query = await deps.query({ childOwner: opts.childOwner, prompt: session.input(), options });
+      const query = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt: session.input(), options });
       session.attach(query);
       await session.checkStart(query);
       return session;

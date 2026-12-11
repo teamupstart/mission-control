@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { repoAllowlisted } from "../src/shared/allowlist.ts";
@@ -17,7 +18,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const { getWorkflowPolicy, getWorkflowRetentionForSweep, legacyCheckCommandsToImport, patchWorkflowPolicy, setWorkflowPolicy } =
   await import("../src/server/workflows/config.ts");
-const { getAppConfig, setAppConfig } = await import("../src/server/db.ts");
+const { deleteAppConfig, getAppConfig, setAppConfig, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
 const { resolveRepoRoot } = await import("../src/server/repos.ts");
 
 test("workflow live consent defaults ON with an empty allowlist, which authorises nothing", () => {
@@ -469,7 +470,7 @@ test("damaged retention preserves workflow authorization before and after repair
   t.after(() => setAppConfig(APP_CONFIG_ENTRIES.workflows, before ?? {}));
   const preferences = {
     liveEnabled: true, checksEnabled: false, repoAllowlist: ["/trusted"],
-    skipPassedJudges: false, kindWorkflowDefaults: { ship: "saved-workflow" },
+    skipPassedJudges: false, autoTrustRepos: false, kindWorkflowDefaults: { ship: "saved-workflow" },
   };
   const retention = { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: -1 };
   setAppConfig(APP_CONFIG_ENTRIES.workflows, { ...preferences, retention });
@@ -579,4 +580,31 @@ test("judge passes default on for old policies, preserve explicit off and reject
   assert.equal(WorkflowConfigSchema.safeParse({ skipPassedJudges: "yes" }).success, false);
   setWorkflowPolicy({ skipPassedJudges: true });
   assert.equal(getWorkflowPolicy().skipPassedJudges, true);
+});
+
+test("auto-trust is on for a fresh install, off for a stored policy that predates it, and an explicit choice sticks", () => {
+  // A database created by this build records it on, and reads back on.
+  const fresh = new DatabaseSync(":memory:");
+  upgradeDatabaseToCurrentSchema(fresh);
+  const row = fresh.prepare("SELECT value FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.workflows.key) as { value: string };
+  assert.deepEqual(JSON.parse(row.value), { checksEnabled: true, autoTrustRepos: true });
+  fresh.close();
+  assert.equal(WorkflowConfigSchema.parse({}).autoTrustRepos, true);
+  // An existing install that never saved a policy has no such row: its operator chose nothing, so off.
+  deleteAppConfig(APP_CONFIG_ENTRIES.workflows);
+  assert.equal(getWorkflowPolicy().autoTrustRepos, false);
+  assert.equal(getWorkflowPolicy().checksEnabled, true, "only auto-trust is held; a missing policy keeps the shipped Commands default");
+  // A saved allowlist from before the field existed was the trust boundary its operator set by
+  // hand; an upgrade must not let opening Claude Code elsewhere widen it.
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: ["/repo"], checksEnabled: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, false);
+  // A write that is silent about it (an older client, a script) must not turn it on.
+  const { autoTrustRepos: _omitted, ...silent } = { ...getWorkflowPolicy(), repoAllowlist: ["/repo"] };
+  assert.equal(setWorkflowPolicy(silent as never).autoTrustRepos, false);
+  setWorkflowPolicy({ autoTrustRepos: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, true);
+  setWorkflowPolicy({ autoTrustRepos: false });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, false);
+  assert.equal(WorkflowConfigSchema.safeParse({ autoTrustRepos: "yes" }).success, false);
+  setWorkflowPolicy({ autoTrustRepos: true, repoAllowlist: [] });
 });

@@ -13,6 +13,7 @@ import { fixtureSplitAnswer } from "./voice-split-answer.ts";
 
 import {
   VOICE_FLAG,
+  VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION,
   VOICE_LISTENER_ID_HEADER,
   type VoiceListenerDirective,
@@ -55,16 +56,19 @@ export function voiceToken(daemon: VoiceDaemon): string {
 /**
  * Report the desktop shortcut's current state to the daemon without a native keyboard. `keyAt`
  * dates the key event; a repeat that keeps it is the same hold or release, not a new one.
+ * `callActive` is the desktop's reading that another app is using the microphone. `undelivered`
+ * says the desktop could not hand the held press to the listener's private hold pipe.
  */
 export async function reportVoiceHold(
-  daemon: VoiceDaemon, state: VoiceState, held: boolean, keyAt = voiceHostTimeUs(),
+  daemon: VoiceDaemon, state: VoiceState, held: boolean, keyAt = voiceHostTimeUs(), callActive = false, undelivered = false,
 ): Promise<void> {
   const response = await fetch(daemon.baseURL + "/voice/shell-report", {
     method: "POST", headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon) },
     body: JSON.stringify({
       registeredHotkey: state.configuredHotkey, pushToTalkSession: state.pushToTalkSession,
-      capabilities: { hotkey: { available: true } }, reportedAtHostUs: Math.max(keyAt, voiceHostTimeUs()), pushToTalk: held,
+      capabilities: { hotkey: { available: true } }, reportedAtHostUs: Math.max(keyAt, voiceHostTimeUs()), pushToTalk: held, callActive,
       ...(held ? { pushToTalkPressedAtHostUs: keyAt } : { pushToTalkReleasedAtHostUs: keyAt }),
+      ...(held && undelivered && { pushToTalkUndelivered: true }),
     }),
   });
   if (!response.ok) throw new VoiceShortcutReportError(response.status, await response.text());
@@ -88,8 +92,14 @@ function refusedWhileVoiceOff(error: unknown): boolean {
 }
 
 export interface VoiceShortcut {
-  /** Press (`true`) or release the shortcut, optionally under a newer Push-to-talk session. */
-  set(held: boolean, state?: VoiceState): Promise<void>;
+  /**
+   * Press (`true`) or release the shortcut, optionally under a newer Push-to-talk session.
+   * Resolves to the key event's host time, which dates a direct hold's press or release.
+   * `undelivered` reports a press the desktop could not hand to the listener, as the shell does.
+   */
+  set(held: boolean, state?: VoiceState, undelivered?: boolean): Promise<number>;
+  /** Report another app starting or stopping microphone input, keeping the key state. */
+  call(active: boolean): Promise<void>;
   /** Stop reporting. The daemon reads the shortcut as unconfirmed once the last report lapses. */
   stop(): void;
 }
@@ -100,12 +110,13 @@ export interface VoiceShortcut {
  * than `VOICE_SHELL_REPORT_LAPSE_MS`. Stop it in the test's teardown.
  */
 export async function beVoiceShortcut(daemon: VoiceDaemon, state: VoiceState): Promise<VoiceShortcut> {
-  let current = { state, held: false, keyAt: voiceHostTimeUs() };
+  let current = { state, held: false, keyAt: voiceHostTimeUs(), undelivered: false };
+  let callActive = false;
   let stopped = false;
   const timer = setInterval(() => {
     if (stopped) return;
-    const { state, held, keyAt } = current;
-    void reportVoiceHold(daemon, state, held, keyAt).catch((error: unknown) => {
+    const { state, held, keyAt, undelivered } = current;
+    void reportVoiceHold(daemon, state, held, keyAt, callActive, undelivered).catch((error: unknown) => {
       // Two refusals are expected: a spec may switch the `voice` flag off while the shortcut
       // stands, and a report still in flight at `stop()` can meet the daemon's teardown.
       if (stopped || refusedWhileVoiceOff(error)) return;
@@ -117,9 +128,14 @@ export async function beVoiceShortcut(daemon: VoiceDaemon, state: VoiceState): P
     });
   }, 5000);
   const shortcut: VoiceShortcut = {
-    async set(held, next = current.state) {
-      current = { state: next, held, keyAt: voiceHostTimeUs() };
-      await reportVoiceHold(daemon, next, held, current.keyAt);
+    async set(held, next = current.state, undelivered = false) {
+      current = { state: next, held, keyAt: voiceHostTimeUs(), undelivered: held && undelivered };
+      await reportVoiceHold(daemon, next, held, current.keyAt, callActive, current.undelivered);
+      return current.keyAt;
+    },
+    async call(active) {
+      callActive = active;
+      await reportVoiceHold(daemon, current.state, current.held, current.keyAt, callActive, current.undelivered);
     },
     stop() {
       stopped = true;
@@ -190,12 +206,21 @@ async function postUtterance(daemon: VoiceDaemon, utterance: VoiceUtterance): Pr
   }
 }
 
-/** Submit a short, released local hold under the grant already served to the fixture listener. */
-export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string) {
-  const press = voiceHostTimeUs();
+/** POST as the fixture listener, such as a report of a hold it discarded. */
+export function postAsListener(daemon: VoiceDaemon, path: string, body: unknown): Promise<Response> {
+  return fetch(daemon.baseURL + path, { method: "POST", body: JSON.stringify(body),
+    headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId } });
+}
+
+/**
+ * Submit a short, released local hold under the grant already served to the fixture listener.
+ * `keys` dates it by a press and release the shortcut reported; without it the hold is its own.
+ */
+export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string, keys?: { press: number; release: number }) {
   const capturedAt = Date.now();
-  await delay(100);
-  const release = voiceHostTimeUs();
+  const press = keys?.press ?? voiceHostTimeUs();
+  if (!keys) await delay(100);
+  const release = keys?.release ?? voiceHostTimeUs();
   const response = await fetch(daemon.baseURL + "/voice/utterances?revision=" + grant + ":" + press, {
     method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId,
@@ -239,14 +264,34 @@ export async function startSpokenCancel(daemon: VoiceDaemon) {
 
 const lastCapturePost = new Map<string, Promise<Response>>();
 
-/** Post in capture order so a cancel or pick cannot overtake the utterance it acts on. */
+/**
+ * How many times `say` posts one utterance while the daemon answers that it could not confirm
+ * dictation focus. That refusal comes from the dashboards' focus probe missing its confirmation
+ * window on a slow runner, not from anything a spec asked for, so it is retried.
+ */
+const FOCUS_UNCONFIRMED_ATTEMPTS = 3;
+
+/** Post once, posting again while the daemon refuses only because dictation focus was unconfirmed. */
+async function postUntilFocusConfirmed(daemon: VoiceDaemon, utterance: VoiceUtterance): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await postUtterance(daemon, utterance);
+    if (attempt >= FOCUS_UNCONFIRMED_ATTEMPTS || response.headers.get(VOICE_FOCUS_UNCONFIRMED_HEADER) !== "1") return response;
+    await response.body?.cancel();
+  }
+}
+
+/**
+ * Post in capture order so a cancel or pick cannot overtake the utterance it acts on. Resolves to
+ * the daemon's reply, which may still refuse the utterance (`{ accepted: false }`): use
+ * `sayAccepted` when the spec needs the daemon to take it.
+ */
 export async function say(daemon: VoiceDaemon, text: string, options: Partial<Omit<VoiceUtterance, "text">> = {}): Promise<Response> {
   const utterance = {
     id: crypto.randomUUID(), text, capturedAt: Date.now(), backend: LISTENER_HELLO.backend,
     words: text.trim().split(/\s+/).map((word, i) => ({ text: word, startMs: 100 * i, endMs: 100 * (i + 1) })),
     ...options,
   };
-  const post = () => postUtterance(daemon, utterance);
+  const post = () => postUntilFocusConfirmed(daemon, utterance);
   const previous = lastCapturePost.get(daemon.baseURL);
   const current = previous ? previous.then(post, post) : post();
   lastCapturePost.set(daemon.baseURL, current);
@@ -255,6 +300,25 @@ export async function say(daemon: VoiceDaemon, text: string, options: Partial<Om
   } finally {
     if (lastCapturePost.get(daemon.baseURL) === current) lastCapturePost.delete(daemon.baseURL);
   }
+}
+
+/**
+ * `say`, then fail right here unless the daemon accepted the utterance. A refused utterance is
+ * never recorded, so without this a spec fails later on a locator timeout that names no cause.
+ */
+export async function sayAccepted(daemon: VoiceDaemon, text: string, options: Partial<Omit<VoiceUtterance, "text">> = {}): Promise<void> {
+  const response = await say(daemon, text, options);
+  const reply = await response.text();
+  let accepted: unknown;
+  try {
+    accepted = (JSON.parse(reply) as { accepted?: unknown }).accepted;
+  } catch {
+    accepted = undefined;
+  }
+  if (response.ok && accepted === true) return;
+  const focus = response.headers.get(VOICE_FOCUS_UNCONFIRMED_HEADER) === "1"
+    ? ` (dictation focus unconfirmed after ${FOCUS_UNCONFIRMED_ATTEMPTS} attempts)` : "";
+  throw new Error(`The daemon did not accept the utterance ${JSON.stringify(text)}: HTTP ${response.status} ${reply}${focus}`);
 }
 
 // ---- a speech model a spec can download ----

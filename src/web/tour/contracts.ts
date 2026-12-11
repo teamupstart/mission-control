@@ -7,7 +7,23 @@ import type { TourTargetId, TourTargetRegistry } from "./target-registry.ts";
  * and a server recipe are all forced to name the same tour. Adding a tour is one member here
  * plus one entry in each registry that keys off it - never a parallel list.
  */
-export type TourId = "see-work" | "library" | "workflows" | "setup" | "residents";
+export type TourId = "see-work" | "library" | "workflows" | "setup" | "residents" | "voice-practice";
+
+/**
+ * Tours that run on a page of their own instead of as spotlight stops.
+ *
+ * Starting one only navigates to its entry route: the page owns its progress, its cleanup and
+ * its achievements window, so the guided engine never holds a run for it.
+ */
+export const PAGE_TOURS = ["voice-practice"] as const satisfies readonly TourId[];
+export type PageTourId = (typeof PAGE_TOURS)[number];
+
+/** Tours the guided engine drives, one spotlight stop at a time. */
+export type GuidedTourId = Exclude<TourId, PageTourId>;
+
+export function isPageTour(id: TourId): id is PageTourId {
+  return (PAGE_TOURS as readonly TourId[]).includes(id);
+}
 
 export type TourSide = "top" | "bottom" | "left" | "right";
 
@@ -44,6 +60,12 @@ export type TourCommand =
   | { kind: "restage" }
   | { kind: "goto"; stopId: string; beat?: number }
   | { kind: "finish" };
+
+/**
+ * How a tour run ended: `finished` when the operator stepped past its last stop (or the tour
+ * finished itself), `exited` for Exit, Escape, a refusal or a failure.
+ */
+export type TourEnding = "finished" | "exited";
 
 export const hold = (): TourCommand => ({ kind: "hold" });
 export const refresh = (): TourCommand => ({ kind: "refresh" });

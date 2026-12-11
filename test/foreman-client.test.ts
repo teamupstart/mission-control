@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { backlogModel } from "../src/server/foreman/backlog-plan.ts";
 import { ForemanClient } from "../src/server/foreman/client.ts";
+import { resolveForemanModel } from "../src/shared/foreman-models.ts";
+import { withProcessEnv } from "./helpers/process-env.ts";
 
 // The worker's config read is the one daemon response it can't afford to take on trust: it
 // decides whether Foreman acts and how. These stub `fetch` to stand in for the daemon, since
@@ -22,6 +25,30 @@ async function withDaemon<T>(body: unknown, fn: () => Promise<T>, ok = true): Pr
 }
 
 const client = new ForemanClient();
+
+test("Foreman resolves deep and balanced roles from the daemon's Codex catalog", async () => {
+  const liveIds = ["gpt-6.1-sol", "gpt-6.10-sol"];
+  const status = { runner: { id: "codex" } };
+  const cases = [
+    { body: { ...status, codexModelIds: liveIds }, ids: liveIds, model: "gpt-6.10-sol" },
+    { body: status, ids: undefined, model: "gpt-6.2-sol" },
+    { body: { ...status, codexModelIds: [...liveIds, "--invalid"] }, ids: undefined, model: "gpt-6.2-sol" },
+  ];
+  await withProcessEnv({ FOREMAN_BACKLOG_MODEL: undefined }, async () => {
+    for (const { body, ids, model } of cases) {
+      const selection = await withDaemon(body, () => client.llmSelection());
+      assert.equal(selection.runner, "codex");
+      assert.deepEqual(selection.codexModelIds, ids);
+      assert.equal(Object.hasOwn(selection, "codexModelIds"), ids !== undefined);
+      for (const role of ["review", "verify"] as const) {
+        const resolved = resolveForemanModel(role, {}, {}, selection.runner, selection.codexModelIds);
+        assert.equal(resolved.id, model);
+        assert.equal(resolved.source, "default");
+      }
+      assert.equal(backlogModel({}, selection.runner, selection.codexModelIds), model);
+    }
+  });
+});
 
 test("workflow evidence distinguishes explicit ineligibility from missing or unreadable authority", async () => {
   const tray = { generation: 0, images: [], artifacts: [] };

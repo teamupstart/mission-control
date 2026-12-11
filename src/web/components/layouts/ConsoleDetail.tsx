@@ -8,7 +8,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { ForemanEpisode, Session, SessionGoal } from "@shared/types.ts";
 import { foremanAllowlisted } from "@shared/foreman.ts";
 import { activePaneDialog, sessionWorkspaceRoot } from "@shared/session.ts";
-import { canMessage } from "@shared/pane.ts";
+import { canMessage, composerUnavailableSentence } from "@shared/pane.ts";
 import { pipelineRunKey, pipelineRunKeyOf } from "@shared/pipeline.ts";
 import { taskHasRepository, taskPillParts } from "@shared/task.ts";
 import { shortenCwd, uptime, relativeTime } from "../../lib/format.ts";
@@ -24,6 +24,9 @@ import { ModePicker } from "../ModePicker.tsx";
 import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
 import { ShapingChip } from "../ShapingChip.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
+import { IntentView } from "../IntentView.tsx";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SessionWorkflowsPane } from "../SessionWorkflowsPane.tsx";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { PaneDialogPrompt } from "../PaneDialogPrompt.tsx";
@@ -71,7 +74,7 @@ import {
 } from "../session-bits.tsx";
 import { canRenameSession } from "../../lib/format.ts";
 import { api } from "../../lib/api.ts";
-import { useComposerFocusRequest } from "../../lib/composer-focus.ts";
+import { useComposerFocusRequest, type ComposerFocusReport } from "../../lib/composer-focus.ts";
 import { useTimelineReviews } from "../../lib/timelineReviews.ts";
 import { useSessionReports } from "../../lib/sessionReports.ts";
 import { foremanNoteCompanionsOpenAsk, visibleForemanEpisodes } from "../../lib/foreman-review.ts";
@@ -204,7 +207,7 @@ function useIntent(
  * The shared Console and Board detail pane: a tabbed reading of one session.
  *
  * The chrome is fixed and always on screen (who this is, where it lives, its controls);
- * only the body switches between Conversation, Work queue, Workflows, Scouts, Diff and Files. That
+ * only the body switches between Conversation, Intent, Work queue, Workflows, Scouts, Diff and Files. That
  * is the whole point of a split-pane console: each section gets a tab instead of stacking
  * and competing for height.
  *
@@ -238,11 +241,22 @@ export function ConsoleDetail({
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("conversation");
   useEffect(() => {
-    return featureVisit("reader", `${session.id}:${tab}`, tab === "queue" ? "queues" : tab === "workflows" ? "workflow" : tab === "scouts" ? "archives" : tab);
+    // The Intent tab counts as a Foreman visit: the intent is the contract Foreman judges.
+    return featureVisit("reader", `${session.id}:${tab}`, tab === "queue" ? "queues" : tab === "workflows" ? "workflow" : tab === "scouts" ? "archives" : tab === "intent" ? "foreman" : tab);
   }, [session.id, tab]);
   useEffect(() => {
     if (view.scoutsTabRequest?.sessionId === session.id) setTab("scouts");
   }, [view.scoutsTabRequest, session.id]);
+  const editableIntent = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
+  // The same one-shot request for the Intent tab. The chord is gated in App as well, but a
+  // request already in flight when the flag goes off must not open a tab that is not drawn.
+  useEffect(() => {
+    if (editableIntent && view.intentTabRequest?.sessionId === session.id) setTab("intent");
+  }, [editableIntent, view.intentTabRequest, session.id]);
+  // Turning the preview off while its tab is open falls back to the conversation.
+  useEffect(() => {
+    if (!editableIntent) setTab((current) => (current === "intent" ? "conversation" : current));
+  }, [editableIntent]);
   const workspaceRoot = sessionWorkspaceRoot(session);
   const workspaceBranch = session.workspace?.branch ?? session.gitBranch;
   const workflowRuns = view.workflowRunsBySession?.get(session.id) ?? null;
@@ -310,7 +324,8 @@ export function ConsoleDetail({
   });
   // Set when the send shortcut arrives on another tab: the reply box exists, it's just
   // not mounted yet, so the focus has to wait for the conversation to come back.
-  const focusPending = useRef(false);
+  // A focus waiting for the Conversation tab to mount, with the voice focus's report if it has one.
+  const focusPending = useRef<false | { report?: ComposerFocusReport }>(false);
 
   // App owns shortcut routing across layouts. A request aimed at this mounted detail
   // reveals the same Files tab its tab button does; the nonce makes repeated presses
@@ -379,9 +394,9 @@ export function ConsoleDetail({
    * now" means going there - not opening a second, lesser send box in the footer, which
    * would take the place of the whole action row on its way past.
    */
-  function focusReply(): boolean {
-    if (transcriptRef.current?.focusReply()) return true;
-    focusPending.current = true;
+  function focusReply(report?: ComposerFocusReport): boolean {
+    if (transcriptRef.current?.focusReply(report)) return true;
+    focusPending.current = { report };
     setTab("conversation");
     return true;
   }
@@ -445,8 +460,10 @@ export function ConsoleDetail({
 
   useEffect(() => {
     if (tab !== "conversation" || !focusPending.current) return;
+    const { report } = focusPending.current;
     focusPending.current = false;
-    transcriptRef.current?.focusReply();
+    // The Conversation tab draws a sentence, not a box, for a session a pipeline drives.
+    if (!transcriptRef.current?.focusReply(report)) report?.({ result: "box-unavailable", reason: composerUnavailableSentence("pipeline") });
   }, [tab]);
 
   useComposerFocusRequest(session.id, focusReply);
@@ -529,8 +546,8 @@ export function ConsoleDetail({
     [session.id, view.fileCommentThreads],
   );
   const tabs = useMemo(
-    () => detailTabs({ queueCount, fileReplyCount }).filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
-    [fileReplyCount, queueCount, session.task],
+    () => detailTabs({ queueCount, fileReplyCount, editableIntent }).filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
+    [editableIntent, fileReplyCount, queueCount, session.task],
   );
   const tabLabel = tabs.find((t) => t.id === tab)?.label ?? "Detail";
 
@@ -627,7 +644,7 @@ export function ConsoleDetail({
               paused wrap-up) and a `GOAL_UNSUPPORTED` empty state that fires with no goal
               text at all. A paragraph hand-rolled here would drop all three. It is
               restyled to one ellipsed line by `.detail-title .goal`, not reimplemented. */}
-          <GoalLine session={session} />
+          <GoalLine session={session} onOpen={editableIntent ? () => setTab("intent") : undefined} />
         </div>
         <PrChip session={session} />
         <InspectorChip session={session} />
@@ -857,6 +874,7 @@ export function ConsoleDetail({
           onClose={() => setDrawerOpen(false)}
           onWithdraw={() => void withdrawForeman()}
           onAcceptObjective={acceptObjective}
+          onOpenIntent={editableIntent ? () => { setDrawerOpen(false); setTab("intent"); } : undefined}
         />
       )}
 
@@ -976,7 +994,7 @@ export function ConsoleDetail({
               <StalledBand
                 session={session}
                 stall={stall}
-                onMessage={focusReply}
+                onMessage={() => focusReply()}
                 onOpenQueue={() => setTab("queue")}
                 onComplete={() => view.onComplete(session.id)}
                 onOpenRun={view.onOpenWorkflowRun}
@@ -1067,6 +1085,12 @@ export function ConsoleDetail({
           </div>
         )}
 
+        {tab === "intent" && editableIntent && (
+          <div ref={paneRef} className="detail-pane">
+            <IntentView key={session.id} sessionId={session.id} refreshStamp={intentRefreshStamp(session.goal)} />
+          </div>
+        )}
+
         {tab === "scouts" && (
           <div ref={paneRef} className="detail-pane">
             <SessionScoutsPane sessionId={session.id} revision={view.archivesRevision ?? 0}
@@ -1139,7 +1163,7 @@ export function ConsoleDetail({
             session={session}
             hasReply={hasReply || inboxReplyBox}
             onToggleQueue={() => setTab((t) => (t === "queue" ? "conversation" : "queue"))}
-            onFocusReply={focusReply}
+            onFocusReply={() => focusReply()}
             registerActions={view.registerActions}
             onReset={() => view.onReset(session.id)}
             onComplete={() => view.onComplete(session.id)}

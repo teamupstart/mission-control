@@ -28,6 +28,12 @@ directories:
   output: release
   buildResources: build
 
+# electron-builder drops every TypeScript declaration file from the app whatever `files:` says,
+# including the v2 mod's `types/index.d.ts`, and `claude plugin validate` refuses a mod without it.
+# This puts the files each built v2 plugin's manifest names back before signing, and fails the build
+# if one is missing. `scripts/package-distribution.mjs` replaces this hook and calls the same function.
+afterPack: ./scripts/packaged-mod-files.mjs
+
 # Only the built artifacts + the tray image + the skills catalog + package.json
 # (for "main"/version). `dist/**/*` includes both native addons beside
 # the JS bundles. node_modules are intentionally excluded: every JS runtime dep

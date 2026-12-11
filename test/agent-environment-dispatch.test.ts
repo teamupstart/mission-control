@@ -22,6 +22,11 @@ import { PLAIN_NAMES } from "../src/server/terminal/names.ts";
 const dir = tempDir("mission-dispatch-environment-");
 after(() => rmSync(dir, { recursive: true, force: true }));
 
+// Scenarios mock setTimeout to drive launch deadlines. An allocator retry is not one of them,
+// so it waits on the real clock, as in production, instead of a mocked timer nothing ticks.
+const realSetTimeout = setTimeout;
+const wallClockPause = (ms: number) => new Promise<void>((resolve) => { realSetTimeout(resolve, ms); });
+
 // Residents normally force the SDK. Override only the dispatcher's runtime selection so a
 // regression in the terminal branch cannot be hidden by that independent policy.
 const dispatcherUrl = new URL("../src/server/dispatcher.ts", import.meta.url).href;
@@ -70,6 +75,9 @@ ${scenario === "already-exited" ? "" : "process.stdin.resume();"}
   const { Registry } = await import("../src/server/registry.ts");
   const { Dispatcher, spawnUniquely } = await import("../src/server/dispatcher.ts");
   const { launchAgentEnvironment, saveAgentEnvironment } = await import("../src/server/agent-environment.ts");
+  const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
+  const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
+  const { inspectWorktreeOccupancy } = await import("../src/server/worktrees/occupancy.ts");
   saveAgentEnvironment(["MC_DISPATCH_LISTED", "MC_DISPATCH_MISSING"]);
   if (scenario === "cleared") {
     saveAgentEnvironment([]);
@@ -185,6 +193,8 @@ ${scenario === "already-exited" ? "" : "process.stdin.resume();"}
     } }),
     homeDeps: fakeTerminals(mux, fakeEmulator()), piExtensionInstalled: () => true,
     verifyMissionMcpTools: async () => ({ ok: true }), sleep: async () => {},
+    worktrees: new WorktreeManager(undefined, { pause: wallClockPause, git: new NativeWorktreeGit(undefined, wallClockPause),
+      occupancy: (paths) => inspectWorktreeOccupancy(paths, { pause: wallClockPause }) }),
   }).dispatch(task.id);
 
   if (timesOut && scenario !== "already-exited") {

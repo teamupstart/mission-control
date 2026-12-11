@@ -979,6 +979,10 @@ The Board's Backlog column and the Line's **Backlog** drawer both carry a search
 
 - **Search** opens a field that matches every word you type against a task's title, task text,
   labels, and repository name, ignoring case. Matching words are highlighted in each title.
+  A task whose title lacks a word the search found in its task text shows that text around the
+  match, under **Task text**. A match in another field, such as a label past the card's third,
+  shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
+  line.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and
@@ -1069,7 +1073,10 @@ dispatches a Backlog kind, or a chat a Recurring Mission filed, again as the sam
 **Open profile**; a kept failure bound to its session offers **Open** - plus **Dismiss** on every
 failure, and **Report bug** on every failure except a report session's own (see below). The
 top bar counts open failures as **N did not start**, and a toast appears the moment one
-happens; it goes away as soon as its failure is dismissed or answered. Dismissing answers the
+happens; it goes away as soon as its failure is dismissed or answered. With the
+`inbox-launch-failures` preview on, each open failure is also a row in the attention inbox that
+says what Mission Control will do next, and **N did not start** opens the inbox on it (see
+[Did not start (preview)](attention-and-alerts.md#did-not-start-preview)). Dismissing answers the
 failure without erasing it: the task keeps its reason. A failure also clears itself when the
 same work later starts - for a resident, a launch of the same profile, whatever it is named now
 and however many other profiles share its name; for anything else, the same kind, repository

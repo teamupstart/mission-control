@@ -5,7 +5,6 @@ import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
-  AGENT_TYPES,
   TASK_KINDS,
   type Task,
   type Session,
@@ -22,7 +21,13 @@ import {
   taskKindEffort,
   taskKindModel,
 } from "@shared/kind-defaults.ts";
-import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import {
+  capabilitiesFor,
+  harnessAvailable,
+  pickableAgentTypes,
+  visibleAgentTypes,
+} from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
@@ -248,7 +253,7 @@ function freshTourDispatchDraft(preview: SeeWorkTourDispatchPreview): DispatchDr
     title: "Tour demo",
     kind: "ship",
     agent: "codex",
-    model: providerModelDefault("codex", "balanced"),
+    model: preview.model ?? providerModelDefault("codex", "balanced"),
     workflowId: null,
   };
 }
@@ -758,6 +763,7 @@ function DispatchDraftOwner({
     const nextDraft = tourSlot?.id === tourDemo.id
       ? {
           ...tourSlot.draft,
+          model: tourDemo.model ?? tourSlot.draft.model,
           ...(tourDemo.repoRoot && !tourSlot.draft.repoRoot.trim()
             ? { repoRoot: tourDemo.repoRoot }
             : {}),
@@ -1582,6 +1588,7 @@ function DispatchModal({
   });
   // Voice addressing: the Advanced fold's call sign, checked against who else answers to a name.
   const voiceNames = useFeatureFlag(VOICE_FLAG);
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const voiceRoster = useContext(VoiceRosterContext);
   const callSignRoster = useMemo(
     () => rosterWithout(voiceRoster, editing ? taskSpokenNameKey(editing.id) : null),
@@ -1727,9 +1734,12 @@ function DispatchModal({
   const usesHarness = kindBehavior.launch === "harness";
   const managedPipeline = draft.kind === "pipeline" && pipelineLaunchRuntime === "agent-sdk";
   const advisorSpec = capabilitiesFor(draft.agent).advisor;
+  const baseSelectableAgents = editing
+    ? pickableAgentTypes(geminiEnabled, draft.agent)
+    : visibleAgentTypes(geminiEnabled);
   const selectableAgents = managedPipeline
-    ? AGENT_TYPES.filter(supportsManagedPipelineHost)
-    : AGENT_TYPES;
+    ? baseSelectableAgents.filter(supportsManagedPipelineHost)
+    : baseSelectableAgents;
   const kindAvailable = (kind: TaskKind): boolean => {
     const behavior = TASK_KIND_BEHAVIOR[kind];
     if (behavior.repoAvailability === "workspace") return true;
@@ -1944,10 +1954,27 @@ function DispatchModal({
   const switchDraftAgent = useEffectEvent((agent: AgentType) => {
     update({ agent, ...overridesForAgent(agent) });
   });
+  const resetUnavailableAgent = useEffectEvent((agent: AgentType) => {
+    update({ agent, agentPinned: false, ...overridesForAgent(agent) });
+  });
   const agentSelectable = useEffectEvent((agent: AgentType) => selectableAgents.includes(agent));
   // The Agent label wraps its select through a Tooltip, which hides the nesting from a
   // static check; the explicit id says the same association outright.
   const agentSelectId = useId();
+
+  // If a preview harness is turned off while a new-dispatch draft holds it, clear it back
+  // to an available harness rather than leaving a disabled choice in the new-dispatch picker.
+  // Saved backlog tasks (`editing`) keep their stored agent intact.
+  useEffect(() => {
+    if (editing || tourDemo || !usesHarness) return;
+    if (harnessAvailable(draft.agent, geminiEnabled)) return;
+    const kindDefault = defaults ? taskKindAgent(defaults, draft.kind) : null;
+    const fallback =
+      kindDefault && harnessAvailable(kindDefault, geminiEnabled)
+        ? kindDefault
+        : visibleAgentTypes(geminiEnabled)[0] ?? "claude";
+    resetUnavailableAgent(fallback);
+  }, [defaults, draft.agent, draft.kind, editing, geminiEnabled, tourDemo, usesHarness]);
 
   // Pipeline host constraints can change while this modal stays open. Kind selection applies
   // the same rule immediately, while this effect preserves it when a live config refresh moves
@@ -1991,7 +2018,7 @@ function DispatchModal({
     const wanted = taskKindAgent(defaults, draft.kind);
     if (wanted === draft.agent || !agentSelectable(wanted)) return;
     switchDraftAgent(wanted);
-  }, [defaults, draft.agent, draft.agentPinned, draft.kind, editing, tourDemo, usesHarness]);
+  }, [defaults, draft.agent, draft.agentPinned, draft.kind, editing, geminiEnabled, tourDemo, usesHarness]);
 
   // ---- the guided pass ----------------------------------------------------------------
   //
@@ -2820,7 +2847,7 @@ function DispatchModal({
         ? await api.updateTask(mode.task.id, patch)
         : { ok: true }
       : mode.kind === "tour"
-        ? await mode.demo.dispatch(submitted.repoRoot.trim())
+        ? await mode.demo.dispatch(submitted.repoRoot.trim(), submitted.model)
         : await api.dispatch({
           repoRoot: submitted.repoRoot.trim(),
           extraRepoRoots: attachedRepoRoots(submitted),
@@ -3335,24 +3362,28 @@ function DispatchModal({
             </div>
             <label className={`field${guidedDim}`}>
               <span className="field-label">Model</span>
-              <Tooltip label={managedPipeline
-                ? "The Engineer host uses this harness's configured default; Conductor owns downstream model selection"
-                : "Pin the model this task's agent launches with, overriding the harness default"}>
+              <Tooltip label={tourDemo
+                ? "The model this tour launches with"
+                : managedPipeline
+                  ? "The Engineer host uses this harness's configured default; Conductor owns downstream model selection"
+                  : "Pin the model this task's agent launches with, overriding the harness default"}>
                 <select
                   className="field-input"
                   value={draft.model}
-                  disabled={!usesHarness}
+                  disabled={!usesHarness || Boolean(tourDemo)}
                   onChange={(e) => update({ model: e.target.value })}
                 >
-                  <option value="">
-                    {defaultModelOptionLabel(draft.agent, draft.kind, defaults, resolveModels)}
-                  </option>
-                  {/* The draft's own id is folded in, for the same reason the Settings picker
-                      folds in the stored default: reopening a shelved task can seed this from a
-                      row naming a model this build's catalog doesn't list, and an unlisted value
-                      renders the select on nothing - reading as "Default" over a task that is
-                      pinned, and saving as one on the next edit. */}
-                  <ModelCatalogOptions catalog={resolveModels(draft.agent, draft.model)} />
+                  {tourDemo ? (
+                    <option value={draft.model}>{draft.model}</option>
+                  ) : (
+                    <>
+                      <option value="">
+                        {defaultModelOptionLabel(draft.agent, draft.kind, defaults, resolveModels)}
+                      </option>
+                      {/* Keep a shelved task's pinned model visible even if it left the catalog. */}
+                      <ModelCatalogOptions catalog={resolveModels(draft.agent, draft.model)} />
+                    </>
+                  )}
                 </select>
               </Tooltip>
             </label>
@@ -3415,6 +3446,7 @@ function DispatchModal({
                 : kindBehavior.constraint}
           </span>
           {usesHarness && <ModelCatalogNotice agent={draft.agent} />}
+          {tourDemo && error && <p className="dispatch-error" role="alert">{error.message}</p>}
           {kindUnavailable && (
             <span className={`dispatch-workflow-warning${guidedDim}`}>
               This kind is available only when conductor is enabled for the selected repository.
@@ -3916,7 +3948,7 @@ function DispatchModal({
             standing in a modal and the grant is three navigations away; and it closes the form
             first, since the destination is a full page this dialog would otherwise sit over.
             The draft survives that close, so coming back finds the launch exactly as typed. */}
-        {error && (
+        {!tourDemo && error && (
           <p className="dispatch-error">
             {error.message}
             {errorFix && onOpenLaunchFix && (

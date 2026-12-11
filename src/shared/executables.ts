@@ -35,6 +35,8 @@ export const EXECUTABLE_IDS = [
   "acli",
   MACOS_TERMINAL_ID,
   "droid",
+  "gemini",
+  "agy",
 ] as const;
 
 export type ExecutableId = (typeof EXECUTABLE_IDS)[number];

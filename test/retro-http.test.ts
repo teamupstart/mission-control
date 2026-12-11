@@ -23,7 +23,8 @@ const { skillsDirFor } = await import("../src/server/skills/reconcile.ts");
 const { originOf, forgetInjections } = await import("../src/server/injections.ts");
 const { CLAUDE_SKILLS } = await import("../src/shared/harness-capabilities.ts");
 const { PULL_REQUEST_SKILL, RETRO_SKILL, missionSkillDirName } = await import("../src/shared/skills.ts");
-const { COMPLETE_RETRO_NO_CHANGE_TOOL } = await import("../src/server/retro-tool.ts");
+const { COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL } = await import("../src/server/retro-tool.ts");
+const { onAchievementSignal } = await import("../src/server/achievements/signals.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
@@ -236,7 +237,7 @@ test("a merged work pull request starts one linked task and duplicate clicks reu
   const source = bindSourceTask(f, session, repo, Date.now());
   let launches = 0;
   f.tasks.dispatch = async (id, options) => {
-    assert.deepEqual(options?.missionMcp?.tools, [COMPLETE_RETRO_NO_CHANGE_TOOL]);
+    assert.deepEqual(options?.missionMcp?.tools, [COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL]);
     const current = f.tasks.get(id);
     assert.ok(current);
     if (current.status === "backlog") {
@@ -254,6 +255,7 @@ test("a merged work pull request starts one linked task and duplicate clicks reu
   assert.equal(first.task.repoRoot, source.repoRoot);
   assert.match(first.task.intent, /pull-request skill/);
   assert.ok(first.task.intent.includes(COMPLETE_RETRO_NO_CHANGE_TOOL));
+  assert.ok(first.task.intent.includes(REPORT_RETRO_OUTCOME_TOOL), "the brief names the report step");
   assert.equal(f.typed.length, 0, "the merged source session receives no retro prompt");
 
   const replayResponse = await retro(f.app, session.id);
@@ -493,6 +495,44 @@ test("a live session whose driver rejects the turn answers 503, saying nothing w
   // An embedded session's send is one acked call, so a rejection is positive evidence that
   // nothing was appended to any composer - the state a caller may safely retry from.
   assert.equal(body.pasted, false);
+});
+
+test("Lesson learned's retro marker: the operator's retro names the session it was typed into, or the task filed for it; Foreman's and a refused one name nothing", async () => {
+  installRetroSkill();
+  enableSkills(true);
+  const heard: unknown[] = [];
+  const stop = onAchievementSignal((signal) => heard.push(signal));
+  try {
+    const foreman = fixture();
+    const foremanSession = liveSession(foreman, "/repo/foreman");
+    forgetInjections(foremanSession.id);
+    const declared = await foreman.app.request(`/api/sessions/${foremanSession.id}/retro`, {
+      method: "POST",
+      headers: { ...HEADERS, "x-mission-operation-id": "f".repeat(32), "x-mission-operation-surface": "automation", "x-mission-operation-actor": "foreman" },
+    });
+    assert.equal(((await declared.json()) as { kind: string }).kind, "delivered", "Foreman's retro was delivered");
+    enableSkills(false);
+    const refused = fixture();
+    const refusedSession = liveSession(refused, "/repo/refused");
+    assert.equal((await retro(refused.app, refusedSession.id)).status, 409);
+    enableSkills(true);
+    assert.deepEqual(heard, [], "Foreman's retro and a refused one");
+
+    const live = fixture();
+    const liveOne = liveSession(live, "/repo/live-marker");
+    forgetInjections(liveOne.id);
+    assert.equal(((await (await retro(live.app, liveOne.id)).json()) as { kind: string }).kind, "delivered");
+    const gone = fixture();
+    const goneOne = paneless(gone, gitRepo(`marker-${gone.serial}`), "feature/marker");
+    const filed = (await (await retro(gone.app, goneOne.id)).json()) as { kind: string; task: Task };
+    assert.equal(filed.kind, "dispatched");
+    assert.deepEqual(heard, [
+      { type: "retro-started", sessionId: liveOne.id, taskId: null },
+      { type: "retro-started", sessionId: null, taskId: filed.task.id },
+    ]);
+  } finally {
+    stop();
+  }
 });
 
 test("a session the registry has never heard of is a 404, not a task", async () => {

@@ -1,4 +1,4 @@
-import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
+import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, settleAbandonedManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
@@ -80,8 +80,12 @@ import {
   type PipelineRunLink,
 } from "@shared/pipeline.ts";
 import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol.ts";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
-import { capabilitiesFor, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
 import { declaredBlockers, type BacklogBlocker } from "@shared/backlog.ts";
@@ -197,10 +201,12 @@ import { checkoutSetDigest, defaultWorktreeActivityDeps, readFailureClass, taskA
 import {
   worktreeRegistrationBlocker,
   worktreeReturnBlocker,
+  type IgnoredReturnInventory,
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, ignoredSweepMode, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { preserveDisposableIgnored } from "./worktrees/ignored-sweep.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -305,6 +311,8 @@ import { noteTaskDeparture, sessionTraceContext } from "./telemetry/index.ts";
 import { summariseTaskTitle } from "./task-title.ts";
 import { getWorkflowPolicy, resolveTaskWorkflowId } from "./workflows/config.ts";
 import { canonicalWorktreePath } from "./worktrees/path.ts";
+import { isTourDemoTask } from "./achievements/exclusions.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
 
 export interface CreateTaskInput {
   repoRoot: string;
@@ -418,7 +426,7 @@ export interface CreateRetroFollowupInput {
   agent: AgentType;
 }
 
-export const RETRO_NO_CHANGE_OUTCOME = "Retro complete: no memory changes approved";
+export { RETRO_NO_CHANGE_OUTCOME };
 
 export type CompleteRetroNoChangeOutcome =
   | { ok: true; task: Task; sourceTaskId: string; replayed: boolean }
@@ -555,6 +563,7 @@ export function withCurrentAnnotation(stale: Task, current: Task | undefined): T
 
 /** A launch effort named for a harness that cannot be launched with it. */
 export class TaskEffortUnsupportedError extends Error {}
+export class TaskHarnessUnavailableError extends Error {}
 
 /** A Persona the task cannot launch with: missing, archived, or on a kind that cannot carry one. */
 export class TaskPersonaError extends Error {}
@@ -853,6 +862,25 @@ interface CompletionInput {
   joinCompletion?: { persist: () => void; publish: () => void };
   /** Auto-settlement must revalidate publication after archive I/O and state at the write. */
   finishGuard?: { verify: () => Promise<boolean>; current: () => boolean };
+}
+
+/**
+ * Compose the outcome ledger's completion write into a completion's join: it persists after the
+ * join's own state, inside the same transaction. The ledger write keeps its own SAVEPOINT, so it
+ * never fails the completion, and it leaves nothing to publish.
+ */
+function withOutcomeLedger(
+  join: CompletionInput["joinCompletion"],
+  updated: Task,
+  previous: Task,
+): NonNullable<CompletionInput["joinCompletion"]> {
+  return {
+    persist: () => {
+      join?.persist();
+      recordCompletionOutcome(updated, previous);
+    },
+    publish: () => join?.publish(),
+  };
 }
 
 /**
@@ -2486,9 +2514,13 @@ export class TaskManager {
       return;
     }
     if (!this.completedInitialSessionSweep) return;
-    if (managedEpisode(e.id)?.receipt) {
-      holdManagedShutdown(e.id, "Waiting for the resume launcher and terminal guard to finish");
-      return;
+    const held = managedEpisode(e.id);
+    if (held?.receipt) {
+      const waiting = await settleAbandonedManagedReceipt(held, this.startupDeps.processSnapshot);
+      if (waiting) {
+        holdManagedShutdown(e.id, waiting);
+        return;
+      }
     }
     const reason = "Runtime departure has not been verified";
     const blocker = this.supervisor?.handleFor(e.sessionId) ? reason : await this.managedRuntimeDepartureBlocker(e, reason);
@@ -3870,6 +3902,13 @@ export class TaskManager {
       }
       if (!explicitTitle) throw new Error(`internally created task ${id} must carry a title`);
     }
+    // Checked after durable reserved-id replay so crash-recovery retries of an already-saved
+    // task still return that row when the preview flag is off, while fresh creation refuses
+    // before writing anything to SQLite.
+    const unavailableHarness = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+    if (unavailableHarness) {
+      throw new TaskHarnessUnavailableError(unavailableHarness);
+    }
     const { planPolicy, workflowId, grillFirst } = creationPolicy ?? this.prepareCreationPolicy(input);
     const planInputs = input.planInputs ?? [];
     validatePlanInputs(planInputs, [input.repoRoot, ...(input.extraRepoRoots ?? [])]);
@@ -4884,6 +4923,12 @@ export class TaskManager {
     await this.titling.get(id);
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    // A voice practice agent is one because of its labels, title and intent: its launch reads
+    // them to run the scripted player instead of `claude` (`voice-practice/launch.ts`), and its
+    // cleanup reads them to find it. Voice practice owns these tasks, so no edit may change that.
+    if (isVoicePracticeTask(t)) {
+      return { ok: false, error: "Voice practice manages this task, so it cannot be edited. Close it from voice practice." };
+    }
     let planChangeDependencies: TaskDependency[] | undefined;
     if (patch.planInputChange || patch.previewOnly) {
       if (t.status !== "backlog") return { ok: false, error: "task is not in the backlog" };
@@ -5169,6 +5214,9 @@ export class TaskManager {
       workflowId,
       updatedAt: Date.now(),
     };
+    // When the saved prompt's text changed, and only then: the editable intent's carry-over
+    // (phase 5) weighs this against the newest intent change from an earlier conversation.
+    if (intent !== t.intent) next.intentEditedAt = next.updatedAt;
     return { ok: true, task: next, base: t };
   }
 
@@ -6223,6 +6271,8 @@ export class TaskManager {
         updatedAt: now,
       });
       this.registry.bindTaskToWorkEpisode(t.id, s.id);
+      // Shelved for later: handing a backlog task to an agent is dispatching it from the backlog.
+      if (!isTourDemoTask(t)) noteAchievementSignal({ type: "achieved", key: "shelved-for-later" });
       // The agent now IS this task, so its terminal has to say so - see `renameForTask`.
       // Last, and after the claim: it is the one step here that changes nothing about
       // whether the task is running, so it must not sit in front of anything that does.
@@ -6806,7 +6856,7 @@ export class TaskManager {
     // session left open. It joins the completion's own transaction, so the task never reads done
     // while the resolution it carries is unrecorded, and a refused or failed write leaves both
     // the task and its open pull requests holding exactly as before.
-    const join = input.resolvesStackedPrs
+    const stated = input.resolvesStackedPrs
       ? {
           persist: () => {
             input.joinCompletion?.persist();
@@ -6824,6 +6874,10 @@ export class TaskManager {
       completedAt: now,
       updatedAt: now,
     };
+    // The outcome ledger joins the completion's transaction while its flag is on, so a
+    // completion that would otherwise take the plain `upsertTask` branch takes the joined one.
+    // Flag off adds no join, and every branch below is exactly as before.
+    const join = featureEnabled(OUTCOME_LEDGER_FLAG_ID) ? withOutcomeLedger(stated, updated, t) : stated;
     // One transaction records any return obligation and session closure with completion, so
     // an interruption cannot lose either. Historical done rows have no return obligation.
     // `publishPersistedTask` broadcasts what that transaction already wrote.
@@ -7737,11 +7791,16 @@ export class TaskManager {
     task: Task,
     path: string,
     fetch: boolean,
-    readActivity?: ReadReturnActivity,
-    /** The provider boundary, after the archive step. See `orphanedCheckoutSafety`. */
-    final = false,
-    /** Uncommitted and untracked files of a native slot are held by a verified archive. */
-    preservedLocalWork = false,
+    {
+      readActivity, final = false, preservedLocalWork = false, captureIgnored,
+    }: {
+      readActivity?: ReadReturnActivity;
+      /** The provider boundary, after the archive step. See `orphanedCheckoutSafety`. */
+      final?: boolean;
+      /** Uncommitted and untracked files of a native slot are held by a verified archive. */
+      preservedLocalWork?: boolean;
+      captureIgnored?: ReturnBlockerOptions["captureIgnored"];
+    } = {},
   ): Promise<string | null> {
     const ref = taskRepoRefs(task).find((entry) => entry.worktreePath === path);
     if (!ref) return "task checkout ownership changed";
@@ -7769,6 +7828,7 @@ export class TaskManager {
     return (this.startupDeps.returnBlocker ?? worktreeReturnBlocker)(path, {
       fetch, strictIndex: true, readActivity, expectedBranch: ref.provider === "git" ? ref.branch : undefined,
       ...this.nativeReturnOptions(task, ref, preservedLocalWork),
+      captureIgnored: ref.provider === "git" ? captureIgnored : undefined,
     });
   }
 
@@ -7989,13 +8049,20 @@ export class TaskManager {
         // neither does any other provider.
         const backstop = Boolean(request.claimIsCurrent) && !request.early &&
           nativeLeaseAutoReturnEnabled() && holdsOnlyNativeLeases(before);
+        const ignoredByPath = new Map<string, IgnoredReturnInventory>();
         const preflight = await activityUnchanged(before);
         if (preflight) return preflight;
         if (request.claimIsCurrent) {
           blocked = await this.backgroundWorktreeOccupancyBlocker(before) ?? checkOwner();
           if (blocked) return { kind: "validation-unknown", detail: blocked };
           for (const path of paths) {
-            blocked = await this.backgroundWorktreeSafety(before, path, true, undefined, false, backstop) ?? checkOwner();
+            const captureIgnored = !request.early && ignoredSweepMode() === "enforce"
+              ? (inventory: IgnoredReturnInventory) => {
+                if (inventory.roots.length) ignoredByPath.set(path, inventory);
+                return null;
+              }
+              : undefined;
+            blocked = await this.backgroundWorktreeSafety(before, path, true, { preservedLocalWork: backstop, captureIgnored }) ?? checkOwner();
             if (blocked) return { kind: "validation-unknown", detail: blocked };
           }
         }
@@ -8042,10 +8109,14 @@ export class TaskManager {
 
         // The aggregate probe covers the whole task before any provider runs. Per-checkout
         // probes let the provider recheck activity even after a sibling has already returned.
-        const beforeReturn = request.claimIsCurrent ? async (path: string): Promise<string | null> => {
+        const guardReturn = async (path: string, expected?: IgnoredReturnInventory): Promise<string | null> => {
           const refusal = checkOwner();
           if (refusal) return (blocked = refusal);
-          const safety = await this.backgroundWorktreeSafety(current, path, true, undefined, true, backstop);
+          const captureIgnored = expected && ignoredSweepMode() === "enforce" ? (inventory: IgnoredReturnInventory) =>
+            inventory.fileListDigest === expected.fileListDigest && inventory.roots.length === expected.roots.length &&
+              inventory.roots.every((entry, i) => entry === expected.roots[i])
+              ? null : "checkout ignored work changed during cleanup" : undefined;
+          const safety = await this.backgroundWorktreeSafety(current, path, true, { final: true, preservedLocalWork: backstop, captureIgnored });
           if (safety) return (blocked = safety);
           const occupied = await this.backgroundWorktreeOccupancyBlocker(current, path);
           if (occupied) return (blocked = occupied);
@@ -8060,7 +8131,7 @@ export class TaskManager {
           };
           const nativeRef = taskRepoRefs(current).find((ref) => ref.worktreePath === path);
           const finalSafety = await (gitRef
-            ? this.backgroundWorktreeSafety(current, path, false, readActivity, true)
+            ? this.backgroundWorktreeSafety(current, path, false, { final: true, readActivity, captureIgnored })
             : worktreeReturnBlocker(path, {
               strictIndex: true, readActivity, ...(nativeRef ? this.nativeReturnOptions(current, nativeRef, backstop) : {}),
             }));
@@ -8068,7 +8139,22 @@ export class TaskManager {
           const finalBlocker = checkOwner();
           if (finalBlocker) blocked = finalBlocker;
           return finalBlocker;
-        } : undefined;
+        };
+        const ignoredSweep: TeardownExtensions["ignoredSweep"] = (path) => {
+          const inventory = ignoredByPath.get(path);
+          if (!inventory) return undefined;
+          return {
+            guard: () => guardReturn(path, inventory),
+            preserve: async () => {
+              const refusal = await preserveDisposableIgnored(path, inventory.roots, () => checkOwner() ??
+                (ignoredSweepMode() === "enforce" ? null : "ignored file sweep is off"));
+              if (refusal) {
+                blocked = refusal;
+                throw new Error(refusal);
+              }
+            },
+          };
+        };
 
         // Past the last guard, and only now. `autoCompleted` is a one-way in-memory drop that
         // makes an inferred completion irreversible, and doing it above would mean an attempt
@@ -8079,9 +8165,9 @@ export class TaskManager {
           // that to let an operator's dispatch acquire ahead of maintenance, which is the
           // ordering that keeps a large stale fleet from standing in front of live work.
           const teardown = this.startupDeps.teardown ?? this.teardownWorktree;
-          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
+          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, request.claimIsCurrent ? (path) => guardReturn(path) : undefined,
             request.claimIsCurrent
-              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder }
+              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder, ignoredSweep }
               : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);

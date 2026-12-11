@@ -5,8 +5,10 @@ import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { skillEnabled } from "@shared/skills.ts";
 import { openDb, setAppConfig } from "../db.ts";
 import { readCatalog, type Catalog } from "./catalog.ts";
-import { reconcileSkillLinks, skillBlockers } from "./reconcile.ts";
+import { heldSkillsDirs, reconcileSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
 import type { ReconcileResult } from "./reconcile.ts";
+import { updateLiveBundles } from "./session-bundle.ts";
+import { refreshSessionSkillOverlays } from "./session-overlays.ts";
 
 // The skills config, mirroring foreman/config.ts: a schema-validated blob over the
 // `app_config` KV, so a new key needs no migration.
@@ -141,8 +143,15 @@ export function reconcileSkills(now = Date.now()): SkillsSyncResult {
   // Persist the default intent before linking. A partial filesystem failure is healed
   // on the next startup, without reinterpreting this as a fresh installation.
   if (stored.missing) setAppConfig(CONFIG_ENTRY, stored.config);
+  // A preview harness whose flag is off keeps none of our links: one written while the flag
+  // was on is taken back, so turning the preview off leaves its directory as we found it.
+  // Its removals are not this fleet's generation - no session that can read them is running.
+  const held = heldSkillsDirs();
+  const cleared = held.length > 0 ? uninstallSkillLinks(held).problems : [];
   const result = reconcileSkillLinks(stored.config, catalog);
-  if (!result.changed) return { ...result, config: stored.config, refused: [] };
+  if (cleared.length > 0) result.problems = [...result.problems, ...cleared];
+  const bundles = syncLiveBundles(stored.config, catalog, result, now);
+  if (!result.changed && !bundles) return { ...result, config: stored.config, refused: [] };
   return { ...result, config: persist(stored.config, true, now), refused: [] };
 }
 
@@ -208,5 +217,28 @@ export function applySkillsConfig(patch: SkillsConfigPatch, now = Date.now()): S
   }
 
   const result = reconcileSkillLinks(asked, catalog);
-  return { ...result, config: persist(asked, result.changed, now), refused: [] };
+  const bundles = syncLiveBundles(asked, catalog, result, now);
+  return { ...result, config: persist(asked, result.changed || bundles, now), refused: [] };
+}
+
+/**
+ * Bring every live session skill bundle in line with `cfg`, AFTER the links are reconciled so
+ * the duplicate rule sees them as they now stand. A bundle whose contents moved is stamped with
+ * the generation `persist` is about to write, and its move bumps that generation, which is what
+ * owes the sessions reading it a reload - the same watermark the links use. Returns whether any
+ * bundle moved. Best-effort: a bundle problem is reported and never refuses the toggle.
+ */
+function syncLiveBundles(cfg: SkillsConfig, catalog: Catalog, result: ReconcileResult, now: number): boolean {
+  try {
+    const bundles = updateLiveBundles(cfg, catalog, cfg.generation + 1, now);
+    // A session whose harness links its copies into a private home sees them only once that
+    // home is refreshed. Its reload is owed by the generation either change already bumps.
+    const overlays = refreshSessionSkillOverlays(now);
+    const problems = [...bundles.problems, ...overlays];
+    if (problems.length > 0) result.problems = [...result.problems, ...problems];
+    return bundles.changed;
+  } catch (err) {
+    result.problems = [...result.problems, `couldn't update session skill folders: ${err instanceof Error ? err.message : String(err)}`];
+    return false;
+  }
 }

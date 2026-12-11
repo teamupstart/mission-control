@@ -24,7 +24,7 @@ Open [Grafana](http://127.0.0.1:13000/d/mission-adoption).
 
 | Dashboard | Stable UID | Reading the view |
 | --- | --- | --- |
-| Adoption and first value | `mission-adoption` | Active observed installations, repeat use, first observed success, task and positive PR outcomes |
+| Adoption and first value | `mission-adoption` | Active observed installations, [installations that launched a task](#installations-that-launched-a-task) per UTC day and in the selected range, repeat use, first observed success, task and positive PR outcomes |
 | Workflow completion | `mission-workflows` | Exact matured outcomes, pending/cancelled/unknown, stage/queue/execution waits and repair activity |
 | Persona quality and burden | `mission-personas` | Executed reviews, rejection and next-review resolution, invalid/reused responses, findings and control activity |
 | Models and effort | `mission-models` | Effective effort, pending selections, runtime, model usage, attributed cost, separate author/reviewer cohorts |
@@ -120,6 +120,65 @@ context remain trace attributes where the metric contract does not offer those d
 - Empty renderer-error, suppression, restoration or human-wait panels are expected when that
   source has not observed such an event. They do not mean zero failures or zero waiting.
 
+## Installations that launched a task
+
+**Adoption and first value** shows two panels beside **Active observed installations**.
+**Installations that launched a task** counts distinct installations with at least one task
+launch in the selected time range. **Installations that launched a task, per UTC day** draws one
+bar per UTC day, with today shown so far. Both use the environment and installation selectors
+and the time picker.
+
+- **What counts as a launch.** The `tasks` view's start facts, read from the counters they
+  already feed: a launched dispatch, `mission.dispatches{outcome="launched"}` from
+  `mission.dispatch.finished`, or a session the dispatcher started,
+  `mission.sessions.started{origin="dispatch"}`. `origin="dispatch"` is exactly the
+  `start_observation="observed_start"` session. Opening Mission Control, adopting a discovered
+  session, restoring one, and a failed or superseded dispatch do not count.
+- **What is counted.** An installation is one opted-in `service.instance.id` consent epoch, not a
+  person. It counts once in a day, or once in the range, however many tasks it launched. Only
+  installations with collection and a destination enabled are seen, so the number is a lower
+  bound. The panel descriptions say so.
+- **Exactness.** An installation launched in a window when either launch stream has a point in
+  it. Days are UTC `[00:00, 24:00)`: `[1d] offset 1ms` covers exactly that interval for
+  millisecond sample times, so a launch at 00:00:00.000 belongs to the day it starts.
+- **Why a point is a launch.** The exporter writes a launch stream's point only when a launch
+  contributes to it. An idle daemon, a daemon restart and the delta heartbeat never re-send a
+  counter. `test/telemetry-task-launch-adoption.test.ts` pins that for cumulative and delta
+  destinations, and across a shape change and a re-enable. The panels do not compare counter
+  values, for two reasons. `increase()` drops a new stream's first launch. And a shape change or
+  re-enabling collection deletes the series rows, so the stream restarts under the same labels:
+  the first launch afterwards can export a total at or below the earlier one. Presence counts
+  that launch, a launch after more than 30 days of silence, and every launch in a range longer
+  than retained history. An exporter that re-sent unchanged counters would break both panels,
+  and that test fails before such a change can land.
+- **Zero and absent.** `0` means at least one selected installation reported its telemetry
+  health that day and none launched a task. No value means none reported.
+- **Day boundaries and timezones.** The dashboard is pinned to UTC. Grafana aligns a daily range
+  query to the viewer's UTC offset, so an epoch-aligned `[1d:1d]` subquery selects the UTC day
+  containing each point. A viewer who changes the timezone moves where bars are drawn, but each
+  value is still one whole UTC day. A launch is dated by its exported point. For a cumulative
+  destination that is the latest launch in one projection pass. For a delta destination it is
+  the pass clock, a few seconds later. Launches either side of midnight in one pass share the
+  later day.
+- **Offline installations.** A day on which an installation's daemon did not run is absent for
+  it. Queued batches that are delivered later keep their point times. Prometheus accepts them up
+  to eight days late.
+- **History.** No instrument was added, so the series already has history: up to 30 days in
+  Prometheus, and a destination's own retention elsewhere. There is no backfill and no separate
+  start date.
+
+### Counting it in another metrics backend
+
+Any backend can answer the same question from the same two counters. It counts the distinct
+`service.instance.id` resource values for which `mission.dispatches` with `outcome=launched`, or
+`mission.sessions.started` with `origin=dispatch`, counted at least one launch in a UTC day or a
+selected range. Every export shape keeps both counters and both labels, which
+`test/telemetry-task-launch-adoption.test.ts` checks. A backend that makes only some tags
+queryable must enable `service.instance.id` and `outcome` on `mission.dispatches`, and
+`service.instance.id` and `origin` on `mission.sessions.started`. Without them the count is empty
+or wrong, with no error. With delta temporality, sum each installation's launches per UTC day and
+count the installations with a non-zero sum.
+
 ## Trace drill-down
 
 Open **Event-time traces: select a Trace ID** at the bottom of each dashboard, then select its
@@ -156,12 +215,22 @@ longer; it is deliberately distinct from recent queue-health coverage.
 ## Maintain and verify
 
 The source of truth is `scripts/observability/dashboards.ts`, which maps each question to its
-instruments, query, unit, filters and oracle where available. Generated JSON, recording rules
-and `observability/grafana/panel-manifest.json` are committed outputs. Do not edit them in Grafana
+instruments, query, unit, filters and oracle where available. Generated JSON, recording rules,
+`observability/grafana/panel-manifest.json` and the task-launch promtool fixture
+`observability/prometheus/launches.test.yml` (from `scripts/observability/launch-fixture.ts`) are
+committed outputs. Do not edit them in Grafana
 or by hand. Regenerate with `npm run observability:generate`; verify drift with its `--check` mode.
 `observability:verify` runs Compose validation and pinned `promtool` config, rule and rule-fixture
 checks, including coherent, missing-field, mismatched-timestamp and stale snapshots, plus a
-partial update arriving between rule evaluations before its calculation metadata.
+partial update arriving between rule evaluations before its calculation metadata. It also runs
+the task-launch fixture against the panels' exact expressions: several launches in a day, an
+installation that only opened Mission Control, a day with reports but no launch, a day with no
+report, two installations on one day, a launch at 23:59 and one at 00:00, a stream restarted to a
+lower or equal total, an app upgrade's new stream, a stream silent for more than 30 days, and
+selected ranges of 2, 7 and 35 days.
+`test/telemetry-task-launch-stack.integration.ts`, part of `observability:integration`, runs two
+installations over five UTC days through the real owner, projection and delivery path, then reads
+both panels back from Prometheus and through Grafana's query API.
 
 ```sh
 npm run build

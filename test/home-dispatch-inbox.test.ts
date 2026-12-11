@@ -5,6 +5,7 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import type { WorkflowRunDetail } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -27,15 +28,21 @@ const { reviewerRowsFor, reviewerFailureClass, runChecksFor } = await import("..
 const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.ts");
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
 const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
+const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
 const registry = new Registry();
 const reviews = new ReviewManager(registry);
 let fakeRuns: unknown[] = [];
+const fakeDetails = new Map<string, WorkflowRunDetail>();
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => fakeRuns, localPlanPublication: () => null } as never,
+  workflows: {
+    runs: () => fakeRuns,
+    run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
+    localPlanPublication: () => null,
+  } as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
@@ -43,6 +50,7 @@ const cliHeaders = { ...headers, "x-harness-surface": "cli" };
 beforeEach(() => {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
   fakeRuns = [];
+  fakeDetails.clear();
 });
 
 // ---- fixtures ---------------------------------------------------------------------------
@@ -264,6 +272,11 @@ test("the inbox lists a repository's tasks by state, with needs-you ordered by a
   assert.equal(byId["run-1"]!.runtime, "terminal");
   assert.equal(typeof byId["run-1"]!.canMessage, "boolean");
   assert.ok(byId["run-1"]!.elapsedMs! >= 60_000);
+  // When it started, which the mod's shortcuts number sessions by; a task in the backlog has not.
+  assert.equal(typeof byId["run-1"]!.startedAt, "number");
+  assert.ok(byId["run-1"]!.startedAt! <= Date.now() - 60_000);
+  assert.equal(byId["q-1"]!.startedAt, undefined);
+  assert.equal(byId["shelf"]!.startedAt, undefined);
   const pending = byId["ask-early"]!.pending!;
   assert.deepEqual(
     { kind: pending.kind, question: pending.question, options: pending.options, allowsText: pending.allowsText, dashboardOnly: pending.dashboardOnly },
@@ -354,17 +367,51 @@ test("a blocked run puts its task in needs-you after the waiting ones, and the r
   reviews.create("w-wait", "input", "Q", "Q?", [QUESTION]);
   fakeRuns = [{
     id: "run-blk", sessionId: sid, workflowId: "wf-1", workflowName: "General Review", workflowVersion: 4,
-    status: "blocked", phase: "round_limit", round: 3, actionWait: null, updatedAt: 1,
+    status: "blocked", phase: "round_limit", round: 3, maxRepairRounds: 3, actionWait: null, updatedAt: 1,
   }];
   const inbox = mine(await inboxFor(h));
   assert.deepEqual(inbox.needsYou, ["wait", "blk"], "blocked after waiting, whatever its age");
   const blk = inbox.items.find((i) => i.taskId === "blk")!;
   assert.equal(blk.state, "blocked");
   assert.deepEqual(
-    { slug: blk.run!.slug, version: blk.run!.version, status: blk.run!.status, phase: blk.run!.phase, step: blk.run!.step, blockedReason: blk.run!.blockedReason },
-    { slug: "general-review", version: 4, status: "blocked", phase: "round_limit", step: 3, blockedReason: "round_limit" },
+    { slug: blk.run!.slug, version: blk.run!.version, status: blk.run!.status, phase: blk.run!.phase, step: blk.run!.step, of: blk.run!.of, blockedReason: blk.run!.blockedReason },
+    { slug: "general-review", version: 4, status: "blocked", phase: "round_limit", step: 3, of: 3, blockedReason: "round_limit" },
   );
   assert.equal(inbox.counts.blocked, 1);
+});
+
+test("an item names the model its live session runs, and leaves it out until one is known", async () => {
+  const h = await homeIn("model");
+  const sid = liveSession("w-model");
+  addTask({ id: "t-model", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  const item = async () => mine(await inboxFor(h)).items.find((i) => i.taskId === "t-model")!;
+  assert.equal((await item()).model, undefined, "no session has reported a model yet");
+  const session = registry.getSession(sid)! as { meta: unknown; configuredModel?: string | null };
+  session.configuredModel = "claude-opus-4-8";
+  assert.equal((await item()).model, "Opus 4.8", "the launch model, by its card name");
+  session.meta = { model: "Sonnet 5", modelId: "claude-sonnet-5", longContext: false };
+  assert.equal((await item()).model, "Sonnet 5", "the model the session last reported wins");
+});
+
+test("an open run carries its stages and the one it is on; a finished run carries none", async () => {
+  const h = await homeIn("stages");
+  const sid = liveSession("w-stages");
+  addTask({ id: "t-stages", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  const summary = (status: string) => ({
+    id: "run-stages", sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, updatedAt: 1,
+  });
+  fakeDetails.set("run-stages", ladderDetail("changes"));
+  fakeRuns = [summary("running")];
+  const run = () => inboxFor(h).then((inbox) => inbox.items.find((i) => i.taskId === "t-stages")!.run!);
+  const open = await run();
+  assert.deepEqual(open.stages?.map((stage) => stage.tone), ["passed", "passed", "failed"]);
+  assert.equal(open.stageIndex, 2, "the stage that asked for changes");
+  fakeRuns = [summary("completed")];
+  const done = await run();
+  assert.equal(done.stages, undefined, "a finished run's ladder is not read again");
+  fakeDetails.clear();
+  fakeRuns = [summary("running")];
+  assert.equal((await run()).stages, undefined, "a run whose detail cannot be read has no stage list");
 });
 
 test("a blocked run is not hidden by a completed run of the same session in another repository", async () => {
@@ -372,7 +419,7 @@ test("a blocked run is not hidden by a completed run of the same session in anot
   const sid = liveSession("w-two-runs");
   addTask({ id: "t-two-runs", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
   const run = (id: string, status: string, updatedAt: number) => ({
-    id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, actionWait: null, updatedAt,
+    id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, updatedAt,
   });
   fakeRuns = [run("run-blocked", "blocked", 1), run("run-completed", "completed", 99)];
   const item = (await inboxFor(h)).items.find((i) => i.taskId === "t-two-runs")!;
@@ -390,7 +437,7 @@ test("a run that started before a task took over the session is not attached to 
   addTask({ id: "t-run-owner", status: "running", sessionId: sid, dispatchedAt: 5_000, updatedAt: Date.now() }, mine);
   // A fake run list is enough: the run summary carries its own `startedAt`, so no table is read.
   const row = (id: string, status: string, startedAt: number) =>
-    ({ id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, actionWait: null, startedAt, updatedAt: startedAt });
+    ({ id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, startedAt, updatedAt: startedAt });
   fakeRuns = [row("run-of-a", "blocked", 1_000)];
   const before = (await inboxFor(h)).items.find((i) => i.taskId === "t-run-owner")!;
   assert.equal(before.run, undefined, "an earlier task's run is not this task's");
@@ -400,6 +447,24 @@ test("a run that started before a task took over the session is not attached to 
   const after = (await inboxFor(h)).items.find((i) => i.taskId === "t-run-owner")!;
   assert.equal(after.run?.status, "running", "a run that started after the task did is its own");
   assert.equal(after.state, "running");
+});
+
+test("kindCounts split the counts by kind, and count a resident with no request though it is not an item", async () => {
+  const h = await homeIn("kind-counts");
+  const before = await inboxFor(h);
+  addTask({ id: "kinds-idle-res", status: "running", kind: "resident", repoRoot: h.repo, sessionId: liveSession("w-kinds-idle") }, null);
+  registry.upsertResidentRun({ id: "run-kinds-idle", profileId: "p", taskId: "kinds-idle-res", loopState: "working", iteration: 1 } as never);
+  addTask({ id: "kinds-ship", status: "backlog", kind: "ship", enabled: false, repoRoot: h.repo }, null);
+
+  const inbox = await inboxFor(h);
+  assert.ok(inbox.kindCounts && before.kindCounts);
+  assert.equal(inbox.items.some((i) => i.taskId === "kinds-idle-res"), false, "an idle resident is not listed");
+  assert.equal(inbox.kindCounts.resident.running, before.kindCounts.resident.running + 1, "but it is counted");
+  assert.equal(inbox.kindCounts.ship.shelved, before.kindCounts.ship.shelved + 1);
+  for (const st of INBOX_STATES) {
+    const byKind: number = Object.values(inbox.kindCounts).reduce((n, states) => n + states[st], 0);
+    assert.equal(byKind, inbox.counts[st], `the kinds add up to the ${st} count`);
+  }
 });
 
 test("a resident's pending request is an item with origin resident, visible by repository or with none", async () => {

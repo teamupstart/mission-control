@@ -90,6 +90,13 @@ catalog count and the session round trip. A credentialed model turn provides a
 separate check of account access. The probe is a development entry point for
 [Factory dispatch support](https://github.com/teamupstart/mission-control/issues/1945).
 
+The server-side Factory session client keeps one verified Droid process open for
+a bounded caller. The client can stream text from serial turns. A turn settles
+after Droid acknowledges the prompt and reports a terminal outcome for its
+message ID. The client retires the connection if the child exits. If the caller
+aborts or completion times out, the client retires the connection and starts
+shutting down Droid immediately, even while the caller's callback is still running.
+
 ### Terminal registry
 
 Terminal mechanics are similarly collected in the [terminal registry](../src/server/terminal/registry.ts).
@@ -536,6 +543,21 @@ dispatch ladder rather than the whole of it: a task kind can name its own harnes
 effort, and those sit one tier above these. See [Which model
 wins](dispatch-and-backlog.md#default-model).
 
+## Session skill delivery
+
+`HARNESS_CAPABILITIES.sessionSkills` says how a harness receives a private per-session skill
+folder behind the `session-scoped-skills` preview flag (see
+[Session-scoped skills](skills-and-settings.md#session-scoped-skills-preview)). It is declared
+only when every runtime the harness has is covered, and launchers read it rather than naming
+an agent.
+
+| Harness | Terminal | Agent SDK | Reads global links of | Measured |
+| --- | --- | --- | --- | --- |
+| Claude | `--add-dir <folder>/claude` on launch and resume, plus a one-time folder-trust record for the folder root | `additionalDirectories` on launch, relaunch and restore | Claude (`~/.claude/skills`) | 2.1.341: skills load under their own names; additions and removals are picked up live and by `/reload-skills` |
+| Pi | `--skill <folder>/pi` on launch and resume; no trust record | `additionalSkillPaths` on launch, relaunch, clear and restore; read at launch (no reload) | Pi (`~/.pi/agent/skills`), Codex (`~/.agents/skills`) | 0.85.1 terminal: a `--skill` folder's skills are listed as `/skill:<name>` (RPC `get_commands`); SDK 1.8.0: `additionalSkillPaths` is merged on every loader load |
+| Gemini CLI | The launch's private `GEMINI_CLI_HOME`, whose `.gemini/skills` links your own skills and the folder's copies; refreshed on every Skills change, re-read by `/skills reload` | The same home on launch, relaunch and restore; read at launch (ACP has no reload) | Gemini CLI (`~/.gemini/skills`), Codex (`~/.agents/skills`) | 0.72.1: `gemini skills list` under the home lists both your skill and the folder's |
+| Codex | `null`: machine-wide links only, for now | | | |
+
 ## Resident skill isolation
 
 `HARNESS_CAPABILITIES.skillSelection` is distinct from the existing `skills` capability for
@@ -615,14 +637,15 @@ policy or establish support for any unverified mechanism.
 ## Resident MCP isolation
 
 `HARNESS_CAPABILITIES.mcpSelection` records how a resident run starts exactly its MCP snapshot
-plus Mission Control's own server, at launch and on every resume. Unlike skill selection, both
-harnesses passed a real-installation check, so both carry a value; Pi has no MCP client and
-records `null`.
+plus Mission Control's own server, at launch and on every resume. Unlike skill selection, each
+harness below passed a real-installation check (`scripts/probe-resident-mcp.ts`, with `--gemini`
+for Gemini CLI), so each carries a value; Pi has no MCP client and records `null`.
 
 | Harness | Mechanism | What it does |
 | --- | --- | --- |
 | Claude Code | `strict-mcp-config` | The SDK's `strictMcpConfig`, with Mission's server and the snapshot in `mcpServers`, plus `disableClaudeAiConnectors` in launch-scoped settings. The CLI reads no user, local, project or plugin MCP configuration for the run. A global remote server with no header, query, fragment or key-shaped path segment, on `https` or loopback `http`, is in `mcpServers` as configured (name, `type`, `url`, `headers: {}`), so Claude Code's own transport presents any OAuth login it holds for it; every other usable global server is a scoped-launcher entry. After start, `mcpServerStatus` is checked against the set: every server in it must be configured and connect, and one reported failed, disabled or needing a login refuses the start. So does a set Claude cannot confirm within 60 seconds: a status call that fails or goes unanswered, or a server still starting. The same check runs on the relaunch after an authentication failure. |
 | Codex | `codex-home-overlay` | A per-run `CODEX_HOME` that links every entry of the operator's Codex home except `config.toml`, which it generates on every start: the operator's file with every MCP statement removed byte for byte, `sqlite_home` pointed at the operator's home, and the snapshot under quoted keys. Before `thread/start` or `thread/resume`, `config/read` with layers is checked. |
+| Gemini CLI | `gemini-home-overlay` | A launch-private `GEMINI_CLI_HOME` that links every entry of the operator's `~/.gemini` except `extensions` and `settings.json`, which is a copy without `mcpServers` or `mcp` (and with `model.compressionThreshold`, the native compaction backstop). The snapshot rides ACP `session/new` beside Mission's server: stdio and launcher entries as stdio servers, remote ones under their configured `http` or `sse` transport when `initialize` advertises it. `--allowed-mcp-server-names` names exactly those servers. It matches by name, so before any process starts the workspace's `.gemini/settings.json`, the system settings and the system defaults are read, and one that declares a run name refuses the launch. Every process start, including the new process a compaction or a clear starts, mints its own launcher credentials. Pinned only: `allNativeSources` is `null`. |
 
 A profile on [all native sources](residents.md#all-native-sources) opts out of this table on
 purpose, and only where `mcpSelection.allNativeSources` is set. On Claude Code its mechanism is

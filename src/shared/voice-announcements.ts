@@ -8,6 +8,7 @@
 
 import { z } from "zod";
 import { VOICE_SPEECH_NEURAL_VOICES } from "./voice-models.ts";
+import { normalizeSpokenName, residentSpokenNameKey, type SpokenName } from "./voice-names.ts";
 
 /** The preview flag. Off by default; it also needs `voice` and Speak replies aloud. */
 export const VOICE_SPOKEN_REPLIES_FLAG = "voice-spoken-replies" as const;
@@ -144,6 +145,48 @@ export function inboxAnnouncementLine(kind: InboxAnnouncementKind, topic: string
     : kind === "decisions" ? `I need your decisions in the inbox: ${safe}.`
     : `I need your answer in the inbox: ${safe}.`;
   return boundedSpokenLine(line) ?? GENERIC[kind];
+}
+
+// ---- the speaker's call sign ----
+
+/**
+ * The name a speaker answers to on the voice roster, or null when it has none: a resident's
+ * reference name or else its profile name, or the call sign of the task a session runs. A task
+ * title is never a spoken name, so a session whose task has no call sign, or whose call sign
+ * another agent now answers to, has no name to say and none is invented.
+ */
+export function speakerCallSign(sourceKey: string,
+  roster: readonly Pick<SpokenName, "key" | "kind" | "name" | "sessionId" | "state">[]): string | null {
+  const split = sourceKey.indexOf(":");
+  const kind = sourceKey.slice(0, split);
+  const id = sourceKey.slice(split + 1);
+  if (split < 1 || !id) return null;
+  if (kind === "resident") return roster.find(entry => entry.kind === "resident" && entry.key === residentSpokenNameKey(id))?.name ?? null;
+  if (kind !== "session") return null;
+  const named = roster.filter(entry => entry.kind === "session" && entry.sessionId === id);
+  // A session runs one task: an entry that only remembers it as a last session never outranks the running one.
+  return (named.find(entry => entry.state === "running") ?? named[0])?.name ?? null;
+}
+
+/**
+ * The line as heard with the speaker's call sign first: "Finch: CI passed on the branch." The
+ * colon form adds no word but the name, a speech voice reads it as a short pause, and unlike
+ * "Finch, CI passed" it cannot be heard as the operator addressing Finch. A line that already
+ * starts with the name as a whole word, in any case and after an opening quote, is left alone,
+ * so it is never said twice. With no name the line is unchanged. The spoken-line budget is
+ * applied to the line before this, so the name never counts against it.
+ */
+export function withCallSign(line: string, callSign: string | null | undefined): string {
+  const name = callSign?.replace(/\s+/gu, " ").trim().normalize("NFC");
+  if (!name) return line;
+  const spoken = normalizeSpokenName(name);
+  const startsWithName = (text: string) => {
+    const said = normalizeSpokenName(text);
+    return said.startsWith(spoken) && !/^[\p{L}\p{N}]/u.test(said.slice(spoken.length));
+  };
+  // As written first, so a name that itself opens with punctuation, such as "(Finch)", still matches.
+  const already = startsWithName(line) || startsWithName(line.replace(/^[\s"“'‘(]+/u, ""));
+  return already ? line : `${name}: ${line}`;
 }
 
 export const SPOKEN_REPLIES_PRIVACY_NOTE =

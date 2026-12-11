@@ -36,7 +36,7 @@ const { clearScoutPromptContext, openScoutPromptContext, scoutPromptTurns } = aw
 );
 const {
   claimHumanEcho, HUMAN_ECHO_TTL_MS, injectionFingerprint, observeInjections, onPersonDelivery, originOf,
-  onAutomatedDelivery,
+  onAutomatedDelivery, claimInjectionEcho,
 } = await import("../src/server/injections.ts");
 const { journalScoutPrompt } = await import("../src/server/scouts/prompt-journal.ts");
 const { SNOOZE_INSTRUCTION_TURN_PREFIX, MESSAGE_ANSWER_TURN_PREFIX, insertReview, updateReviewStatus, markReviewWaitDetached } = await import("../src/server/db.ts");
@@ -92,7 +92,7 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 2_000):
 function sdkFixture(
   name: string,
   send: (text: string) => Promise<"started" | null>,
-  options: { idleSettleMs?: number; agent?: "claude" | "codex" } = {},
+  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean } = {},
 ) {
   const registry = new Registry();
   const id = `sdk:${name}`;
@@ -102,7 +102,7 @@ function sdkFixture(
     agent: options.agent ?? "claude",
     name,
     cwd: `/repo/${name}`,
-    agentSessionId: key,
+    agentSessionId: options.unbound ? null : key,
   });
   const calls: string[] = [];
   const manager = new PendingTurnManager(
@@ -116,7 +116,7 @@ function sdkFixture(
         return send(turn.text);
       },
     },
-    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15 },
+    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }) },
   );
   manager.start();
   return { registry, manager, id, key, calls };
@@ -1222,6 +1222,180 @@ test("recall and resend recalculate an edited command and retain only the separa
     assert.equal(delivery()!.answer_policy, choice ? "explicit" : null);
     assert.equal(openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(queued.id), undefined);
   }
+});
+
+test("a recalled spoken message sent again, edited or not, is a voice request; other recalls stay typed", async t => {
+  const { openDb } = await import("../src/server/db.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const f = sdkFixture("recall-spoken", async () => "started");
+  const other = sdkFixture("recall-spoken-other", async () => "started");
+  t.after(() => { f.manager.stop(); other.manager.stop(); clearPendingTurns(f.key); clearPendingTurns(other.key); });
+  working(f.registry, f.id);
+  working(other.registry, other.id);
+  // What `retireDeliveredTurn` records as the channel and the answer policy.
+  const queuedAs = (id: string) => openDb().prepare("SELECT spoken_words IS NOT NULL AS voice, answer_policy AS policy FROM pending_turns WHERE id = ?").get(id) as
+    { voice: number; policy: string | null };
+  const recallSpoken = (words: string, capture: string) => {
+    const queued = f.manager.submitSpoken(f.id, words, capture).pendingTurn!;
+    const spoken = { ...queuedAs(queued.id) };
+    assert.equal(spoken.voice, 1);
+    assert.notEqual(spoken.policy, null);
+    assert.ok(f.manager.recall(f.id, queued.id, queued.revision));
+    return { ...queued, spoken };
+  };
+
+  for (const [words, sent] of [["what failed in the last run?", "what failed in the last run?"],
+    ["what changed in the build?", "what changed in the build? Include the logs."]] as const) {
+    const queued = recallSpoken(words, "recall-" + sent.length);
+    const again = f.manager.submitRecalled(f.id, sent, queued.id).pendingTurn!;
+    assert.match(again.id, /^voice:/u);
+    assert.notEqual(again.id, queued.id, "a capture id enters the outbox once");
+    assert.equal(again.spokenWords, sent);
+    // The same voice answer policy the operator's original capture carried.
+    assert.deepEqual({ ...queuedAs(again.id) }, queued.spoken);
+    assert.ok(f.manager.recall(f.id, again.id, again.revision), "back to the composer once more");
+    // The first recall is spent: sending its draft a second time is typed.
+    const spent = f.manager.submitRecalled(f.id, sent, queued.id).pendingTurn!;
+    assert.doesNotMatch(spent.id, /^voice:/u);
+    assert.deepEqual({ ...queuedAs(spent.id) }, { voice: 0, policy: null });
+    assert.ok(f.manager.recall(f.id, spent.id, spent.revision));
+  }
+
+  // Another conversation cannot borrow the recall, and a typed recall stays typed.
+  const elsewhere = recallSpoken("check the release", "recall-elsewhere");
+  assert.doesNotMatch(other.manager.submitRecalled(other.id, "check the release", elsewhere.id).pendingTurn!.id, /^voice:/u);
+  const typed = f.manager.submit(f.id, "typed words", true).pendingTurn!;
+  assert.ok(f.manager.recall(f.id, typed.id, typed.revision));
+  const resent = f.manager.submitRecalled(f.id, "typed words", typed.id).pendingTurn!;
+  assert.doesNotMatch(resent.id, /^voice:/u);
+  assert.equal(resent.spokenWords, undefined);
+});
+
+test("a recalled spoken message stays voice for 24 hours and for the newest 200 recalls, then is typed", async t => {
+  const { RECALLED_SPOKEN_LIMIT, RECALLED_SPOKEN_TTL_MS } = await import("../src/server/pending-turns.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  let clock = Date.parse("2026-12-09T17:14:00Z");
+  const f = sdkFixture("recall-spoken-expiry", async () => "started", { now: () => clock });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  working(f.registry, f.id);
+  const recallSpoken = (capture: string) => {
+    const queued = f.manager.submitSpoken(f.id, "what is the build status?", capture).pendingTurn!;
+    assert.ok(f.manager.recall(f.id, queued.id, queued.revision));
+    return queued.id;
+  };
+  const resend = (turnId: string) => {
+    const sent = f.manager.submitRecalled(f.id, "what is the build status?", turnId).pendingTurn!;
+    assert.ok(f.manager.recall(f.id, sent.id, sent.revision));
+    return sent.id.startsWith("voice:") ? "voice" : "typed";
+  };
+
+  const atLimit = recallSpoken("expiry-at-limit");
+  clock += RECALLED_SPOKEN_TTL_MS;
+  assert.equal(resend(atLimit), "voice", "exactly 24 hours after the recall it is still voice");
+  const pastLimit = recallSpoken("expiry-past-limit");
+  // No later recall prunes it: the send itself judges the age.
+  clock += RECALLED_SPOKEN_TTL_MS + 1;
+  assert.equal(resend(pastLimit), "typed", "a millisecond past 24 hours it is typed");
+
+  const recalls = Array.from({ length: RECALLED_SPOKEN_LIMIT + 1 }, (_, i) => recallSpoken("cap-" + i));
+  assert.equal(resend(recalls[0]!), "typed", "the oldest recall past the cap is forgotten");
+  assert.equal(resend(recalls[1]!), "voice", "the newest 200 are kept");
+  assert.equal(resend(recalls.at(-1)!), "voice");
+});
+
+test("a recall made before the first native binding follows it, never a later conversation", async t => {
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const f = sdkFixture("recall-spoken-binding", async () => "started", { unbound: true });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.id); clearPendingTurns(f.key); clearPendingTurns(f.key + "-reset"); });
+  working(f.registry, f.id);
+  const recallSpoken = (capture: string) => {
+    const queued = f.manager.submitSpoken(f.id, "what is the build status?", capture).pendingTurn!;
+    assert.ok(f.manager.recall(f.id, queued.id, queued.revision));
+    return queued.id;
+  };
+  const resend = (turnId: string) => {
+    const sent = f.manager.submitRecalled(f.id, "what is the build status?", turnId).pendingTurn!;
+    assert.ok(f.manager.recall(f.id, sent.id, sent.revision));
+    return sent.id.startsWith("voice:") ? "voice" : "typed";
+  };
+  const bind = (native: string) => f.registry.applyDriverEvent(f.id, { kind: "bound", agentSessionId: native, transcriptPath: null, modelId: null, pid: null });
+
+  const beforeBinding = recallSpoken("binding-before");
+  bind(f.key);
+  assert.equal(f.registry.getSession(f.id)?.agentSessionId, f.key);
+  working(f.registry, f.id);
+  assert.equal(resend(beforeBinding), "voice", "the first binding is the same conversation");
+
+  const beforeReset = recallSpoken("binding-before-reset");
+  bind(f.key + "-reset");
+  working(f.registry, f.id);
+  assert.equal(resend(beforeReset), "typed", "a later key change is a new conversation");
+});
+
+test("a delivered intent notice owes exactly one echo, so the operator's next identical turn is theirs", async t => {
+  const f = sdkFixture("intent-notice-echo", async () => "started");
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  const text = "Intent notice from Mission Control. This session's intent changed. Version 2 is now the intent.";
+  assert.ok(f.manager.submitIntentNotice(f.id, text).ok);
+  await until(() => f.calls.length === 1 && listPendingTurns(f.key).length === 0, "the notice to be delivered");
+  assert.equal(claimInjectionEcho(f.id, text), "intent", "the notice's own echo is Mission Control's");
+  assert.equal(claimInjectionEcho(f.id, text), undefined, "one delivery owes one echo, not two");
+});
+
+test("an intent notice whose row committed is accepted even when the refresh after it fails", async t => {
+  const f = sdkFixture("intent-notice-refresh", async () => "started");
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  working(f.registry, f.id);
+  const refresh = f.registry.refreshPendingTurns.bind(f.registry);
+  let failOnce = true;
+  f.registry.refreshPendingTurns = (key: string) => {
+    if (failOnce) { failOnce = false; throw new Error("observer failed"); }
+    return refresh(key);
+  };
+  const quiet = console.error;
+  console.error = () => {};
+  let result;
+  try {
+    result = f.manager.submitIntentNotice(f.id, "Intent notice from Mission Control. Version 3 is now the intent.");
+  } finally {
+    console.error = quiet;
+  }
+  assert.equal(result.ok, true, "the notice is queued, not skipped");
+  assert.equal(listPendingTurns(f.key).filter((turn) => turn.id.startsWith("intent-notice:")).length, 1);
+});
+
+test("a recall is spent once its row commits, even when the refresh after it fails", async t => {
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const f = sdkFixture("recall-spoken-refresh", async () => "started");
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  working(f.registry, f.id);
+  const queued = f.manager.submitSpoken(f.id, "what is the build status?", "refresh-throws").pendingTurn!;
+  assert.ok(f.manager.recall(f.id, queued.id, queued.revision));
+  const refresh = f.registry.refreshPendingTurns.bind(f.registry);
+  let failOnce = true;
+  f.registry.refreshPendingTurns = (key: string) => {
+    if (failOnce) { failOnce = false; throw new Error("observer failed"); }
+    return refresh(key);
+  };
+  assert.throws(() => f.manager.submitRecalled(f.id, "what is the build status?", queued.id), /observer failed/);
+  const committed = listPendingTurns(f.key).filter(turn => turn.id.startsWith("voice:") && turn.id !== queued.id);
+  assert.equal(committed.length, 1, "the voice row committed before the refresh threw");
+  // The composer kept its draft and retries: that is a typed send, not a second voice row.
+  const retried = f.manager.submitRecalled(f.id, "what is the build status?", queued.id).pendingTurn!;
+  assert.doesNotMatch(retried.id, /^voice:/u);
 });
 
 for (const bindFirst of [false, true]) {

@@ -270,6 +270,13 @@ test("managed Pipeline hosts are capability-derived and preserve native Engineer
       // the third capability `supportsManagedPipelineHost` adds, and this row is what
       // fails if a future change drops it back to the two-part predicate.
       { agent: "pi", eligible: false, prompt: null },
+      // Gemini CLI has all three: the embedded ACP runtime, a typed skill invocation, and an
+      // MCP client its launch registers Mission's server with.
+      {
+        agent: "gemini",
+        eligible: true,
+        prompt: `Activate the engineer skill and follow it now. ${intent}`,
+      },
     ],
   );
   assert.equal(supportsSdkSkillInvocation("pi", PIPELINE_ENGINEER_SKILL), true);

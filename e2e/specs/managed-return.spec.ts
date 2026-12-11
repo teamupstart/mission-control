@@ -5,6 +5,7 @@ import { test, expect } from "../fixtures/test.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectCheckoutStatus } from "../fixtures/session-history.ts";
 import type { ManagedEpisodeView } from "../../src/shared/types.ts";
 
 // The mixed-episode bundle admits the primary checkout and installs the isolated test reader, so
@@ -52,7 +53,7 @@ test("an ended session's checkout stays visibly held on ordinary storage, and Re
   await page.goto(daemon.baseURL);
   const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Guarded return hold" });
   const checkout = entry.getByRole("group", { name: `Recovery for ${cwd}` });
-  await expect(checkout).toContainText("Held for guarded recovery · Recovery diff saved · Expires");
+  await expectCheckoutStatus(checkout, { path: cwd, flag: "Held for guarded recovery", diff: "Recovery diff saved · Expires" });
   await expect(checkout).toContainText(`Return held: ${ORDINARY_HOLD}`);
   // Next steps the operator can take: this checkout has a saved diff and a Restore control.
   await expect(checkout).toContainText(SAVED_NEXT_STEPS);
@@ -82,7 +83,9 @@ test("an ended session's checkout stays visibly held on ordinary storage, and Re
   await checkout.getByRole("button", { name: "Retry return" }).click();
   const response = await retried;
   releaseHistory();
-  await page.unroute(historyRead);
+  // The Retry's own refresh can be held here; wait for that handler to continue it. A plain unroute
+  // hands the held read on first, and the handler's continue then throws "already handled".
+  await page.unrouteAll({ behavior: "wait" });
   expect(response.status()).toBe(200);
   const body = await response.json() as { ok: boolean; recovery: ManagedEpisodeView["recovery"] };
   expect(body.ok).toBe(true);
@@ -131,7 +134,7 @@ test("a returned checkout shows Returned at its original path, offers no Retry r
   await page.goto(daemon.baseURL);
   const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Guarded return settled" });
   const checkout = entry.getByRole("group", { name: `Recovery for ${cwd}` });
-  await expect(checkout).toContainText(`${cwd} · Returned · Recovery diff saved · Expires`);
+  await expectCheckoutStatus(checkout, { path: cwd, flag: "Returned", diff: "Recovery diff saved · Expires" });
   await expect(checkout).not.toContainText("Held for guarded recovery");
   await expect(checkout).not.toContainText("Return held");
   await expect(checkout.getByRole("button", { name: "Retry return" })).toHaveCount(0);
@@ -249,7 +252,7 @@ test("open Session history refreshes on its own while only the checkout return i
   await page.goto(daemon.baseURL);
   const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Guarded return pending refresh" });
   const checkout = entry.getByRole("group", { name: `Recovery for ${cwd}` });
-  await expect(checkout).toContainText(`${cwd} · Held for guarded recovery · Recovery diff saved · Expires`);
+  await expectCheckoutStatus(checkout, { path: cwd, flag: "Held for guarded recovery", diff: "Recovery diff saved · Expires" });
   await expect(checkout).not.toContainText("Return held");
   await expect(checkout.getByRole("button", { name: "Retry return" })).toHaveCount(0);
 
@@ -262,7 +265,7 @@ test("open Session history refreshes on its own while only the checkout return i
   // The return settles behind the open page: the exact row change the coordinator's settlement commits.
   withDaemonDb(daemon, db => db.prepare(`UPDATE managed_episode_checkouts SET return_state='returned', returned_at=?, return_hold=NULL,
     released_path=path, path='returned:' || episode_id || ':' || repo_root WHERE episode_id=?`).run(Date.now(), episodeId));
-  await expect(checkout).toContainText(`${cwd} · Returned · Recovery diff saved · Expires`, { timeout: 15000 });
+  await expectCheckoutStatus(checkout, { path: cwd, flag: "Returned", diff: "Recovery diff saved · Expires" }, { timeout: 15000 });
   await expect(checkout).not.toContainText("Held for guarded recovery");
   await expect(checkout.getByRole("button", { name: "Restore" })).toBeVisible();
   expect(navigations, "the page was not reloaded or navigated").toBe(0);
@@ -307,7 +310,7 @@ test("open Session history keeps refreshing a held return, and shows Returned wh
   // coordinator's settlement commits.
   withDaemonDb(daemon, db => db.prepare(`UPDATE managed_episode_checkouts SET return_state='returned', returned_at=?, return_hold=NULL,
     released_path=path, path='returned:' || episode_id || ':' || repo_root WHERE episode_id=?`).run(Date.now(), episodeId));
-  await expect(checkout).toContainText(`${cwd} · Returned · Recovery diff saved · Expires`, { timeout: 15000 });
+  await expectCheckoutStatus(checkout, { path: cwd, flag: "Returned", diff: "Recovery diff saved · Expires" }, { timeout: 15000 });
   await expect(checkout).not.toContainText("Return held");
   await expect(checkout.getByRole("button", { name: "Retry return" })).toHaveCount(0);
   expect(navigations, "the page was not reloaded or navigated").toBe(0);

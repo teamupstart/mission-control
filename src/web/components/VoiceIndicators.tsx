@@ -2,7 +2,8 @@ import { VoiceTranscriptText } from "./VoiceTranscriptText.tsx";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  voiceCaptures, voiceCapable, VOICE_INDICATOR_IDS, type VoiceIndicatorId, type VoiceMode, type VoiceState,
+  voiceCaptures, voiceCapable, VOICE_HOLD_BLOCK_TEXT, VOICE_INDICATOR_IDS, type VoiceHoldBlock, type VoiceIndicatorId,
+  type VoiceMode, type VoiceState,
 } from "@shared/voice.ts";
 import { api } from "../lib/api.ts";
 import { formatChord } from "../lib/keybindings.ts";
@@ -172,8 +173,10 @@ const styles: Record<VoiceIndicatorId, string> = {
   edge: "Edge light", composer: "Composer microphone",
 };
 
-export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHoldHint }: {
+export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHoldHint, blocked }: {
   id: VoiceIndicatorId; mode: Exclude<VoiceMode, "off">; chord?: string; onClick?: () => void; pending?: boolean; showHoldHint?: boolean;
+  /** Why the daemon authorizes no capture for the hold the desktop reports down. */
+  blocked?: VoiceHoldBlock;
 }): React.JSX.Element {
   const [word, hint, path] = modes[mode];
   const action = mode === "muted" ? "Unmute" : mode === "unavailable" ? "Open Setup" : "Mute";
@@ -183,15 +186,18 @@ export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHo
   const actions = <>{clickAction}{shortcut && <span className="vi-shortcut"> · {shortcut}</span>}</>;
   const name = `Voice: ${word.toLowerCase()}. ${action}`;
   const tip = `${hint} ${clickAction}.`;
-  const cls = `vi vi-${id} vi-${mode}${id === "topbar" ? " pulse-seg pulse-btn" : ""}`;
   const inlineHoldHint = id === "floating" || id === "status-line";
   const holding = showHoldHint && mode === "push-to-talk";
-  const stateLabel = holding ? "Listening while held" : word;
+  // The key is down but nothing is being captured: never claim to listen.
+  const holdBlocked = holding && blocked ? VOICE_HOLD_BLOCK_TEXT[blocked].now : null;
+  const cls = `vi vi-${id} vi-${mode}${holdBlocked ? " vi-hold-blocked" : ""}${id === "topbar" ? " pulse-seg pulse-btn" : ""}`;
+  const stateLabel = holdBlocked ? "Not listening" : holding ? "Listening while held" : word;
+  const holdingHint = holdBlocked ?? "Release to finish";
   const face = <>
     <svg width="14" height="14" aria-hidden="true" viewBox="0 0 16 16"><path d={path} /></svg>
     <span className={id === "topbar" ? "tb-label" : "vi-word"}>{stateLabel}</span>
     {id === "status-line" && onClick && <><span className="vi-hint">{hint}</span><span className="vi-action">{actions}</span></>}
-    {showHoldHint && inlineHoldHint && <span className={id === "floating" ? "vi-expanded" : "vi-action"}>{holding ? "Release to finish" : <>Hold {chord
+    {showHoldHint && inlineHoldHint && <span className={id === "floating" ? "vi-expanded" : "vi-action"}>{holding ? holdingHint : <>Hold {chord
       ? <><Keycap chord={chord} /><span className="sr-only">{formatChord(chord)}</span></>
       : "the hotkey"} to talk</>}</span>}
     {id === "floating" && onClick && <span className="vi-expanded">· {actions}</span>}
@@ -202,11 +208,11 @@ export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHo
     content: id === "floating" ? null : <>{tip}{shortcut && <> {shortcut}. Tap the shortcut to toggle mute.</>}</>,
   }}><button type="button" className={cls} aria-label={name} aria-disabled={pending || undefined} onClick={pending ? undefined : onClick}>{face}</button></Tooltip>
     : showHoldHint && !inlineHoldHint
-      ? <Tooltip focusable label={holding ? "Release to finish" : `Hold ${chord ? formatChord(chord) : "the hotkey"} to talk`}>
-        <span className={cls} role="status" aria-label={`Voice: ${stateLabel}`}>{face}</span>
+      ? <Tooltip focusable label={holding ? holdingHint : `Hold ${chord ? formatChord(chord) : "the hotkey"} to talk`}>
+        <span className={cls} role="status" aria-label={`Voice: ${stateLabel}${holdBlocked ? `. ${holdBlocked}` : ""}`}>{face}</span>
       </Tooltip>
       : <span className={cls} role={showHoldHint ? "status" : undefined}>{face}</span>;
-  return id === "edge" ? <div className={`vi-edge-line vi-${mode}`}>{button}</div> : button;
+  return id === "edge" ? <div className={`vi-edge-line vi-${mode}${holdBlocked ? " vi-hold-blocked" : ""}`}>{button}</div> : button;
 }
 
 export function useVoiceComposerHint(sessionId: string): string | null {
@@ -223,7 +229,7 @@ export function useVoiceComposerHint(sessionId: string): string | null {
     }
     case "waiting-for-key": return "Hold the voice hotkey to talk";
     case "muted": return "Voice is muted";
-    case "push-to-talk": return "Listening while held";
+    case "push-to-talk": return state.pushToTalkBlocked ? `Not listening · ${VOICE_HOLD_BLOCK_TEXT[state.pushToTalkBlocked].now}` : "Listening while held";
     case "auto-muted": {
       const chord = confirmedVoiceHotkey(state);
       return chord && ui.keybindingHints ? `On a call · hold ${formatChord(chord)} to talk` : "On a call";
@@ -243,7 +249,7 @@ export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Elem
     else void setMuted(state.mode !== "muted");
   };
   return <VoiceIndicatorButton id={id} mode={voice.state.mode} chord={chord ?? undefined}
-    showHoldHint={!!state.pushToTalkSession && state.mode !== "unavailable"}
+    showHoldHint={!!state.pushToTalkSession && state.mode !== "unavailable"} blocked={state.pushToTalkBlocked}
     onClick={state.pushToTalkSession && state.mode !== "unavailable" ? undefined : activate}
     pending={voice.mutePending && state.mode !== "unavailable"} />;
 }

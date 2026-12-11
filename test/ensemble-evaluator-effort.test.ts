@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { resolveEvaluatorExecution, type ComparativeExecutionDeps } from "../src/server/ensembles/reviews/execution.ts";
 import type { EnsembleEvaluatorGuidance } from "../src/shared/ensemble.ts";
 import { EnsembleEvaluatorGuidanceSchema } from "../src/shared/protocol.ts";
+import { EVERY_LLM_RUNNER } from "../src/shared/llm.ts";
 
 const deps: ComparativeExecutionDeps = {
   appRunner: { id: "claude", source: "default", unknown: null },
@@ -10,6 +11,7 @@ const deps: ComparativeExecutionDeps = {
   jobRunner: { id: "codex", source: "config", unknown: null },
   jobModel: () => "gpt-6-luna",
   jobEffort: "high",
+  available: EVERY_LLM_RUNNER,
 };
 const pins = { runner: null, model: null };
 const builtin = { kind: "builtin", rubricId: "comparison" } satisfies EnsembleEvaluatorGuidance;
@@ -37,4 +39,13 @@ test("ensemble effort uses the background job unless the pinned Persona supplied
 test("a Claude runner-only Persona pin keeps the ensemble balanced model", () => {
   const execution = resolveEvaluatorExecution({ ...persona, runner: "claude", model: null }, pins, deps);
   assert.equal(execution.modelId, "claude-sonnet-5");
+});
+
+test("a Codex runner-only ensemble judge inherits the live Sol and keeps explicit models", () => {
+  const inherited = { ...persona, model: null };
+  const live = { ...deps, codexModels: ["gpt-6.1-sol", "gpt-6.10-sol"] };
+  assert.equal(resolveEvaluatorExecution(inherited, pins, live).modelId, "gpt-6.10-sol");
+  assert.equal(resolveEvaluatorExecution(inherited, pins, deps).modelId, "gpt-6.2-sol");
+  assert.equal(resolveEvaluatorExecution(persona, pins, live).modelId, "gpt-6-sol");
+  assert.equal(resolveEvaluatorExecution(builtin, pins, live).modelId, "gpt-6-luna");
 });

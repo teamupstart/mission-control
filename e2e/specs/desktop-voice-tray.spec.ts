@@ -5,8 +5,9 @@ import { _electron, type ElectronApplication, type JSHandle } from "playwright";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { say, enableVoice } from "../fixtures/voice.ts";
-import { captureCard, setupCards } from "../fixtures/voice-cards.ts";
+import { say, sayAccepted, enableVoice, voiceToken } from "../fixtures/voice.ts";
+import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
+import type { CallHoldList } from "../../src/shared/voice-call-holds.ts";
 import { consoleScreenLocked } from "../fixtures/native-update-progress.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
 
@@ -233,11 +234,79 @@ async function selectRecentlyHeard(app: ElectronApplication) {
   }));
 }
 
+/**
+ * Preloaded so the shell's call detection follows `globalThis.fixtureCall` (see the fixture). Every
+ * full-app launch here takes it: these tests assume no call, and another app holding this Mac's
+ * microphone would otherwise auto-mute listening and refuse their utterances.
+ */
+const FAKE_CALL_DETECTION = resolve("e2e/fixtures/fake-call-detection.cjs");
+
+test("the tray popover holds spoken replies during a call and offers them after it, with the count in the title", async ({ daemon }) => {
+  assertElectronGuiLaunchAllowed();
+  const app = await _electron.launch({
+    // Electron preloads the fixture before the app: `NODE_OPTIONS` does not reach its main process.
+    args: ["-r", FAKE_CALL_DETECTION, resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
+    env: { ...process.env, HOME: daemon.home, MISSION_HOME: daemon.home,
+      MISSION_PORT: new URL(daemon.baseURL).port, MISSION_DEV_SERVER_URL: daemon.baseURL },
+  });
+  try {
+    const dashboard = await app.firstWindow();
+    await expect(dashboard.locator(".app")).toBeVisible();
+    await setupCards(dashboard, daemon);
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", { data: {
+      kind: "flag", id: "voice-spoken-replies", enabled: true,
+    } })).ok()).toBe(true);
+    const steve = await runningAgent(dashboard, daemon, "Steve");
+    await captureTray(app);
+    const summary = async () => (await (await dashboard.request.get(daemon.baseURL + "/api/voice/held")).json() as CallHoldList).summary;
+    const setCall = (active: boolean) => app.evaluate((_electron, active) => { (globalThis as { fixtureCall?: boolean }).fixtureCall = active; }, active);
+    const trayTitle = () => app.evaluate(() => (globalThis as FixtureTrayGlobal).fixtureTray?.getTitle() ?? "");
+
+    expect((await summary()).active, "no call yet, whatever else uses this Mac's microphone").toBe(false);
+    await setCall(true);
+    await expect.poll(async () => (await summary()).active, { timeout: 10_000 }).toBe(true);
+    for (const title of ["Release date", "Which tests should run?"]) {
+      expect((await dashboard.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
+        data: { kind: "input", sessionId: steve.id, cwd: steve.cwd, env: {}, title, body: title } })).ok()).toBe(true);
+    }
+    await expect.poll(async () => (await summary()).unread).toBe(2);
+    await expect.poll(trayTitle).toContain("2 held");
+
+    const opened = app.waitForEvent("window");
+    await selectRecentlyHeard(app);
+    const popover = await opened;
+    const held = popover.getByRole("region", { name: "Held replies" });
+    await expect(held).toContainText("Voice playback held");
+    await expect(held).toContainText(/Held since .+ - 2 replies, about 0:0\d to play/);
+    await expect(held.getByRole("listitem")).toHaveCount(2);
+    await expect(held.getByRole("listitem").first()).toContainText("Needs you");
+    await expect(held.getByRole("button", { name: "Play all" })).toBeDisabled();
+    await expect(popover.getByRole("region", { name: "Recently heard" })).toBeVisible();
+    const nativePopover = await app.browserWindow(popover);
+    await capturePopover(nativePopover, "tray-held-during-call");
+
+    await setCall(false);
+    await expect.poll(async () => (await summary()).active, { timeout: 10_000 }).toBe(false);
+    await expect(held).toContainText("Call ended", { timeout: 10_000 });
+    await expect(held).toContainText(/2 held replies, about 0:0\d/);
+    await expect(held.getByRole("button", { name: "Play all" })).toBeEnabled();
+    await expect(held.getByRole("button", { name: "Mark read" })).toBeEnabled();
+    await expect(held.getByRole("button", { name: "Clear all" })).toBeEnabled();
+    await expect.poll(trayTitle).toContain("2 to play");
+    expect((await summary()).playing, "nothing plays when the call ends").toBeNull();
+    await capturePopover(nativePopover, "tray-held-after-call");
+
+    await held.getByRole("button", { name: "Mark read" }).click();
+    await expect(held).toContainText("Every held reply was played or marked read.");
+    await expect.poll(trayTitle).not.toContain("to play");
+  } finally { await app.close(); }
+});
+
 test("the default pill opens inactive and the keyboard focus command reaches Cancel and Send now", async ({ daemon }) => {
   assertElectronGuiLaunchAllowed();
   const locked = consoleScreenLocked(daemon.home);
   const app = await _electron.launch({
-    args: [resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
+    args: ["-r", FAKE_CALL_DETECTION, resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
     env: { ...process.env, HOME: daemon.home, MISSION_HOME: daemon.home,
       MISSION_PORT: new URL(daemon.baseURL).port, MISSION_DEV_SERVER_URL: daemon.baseURL },
   });
@@ -289,7 +358,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
   await reference.goto(new URL("../../docs/plans/voice-addressing-for-agents/mockup-recently-heard.html", import.meta.url).href);
   const design = reference.locator("#b .rh-pop").first();
   const app = await _electron.launch({
-    args: [resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
+    args: ["-r", FAKE_CALL_DETECTION, resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
     env: { ...process.env, HOME: daemon.home, MISSION_HOME: daemon.home,
       MISSION_PORT: new URL(daemon.baseURL).port, MISSION_DEV_SERVER_URL: daemon.baseURL },
   });
@@ -308,7 +377,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     const words = "check the release notes";
     // Armed before the first hello: going from not listening to listening rebuilds the menu.
     await captureTray(app);
-    expect((await say(daemon, "Steve, " + words)).ok).toBe(true);
+    await sayAccepted(daemon, "Steve, " + words);
     const card = popover.getByRole("status");
     await expect(card).toContainText(words);
     const nativePopover = await app.browserWindow(popover);
@@ -327,7 +396,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect(popover.getByRole("button", { name: "Cancel" })).toBeHidden();
     await expect(dashboard.locator(".voice-card")).toHaveCount(0);
     await expect(history.locator("header")).toContainText("Listening");
-    await expect(history.locator("footer")).toContainText("In memory only. Cleared on quit. Audio is never stored.");
+    await expect(history.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
     for (const property of ["width", "border-radius"]) {
       await expect(history).toHaveCSS(property, await design.evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), property));
     }
@@ -358,11 +427,35 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect.poll(() => restored.isClosed()).toBe(true);
     const opened = app.waitForEvent("window");
     await selectRecentlyHeard(app);
-    const reopened = (await opened).getByRole("region", { name: "Recently heard" });
+    const reopenedWindow = await opened;
+    const reopened = reopenedWindow.getByRole("region", { name: "Recently heard" });
     await expect(reopened.getByRole("listitem")).toContainText(words);
     await expect(reopened.getByRole("listitem")).toContainText("Cancelled");
-    await reopened.getByRole("button", { name: "Clear" }).click();
+    const clear = reopened.getByRole("button", { name: "Clear" });
+    await clear.click();
     await expect(reopened).toContainText("Nothing heard yet.");
-    await expect(reopened.getByRole("button", { name: "Clear" })).toBeDisabled();
+    await expect(clear).toBeDisabled();
+
+    // After a daemon restart the live list is empty while the heard log still holds what was said.
+    // The history reads the daemon's answer as a restarted one gives it: no live entries, the saved
+    // rows counted. Clear stays available for the saved text, and deletes it. The dashboard renders
+    // the popover's content, so its reads leave from the dashboard window.
+    await dashboard.route(url => url.pathname === "/api/voice/heard" && !url.search, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      const read = await route.fetch();
+      await route.fulfill({ response: read, json: { ...await read.json() as object, entries: [] } });
+    });
+    await sayAccepted(daemon, "Kept in the heard log");
+    await expect(reopened.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
+    await expect(clear).toBeEnabled();
+    await expect(reopened).toContainText("Nothing heard yet.");
+    await capturePopover(await app.browserWindow(reopenedWindow), "tray-history-clear-with-saved-text");
+    const deletion = dashboard.waitForResponse(response => new URL(response.url()).pathname === "/api/voice/heard"
+      && response.request().method() === "DELETE");
+    await clear.click();
+    expect((await deletion).status()).toBe(204);
+    await expect(clear).toBeDisabled();
+    const heard = await (await reopenedWindow.request.get(daemon.baseURL + "/api/voice/heard")).json() as { log: { stored: number } };
+    expect(heard.log.stored).toBe(0);
   } finally { await app.close(); }
 });

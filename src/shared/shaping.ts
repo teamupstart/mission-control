@@ -2368,7 +2368,23 @@ export function composeShapingSection(
   multiRepo: boolean,
 ): string {
   if (entries.length === 0) return "";
-  return [SHAPING_SECTION_PREAMBLE, ...entries.map((entry) => `${shapingEntryHeading(entry, multiRepo)}\n${entry.body}`)].join("\n\n");
+  return [SHAPING_SECTION_PREAMBLE, ...entries.map((entry) => {
+    const heading = shapingEntryHeading(entry, multiRepo);
+    const body = deliverableBody(entry.body);
+    return body ? `${heading}\n${body}` : heading;
+  })].join("\n\n");
+}
+
+/**
+ * A body as the section carries it: leading blank lines and trailing whitespace dropped, and
+ * every run of three or more newlines cut to two. Claude's transcript parser makes that last
+ * change to the whole turn, and a file read ends in "\n", which would leave a "\n\n\n" gap before
+ * the next heading and a newline at the end of the section. Without this the turn Claude stores
+ * would never carry the delivered section byte for byte, and its launch marker would never match.
+ * Each change only removes bytes, so the section never grows past what the budget charged.
+ */
+function deliverableBody(body: string): string {
+  return body.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/\n{3,}/g, "\n\n").trimEnd();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2486,16 +2502,34 @@ export interface ShapedTurnSplit {
  * it was stored, or null when the turn does not carry it byte for byte. The section is the last
  * thing appended before Mission Control's own fixed text, so the last occurrence of
  * "\n\n" + `delivered` is the real one even when the operator's request quotes it, and what
- * follows must be nothing or another "\n\n" block. Deliberately exact: a turn a harness stored
- * differently is drawn as it always was, and there is no text-only fallback.
+ * follows must be nothing or another "\n\n" block. Deliberately exact apart from the parsers'
+ * own whitespace changes below: a turn a harness stored differently in any other way is drawn as
+ * it always was, and there is no text-only fallback.
+ *
+ * The exact cut is tried first. A section that ended the turn may have lost its trailing
+ * whitespace, because every harness parser trims, so it is retried trimmed. Claude's parser also
+ * cuts every run of three or more newlines to two, so it is retried in that form last. `section`
+ * is the stored text either way, because the card shows it exactly as it was delivered.
  */
 export function splitShapedTurn(turnText: string, delivered: string | null | undefined): ShapedTurnSplit | null {
   if (!delivered) return null;
-  const at = turnText.lastIndexOf(`\n\n${delivered}`);
+  const tried = new Set<string>();
+  for (const form of [delivered, delivered.trim(), delivered.replace(/\n{3,}/g, "\n\n").trim()]) {
+    if (!form || tried.has(form)) continue;
+    tried.add(form);
+    const split = splitAround(turnText, form);
+    if (split) return { ...split, section: delivered };
+  }
+  return null;
+}
+
+/** `turnText` cut at the last "\n\n" + `text` that ends the turn or is followed by "\n\n". */
+function splitAround(turnText: string, text: string): { before: string; after: string } | null {
+  const at = turnText.lastIndexOf(`\n\n${text}`);
   if (at === -1) return null;
-  const after = turnText.slice(at + 2 + delivered.length);
+  const after = turnText.slice(at + 2 + text.length);
   if (after !== "" && !after.startsWith("\n\n")) return null;
-  return { before: turnText.slice(0, at), section: delivered, after };
+  return { before: turnText.slice(0, at), after };
 }
 
 // ---------------------------------------------------------------------------------------------

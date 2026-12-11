@@ -46,8 +46,10 @@ test("an owed announcement opens the picker past an opt-out, once per document",
 });
 
 test("the residents tour is announced to a profile that predates it, and only once", () => {
-  assert.deepEqual([...ANNOUNCED_TOURS], ["residents"]);
-  const available = TOUR_ENTRIES.map((entry) => entry.id);
+  assert.deepEqual([...ANNOUNCED_TOURS], ["residents", "voice-practice"]);
+  // Voice practice, the newer announcement, is covered in voice-practice.test.ts; here it is
+  // already announced, which leaves residents as the one owed.
+  const available = TOUR_ENTRIES.map((entry) => entry.id).filter((id) => id !== "voice-practice");
   // Upgraded: owed. Fresh, or already announced: nothing.
   assert.equal(pendingTourAnnouncement([], available), "residents");
   assert.equal(pendingTourAnnouncement(["residents"], available), null);
@@ -55,8 +57,8 @@ test("the residents tour is announced to a profile that predates it, and only on
   // A tour the catalog cannot draw is never announced.
   assert.equal(pendingTourAnnouncement([], available.filter((id) => id !== "residents")), null);
   // Recording keeps ids this build does not know and adds each announced tour exactly once.
-  assert.deepEqual(recordTourAnnouncements([]), ["residents"]);
-  assert.deepEqual(recordTourAnnouncements(["from-a-newer-build", "residents"]), [
+  assert.deepEqual(recordTourAnnouncements([]), ["residents", "voice-practice"]);
+  assert.deepEqual(recordTourAnnouncements(["from-a-newer-build", "residents"], available), [
     "from-a-newer-build",
     "residents",
   ]);

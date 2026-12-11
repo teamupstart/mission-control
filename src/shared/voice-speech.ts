@@ -18,8 +18,17 @@ export const SpeechHelloSchema = z.object({
 });
 type Entry = { id: string; name: string; detail: string };
 export interface VoiceSpeechCatalog { neural: Entry[]; system: Entry[] }
+/**
+ * What a spoken line is for. `ask` asks a routing question, `audition` plays a sample,
+ * `announcement` is a session's or resident's own line, `confirmation` says who a voice focus
+ * opened, and `reply` replays a stored inbox Reply on the operator's Play. All but `announcement`
+ * and `reply` use Mission Control's own voice at interactive priority; those two speak in the
+ * speaker's own voice. Append-only: a recovered hold names its purpose.
+ */
+export const VOICE_SPEECH_PURPOSES = ["ask", "audition", "announcement", "confirmation", "reply"] as const;
+export type VoiceSpeechPurpose = (typeof VOICE_SPEECH_PURPOSES)[number];
 export interface VoiceSpeechJob {
-  id: string; purpose: "ask" | "audition" | "announcement"; text: string; voice: VoiceSpeechVoice | null; cardId: string | null;
+  id: string; purpose: VoiceSpeechPurpose; text: string; voice: VoiceSpeechVoice | null; cardId: string | null;
   state: "preparing" | "ready" | "speaking" | "stopping" | "finished" | "stopped" | "failed" | "timed-out";
   durationMs: number | null; holder: string | null;
 }
@@ -56,4 +65,15 @@ export function askSentence(names: readonly string[]): string | null {
 
 export function askAloudPossible(config: VoiceConfig, state: VoiceState): boolean {
   return config.whenUnsure === "ask" && state.mode === "listening" && state.capabilities["speech-output"]?.available === true;
+}
+
+/**
+ * Whether a voice focus may say who it focused: "Say who you focused" and Speak replies aloud on,
+ * a listener that can play speech, and a mode that is listening or waiting for the talk key, so
+ * not muted, auto-muted or holding the key, with no call detected. A focus decided at a
+ * push-to-talk release therefore speaks after the release.
+ */
+export function focusLinePossible(config: VoiceConfig, state: VoiceState, callActive: boolean): boolean {
+  return config.focusSpoken && config.speech.playback && !callActive &&
+    (state.mode === "listening" || state.mode === "waiting-for-key") && state.capabilities["speech-output"]?.available === true;
 }

@@ -32,6 +32,7 @@ process.env.CLAUDE_SKILLS_DIR = claudeSkills;
 process.env.CLAUDE_SETTINGS_PATH = claudeSettings;
 process.env.CODEX_SKILLS_DIR = join(home, "codex-skills");
 process.env.PI_SKILLS_DIR = join(home, "pi-skills");
+process.env.GEMINI_SKILLS_DIR = join(home, "gemini-skills");
 let handleRequest: (request: Request) => Response | Promise<Response> = () => new Response(null, { status: 503 });
 const server = serve({ hostname: "127.0.0.1", port: 0, fetch: request => handleRequest(request) });
 await new Promise<void>(resolve => server.listening ? resolve() : server.once("listening", resolve));
@@ -339,8 +340,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
+      // Changes only when a tool is added to or removed from the stdio surface (last: set_schedule_enabled and archive_schedule).
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "a7b576876d68f5b0844dc22a7055e878be53e6bb47e2cb96b4f8fcea9ebee2b0");
+        "4b78e196a96eb845c100c3ab74dfa8384180bb151547ddd44e6fdc6f9d4012c1");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -473,8 +475,32 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await call(claude, { ...get, key: "pipelines.launchRuntime" }, "unknown_key");
   });
 
+  await t.test("the Replies settings are offered with their preview; sessions can find and read them but never write them", async () => {
+    const keys = ["voice.spokenReplies.replyFiling", "voice.spokenReplies.replyScope", "voice.spokenReplies.replyRetentionDays"] as const;
+    const writes = { "voice.spokenReplies.replyFiling": "always", "voice.spokenReplies.replyScope": "all", "voice.spokenReplies.replyRetentionDays": 30 } as const;
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+    try {
+      for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
+      const found = await call(claude, { operation: "find", query: "replies in the inbox" }) as { matches: Array<{ key: string }> };
+      for (const key of keys) assert.ok(found.matches.some(match => match.key === key), key);
+      const before = getVoiceConfig().spokenReplies;
+      for (const key of keys) {
+        const read = await call(claude, { ...get, key }) as { value: unknown };
+        assert.equal(read.value, before[key.slice("voice.spokenReplies.".length) as keyof typeof before], key);
+        // What reply text is stored, and for how long, is the operator's: refused and nothing written.
+        await call(claude, { ...set, key, value: writes[key] }, "protected", "Manage this setting in Settings > Voice.");
+      }
+      assert.deepEqual(getVoiceConfig().spokenReplies, before);
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    }
+  });
+
   await t.test("spoken inbox switches are offered with their preview, and only the operator can make titles audible again", async () => {
-    const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
+    const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements", "voice.spokenReplies.sayCallSign", "voice.spokenReplies.holdDuringCalls"];
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
     for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
@@ -488,12 +514,39 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key: "voice.spokenReplies.privateAnnouncements", value: false }, "protected",
         "Manage this setting in Settings > Voice.");
       assert.deepEqual(getVoiceConfig().spokenReplies, { ...before, reports: false, privateAnnouncements: true });
+      // A call sign names the speaker, never an item's contents, so a session may turn it either way.
+      await call(claude, { ...set, key: "voice.spokenReplies.sayCallSign", value: true });
+      assert.equal(getVoiceConfig().spokenReplies.sayCallSign, true);
+      await call(claude, { ...set, key: "voice.spokenReplies.sayCallSign", value: false });
+      // Holding lines during calls stores their words: a session may turn it off, never back on.
+      await call(claude, { ...set, key: "voice.spokenReplies.holdDuringCalls", value: false });
+      assert.equal(getVoiceConfig().spokenReplies.holdDuringCalls, false);
+      await call(claude, { ...set, key: "voice.spokenReplies.holdDuringCalls", value: true }, "protected",
+        "Manage this setting in Settings > Voice.");
+      assert.equal(getVoiceConfig().spokenReplies.holdDuringCalls, false, "the refused write changed nothing");
+      setVoiceConfig({ spokenReplies: { holdDuringCalls: true } });
       // The operator's own write (the dashboard's config owner) can.
       setVoiceConfig({ spokenReplies: { privateAnnouncements: false } });
       await setPreference("voice.spokenReplies.reports", true);
       assert.deepEqual(getVoiceConfig().spokenReplies, before);
     } finally {
       applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    }
+  });
+
+  await t.test("a session can turn the heard log off, and only the operator can turn it back on", async () => {
+    const before = getVoiceConfig();
+    assert.equal(before.heardLog, true);
+    try {
+      const read = await call(claude, { ...get, key: "voice.heardLog" });
+      assert.ok(read.ok && read.operation === "get");
+      await call(claude, { ...set, key: "voice.heardLog", value: false });
+      assert.equal(getVoiceConfig().heardLog, false);
+      // Keeping ambient speech is the operator's choice: refused for a session, nothing written.
+      await call(claude, { ...set, key: "voice.heardLog", value: true }, "protected", "Manage this setting in Settings > Voice.");
+      assert.deepEqual(getVoiceConfig(), { ...before, heardLog: false });
+    } finally {
+      setVoiceConfig({ heardLog: true });
     }
   });
 
@@ -737,7 +790,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.equal((await write({ ...patch, retentionConfirmation: { mode: workflowHistoryMode(), current: latest, proposed: before } })).status, 200);
     assert.deepEqual(getWorkflowPolicy().retention, before);
     for (const [key, destination] of [
-      ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"],
+      ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"], ["workflows.autoTrustRepos", "Workflows"],
       ["reports.muted", "Reports"], ["settings.restore", "Restore"], ["telemetry.user", "Telemetry"],
     ]) {
       await call(claude, { ...get, key }, "protected", `Manage this setting in Settings > ${destination}.`);
@@ -990,7 +1043,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   await t.test("launcher prompt and startup tours persist through their owners", async t => {
     const offer = () => shouldOfferLauncher({
       registration: { source: "startup", entrypoint: "cli", interactive: true, beforeFirstPrompt: true, launcherDisabled: false },
-      alreadyOffered: false, promptSetting: launcherPromptSetting(), registeredHomeSession: true,
+      alreadyOffered: false, promptSetting: launcherPromptSetting(), registeredHomeSession: true, menuEnabled: false,
     });
     assert.equal(offer(), true);
     await setPreference("dispatch.launcher.prompt", false);

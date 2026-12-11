@@ -20,14 +20,18 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
     "POST /api/sessions/:id/focus": "404 {\"error\":\"no such session\"}",
     "PUT /api/terminals/config": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"custom\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"empty config update\\\"\\n  }\\n]\"}",
   };
-  const current = Object.fromEntries(Object.entries(oracle).filter(([key]) => /focus|terminal/i.test(key) && !key.includes("/dispatch/")));
+  // A voice focus ("focus Steve") shares only the word: its request routes are voice routes, gated
+  // by the `voice` flag, and the digest below records them. They are not the terminal Focus feature.
+  const current = Object.fromEntries(Object.entries(oracle).filter(([key]) => /focus|terminal/i.test(key) && !key.includes("/dispatch/")
+    && !key.includes("/api/voice/focus-requests/")));
   assert.deepEqual(current, recorded);
 });
 
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  assert.equal(dispatch.length, 14);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent.
+  assert.equal(dispatch.length, 17);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -93,6 +97,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Repository Index and Task Sources views carry config revisions for conditional writes.
   // A Task Sources replacement without a revision now answers 400.
   // PATCH /api/pipelines/config accepts only the Engineer runtime.
+  // GET and PUT /api/workflows/config report `autoTrustRepos: true`, the auto-trust setting's default.
   // Shaper sign-in adds POST /api/shaping/sign-in, POST /api/shaping/sign-out and
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
   // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
@@ -121,12 +126,51 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // JSON request with 403.
   // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
   // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
+  // The heard log adds DELETE /api/voice/heard/log, which answers 404 with Voice off.
+  // Achievements add GET /api/achievements, which answers 404 with `achievements` off, and
+  // GET /api/ui/config's default body gains `achievementsEnabled: true` and `achievementsChime: true`.
+  // The tour window adds POST /api/achievements/tour, which answers 404 with `achievements` off.
+  // Celebrations add POST /api/achievements/batches/:id/ack and POST /api/achievements/digest/ack,
+  // which answer 404 with `achievements` off.
+  // Gemini Phase 1 adds `gemini` defaults to GET /api/foreman/config, GET /api/harnesses/advisor,
+  // and GET /api/harnesses/config, and lists `gemini-cli` in POST /api/setup/install's schema error.
+  // Gemini Phase 2 makes the embedded runtime Gemini's default: GET /api/harnesses/config's
+  // default body reports `sessionRuntime.gemini: "sdk"` (no new route).
+  // Gemini Phase 4 adds `geminiTransport` to GET /api/llm/config and GET /api/llm/status, an
+  // `available` flag and the Gemini row to the status's `runners`, and lists `gemini` in
+  // POST /api/foreman/planner/health's runner enum error (no new route).
+  // Voice focus adds POST /api/voice/focus-requests/:id/claim and /complete, which answer 404 with Voice off.
+  // Gemini Phase 3 lists `gemini-mcp-trust` in POST /api/setup/install's and
+  // POST /api/setup/service's schema errors (no new route).
+  // Leftover checkouts add GET /api/worktrees/leftovers, which answers 404 with
+  // `leftover-checkouts` off.
+  // The outcome ledger adds GET /api/outcomes, GET /api/outcomes/:id and GET /api/lessons, which
+  // answer 404 with `outcome-ledger` off.
+  // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
+  // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // Recurring missions add GET /api/schedules/archived, POST /api/schedules/:id/{unarchive,delete}
+  // and the MCP-token aliases POST /mcp/schedules/:id/{set-enabled,archive}.
+  // Voice practice adds POST /api/tours/voice-practice/start and POST /api/voice/practice/utterance,
+  // which answer 404 with Voice off, and POST /api/tours/voice-practice/stop, which is not gated;
+  // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
+  // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
+  // schema error (no new route).
+  // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
+  // POST /voice/listener/dropped, which answer 404 with Voice off.
+  // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
+  // `editable-intent` off.
+  // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
+  // which answer 404 with Voice off.
+  // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
+  // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
+  // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
+  // GET /api/ui/config's default body adds the `replies` inbox category, on.
   // Deferred workflow criteria add the run's read and move routes, its proof approval route and
   // the task's decision read. The move answers 404 with the preview off once the operator check passes.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 529);
+  assert.equal(others.length, 566);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f2afff6ae2039632fa1e2fe8c4099ce280ee2ec8dae3a417567b621433a2e5ea");
+    "3066de439c3f9eb24841767c290d7d2d44689d45b8c1d1e912ca83519312101f");
 });
 
 function sourceFiles(dir: string): string[] {

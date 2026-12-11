@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import { test, expect } from "../fixtures/test.ts";
-import { beListener, enableVoice, reportVoiceHold, voiceToken } from "../fixtures/voice.ts";
+import { beListener, enableVoice, listenerDirective, reportVoiceHold, voiceToken } from "../fixtures/voice.ts";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -20,6 +20,8 @@ test("Push-to-talk indicators show hold and release guidance with or without the
     await page.getByRole("combobox", { name: "Listening mode" }).selectOption("push-to-talk");
     await expect(page.getByRole("checkbox", { name: "Auto-mute on calls" })).toBeDisabled();
     const { state } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();
+    // A real listener polls its directive right after its hello; without one no hold can capture.
+    await listenerDirective(daemon);
     await page.goto(daemon.baseURL);
     const indicator = page.locator(".app > .vi-floating");
     const report = (held: boolean) => reportVoiceHold(daemon, state, held);

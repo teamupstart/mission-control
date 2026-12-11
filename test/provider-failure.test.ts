@@ -53,6 +53,7 @@ test("capacity wording from each harness is recognized, and account limits are n
     "Opus is experiencing high load, please use /model to switch to Sonnet",
     'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
     "Server is temporarily limiting requests (not your usage limit)",
+    "RESOURCE_EXHAUSTED: model is overloaded, try again shortly",
   ]) {
     assert.equal(isProviderCapacityMessage(message), true, message);
   }
@@ -62,7 +63,33 @@ test("capacity wording from each harness is recognized, and account limits are n
     "HTTP 429 from provider",
     "Invalid API key",
     "prompt is too long",
+    "RESOURCE_EXHAUSTED: Quota exceeded for quota metric 'generativelanguage.googleapis.com/generate_content_free_tier_requests'",
+    "RESOURCE_EXHAUSTED: Quota exceeded for metric 'generativelanguage.googleapis.com/generate_content_free_tier_requests'",
+    "RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.",
+    "RESOURCE_EXHAUSTED: daily quota limit reached",
   ]) {
     assert.equal(isProviderCapacityMessage(message), false, message);
+  }
+});
+
+test("Gemini authentication, persistent quota, and transient per-minute rate limits classify cleanly", () => {
+  assert.equal(new ProviderFailure("API_KEY_INVALID: API key not valid").kind, "authentication");
+  assert.equal(new ProviderFailure("UNAUTHENTICATED: request missing valid credentials").kind, "authentication");
+  assert.equal(new ProviderFailure("auth error", "API_KEY_INVALID").kind, "authentication");
+  assert.equal(isTokenExhaustion("The input token count (1200000) exceeds the maximum number of tokens allowed (1048576)."), true);
+  assert.equal(isTokenExhaustion("You exceeded your current quota, please check your plan and billing details."), true);
+  assert.equal(isTokenExhaustion("RESOURCE_EXHAUSTED: daily quota limit reached"), true);
+  assert.equal(isTokenExhaustion("RESOURCE_EXHAUSTED: billing limit reached"), true);
+
+  // Per-minute RPM/TPM quota metric errors are transient and must stay retryable rather than
+  // immediately blocking as token exhaustion or masquerading as model overload capacity.
+  for (const transient of [
+    "Quota exceeded for quota metric 'requests'",
+    "Quota exceeded for metric 'generativelanguage.googleapis.com/generate_content_free_tier_requests'",
+    "RESOURCE_EXHAUSTED: Quota exceeded for quota metric 'Generate Content API requests per minute'",
+  ]) {
+    assert.equal(isTokenExhaustion(transient), false, transient);
+    assert.equal(new ProviderFailure(transient).kind, "retryable", transient);
+    assert.equal(isProviderCapacityMessage(transient), false, transient);
   }
 });

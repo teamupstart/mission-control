@@ -17,7 +17,7 @@ import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
 import type { InspectorBranchActivity } from "../inspector/github.ts";
 import { CodeRabbitCommandSchema, CodeRabbitTuningSchema, CodeRabbitComparisonSchema } from "@shared/protocol.ts";
-import { defaultWorkflowCommandMaxRuns, type CodeRabbitComparison } from "@shared/workflow.ts";
+import { PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, type CodeRabbitComparison } from "@shared/workflow.ts";
 import { runtimeTransferConnects, runtimeTransferPredecessors, transferBinding, transferForNote, type TransferBinding } from "../session-transfers/store.ts";
 import { publishWorkflowMutation, type WorkflowMutation } from "./mutations.ts";
 import { type RecoverStaleInspectorGrant, WorkflowPersonaReviewInputSchema } from "@shared/protocol.ts";
@@ -555,6 +555,18 @@ function runLifecycleRecord(run: WorkflowRunMetadata): {
  * produced. Silently rewriting it would persist a run its author did not mean, in a phase
  * nobody would think to look for.
  */
+/**
+ * The lifecycle table refused a state a writer tried to persist. Typed so a caller can turn
+ * exactly this rejection into a refusal and let every other store failure (disk, constraint,
+ * corruption) reach the server error handler as the server fault it is.
+ */
+export class WorkflowRunLifecycleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowRunLifecycleError";
+  }
+}
+
 function assertRunLifecycle(
   id: string,
   status: WorkflowRun["status"],
@@ -563,7 +575,7 @@ function assertRunLifecycle(
 ): void {
   const violation = workflowRunLifecycleViolation({ status, phase, gateState });
   if (violation) {
-    throw new Error(`Workflow run ${id} cannot be persisted as ${status}/${phase}: ${violation}`);
+    throw new WorkflowRunLifecycleError(`Workflow run ${id} cannot be persisted as ${status}/${phase}: ${violation}`);
   }
 }
 
@@ -6183,6 +6195,7 @@ export class WorkflowStore {
           bindingHasOtherRun: Boolean(row.binding_has_other_run),
           recoverableInspectorFeedback: this.recoverableInspectorFeedback(run) !== null,
           recoverableSessionAction: this.recoverableLostSessionAction(run) !== null,
+          redeliverableSessionAction: this.recoverableRefusedSessionAction(run) !== null,
         }),
         // `MAX(s.round)` and never a count of submissions: a repair round may now hold
         // several evidence segments, so counting rows would inflate the number the repair
@@ -10422,6 +10435,87 @@ export class WorkflowStore {
     });
   }
 
+  /** The refused session-action packet a blocked run may send again on operator authority, or null.
+   * A refusal proves nothing was typed, so one more send of the same row cannot deliver it twice. */
+  recoverableRefusedSessionAction(
+    run: WorkflowRunMetadata,
+  ): { attempt: WorkflowNodeAttempt; delivery: WorkflowDelivery } | null {
+    if (run.status !== "blocked") return null;
+    if (!["session_action_blocked", "delivery_refused", "delivery_blocked"].includes(run.currentPhase)) return null;
+    const detail = run.gateState && !Array.isArray(run.gateState) && typeof run.gateState === "object"
+      ? run.gateState : null;
+    const submission = this.latestSubmissionIdentity(run.id);
+    const binding = this.getBinding(run.bindingId);
+    // Only Live sends a re-armed packet; Preview offers no send to answer with.
+    if (!submission || binding?.state !== "active" || !binding.sessionId || binding.deliveryMode !== "live") return null;
+    for (const attempt of this.listAttempts(submission.id)) {
+      if (!attempt.sessionAction || this.latestAttemptForNode(submission.id, attempt.nodeId)?.id !== attempt.id) continue;
+      const parsed = SessionActionAttemptStateSchema.safeParse(attempt.output);
+      if (!parsed.success || !parsed.data.deliveryId) continue;
+      const blockedByRefusal = attempt.state === "error" && parsed.data.blocked?.code === "delivery_refused";
+      if (attempt.state !== "waiting" && !blockedByRefusal) continue;
+      if (run.currentPhase === "session_action_blocked"
+        ? detail?.attemptId !== attempt.id || detail.code !== "delivery_refused"
+        : typeof detail?.deliveryId === "string" && detail.deliveryId !== parsed.data.deliveryId) continue;
+      const delivery = this.getDelivery(parsed.data.deliveryId);
+      if (delivery?.state !== "refused" || delivery.nodeAttemptId !== attempt.id) continue;
+      // The prepared packet's skill prefix no longer matches its library: these bytes can never send.
+      if (delivery.error === "required_skill_invocation_stale") continue;
+      if (delivery.sessionId !== binding.sessionId || delivery.noteKey !== binding.noteKey) continue;
+      if (this.listDeliveriesForAttempt(attempt.id).some((other) => other.id !== delivery.id
+        && ["prepared", "sending", "delivered", "uncertain"].includes(other.state))) continue;
+      return { attempt, delivery };
+    }
+    return null;
+  }
+
+  /** Return a refused action to `awaiting_send` and its same packet row to `prepared`, in one
+   * transaction, so a stop right after it leaves a packet startup recovery offers exactly once. */
+  rearmRefusedSessionAction(input: {
+    runId: string;
+    deliveryId: string;
+    requestId: string | null;
+    now: number;
+  }): { attempt: WorkflowNodeAttempt; delivery: WorkflowDelivery } | null {
+    return this.mutate(() => {
+      const run = this.getRun(input.runId);
+      const found = run ? this.recoverableRefusedSessionAction(run) : null;
+      if (!run || !found || found.delivery.id !== input.deliveryId) return null;
+      const state = SessionActionAttemptStateSchema.parse(found.attempt.output);
+      const reopened = this.db.prepare(
+        `UPDATE workflow_node_attempts
+            SET state = 'waiting', error = NULL, finished_at = NULL, output_json = ?, updated_at = ?
+          WHERE id = ? AND state IN ('waiting', 'error')`,
+      ).run(JSON.stringify({
+        ...state, wait: "awaiting_send", anchor: null, blocked: null, sessionMissingSince: null,
+      } satisfies SessionActionAttemptState), input.now, found.attempt.id);
+      const prepared = this.db.prepare(
+        `UPDATE workflow_deliveries SET state = 'prepared', error = NULL, updated_at = ?
+          WHERE id = ? AND state = 'refused'`,
+      ).run(input.now, found.delivery.id);
+      if (Number(reopened.changes) !== 1 || Number(prepared.changes) !== 1) {
+        throw new Error("A refused session action changed while it was being re-armed");
+      }
+      this.setRunState(run.id, "waiting_for_action", "session_action", {
+        nodeId: found.attempt.nodeId,
+        attemptId: found.attempt.id,
+        deliveryId: found.delivery.id,
+        ...(found.attempt.sessionAction ? { action: found.attempt.sessionAction.name } : {}),
+      }, input.now);
+      this.appendEvent(run.id, "session_action_redelivery_armed", {
+        attemptId: found.attempt.id,
+        nodeId: found.attempt.nodeId,
+        deliveryId: found.delivery.id,
+        priorError: found.delivery.error,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+      }, input.now);
+      return { attempt: this.mustAttempt(found.attempt.id), delivery: this.mustDelivery(found.delivery.id) };
+    }, (result) => result ? [
+      { kind: "attempt", id: result.attempt.id, now: input.now },
+      { kind: "delivery", id: result.delivery.id, now: input.now },
+    ] : null);
+  }
+
   private mustAttempt(id: string): WorkflowNodeAttempt {
     const attempt = this.getAttempt(id);
     if (!attempt) throw new Error(`Workflow attempt ${id} is missing`);
@@ -10823,6 +10917,7 @@ export class WorkflowStore {
     input: {
       verdict: WorkflowJson;
       output: WorkflowJson;
+      error?: string;
       receipts: Array<{ edgeId: string; payload: WorkflowJson }>;
     },
     now = Date.now(),
@@ -10832,7 +10927,7 @@ export class WorkflowStore {
         state: "completed",
         verdict: input.verdict,
         output: input.output,
-        error: null,
+        error: input.error ?? null,
       }, now);
       for (const receipt of input.receipts) {
         this.addReceipt(
@@ -11750,6 +11845,16 @@ export class WorkflowStore {
       ? null : { firstFailureAt: row.first_failure_at, failures: row.failures };
   }
 
+  /** Older turn-limit calls recorded only their code. */
+  lastPersonaTurnLimit(operationId: string): { diagnostic: string | null } | null {
+    const row = this.db.prepare(`SELECT a.error AS diagnostic FROM workflow_llm_calls c
+      JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
+      WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
+        AND c.error_code = ? ORDER BY c.started_at DESC, c.rowid DESC LIMIT 1`)
+      .get(operationId, PERSONA_TURN_LIMIT) as { diagnostic: string | null } | undefined;
+    return row ?? null;
+  }
+
   lastPersonaCallErrorCode(attemptId: string): string | null {
     const row = this.db.prepare(`SELECT error_code FROM workflow_llm_calls
       WHERE node_attempt_id = ? AND purpose = 'persona_review'
@@ -12479,6 +12584,7 @@ export class WorkflowStore {
     outputBytes: number,
     errorCode: string | null,
     now = Date.now(),
+    turnLimitDiagnostic?: string,
   ): void {
     return this.mutate(() => {
       const updated = this.db.prepare(
@@ -12486,10 +12592,11 @@ export class WorkflowStore {
             SET state = ?, finished_at = ?, duration_ms = ? - started_at,
                 output_bytes = ?, error_code = ?
           WHERE id = ? AND state = 'running'
-          RETURNING run_id, submission_id, runner_id, model_id, duration_ms`,
+          RETURNING run_id, submission_id, node_attempt_id, runner_id, model_id, duration_ms`,
       ).get(state, now, now, outputBytes, errorCode, id) as {
         run_id: string;
         submission_id: string;
+        node_attempt_id: string | null;
         runner_id: string;
         model_id: string;
         duration_ms: number;
@@ -12498,6 +12605,11 @@ export class WorkflowStore {
       // still unwinding. Do not log the later callback as if it replaced that durable
       // outcome.
       if (!updated) return;
+      if (errorCode === PERSONA_TURN_LIMIT && turnLimitDiagnostic) {
+        // Settle the call and save its cause together, before a restart can split them.
+        this.db.prepare("UPDATE workflow_node_attempts SET error = ? WHERE id = ? AND state = 'running'")
+          .run(turnLimitDiagnostic.slice(0, 500), updated.node_attempt_id);
+      }
       workflowLog(state === "succeeded" ? "info" : "warn", {
         run: updated.run_id,
         submission: updated.submission_id,

@@ -597,6 +597,19 @@ const GIT_WORKTREE_REMOVE_TIMEOUT_MS = 60_000;
 /** Reading the worktree list and the common directory is quick. */
 const GIT_WORKTREE_READ_TIMEOUT_MS = 30_000;
 
+// Git does not lock .git/worktrees: `worktree add` and `list` die on a registration another call is
+// creating or removing. So this daemon touches one repository's registrations one call at a time.
+const registrationQueues = new Map<string, Promise<void>>();
+
+export function withRegistrationLock<T>(repoRoot: string, operation: () => Promise<T>): Promise<T> {
+  const key = canonicalWorktreePath(repoRoot);
+  const result = (registrationQueues.get(key) ?? Promise.resolve()).then(operation);
+  const settled = result.then(() => {}, () => {});
+  registrationQueues.set(key, settled);
+  void settled.then(() => { if (registrationQueues.get(key) === settled) registrationQueues.delete(key); });
+  return result;
+}
+
 /**
  * A one-attempt detached Git worktree, used only after native policy is disabled or the
  * allocator positively refuses an acquisition.
@@ -624,7 +637,11 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
 
   private readonly execute: typeof run;
 
-  async acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
+  acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
+    return withRegistrationLock(input.repoRoot, () => this.addTree(input));
+  }
+
+  private async addTree(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
     mkdirSync(CHECK_WORKTREES_DIR, { recursive: true });
     const path = join(CHECK_WORKTREES_DIR, input.attemptId);
     if (existsSync(path)) {
@@ -679,7 +696,11 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     await verifyHeadIs(input.path, input.baseSha);
   }
 
-  async ownership(ref: CheckTreeRef): Promise<CheckTreeOwnership> {
+  ownership(ref: CheckTreeRef): Promise<CheckTreeOwnership> {
+    return withRegistrationLock(ref.repoRoot, () => this.readOwnership(ref));
+  }
+
+  private async readOwnership(ref: CheckTreeRef): Promise<CheckTreeOwnership> {
     // Before the first git read of any pass: a pre-identity remnant standing without its
     // `.git` is protected from here on, so a pointer that appears while git is consulted can
     // never route it to git's removal.
@@ -780,7 +801,11 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     }
   }
 
-  async handBack(ref: CheckTreeRef): Promise<RunResult> {
+  handBack(ref: CheckTreeRef): Promise<RunResult> {
+    return withRegistrationLock(ref.repoRoot, () => this.removeTree(ref));
+  }
+
+  private async removeTree(ref: CheckTreeRef): Promise<RunResult> {
     const cleared = await clearInterruptedRemoval(
       ref.repoRoot,
       ref.leasePath,
@@ -818,10 +843,8 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     return this.remove(ref.repoRoot, ref.leasePath);
   }
 
-  /**
-   * There is no cross-process pool to serialise against. Git takes its own repository locks,
-   * and the manager's `busy` set provides the in-process single-flight this lifecycle needs.
-   */
+  // Free on purpose: it spans pinning and dependency claims. Registration work is serialised
+  // inside `acquire`, `ownership` and `handBack`; the manager's `busy` set guards each attempt.
   withLock<T>(_repoRoot: string, fn: () => Promise<T>): Promise<T> {
     return fn();
   }
@@ -2222,22 +2245,42 @@ export class CheckLeaseManager {
    * to someone else, terminating their processes and hard-resetting their work.
    */
   async releaseForAttempt(attemptId: string): Promise<CheckLeaseRelease> {
+    if (!this.liveRow(attemptId)) return this.releaseClaimed(attemptId);
+    if (this.busy.has(attemptId)) {
+      // Another pass is resolving this row, so the claim is not ours to take or drop. Ownership
+      // still goes, as on every exit, so reclamation can pick the row up if that pass keeps it.
+      this.owned.delete(attemptId);
+      return { outcome: "retry", reason: "another pass is already resolving this check lease" };
+    }
+    this.busy.add(attemptId);
+    try {
+      return await this.releaseClaimed(attemptId);
+    } finally {
+      this.busy.delete(attemptId);
+    }
+  }
+
+  private liveRow(attemptId: string): CheckLeaseRow | null {
     const row = this.store.get(attemptId);
+    return row && LIVE_STATES.includes(row.cleanupState) ? row : null;
+  }
+
+  /** `releaseForAttempt` for a caller that already holds this attempt's `busy` claim. */
+  private async releaseClaimed(attemptId: string): Promise<CheckLeaseRelease> {
+    const row = this.liveRow(attemptId);
     // No row, or an already-terminal one: the prior return is accounted for. Complete
     // cleanup without invoking the recorded provider, because there is nothing left to return
     // and a return issued on a hunch is exactly the destructive mistake above.
-    if (!row || !LIVE_STATES.includes(row.cleanupState)) {
-      this.forget(attemptId, row?.leasePath ?? null);
+    if (!row) {
+      this.forget(attemptId, this.store.get(attemptId)?.leasePath ?? null);
       return { outcome: "returned" };
     }
-    this.busy.add(attemptId);
     try {
       // From the ROW, never from a fresh probe of this machine - see `providerFor`. Inside the
       // try so a refusal still drops this process's claim on the way out.
       const provider = this.providerFor(row);
       return await provider.withLock(row.repoRoot, () => this.resolveLocked(row, provider));
     } finally {
-      this.busy.delete(attemptId);
       this.owned.delete(attemptId);
     }
   }
@@ -2362,8 +2405,9 @@ export class CheckLeaseManager {
    * Restore the pins durable rows imply, then resolve each row by whichever question it
    * actually needs answered.
    *
-   * This completes before new checks may start, the same ordering rule that makes embedded
-   * sessions restore before the discovery poller starts.
+   * The pins are live before the first await, and every row is already durable, so its tree
+   * stays its own while this runs. The caller may leave the rest running: releasing a tree can
+   * take minutes.
    */
   async reconcileOnStartup(recovery: CheckGroupRecovery = refusingGroupRecovery): Promise<void> {
     const rows = this.store.listLive();
@@ -2399,16 +2443,24 @@ export class CheckLeaseManager {
    *    `not-empty` and `unknown` keep the row and the pin for a later pass.
    */
   private async resolveRecovered(row: CheckLeaseRow, recovery: CheckGroupRecovery): Promise<void> {
-    if (row.cleanupState === "returning") {
-      await this.releaseForAttempt(row.attemptId);
-      return;
-    }
-    if (row.supervisorPid === NO_SUPERVISOR_PID && row.supervisorStartTicks === NO_SUPERVISOR_TICKS) {
-      await this.releaseForAttempt(row.attemptId);
-      return;
-    }
-    if ((await recovery(row.attemptId)) === "empty") {
-      await this.releaseForAttempt(row.attemptId);
+    // Claimed before the group question: startup reconciliation runs un-awaited, so maintenance or
+    // an operator recovery can reach this row mid-flight, and two returns can undo `returned`.
+    if (this.busy.has(row.attemptId)) return;
+    this.busy.add(row.attemptId);
+    try {
+      if (row.cleanupState === "returning") {
+        await this.releaseClaimed(row.attemptId);
+        return;
+      }
+      if (row.supervisorPid === NO_SUPERVISOR_PID && row.supervisorStartTicks === NO_SUPERVISOR_TICKS) {
+        await this.releaseClaimed(row.attemptId);
+        return;
+      }
+      if ((await recovery(row.attemptId)) === "empty") {
+        await this.releaseClaimed(row.attemptId);
+      }
+    } finally {
+      this.busy.delete(row.attemptId);
     }
   }
 

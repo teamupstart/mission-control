@@ -8,12 +8,13 @@ import { envVar } from "@shared/harness-runtime.mjs";
 import { INSPECTOR_MODEL_ENV, inspectorEffortChoice, resolveInspectorModel } from "@shared/inspector.ts";
 import type { InspectorCall, ResolvedInspectorModel } from "@shared/inspector.ts";
 import { providerOwningModel } from "@shared/model.ts";
-import { isLlmRunnerId, resolveLlmEffort } from "@shared/llm.ts";
+import { honourStoredLlmRunner, resolveLlmEffort } from "@shared/llm.ts";
 import type { ResolvedLlmRunner } from "@shared/llm.ts";
 import { InspectorConfigSchema } from "@shared/protocol.ts";
 import type { InspectorConfig, InspectorConfigPatch } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { llmRunnerChoice } from "../llm/config.ts";
+import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
+import { codexProviderModelIds, ensureProviderModelCatalog } from "../harness/model-catalog-service.ts";
 
 // The Inspector's config: a schema-validated blob over the `app_config` KV, so a new
 // key needs no migration - Zod's defaults are applied on every read, and a blob written
@@ -88,7 +89,7 @@ export function inspectorModel(
   cfg: InspectorConfig = getInspectorConfig(),
   runner = inspectorRunner(cfg).id,
 ): ResolvedInspectorModel {
-  return resolveInspectorModel(cfg, envVar(INSPECTOR_MODEL_ENV), runner);
+  return resolveInspectorModel(cfg, envVar(INSPECTOR_MODEL_ENV), runner, codexProviderModelIds());
 }
 
 /**
@@ -107,6 +108,11 @@ export function inspectorExecution(
   const effort =
     resolveLlmEffort(runner.id, model.id, inspectorEffortChoice(cfg.effort, call)).level ?? undefined;
   return { runner, model, effort };
+}
+
+export async function liveInspectorExecution(cfg: InspectorConfig = getInspectorConfig(), call: InspectorCall = "review") {
+  await ensureProviderModelCatalog(inspectorRunner(cfg).id);
+  return inspectorExecution(cfg, call);
 }
 
 /**
@@ -128,8 +134,7 @@ export function inspectorExecution(
 export function inspectorRunner(cfg: InspectorConfig = getInspectorConfig()): ResolvedLlmRunner {
   const asked = cfg.runner?.trim() ?? "";
   if (!asked) return llmRunnerChoice();
-  if (isLlmRunnerId(asked)) return { id: asked, source: "config", unknown: null };
-  return { ...llmRunnerChoice(), unknown: asked };
+  return honourStoredLlmRunner(asked, "config", liveLlmRunnerAvailable, () => llmRunnerChoice());
 }
 export function inspectorCheckout(pr: Pick<InspectorPr, "cwd" | "repoRoot">): string | null {
   if (pr.cwd && existsSync(pr.cwd)) return pr.cwd;

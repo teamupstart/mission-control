@@ -1,9 +1,11 @@
 import { namedInboxCommand, spokenInboxAction } from "@shared/voice-inbox.ts";
-import { VoicePlanForms, formChoices, isFormChoice } from "./plan-forms.ts";
+import { cardFillText, choiceLike, VoicePlanForms, formChoices, isFormChoice, withoutRepeatedCallSign } from "./plan-forms.ts";
 import { addressedCards, focusedVoiceCard, planVoiceTarget, spokenOrdinal, VOICE_DASHBOARD_CONFIRM_MS, VOICE_INBOX_ACTION_TIMEOUT_MS, voiceFocusClockSkewMs, type VoiceAnswer } from "@shared/voice-answers.ts";
 import type { ReviewItem } from "@shared/types.ts";
-import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
+import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, verbChoice, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
 import {
+  fillerOnlyCapture,
+  messageAfterOpeningWord,
   routeUtterance,
   voiceCardCanExpire,
   type HeardEntry,
@@ -21,9 +23,14 @@ import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
-import { awaitingVoiceHold, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
+import { awaitingVoiceHold, heardCaptureMode, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
 import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type VoiceDecisionResult, type VoiceQuestion } from "@shared/voice-decide.ts";
 import type { VoiceDecider } from "./decide.ts";
+import type { HeardLogSink } from "./heard-log.ts";
+import type { HeardCaptureMode } from "@shared/voice-heard-log.ts";
+import { focusUnknownNameNotice, parseVoiceVerbCommand, voiceFocusedDetail, voiceVerbCommandCouldStart, VOICE_FOCUS_REQUEST_TIMEOUT_MS, type VoiceFocusParse, type VoiceFocusResult } from "@shared/voice-commands.ts";
+import { resendNoRecipientText, resendRefusalText, resendSource, VOICE_RESEND_WINDOW_OFF_MS, type HeardMessagePart, type HeardMessageOutcome,
+  type ResendSource, type VoiceCardResend, type VoiceHistoryStart } from "@shared/voice-resend.ts";
 
 type DeliveryResult = Exclude<VoiceDeliveryOutcome, "failed">
   | { outcome: "failed"; detail: string }
@@ -52,6 +59,11 @@ interface SeparatedCapture {
   expiresAtHostUs: number;
   /** Finished or cleared: a retry routes nothing. The parts and roster are released. */
   retired: boolean;
+  /** A typed voice practice line rather than speech: its parts are marked typed in Recently heard. */
+  typed?: boolean;
+  /** A typed line's practice agents (`practiceOwned`), and its capacity report: each part routes as the whole line does. */
+  practice?: ReadonlySet<string>;
+  onCapacity?: () => void;
   /** The routing attempt still running. A retry that overlaps it shares its result. */
   inFlight?: Promise<boolean>;
 }
@@ -99,19 +111,37 @@ const MAX_SPLIT_QUESTIONS = 8;
 const MAX_UNSURE_CARDS = 5;
 const MAX_CAPTURE_CLOCK_SKEW_MS = 1000;
 
+function messagePart(words: string, target: SpokenName | null | undefined, outcome: HeardMessageOutcome): HeardMessagePart {
+  return { words, recipient: target ? spokenNameLabel(target) : null, ...(target && { recipientKey: target.key }), outcome };
+}
+
 function recordMatchedName(entry: HeardEntry, target: SpokenName | null | undefined): void {
   entry.matchedName = target?.name ?? null;
+  if (target) entry.matchedKey = target.key;
+  else delete entry.matchedKey;
   if (target?.isReferenceName) entry.matchedReferenceName = true;
   else delete entry.matchedReferenceName;
 }
 
 export class RecentlyHeard {
   private entries: HeardEntry[] = [];
+  /**
+   * The heard log on disk, when the daemon keeps one. Each capture is inserted when recorded and
+   * its row rewritten by id: once its routing step has run, on every card change, and as it
+   * leaves this list.
+   */
+  log?: HeardLogSink;
   private readonly epoch = randomUUID();
   private revision = 0;
   private receipts = new Map<string, { revision: number; card: VoiceCard }>();
   get receiptCursor(): string { return this.epoch + ":" + this.revision; }
   recordCard(card: VoiceCard): void {
+    if (this.log) {
+      // Once this list lets the entry go the router may hold none either: the card carries its outcome.
+      const entry = this.entries.find(heard => heard.id === card.id);
+      if (entry) this.log.update(entry);
+      else this.log.updateOutcome(card.id, card.state, card.detail);
+    }
     this.receipts.delete(card.id);
     if (!voiceCardCanExpire(card)) return;
     this.receipts.set(card.id, { revision: ++this.revision, card });
@@ -124,14 +154,38 @@ export class RecentlyHeard {
     return [...this.receipts.values()].filter(entry => entry.revision > revision).map(entry => entry.card);
   }
   list(): readonly HeardEntry[] { return this.entries; }
-  record(entry: HeardEntry): void {
+  has(id: string): boolean { return this.entries.some(entry => entry.id === id); }
+  /** When the list last started empty, and why: the start of what a resend can reach. */
+  historyStart: VoiceHistoryStart = { at: Date.now(), reason: "daemon-start", messageSeen: false };
+  /** The router made `entry` a message entry. Once one has been in the list, an empty list of them means eviction. */
+  noteMessage(entry: HeardEntry): void {
+    if (this.entries.includes(entry)) this.historyStart.messageSeen = true;
+  }
+  /**
+   * Save an entry the router settled without a card under its own id: a footer answer sends none,
+   * and a corrected answer's card carries the correction's id.
+   */
+  save(entry: HeardEntry): void {
+    this.log?.update(entry);
+  }
+  record(entry: HeardEntry, mode?: HeardCaptureMode): void {
+    const log = this.log;
+    if (log) {
+      log.insert(entry, mode);
+      // The routing step that recorded the entry goes on to set its rule and matched name. Save
+      // them once this turn of the event loop is done, outside the timer queue card timers share.
+      setImmediate(() => log.update(entry)).unref();
+    }
     const index = this.entries.findIndex((existing) => existing.time <= entry.time);
     this.entries.splice(index < 0 ? this.entries.length : index, 0, entry);
-    if (this.entries.length > HISTORY_LIMIT) this.entries.pop();
+    // Leaving the list: save it as it last read, such as an answer settled without a card change.
+    const left = this.entries.length > HISTORY_LIMIT ? this.entries.pop() : undefined;
+    if (left) log?.update(left);
   }
-  clear(): void {
+  clear(reason: VoiceHistoryStart["reason"] = "cleared"): void {
     this.entries = [];
     this.receipts.clear();
+    this.historyStart = { at: Date.now(), reason, messageSeen: false };
   }
 }
 
@@ -184,7 +238,36 @@ interface OpenCard {
   commands?: VoiceSplitPoint["commands"];
   splitStops?: { delivery: CardDelivery; done: Promise<void> };
   timer?: ReturnType<typeof setTimeout>;
+  /** A "Focus which?" card: a pick focuses the agent and sends nothing. */
+  focusPick?: true;
 }
+
+/** A phrase a voice focus holds back from the field that heard it, until the window settles it. */
+interface FocusDictation { capture: string; target: string; text: string }
+
+/**
+ * One focus request on its way to a dashboard window. Until the window's claim succeeds the router
+ * owns `dictation`: a request that settles unclaimed types it into its field itself.
+ */
+interface FocusRequest {
+  id: string;
+  windowId: string;
+  entry: HeardEntry;
+  target: SpokenName;
+  bySound: boolean;
+  picked: boolean;
+  dictation?: FocusDictation;
+  claimed: boolean;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * What became of a typed voice practice line: routed, refused because voice is off, refused
+ * because it would act on a real agent's card, or refused because the voice cards are full.
+ */
+export type TypedPracticeResult = "accepted" | "off" | "not-practice" | "capacity";
+
+type FocusSettlement = VoiceFocusResult | "unconfirmed" | "replaced";
 
 type SpokenSettlement = "sent" | "cancelled" | Extract<DeliveryResult, { outcome: "failed" }>;
 
@@ -233,6 +316,24 @@ function splitPickOptions(firstKey: string, splits: VoiceSplitPoint[], prefix: s
     const id = counts.get(key) === 1 ? key : `split:${split.at}:${key}`;
     return [prefix + id, split];
   }));
+}
+
+/**
+ * Whether every agent a card involves is a voice practice agent (`practice` holds their roster
+ * keys). A typed practice line acts only on such cards, so it can never cancel, pick, correct,
+ * reply to, focus over or resend a real agent's message or question.
+ */
+function practiceOwned(card: VoiceCard, practice: ReadonlySet<string>): boolean {
+  const agents = [...card.parts.map(part => part.target), ...card.candidates.map(row => row.target)]
+    .filter((target): target is SpokenName => !!target);
+  return agents.length > 0 && agents.every(target => practice.has(target.key));
+}
+
+/** Whether a heard message is the practice agents' own: typed, or every part for a practice agent. */
+function practiceMessage(heard: HeardEntry, practice: ReadonlySet<string>): boolean {
+  if (heard.typed) return true;
+  const parts = heard.message?.parts ?? [];
+  return parts.length > 0 && parts.every(part => part.recipientKey !== undefined && practice.has(part.recipientKey));
 }
 
 function agentRow(target: SpokenName): VoiceCard["candidates"][number] {
@@ -299,6 +400,11 @@ export function resolveVoiceDecision(
 export class VoiceRouter {
   readonly forms = new VoicePlanForms();
   private readonly inboxRequests = new Map<string, { claimed: boolean; timer: NodeJS.Timeout; finish(result: InboxActionResult): void }>();
+  /**
+   * Live focus requests by id: at most one per dashboard window, and one more for a practice agent
+   * (`requestFocus`), so bounded by the connected windows.
+   */
+  private readonly focusRequests = new Map<string, FocusRequest>();
   readonly openCards = new VoiceOpenCards(() => {
     for (const item of this.open.values()) {
       if (!item.answer) continue;
@@ -379,6 +485,10 @@ export class VoiceRouter {
       separatorWord?: string | null;
       /** The `voice-prefix-recovery` preview: recover a call sign after a stray leading word or two. */
       prefixRecovery?: boolean;
+      /** The `voice-card-fill` preview: unnamed speech fills the focused question or plan card. */
+      cardFill?: boolean;
+      /** "Bring Mission Control forward": a voice focus may take focus from another app. */
+      focusBringsForward?: boolean;
     },
     private readonly window: () => VoiceConfig["cancelWindow"],
     private readonly deliverer: VoiceDeliverer,
@@ -386,10 +496,19 @@ export class VoiceRouter {
     private readonly decider: VoiceDecider = NO_DECIDER,
     private readonly hostNowUs: () => number = voiceHostTimeUs,
     private readonly questions?: VoiceQuestions,
-    private readonly speech?: { resolving?(): void; unsure(card: VoiceCard): void; stop(cardId: string): void },
+    private readonly speech?: { resolving?(): void; unsure(card: VoiceCard): void; stop(cardId: string): void;
+      /** A voice focus moved the view: say who, when that is on. */
+      focused?(target: SpokenName, background: boolean): void },
     private readonly onCancelWindowChange?: (open: boolean) => void,
     private readonly beginOnsetWindow?: (deadlineUs: number) => () => Promise<boolean> | undefined,
-  ) {}
+  ) {
+    // A window that has gone cannot claim. Its request settles now, not at its timer.
+    this.openCards.closed.add(windowId => {
+      for (const request of this.focusRequests.values()) {
+        if (request.windowId === windowId && !request.claimed) this.settleFocus(request, "unconfirmed");
+      }
+    });
+  }
 
   captureLimit(key: string): void {
     const id = randomUUID();
@@ -400,6 +519,19 @@ export class VoiceRouter {
     this.heard.record({ id, time: Date.now(), text: "", outcome: "ignored", matchedName: null,
       rule: "capture-limit", pauseMs: null, detail });
     this.publish({ id, state: "cancelled", reason: "capture-limit", detail, deadline: null, candidates: [], parts: [], openQuestions: 0 });
+  }
+
+  /**
+   * A push-to-talk message that will not be delivered: Recently heard keeps it, with its words when
+   * the listener had them, and a notice says why. `detail` is the reason, never the words.
+   */
+  notSent(detail: string, entry: { id?: string; time?: number; text?: string } = {}): void {
+    const id = entry.id ?? randomUUID();
+    const text = entry.text ?? "";
+    this.heard.record({ id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
+      rule: "not-sent", pauseMs: null, detail });
+    this.publish({ id, state: "cancelled", reason: "not-sent", detail, deadline: null, candidates: [],
+      parts: text ? [{ target: null, text }] : [], openQuestions: 0 });
   }
 
   private publish(card: VoiceCard): void {
@@ -519,7 +651,9 @@ export class VoiceRouter {
     if (!capture.field) this.releaseSpeechReservation(key);
     capture.field = field;
     capture.boundSequence = sequence;
-    if (preview !== undefined) this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
+    // A preview that could still become a focus command is not typed: the command may move the
+    // caret away, and its words would then be left in this field. Later words show at the final.
+    if (preview !== undefined && !voiceVerbCommandCouldStart(preview)) this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
     return true;
   }
 
@@ -616,7 +750,7 @@ export class VoiceRouter {
     this.onCancelWindowChange?.(true);
   }
 
-  private cancelLatestAt(time: ActionTime, captureKey?: string): string | undefined {
+  private cancelLatestAt(time: ActionTime, captureKey?: string, practice?: ReadonlySet<string>): string | undefined {
     if (captureKey && this.expiredSpeechKeys.has(captureKey)) return;
     const reserved = captureKey && this.speechCaptures.get(captureKey);
     if (reserved) {
@@ -624,6 +758,11 @@ export class VoiceRouter {
       return this.cancel(reserved.cardId, undefined, time, captureKey) ? reserved.cardId : undefined;
     }
     for (const action of this.actionsAt(time)) {
+      if (practice) {
+        // A typed practice Cancel passes over everything that is not a practice agent's card.
+        const item = action.kind === "card" ? this.open.get(action.id) : undefined;
+        if (!item || !practiceOwned(item.card, practice)) continue;
+      }
       if (action.kind === "card" && this.open.has(action.id)) {
         if (!this.cancel(action.id, undefined, time)) continue;
       } else {
@@ -655,8 +794,8 @@ export class VoiceRouter {
    * Clears Recently heard and the speech a refused separated capture kept for its retry. Each
    * capture's record stays, retired, so a retry of a cleared capture routes none of its parts.
    */
-  clearHistory(): void {
-    this.heard.clear();
+  clearHistory(reason: VoiceHistoryStart["reason"] = "cleared"): void {
+    this.heard.clear(reason);
     for (const [id, split] of this.separatedCaptures) this.retireSeparated(id, split);
   }
 
@@ -674,7 +813,7 @@ export class VoiceRouter {
     if (this.recentIds.size > HISTORY_LIMIT) this.recentIds.delete(this.recentIds.values().next().value!);
   }
 
-  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null; onCapacity?: () => void } = {}): Promise<boolean> {
+  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; localHold?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null; onCapacity?: () => void } = {}): Promise<boolean> {
     const { heldBeforeRelease, startHostUs, speechStartHostUs } = timing;
     const onsetUs = speechStartHostUs ?? startHostUs;
     const { mode, roster, backend, separatorWord } = this.state();
@@ -696,16 +835,25 @@ export class VoiceRouter {
     const capture = timing.captureKey ? this.dictationCaptures.get(timing.captureKey) : undefined;
     const field = (timing.dictation === undefined ? this.focusedField() : timing.dictation)
       ?? capture?.field;
+    const leadMs = speechStartHostUs !== undefined && startHostUs !== undefined ? (speechStartHostUs - startHostUs) / 1000 : 0;
+    const time = { openedAt: capturedAt + leadMs, openedAtHostUs: onsetUs };
     if (field) {
       this.rememberUtterance(id);
-      this.questions?.dictate?.(field.windowId, field.target, utterance.text, timing.captureKey ?? id, false);
-      return true;
+      // The dictation exception: a focus command heard in any field still focuses. Its phrase is
+      // held back from the field only when a focus request goes to that field's window; every
+      // other outcome (an unknown name, an agent not running, "Focus which?") types it as today.
+      const focus = parseVoiceVerbCommand(utterance.text, roster);
+      const phrase = timing.captureKey ?? id;
+      const held = focus && this.focusRequestTarget(focus) && this.openCards.live(field.windowId)
+        ? { capture: phrase, target: field.target, text: utterance.text } : undefined;
+      if (!held) this.questions?.dictate?.(field.windowId, field.target, utterance.text, phrase, false);
+      if (!focus) return true;
+      return this.routeFocus(utterance, focus, time, { localHold: timing.localHold,
+        mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined, owner: field.windowId, dictation: held });
     }
     // A very late final with no surviving record might belong to an expired
     // editor claim. It cannot safely become a command.
     if (timing.captureKey && !capture && speechStartHostUs !== undefined && speechStartHostUs <= this.expiredDictationThroughUs) return false;
-    const leadMs = speechStartHostUs !== undefined && startHostUs !== undefined ? (speechStartHostUs - startHostUs) / 1000 : 0;
-    const time = { openedAt: capturedAt + leadMs, openedAtHostUs: onsetUs };
     // Only automatic capture ends at the separator. A hold ends on key release, so the word is text.
     const automatic = mode === "listening" && !heldBeforeRelease;
     // An automatic capture this old may have been separated before, perhaps under a since-edited
@@ -729,7 +877,55 @@ export class VoiceRouter {
       this.separatedCaptures.set(id, split);
       return this.routeSeparated(utterance, split);
     }
-    return this.route(utterance, time, timing.captureKey, { onCapacity: timing.onCapacity });
+    return this.route(utterance, time, timing.captureKey, { localHold: timing.localHold, onCapacity: timing.onCapacity,
+      mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined });
+  }
+
+  /**
+   * A typed line from voice practice, routed exactly as speech would be but only among
+   * `roster`, the practice agents: the typed fallback can never reach a real agent.
+   *
+   * It needs no listener and no capture grant, because nothing was heard: the operator typed
+   * it on the practice page because voice is off or cannot listen. The separator word splits it
+   * as it would split Always-on speech, so the separator step can be practised by typing.
+   *
+   * Every rule that could act on an existing card or question is scoped to the practice agents'
+   * own (`practiceOwned`, `practiceMessage`): Cancel, a recipient or question pick, a "no, ..."
+   * correction, an unaddressed "reply", the "Focus which?" card and focus request a focus replaces,
+   * and the message a resend sends on. A bare "cancel" with no practice card to cancel, while a real agent's
+   * message is pending, is refused rather than recorded, so the operator learns why it did nothing.
+   */
+  async acceptTyped(utterance: VoiceUtterance, roster: SpokenName[]): Promise<TypedPracticeResult> {
+    const { mode, separatorWord } = this.state();
+    if (mode === "off") return "off";
+    const { id, capturedAt } = utterance;
+    if (this.open.has(id) || this.delivering.has(id) || this.recentIds.has(id)) return "accepted";
+    const time = { openedAt: capturedAt };
+    const practice = new Set(roster.map(target => target.key));
+    if (routeUtterance(utterance, { roster, unsureCards: [], priorPickNames: [] }).kind === "control") {
+      const pending = [...this.open.values()].filter(item => item.card.state === "pending");
+      if (pending.length && !pending.some(item => practiceOwned(item.card, practice))) return "not-practice";
+    }
+    const separated = separatorWord
+      ? splitAtSeparator(utterance.text, utterance.words, separatorWord, {
+        leadingAddress: roster.some(name => normalizeSeparatorWord(name.name) === normalizeSeparatorWord(separatorWord)),
+      }) : null;
+    let full = false;
+    const onCapacity = () => { full = true; };
+    let routed: boolean;
+    if (separated) {
+      const hostNowUs = this.hostNowUs();
+      // Speech prunes expired captures as it arrives; typed lines need no listener, so prune here.
+      for (const [key, record] of this.separatedCaptures) if (record.expiresAtHostUs < hostNowUs) this.separatedCaptures.delete(key);
+      const split: SeparatedCapture = { parts: separated, time, roster: roster.map(target => ({ ...target })), routed: 0,
+        retired: false, typed: true, practice, onCapacity,
+        expiresAtHostUs: hostNowUs + (SEPARATED_RETRY_MS + MAX_CAPTURE_CLOCK_SKEW_MS) * 1000 };
+      this.separatedCaptures.set(id, split);
+      routed = await this.routeSeparated(utterance, split);
+    } else {
+      routed = await this.route(utterance, time, undefined, { roster, typed: true, practice, onCapacity });
+    }
+    return routed ? "accepted" : full ? "capacity" : "not-practice";
   }
 
   /**
@@ -756,7 +952,8 @@ export class VoiceRouter {
     const { id, capturedAt, text } = utterance;
     if (split.retired) return true;
     if (!split.parts.length) {
-      this.heard.record({ id, time: capturedAt, text, outcome: "ignored", rule: "separator-only", matchedName: null, pauseMs: null, detail: "" });
+      this.heard.record({ id, time: capturedAt, text, outcome: "ignored", rule: "separator-only", matchedName: null, pauseMs: null, detail: "",
+        ...(split.typed ? { typed: true as const } : {}) }, split.typed ? undefined : "always-on");
       return this.retireSeparated(id, split);
     }
     // Retiring releases the parts, so name them before routing for the release that follows.
@@ -833,7 +1030,8 @@ export class VoiceRouter {
       if (index >= split.routed) {
         const routed = await this.route({ ...utterance, id: partId, text: part.text, words: part.words,
           capturedAt: index === 0 ? capturedAt : Math.round(at.openedAt) }, at,
-        index === 0 ? split.captureKey : undefined, { roster: split.roster, cancelTarget: index > 0 ? preceding ?? null : undefined, heldSends });
+        index === 0 ? split.captureKey : undefined, { roster: split.roster, cancelTarget: index > 0 ? preceding ?? null : undefined, heldSends,
+          ...(split.typed ? { typed: true, practice: split.practice, onCapacity: split.onCapacity } : { mode: "always-on" as const }) });
         // A clear while this part routed ends the capture, even when the part was refused:
         // keeping it for a retry would let the cleared capture open cards in the new lifetime.
         if (lifetime.aborted || split.retired) return this.retireSeparated(id, split);
@@ -857,13 +1055,20 @@ export class VoiceRouter {
    * is not separated (`undefined`) lets Cancel take the newest pending action.
    */
   private async route(utterance: VoiceUtterance, time: ActionTime, captureKey?: string,
-    options: { roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void } = {}): Promise<boolean> {
+    options: { localHold?: boolean; roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void;
+      mode?: HeardCaptureMode; typed?: boolean; practice?: ReadonlySet<string> } = {}): Promise<boolean> {
     const state = this.state();
     const roster = options.roster ?? state.roster;
     const { id, capturedAt } = utterance;
+    // Verb-first commands come before every other rule: a focus never reaches the address window,
+    // the model step, the inbox commands or the push-to-talk recipient picker.
+    const verb = parseVoiceVerbCommand(utterance.text, roster);
+    if (verb) return this.routeFocus(utterance, verb, time, { localHold: options.localHold, mode: options.mode, onCapacity: options.onCapacity,
+      heldSends: options.heldSends, typed: options.typed, practice: options.practice });
     const unsureCards = this.picksLostThrough && offsetUs(time, this.picksLostThrough) <= 0 ? [] : Array.from(this.open.values())
       .filter(item => (item.card.state === "unsure" || item.card.state === "resolving") &&
-        offsetUs(item.time, time) <= 0 && (!item.choicesOfferedAt || offsetUs(item.choicesOfferedAt, time) <= 0))
+        offsetUs(item.time, time) <= 0 && (!item.choicesOfferedAt || offsetUs(item.choicesOfferedAt, time) <= 0) &&
+        (!options.practice || practiceOwned(item.card, options.practice)))
       .map(({ card }) => card);
     const priorPickNames = this.priorChoices
       .filter(window => offsetUs(window.from, time) <= 0 && offsetUs(time, window.until) <= 0)
@@ -876,30 +1081,68 @@ export class VoiceRouter {
         const titlesById = new Map(current.candidates.map(row => [row.id, row.title]));
         return window.choices.filter(choice => titlesById.get(choice.id) !== choice.title).map(choice => choice.title);
       });
+    // One or two fillers or openers ("Um.", "Well, okay.") have nothing to route, ask about or resend, held or not.
+    const fillerOnly = fillerOnlyCapture(utterance.text, roster);
     // Bind every potential part to the roster session present when the utterance arrived.
-    const decision = routeUtterance(utterance, { roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
-      prefixRecovery: state.prefixRecovery === true });
-    // An unsure card reserves its delivery slot so it can still be picked at capacity.
-    if ((decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest") &&
-        this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {
+    const decision: VoiceRouteDecision = fillerOnly ? { kind: "ignored", reason: "no-name" } : routeUtterance(utterance, {
+      roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
+      prefixRecovery: state.prefixRecovery === true, localHold: options.localHold === true });
+    // A resend's source is chosen once, before the command is recorded: recording it can push the
+    // oldest entry out of the 50-entry list, and that entry may be the source. A typed practice
+    // resend takes its source only from the practice agents' messages: a typed line, or one whose
+    // every part was for a practice agent. Resending a real message would also close its card.
+    const resendPick = decision.kind === "resend" && decision.recipient.kind !== "none"
+      ? resendSource(options.practice ? this.heard.list().filter(heard => practiceMessage(heard, options.practice!)) : this.heard.list(),
+        { id, time: capturedAt }, this.heard.historyStart) : undefined;
+    // An unsure card reserves its delivery slot so it can still be picked at capacity. A resend
+    // card takes one too, unless it only refuses or replaces its source's own unsure card.
+    const opensCard = decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest" ||
+      (resendPick !== undefined && this.resendNeedsSlot(resendPick));
+    if (opensCard && this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {
       options.onCapacity?.();
       return false;
     }
     this.rememberUtterance(id);
     const entry: HeardEntry = { id, time: capturedAt, text: utterance.text, outcome: "ignored",
+      ...(options.typed ? { typed: true as const } : {}),
       rule: decision.kind, matchedName: null, pauseMs: null, detail: "",
-      ...("prefix" in decision && decision.prefix !== undefined && { prefix: decision.prefix }) };
-    this.heard.record(entry);
+      // A near miss on the first word drops nothing, so it records no prefix.
+      ...("prefix" in decision && decision.prefix && { prefix: decision.prefix }) };
+    this.heard.record(entry, options.mode);
+    // The inbox and question routes pass over a resend command.
+    if (decision.kind === "resend") {
+      this.routeResend(decision, resendPick, entry, time, { localHold: options.localHold, heldSends: options.heldSends });
+      return true;
+    }
     if (this.questions) {
-      const inbox = this.routeInbox(utterance, decision, entry, time, options.heldSends, roster);
+      // With card fill, a call sign always starts a message: only unnamed speech answers a card.
+      const cardFill = state.cardFill === true;
+      const named = decision.kind === "addressed" || decision.kind === "needs-model";
+      const inbox = this.routeInbox(utterance, decision, entry, time, options.heldSends, roster, options.practice, { cardFill });
       if (inbox !== false) return inbox;
-      const routed = this.routeQuestion(utterance, decision, entry, time, unsureCards, options.heldSends);
+      const routed = cardFill && named ? false : this.routeQuestion(utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
       if (routed !== false) return routed;
+      const fill = !fillerOnly && !options.practice && cardFill ? this.cardFill(utterance, decision) : undefined;
+      if (fill) {
+        // Fixed phrases fill directly. Other speech for a plan form goes to the decision model with the whole form.
+        const filled = this.routeInbox(fill.utterance, decision, entry, time, options.heldSends, roster, options.practice,
+          { cardFill, modelFill: !fill.fixed, fill: true, answer: fill.answer });
+        if (filled !== false) return filled;
+        const answered = this.routeQuestion(fill.utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
+        if (answered !== false) return answered;
+      }
     }
     if (decision.kind === "ignored") {
       entry.rule = decision.reason;
       entry.matchedName = decision.closest ?? null;
       if (decision.closestReferenceName) entry.matchedReferenceName = true;
+      if (fillerOnly) return true;
+      // Speech nobody received: a resend can send its words, the address left out.
+      if (decision.reason === "no-name" || decision.reason === "near-miss") {
+        this.setMessage(entry, [messagePart(decision.reason === "no-name" ? utterance.text : messageAfterOpeningWord(utterance.text, roster), null, "ignored")]);
+      }
+      // A push-to-talk hold is speech the operator meant to send: it is never dropped silently.
+      if (options.localHold && state.prefixRecovery) this.unaddressedHold(entry, decision.reason, roster, time);
       return true;
     }
     if (decision.kind === "control") {
@@ -907,8 +1150,12 @@ export class VoiceRouter {
       entry.rule = decision.command;
       if (decision.command === "cancel") {
         const target = options.cancelTarget;
-        const cancelled = target === undefined ? this.cancelLatestAt(time, captureKey)
-          : target !== null && this.cancel(target, undefined, time) ? target : undefined;
+        const owned = (id: string) => {
+          const item = this.open.get(id);
+          return !options.practice || (!!item && practiceOwned(item.card, options.practice));
+        };
+        const cancelled = target === undefined ? this.cancelLatestAt(time, captureKey, options.practice)
+          : target !== null && owned(target) && this.cancel(target, undefined, time) ? target : undefined;
         if (cancelled) entry.detail = cancelled;
         else entry.rule = "nothing-pending";
       } else if (!await this.pick(decision.cardId, decision.candidateId, time)) {
@@ -927,14 +1174,16 @@ export class VoiceRouter {
       // recipient. The card holds the message after the name and sends nothing until picked.
       entry.rule = "suggested-prefix";
       entry.suggested = decision.candidates.map(target => target.name);
+      this.setMessage(entry, [messagePart(decision.text, null, "unsure")]);
       this.openCard({ entry, time, heldSends: options.heldSends, message: decision.text, commands: [decision.command],
         pickTargets: decision.candidates, choicesOfferedAt: laterTime(time, this.now()),
-        card: { id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule, prefix: decision.prefix,
+        card: { id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule, ...(decision.prefix && { prefix: decision.prefix }),
           candidates: decision.candidates.map(agentRow), parts: [{ target: null, text: utterance.text }] } });
       return true;
     }
     entry.rule = decision.prefix === undefined ? decision.match : "recovered-prefix";
     recordMatchedName(entry, decision.target);
+    this.setMessage(entry, [messagePart(decision.text, decision.target, "pending")]);
     const card: VoiceCard = {
       id, state: "pending", deadline: null, openQuestions: 0, reason: entry.rule,
       parts: [{ target: decision.target, text: decision.text }], candidates: [],
@@ -943,14 +1192,371 @@ export class VoiceRouter {
     return true;
   }
 
+  private recipientPickerFull(): boolean {
+    return this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS ||
+      [...this.open.values()].filter(item => item.card.state === "unsure").length >= MAX_UNSURE_CARDS;
+  }
+
+  /** Make `entry` a message entry: the words it holds, which a resend can send if nobody receives them. */
+  private setMessage(entry: HeardEntry, parts: HeardMessagePart[], stop = false): void {
+    entry.message = { parts, ...(stop && { stop: true as const }) };
+    this.heard.noteMessage(entry);
+  }
+
+  /** Keep a message entry's parts in step with the card that now holds its words. */
+  private syncMessage(item: OpenCard): void {
+    const { card, entry } = item;
+    const message = entry.message;
+    if (!message) return;
+    if (item.commands?.includes("stop")) message.stop = true;
+    else delete message.stop;
+    if (card.state === "unsure") {
+      // A split choice may still send the words; "Who is this for?" has sent nothing yet.
+      message.choosing = item.splitPicks ? "split" : "recipient";
+      message.parts = [messagePart(item.message, item.splitPicks ? card.parts[0]?.target : null, "unsure")];
+      return;
+    }
+    delete message.choosing;
+    message.parts = card.parts.map(part => messagePart(part.text, part.target, card.state));
+  }
+
+  /**
+   * "Send that to Luna": resend the last voice message nobody received (`resendSource`). A source
+   * that can be resent opens a resend card, or a recipient card when the name is in doubt; anything
+   * else is a notice that says why. The command's own entry is never a source.
+   */
+  private routeResend(decision: Extract<VoiceRouteDecision, { kind: "resend" }>, picked: ResendSource | undefined, entry: HeardEntry,
+    time: ActionTime, options: { localHold?: boolean; heldSends?: Set<string> }): void {
+    const { recipient } = decision;
+    const id = entry.id;
+    if (recipient.kind === "one") recordMatchedName(entry, recipient.target);
+    if (recipient.kind === "none") {
+      // In Always-on this is ambient speech ("send it to me"): listed, with no card.
+      entry.rule = "resend-no-recipient";
+      if (options.localHold) this.resendNotice(entry, "resend-no-recipient", resendNoRecipientText(recipient.heard));
+      return;
+    }
+    const named = recipient.kind === "one" ? spokenNameLabel(recipient.target) : null;
+    if (!picked) return;
+    if (!picked.ok) {
+      const { refusal } = picked;
+      this.resendNotice(entry, refusal.rule, resendRefusalText(refusal, named, entry.time),
+        refusal.rule === "resend-expired" ? refusal.words : undefined);
+      return;
+    }
+    const { source, part } = picked;
+    const resend: VoiceCardResend = { sourceId: source.id, heardAt: source.time, firstOutcome: part.outcome,
+      ...(part.recipient && { firstRecipient: part.recipient }) };
+    entry.resendOf = { id: source.id, heardAt: source.time, words: part.words };
+    source.resentBy = { id, recipient: named, state: recipient.kind === "one" ? "pending" : "choosing", at: entry.time };
+    // The source's own "Who is this for?" card closes: its words now go out on the resend card.
+    const sourceCard = this.open.get(source.id);
+    if (sourceCard?.card.state === "unsure" && sourceCard.entry === source) {
+      this.settleUnsent(sourceCard, "cancelled", named ? "Resent to " + named : "Resending: choose the recipient on the new card", undefined, true);
+    }
+    if (recipient.kind === "ask") {
+      this.openCard({ entry, time, heldSends: options.heldSends, message: part.words, pickTargets: recipient.candidates,
+        choicesOfferedAt: laterTime(time, this.now()),
+        card: { id, state: "unsure", deadline: null, openQuestions: 0, reason: "resend-recipient", resend,
+          candidates: recipient.candidates.map(agentRow), parts: [{ target: null, text: part.words }] } });
+      return;
+    }
+    this.openCard({ entry, time, heldSends: options.heldSends, message: part.words, commands: [undefined],
+      card: { id, state: "pending", deadline: null, openQuestions: 0, reason: "resend", resend,
+        parts: [{ target: recipient.target, text: part.words }], candidates: [] } });
+  }
+
+  /**
+   * Whether a resend command would add a card: not when it is refused (a notice takes no slot), and
+   * not when the card it opens replaces its source's own "Who is this for?" card.
+   */
+  private resendNeedsSlot(picked: ResendSource): boolean {
+    if (!picked.ok) return false;
+    const sourceCard = this.open.get(picked.source.id);
+    return !(sourceCard?.card.state === "unsure" && sourceCard.entry === picked.source);
+  }
+
+  /** A resend that sends nothing: a `cancelled` notice card with its sentence, and the same rule in Recently heard. */
+  private resendNotice(entry: HeardEntry, rule: string, detail: string, words?: string): void {
+    entry.rule = rule;
+    entry.outcome = "cancelled";
+    entry.detail = detail;
+    this.publish({ id: entry.id, state: "cancelled", reason: rule, detail, parts: words === undefined ? [] : [{ target: null, text: words }],
+      candidates: [], openQuestions: 0, deadline: null });
+  }
+
+  /**
+   * Follow a resend card's outcome onto its source's mark, on every change and not only the first:
+   * queued, held or sent marks it delivered; cancelled, failed or not running frees the source for
+   * another try. A source the list has evicted needs nothing.
+   */
+  private markResend(card: VoiceCard, state: VoiceCard["state"], recipient?: SpokenName): void {
+    if (!card.resend) return;
+    const source = this.heard.list().find(heard => heard.id === card.resend!.sourceId);
+    const mark = source?.resentBy;
+    if (!mark || mark.id !== card.id) return;
+    if (state === "cancelled" || state === "failed" || state === "not-running") delete source.resentBy;
+    else if (state === "queued" || state === "held" || state === "sent") mark.state = "delivered";
+    else if (state === "pending" && recipient) Object.assign(mark, { state: "pending", recipient: spokenNameLabel(recipient) });
+  }
+
+  private holdNotice(entry: HeardEntry, detail: string): void {
+    entry.rule = "unaddressed-hold";
+    entry.outcome = "cancelled";
+    entry.detail = detail;
+    this.publish({ id: entry.id, state: "cancelled", reason: entry.rule, detail, parts: [{ target: null, text: entry.text }],
+      candidates: [], openQuestions: 0, deadline: null });
+  }
+
+  /**
+   * The roster entry a focus command sends a request for: an exact or sound-alike match to a
+   * running session. Every other parse ends in a notice, a "Focus which?" card or a Recently heard
+   * row, and sends nothing to a window. `accept` and `routeFocus` both read this, so the dictation
+   * exception and the request cannot disagree.
+   */
+  private focusRequestTarget(parse: VoiceFocusParse): SpokenName | undefined {
+    const { match } = parse;
+    if (match.kind !== "exact" && match.kind !== "phonetic") return;
+    return match.target.state === "running" && match.target.sessionId ? match.target : undefined;
+  }
+
+  /**
+   * "focus Steve": open the named agent's conversation in one dashboard and put the caret in its
+   * message box. Sends nothing and never asks a model. A name in doubt opens "Focus which?"; an
+   * agent that is not running, or a name nobody answers to, shows a notice (`focus-notice`).
+   * `owner` and `dictation` come from a field that heard the command (the dictation exception).
+   */
+  private routeFocus(utterance: VoiceUtterance, parse: VoiceFocusParse, time: ActionTime,
+    options: { localHold?: boolean; mode?: HeardCaptureMode; owner?: string; dictation?: FocusDictation; onCapacity?: () => void; heldSends?: Set<string>;
+      typed?: boolean; practice?: ReadonlySet<string> }): boolean {
+    const { id, capturedAt, text } = utterance;
+    const { match } = parse;
+    // A full set of cards refuses the capture before anything is recorded, so a retry can open it.
+    if (match.kind === "ask" && this.recipientPickerFull() && options.onCapacity) {
+      options.onCapacity();
+      return false;
+    }
+    this.rememberUtterance(id);
+    const entry: HeardEntry = { id, time: capturedAt, text, outcome: "ignored", rule: "focus", matchedName: null, pauseMs: null, detail: "",
+      ...(options.typed ? { typed: true as const } : {}), ...(parse.prefix && { prefix: parse.prefix }) };
+    this.heard.record(entry, options.mode);
+    if (match.kind === "unknown") {
+      const detail = `Not focused. No agent answers to “${parse.nameText}”.`;
+      entry.detail = detail;
+      if (focusUnknownNameNotice(parse, options.localHold === true)) this.focusNotice(entry, null, detail);
+      return true;
+    }
+    if (match.kind === "ask") {
+      entry.rule = "focus-unsure";
+      entry.suggested = match.candidates.map(target => target.name);
+      entry.detail = "Asked: " + match.candidates.map(spokenNameLabel).join(" or ");
+      this.openCard({ entry, time, heldSends: options.heldSends, message: "", pickTargets: match.candidates, focusPick: true,
+        choicesOfferedAt: laterTime(time, this.now()),
+        card: { id, state: "unsure", deadline: null, openQuestions: 0, reason: "focus-unsure", ...(parse.prefix && { prefix: parse.prefix }),
+          candidates: match.candidates.map(agentRow), parts: [{ target: null, text }] } });
+      return true;
+    }
+    recordMatchedName(entry, match.target);
+    this.requestFocus(entry, match.target, { bySound: match.kind === "phonetic", picked: false, owner: options.owner, dictation: options.dictation,
+      practice: options.practice });
+    return true;
+  }
+
+  /** A focus notice: a settled card with the sentence as its detail, like the push-to-talk "Not sent" notices. */
+  private focusNotice(entry: HeardEntry, target: SpokenName | null, detail: string): void {
+    this.publish({ id: entry.id, state: "cancelled", reason: "focus-notice", detail, parts: [{ target, text: entry.text }],
+      candidates: [], openQuestions: 0, deadline: null });
+  }
+
+  /** Why `target` cannot be focused now, or null when it is a running session a window can open. */
+  private focusRefusal(target: SpokenName): { outcome: HeardEntry["outcome"]; detail: string } | null {
+    const name = spokenNameLabel(target);
+    if (target.state === "running" && target.sessionId) return null;
+    if (target.state === "hibernated") return { outcome: "not-running", detail: `${name} is hibernated. Resume it in the Backlog, then say it again.` };
+    if (target.kind === "resident") return { outcome: "not-running", detail: `${name} isn’t running. Relaunch, then say it again.` };
+    return { outcome: "not-running", detail: `${name} isn’t running. Nothing to focus.` };
+  }
+
+  /**
+   * Send one dashboard window a focus request for a running `target`. A newer request replaces an
+   * older one in the same window. The request settles when the window completes it, or on its own
+   * timer: 5 seconds for the claim, then 5 for the result. The utterance request never waits on it.
+   */
+  private requestFocus(entry: HeardEntry, captured: SpokenName,
+    options: { bySound: boolean; picked: boolean; owner?: string; dictation?: FocusDictation; practice?: ReadonlySet<string> }): void {
+    // A pick can come after the roster moved on: read the agent as it stands now.
+    const target = this.state().roster.find(row => row.key === captured.key) ?? captured;
+    recordMatchedName(entry, target);
+    const refusal = this.focusRefusal(target);
+    const windowId = refusal ? undefined : this.openCards.focusWindow(options.owner);
+    if (!windowId || refusal) {
+      entry.outcome = refusal?.outcome ?? "failed";
+      entry.detail = refusal?.detail ?? "Open the Mission Control dashboard, then say it again.";
+      this.heard.save(entry);
+      this.focusNotice(entry, target, entry.detail);
+      if (options.dictation && options.owner) this.dictateBack(options.owner, options.dictation);
+      return;
+    }
+    // A later focus replaces an older one in this window, and any "Focus which?" still asking. A
+    // typed practice focus replaces only the practice agents' own (`practiceOwned`).
+    for (const older of this.focusRequests.values()) {
+      if (older.windowId !== windowId) continue;
+      if (options.practice && !options.practice.has(older.target.key)) continue;
+      this.settleFocus(older, "replaced");
+    }
+    for (const item of this.open.values()) {
+      if (!item.focusPick || item.card.id === entry.id) continue;
+      if (options.practice && !practiceOwned(item.card, options.practice)) continue;
+      this.cancel(item.card.id, "Replaced by a later focus.");
+    }
+    const dictation = options.dictation && windowId === options.owner ? options.dictation : undefined;
+    // The phrase belongs to its field's window. A focus sent anywhere else leaves it to be typed now.
+    if (options.dictation && !dictation && options.owner) this.dictateBack(options.owner, options.dictation);
+    const id = randomUUID();
+    const request: FocusRequest = { id, windowId, entry, target, bySound: options.bySound, picked: options.picked,
+      ...(dictation && { dictation }), claimed: false,
+      timer: setTimeout(() => this.settleFocus(request, "unconfirmed"), VOICE_FOCUS_REQUEST_TIMEOUT_MS) };
+    request.timer.unref?.();
+    this.focusRequests.set(id, request);
+    entry.outcome = "control";
+    entry.detail = "Focusing " + spokenNameLabel(target);
+    this.heard.save(entry);
+    this.questions?.focusSession?.({ type: "voice_focus_session", windowId, requestId: id, sessionId: target.sessionId!,
+      resident: target.kind === "resident", activate: this.state().focusBringsForward === true, ...(dictation && { dictation }) });
+  }
+
+  private dictateBack(windowId: string, dictation: FocusDictation): void {
+    this.questions?.dictate?.(windowId, dictation.target, dictation.text, dictation.capture, false);
+  }
+
+  /**
+   * The window took the request: from now on it owns any phrase the request carries. A repeated
+   * claim succeeds again, so a window whose acknowledgement was lost in transit can retry; only one
+   * window ever receives a request, so a repeat is always that window.
+   */
+  claimFocus(id: string): boolean {
+    const request = this.focusRequests.get(id);
+    if (!request) return false;
+    if (request.claimed) return true;
+    request.claimed = true;
+    clearTimeout(request.timer);
+    request.timer = setTimeout(() => this.settleFocus(request, "unconfirmed"), VOICE_FOCUS_REQUEST_TIMEOUT_MS);
+    request.timer.unref?.();
+    return true;
+  }
+
+  completeFocus(id: string, result: VoiceFocusResult, reason?: string): boolean {
+    const request = this.focusRequests.get(id);
+    if (!request?.claimed) return false;
+    this.settleFocus(request, result, reason);
+    return true;
+  }
+
+  /**
+   * Record how a focus request ended, show its notice, and say who was focused when that is on.
+   * A request that settles before its claim gives its phrase back to its field, and a later claim
+   * is refused: the request is gone.
+   */
+  private settleFocus(request: FocusRequest, result: FocusSettlement, reason?: string): void {
+    if (this.focusRequests.get(request.id) !== request) return;
+    this.focusRequests.delete(request.id);
+    clearTimeout(request.timer);
+    if (!request.claimed && request.dictation) this.dictateBack(request.windowId, request.dictation);
+    const { entry, target } = request;
+    const name = spokenNameLabel(target);
+    const notice = (detail: string) => {
+      entry.outcome = "failed";
+      entry.detail = detail;
+      this.heard.save(entry);
+      this.focusNotice(entry, target, detail);
+    };
+    switch (result) {
+      case "focused":
+      case "background": {
+        const background = result === "background";
+        entry.outcome = "control";
+        entry.detail = request.picked ? "picked" : voiceFocusedDetail(name, { background, bySound: request.bySound });
+        this.heard.save(entry);
+        if (background) this.focusNotice(entry, target, `${name} is ready in Mission Control. Switch to it to type.`);
+        this.speech?.focused?.(target, background);
+        return;
+      }
+      case "replaced":
+        entry.outcome = "cancelled";
+        entry.detail = "Replaced by a later focus";
+        this.heard.save(entry);
+        return;
+      case "dialog-open": return notice("Close the open dialog, then say it again.");
+      case "stayed": return notice("Mission Control stayed on this page. Say it again after you leave it.");
+      case "box-unavailable": return notice(`${name}’s conversation is open. Its message box is unavailable: ${reason ?? "it cannot take a message now."}`);
+      case "unavailable": return notice(`Mission Control could not find ${name}’s conversation. Say it again.`);
+      case "unconfirmed": return notice(`Mission Control could not confirm ${name}’s message box opened.`);
+    }
+  }
+
+  /**
+   * A released push-to-talk hold with no recipient in its address window. The whole capture waits on a
+   * "Who is this for?" card listing running residents and sessions, most recently addressed first, and
+   * nothing is sent until the operator picks. With nobody to offer, or no room for another card, a
+   * "Not sent" notice keeps the transcript visible instead.
+   */
+  private unaddressedHold(entry: HeardEntry, reason: Extract<VoiceRouteDecision, { kind: "ignored" }>["reason"],
+    roster: readonly SpokenName[], time: ActionTime): void {
+    const recent = new Map<string, number>();
+    for (const heard of this.heard.list()) {
+      if (heard.matchedKey && !recent.has(heard.matchedKey)) recent.set(heard.matchedKey, recent.size);
+    }
+    const candidates = roster.filter(target => target.state === "running" && target.sessionId)
+      .toSorted((a, b) => (recent.get(a.key) ?? recent.size) - (recent.get(b.key) ?? recent.size));
+    let detail: string | undefined;
+    if (reason === "ambiguous-pick") detail = "Not sent. Click a recipient on the original card.";
+    else if (reason === "no-message") detail = "Not sent. Say a message after the name.";
+    else if (!candidates.length) detail = "Not sent. No recipients are running.";
+    else if (this.recipientPickerFull()) detail = "Not sent. The voice cards are full.";
+    if (detail) {
+      // A hold nobody could be offered still holds an undelivered message; a bare name or an ambiguous pick does not.
+      if (reason !== "ambiguous-pick" && reason !== "no-message") this.setMessage(entry, [messagePart(entry.text, null, "cancelled")]);
+      else delete entry.message;
+      this.holdNotice(entry, detail);
+      return;
+    }
+    entry.matchedName = null;
+    delete entry.matchedReferenceName;
+    entry.rule = "unaddressed-hold";
+    entry.suggested = candidates.map(target => target.name);
+    const card: VoiceCard = { id: entry.id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule,
+      parts: [{ target: null, text: entry.text }], candidates: candidates.map(agentRow) };
+    this.openCard({ entry, card, time, message: entry.text, pickTargets: candidates, choicesOfferedAt: laterTime(time, this.now()) });
+  }
+
+  /**
+   * Unnamed speech becomes a reply to the focused question or plan card. Only speech no call
+   * sign claims qualifies: a name, even one only close to a roster name, keeps its own route.
+   * "My answer is Mars" replies "Mars", as the named form does; a bare "my answer is" fills nothing.
+   * `answer` marks such an explicit answer: it only fills, so "my answer is submit" never submits.
+   */
+  private cardFill(utterance: VoiceUtterance, decision: VoiceRouteDecision): { utterance: VoiceUtterance; fixed: boolean; answer: boolean } | undefined {
+    if (decision.kind !== "ignored" || decision.reason !== "no-name") return undefined;
+    const report = this.openCards.current;
+    const card = report && focusedVoiceCard(report.cards);
+    if (card?.kind !== "question" && card?.kind !== "plan") return undefined;
+    const fill = cardFillText(utterance.text);
+    const answer = fill ? explicitAnswerText(fill.text) : undefined;
+    const text = answer ?? fill?.text;
+    return text ? { utterance: { ...utterance, text: "reply, " + text }, fixed: answer === undefined ? fill!.fixed : choiceLike(answer),
+      answer: answer !== undefined } : undefined;
+  }
+
   private routeInbox(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime,
-    heldSends?: Set<string>, roster: readonly SpokenName[] = this.state().roster): boolean | Promise<boolean> {
+    heldSends?: Set<string>, roster: readonly SpokenName[] = this.state().roster, practice?: ReadonlySet<string>,
+    mode: { cardFill?: boolean; modelFill?: boolean; fill?: boolean; answer?: boolean } = {}): boolean | Promise<boolean> {
     const inbox = this.questions?.inbox;
     if (!inbox || decision.kind === "control") return false;
-    const reply = /^reply(?:,\s*|\s+)(.+)$/iu.exec(utterance.text.trim());
+    // An unaddressed reply goes to whatever card is focused, which may be a real agent's.
+    const reply = practice ? null : /^reply(?:,\s*|\s+)(.+)$/iu.exec(utterance.text.trim());
     const named = decision.kind === "addressed" && !decision.command ? decision : null;
     if (!reply && !named) return false;
-    const body = (reply?.[1] ?? named!.text).trim();
+    const body = reply ? reply[1]!.trim() : withoutRepeatedCallSign(named!.text.trim(), named!.target.name);
     const target = reply ? null : named!.target;
     const report = this.openCards.current;
     const address = target && { key: target.key, sessionId: target.sessionId };
@@ -966,9 +1572,10 @@ export class VoiceRouter {
       this.publish({ ...item.card, state: "cancelled", reason, detail });
       return true;
     };
-    const submit = /^submit[.!?]*$/iu.test(body);
+    const submit = !mode.answer && /^submit[.!?]*$/iu.test(body);
     const eligibleCapture = (at: number) => Number.isFinite(at) && this.openCards.captureTiming(time.openedAt, at) === "eligible";
-    const planCommand = (submit || isFormChoice(body)) && inbox.formsEnabled();
+    // An unnamed card fill also carries choice phrases ("option B") that only a one-decision plan takes.
+    const planCommand = (submit || isFormChoice(body) || mode.fill === true) && inbox.formsEnabled() && !(mode.cardFill && target);
     const plan = planCommand && report ? planVoiceTarget(report.cards, address) : undefined;
     const forms = planCommand ? inbox.forms() : [];
     const form = plan && forms.find(f => f.id === plan.id);
@@ -1005,7 +1612,7 @@ export class VoiceRouter {
         return true;
       }
       const match = this.forms.beginFill(form.id, capturedAtMonotonicMs);
-      return formChoices(form, body, this.decider, owner, signal).then(selections => {
+      return formChoices(form, body, this.decider, owner, signal, mode.modelFill, this.forms.get(form.id)?.selections).then(selections => {
         if (signal.aborted) return true;
         if (!selections || !current()) return notice("No matching decision. Say its position and option letter.", "question-notice");
         const changes = match.apply(selections);
@@ -1023,31 +1630,39 @@ export class VoiceRouter {
       const command = namedInboxCommand(body);
       // routeUtterance already classified interrupts. A remaining "stop" is message text.
       if (command?.action === "stop") return false;
-      const offering = candidates.filter(c => (c.kind === "report" || c.kind === "stuck") &&
+      const offering = candidates.filter(c => (c.kind === "report" || c.kind === "stuck" || c.kind === "reply") &&
         (command ? c.actions?.includes(command.action) : spokenInboxAction(c.actions ?? [], body, false)));
       const selected = focusedVoiceCard(offering);
       if (command?.action === "mark-read") {
-        if (!selected && candidates.some(c => c.kind === "report")) return notice("Open the report first.", "question-notice");
-        const id = inbox.markReadTarget(target, selected?.id ?? null);
-        if (!id) return notice("Open the report first.", "question-notice");
-        actionCard = candidates.find(c => c.kind === "report" && c.id === id);
+        // Reports and Replies share the rule: the open card first, else the agent's only unread one.
+        const readable = (c: (typeof candidates)[number]) => c.kind === "report" || c.kind === "reply";
+        // Named for what the operator would open: a drawn report, else a drawn Reply, else what the agent has.
+        const drawnKind = candidates.some(c => c.kind === "report") ? "report" : candidates.some(c => c.kind === "reply") ? "reply" : undefined;
+        const openFirst = (drawnKind ?? (target && inbox.unreadKind(target)) ?? "report") === "reply"
+          ? "Open the reply first." : "Open the report first.";
+        if (!selected && candidates.some(readable)) return notice(openFirst, "question-notice");
+        const open = selected && readable(selected) ? { kind: selected.kind as "report" | "reply", id: selected.id } : null;
+        const read = inbox.markReadTarget(target, open);
+        if (!read) return notice(openFirst, "question-notice");
+        actionCard = candidates.find(c => c.kind === read.kind && c.id === read.id);
         if (!actionCard) {
-          // A sole unread report can be addressed even without a dashboard. Recheck the
+          // A sole unread report or Reply can be addressed even without a dashboard. Recheck the
           // target before running the button's operator action after the cancel window.
           item.inboxAction = async () => {
-            const invoked = inbox.markReadTarget(target, null) === id && await inbox.markUndrawnReportRead(id);
+            const again = inbox.markReadTarget(target, null);
+            const invoked = again?.kind === read.kind && again.id === read.id && await inbox.markUndrawnRead(read);
             return invoked ? "invoked" : "unavailable";
           };
         }
       } else if (command && !offering.length) {
         return notice(inboxActionDetails.unavailable, "inbox-action");
-      } else if (offering.length && (command || !card || card.kind === "report" || card.kind === "stuck")) {
+      } else if (offering.length && (command || !card || card.kind === "report" || card.kind === "stuck" || card.kind === "reply")) {
         actionCard = selected;
         if (!actionCard && command) return notice("Focus the card you want and say it again.", "question-notice");
       }
     }
     if (!item.inboxAction) {
-      if (!actionCard || !windowId || (actionCard.kind !== "report" && actionCard.kind !== "stuck")) return false;
+      if (!actionCard || !windowId || (actionCard.kind !== "report" && actionCard.kind !== "stuck" && actionCard.kind !== "reply")) return false;
       if (!eligibleCapture(this.questionTime(time))) return notice("The open card changed. Say it again.", "question-notice");
       const action = spokenInboxAction(actionCard.actions ?? [], body, !!reply);
       if (!action || action.action === "stop") return false;
@@ -1093,12 +1708,14 @@ export class VoiceRouter {
   }
 
   private routeQuestion(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry,
-    time: ActionTime, unsure: VoiceCard[], heldSends?: Set<string>): boolean | Promise<boolean> {
+    time: ActionTime, unsure: VoiceCard[], heldSends?: Set<string>, practice?: ReadonlySet<string>): boolean | Promise<boolean> {
     const words = utterance.text.trim();
     const correction = /^no(?:,\s*|\s+)(.+)$/iu.exec(words);
     if (correction) {
       const latest = this.correctionTarget(time);
       if (!latest?.answer) return false;
+      // A typed practice correction never replaces a real agent's answer.
+      if (practice && !practiceOwned(latest.card, practice)) return false;
       const review = this.questions!.pending().find(q => q.id === latest.answer!.reviewId);
       entry.outcome = "control";
       entry.rule = "switch-answer";
@@ -1119,13 +1736,14 @@ export class VoiceRouter {
       return row ? this.pick(picks[0]!.id, row.id, time) : true;
     }
     if (decision.kind === "control") return false;
-    const reply = /^reply(?:,\s*|\s+)([\s\S]+)$/iu.exec(words);
+    const reply = practice ? null : /^reply(?:,\s*|\s+)([\s\S]+)$/iu.exec(words);
     const addressed = (decision.kind === "addressed" && !decision.command) ||
       (decision.kind === "needs-model" && decision.reason === "second-name") ? decision : null;
     const ambiguous = decision.kind === "needs-model" && decision.reason === "ambiguous-name" && !decision.command ? decision : null;
     if (!reply && !addressed && !ambiguous) return false;
     const target = reply ? null : addressed?.target ?? null;
-    const body = (reply?.[1] ?? addressed?.text ?? ambiguous!.text).trim();
+    const body = reply ? reply[1]!.trim() : addressed ? withoutRepeatedCallSign(addressed.text.trim(), addressed.target.name)
+      : ambiguous!.text.trim();
     if (!body) return false;
     const answer = explicitAnswerText(body);
     const choiceCommand = requestedChoice(body) !== undefined;
@@ -1149,10 +1767,12 @@ export class VoiceRouter {
       this.openCard(item);
       return true;
     }
-    return this.routeCapturedAnswer(item, target, content, choiceCommand);
+    return this.routeCapturedAnswer(item, target, content, choiceCommand, true);
   }
 
-  private routeCapturedAnswer(item: OpenCard, target: SpokenName | null, content: string, choiceCommand: boolean): boolean | Promise<boolean> {
+  /** `messageFallback`: the utterance is still unrouted, so returning false delivers it as a message. */
+  private routeCapturedAnswer(item: OpenCard, target: SpokenName | null, content: string, choiceCommand: boolean,
+    messageFallback = false): boolean | Promise<boolean> {
     const monotonicMs = item.answerCapture!.monotonicMs;
     const reviews = target ? (target.sessionId ? this.questions!.forSession(target.sessionId) : []) : this.questions!.pending();
     const candidates = reviews.filter(review => {
@@ -1165,6 +1785,7 @@ export class VoiceRouter {
     const pending = candidates.filter(q => q.status === "pending");
     recordMatchedName(item.entry, target);
     if (!target && !pending.length) return false;
+    if (!pending.length && messageFallback && choiceCommand && verbChoice(content)) return false;
     if (!pending.length) {
       this.questionNotice(item, spokenNameLabel(target!) + " has no open questions");
       return true;
@@ -1205,6 +1826,7 @@ export class VoiceRouter {
   private questionNotice(item: OpenCard, detail: string): void {
     item.entry.detail = detail;
     item.entry.outcome = "cancelled";
+    this.heard.save(item.entry);
     this.publish({ ...item.card, state: "cancelled", reason: "question-notice", detail, deadline: null });
   }
 
@@ -1331,6 +1953,7 @@ export class VoiceRouter {
       parts: [{ target: target ?? this.state().roster.find(row => row.sessionId === review.sessionId) ?? null, text: result.text }] };
     item.entry.rule = "voice-answer";
     item.entry.outcome = "pending";
+    this.heard.save(item.entry);
     if (windowMs) this.armCountdown(item, Math.max(0, Math.ceil(expiresAt - performance.now())));
     this.questions!.publish(review.id, item.answer);
     if (!item.answer.footerWindowId) this.publish(item.card);
@@ -1358,6 +1981,8 @@ export class VoiceRouter {
     entry.rule = decision.reason;
     recordMatchedName(entry, decision.reason === "second-name" ? decision.target : null);
     entry.outcome = "resolving";
+    this.setMessage(entry, [messagePart(decision.text, decision.reason === "second-name" ? decision.target : null, "resolving")],
+      decision.reason === "ambiguous-name" && decision.command === "stop");
     const possible = decision.reason === "ambiguous-name" ? new Set([...decision.candidates, ...decision.splits.map(s => s.target)]) : decision.candidates;
     const candidates = [...possible].map(agentRow);
     const modelStep = new AbortController();
@@ -1449,6 +2074,7 @@ export class VoiceRouter {
     }
     this.open.set(card.id, item);
     entry.outcome = card.state;
+    this.syncMessage(item);
     if (card.state === "unsure") {
       const unsure = Array.from(this.open.values()).filter((item) => item.card.state === "unsure");
       if (unsure.length > MAX_UNSURE_CARDS) {
@@ -1465,7 +2091,8 @@ export class VoiceRouter {
       // reach its card first. The capture releases its held cards in spoken order when done.
       // Once the capture holds an action, every later card waits behind it too: a message's
       // countdown must not run out before a Stop spoken ahead of it has been released.
-      const actsNow = !window.enabled || !!item.commands?.includes("stop");
+      // A resend always counts down, so the Cancel window Off does not send it at once.
+      const actsNow = (!window.enabled && !card.resend) || !!item.commands?.includes("stop");
       if (item.heldSends && this.activeHolds.has(item.heldSends) && (actsNow || item.heldSends.size > 0)) {
         item.heldSends.add(card.id);
         this.publish(card);
@@ -1498,8 +2125,9 @@ export class VoiceRouter {
       item.splitStops = { delivery, done };
     }
     const stopsOnly = card.parts.every((_, index) => item.commands?.[index] === "stop");
-    if (stopsOnly || !window.enabled) return this.sendNow(card.id);
-    const ms = window.seconds * 1000;
+    // The daemon chose a resend's words and the operator has not seen them yet: it always counts down.
+    if (stopsOnly || (!window.enabled && !card.resend)) return this.sendNow(card.id);
+    const ms = window.enabled ? window.seconds * 1000 : VOICE_RESEND_WINDOW_OFF_MS;
     card.windowMs = ms;
     card.deadline = Date.now() + ms;
     this.armCountdown(item, ms);
@@ -1538,13 +2166,21 @@ export class VoiceRouter {
     return this.settleUnsent(item, "cancelled", detail, capturedAt);
   }
 
-  private settleUnsent(item: OpenCard, outcome: "cancelled" | "failed", detail?: string, capturedAt?: ActionTime): boolean {
+  private settleUnsent(item: OpenCard, outcome: "cancelled" | "failed", detail?: string, capturedAt?: ActionTime, showDetail = false): boolean {
     const id = item.card.id;
     this.speech?.stop(id);
     this.take(item, capturedAt);
     item.modelStep?.abort();
     item.entry.outcome = outcome;
     if (detail) item.entry.detail = detail;
+    const message = item.entry.message;
+    if (message) {
+      delete message.choosing;
+      // A split's stops report their own results through the delivery.
+      message.parts.forEach((part, index) => { if (!item.splitStops || item.commands?.[index] !== "stop") part.outcome = outcome; });
+    }
+    this.markResend(item.card, outcome);
+    this.heard.save(item.entry);
     if (item.splitStops) {
       const { delivery, done } = item.splitStops;
       for (const index of item.card.parts.keys()) {
@@ -1566,7 +2202,7 @@ export class VoiceRouter {
         });
       }
     } else if (outcome === "failed" || (!item.answer?.footerWindowId && !(item.answerAttempt && !item.answer))) {
-      this.publish({ ...item.card, state: outcome, deadline: null, ...(outcome === "failed" && { detail }) });
+      this.publish({ ...item.card, state: outcome, deadline: null, ...((outcome === "failed" || showDetail) && { detail }) });
     }
     return true;
   }
@@ -1614,6 +2250,16 @@ export class VoiceRouter {
       }
       return true;
     }
+    if (item.focusPick) {
+      const target = item.pickTargets?.find(c => c.key === candidateId);
+      if (!target) return false;
+      this.speech?.stop(id);
+      this.take(item, time);
+      // The card has done its job: a focus that succeeds shows none, and a failure publishes its notice in its place.
+      this.questions?.removeCompanion(id);
+      this.requestFocus(item.entry, target, { bySound: false, picked: true });
+      return true;
+    }
     const roster = this.state().roster;
     const split = item.splitPicks?.get(candidateId);
     const target = item.splitPicks ? split?.target ?? item.card.parts[0]?.target
@@ -1645,13 +2291,17 @@ export class VoiceRouter {
       item.card = card;
       delete item.pickTargets;
       recordMatchedName(item.entry, target);
+      this.syncMessage(item);
       this.publish(card);
       return true;
     }
     this.take(item, pickedAt);
     recordMatchedName(item.entry, parts[0]!.target);
     item.entry.detail = "picked";
-    this.openCard({ ...item, time: pickedAt, commands: split ? split.commands : item.commands, card: { ...item.card, state: "pending", reason: split ? "split" : "picked",
+    // A resend keeps its reason and provenance; its source is now on its way to the picked recipient.
+    const resend = item.card.reason === "resend-recipient";
+    if (resend) this.markResend(item.card, "pending", target);
+    this.openCard({ ...item, time: pickedAt, commands: split ? split.commands : item.commands, card: { ...item.card, state: "pending", reason: resend ? "resend" : split ? "split" : "picked",
       ...(!split && item.splitPicks && { mentions: [...new Set([...item.splitPicks.values()].map(s => s.target))].filter(t => t.key !== target.key) }),
       candidates: [], parts } });
     return true;
@@ -1688,6 +2338,11 @@ export class VoiceRouter {
     }
     const entry = delivery.entry?.deref();
     if (entry) Object.assign(entry, { outcome: state, detail });
+    if (entry?.message) {
+      delete entry.message.choosing;
+      entry.message.parts = card.parts.map((part, i) => messagePart(part.text, part.target, results[i]?.outcome ?? state));
+    }
+    this.markResend(card, state);
     delivery.published = { ...card, state, parts: card.parts.map((part, i) => ({ ...part, ...results[i] })), ...(detail && { detail }) };
     this.publish(delivery.published);
   }
@@ -1714,7 +2369,11 @@ export class VoiceRouter {
         });
       }
     } catch (error) {
-      result = { outcome: "failed", detail: error instanceof Error ? error.message : String(error) };
+      // The outbox row committed before the error (onQueued registered it): it is queued and will be
+      // delivered, so the card follows it rather than reporting a failure. Reporting failed would also
+      // make the words resendable while the row still sends them.
+      result = registeredId !== undefined ? { outcome: "queued", turnId: registeredId }
+        : { outcome: "failed", detail: error instanceof Error ? error.message : String(error) };
     }
     if (registeredId !== undefined && this.outbox.get(registeredId) === receipt) this.outbox.delete(registeredId);
     if (!active()) return;
@@ -1771,6 +2430,7 @@ export class VoiceRouter {
       const ok = this.questions!.pending().some(q => q.id === item.answer!.reviewId)
         && await this.questions!.resolve(item.answer).catch(() => false);
       item.entry.outcome = ok ? "sent" : "failed";
+      this.heard.save(item.entry);
       if (!ok || !item.answer.footerWindowId) this.publish({ ...item.card, state: item.entry.outcome, deadline: null,
         detail: ok ? "Answer submitted." : "The question could not be answered." });
       return ok;
@@ -1850,9 +2510,13 @@ export class VoiceRouter {
     if (receipt.delivery.ready) this.publishDelivery(receipt.delivery);
   }
 
-  clearActionsAndHistory(): void {
+  /** Voice off (and, through `reset`, a daemon stop) ends every card and empties Recently heard. */
+  clearActionsAndHistory(reason: VoiceHistoryStart["reason"] = "voice-off"): void {
     this.forms.clear();
     for (const request of this.inboxRequests.values()) request.finish(request.claimed ? "unconfirmed" : "unavailable");
+    // Turning Voice off drops every focus request and its phrase, as it drops any capture in flight.
+    for (const request of this.focusRequests.values()) clearTimeout(request.timer);
+    this.focusRequests.clear();
     for (const item of this.open.values()) {
       clearTimeout(item.timer);
       item.modelStep?.abort();
@@ -1874,14 +2538,15 @@ export class VoiceRouter {
     this.delivering.clear();
     this.outbox.clear();
     this.pendingVoiceActions.length = 0;
-    this.clearHistory();
+    this.clearHistory(reason);
     this.priorChoices.length = 0;
     this.picksLostThrough = undefined;
     this.onCancelWindowChange?.(false);
   }
 
   reset(): void {
-    this.clearActionsAndHistory();
+    // What a resend can reach next starts as it does when the daemon starts.
+    this.clearActionsAndHistory("daemon-start");
     this.epochStart = this.clockSampleAt = performance.now();
     this.questionClockOffsetMs = voiceFocusClockSkewMs();
     this.priorEpochs.length = 0;

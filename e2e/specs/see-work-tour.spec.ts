@@ -7,6 +7,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { writeCodexCatalogMode } from "../fixtures/fake-agents.ts";
 
 const TOUR_COMMAND = /Start See the work tour, command/;
 
@@ -138,7 +139,7 @@ async function raiseTourReview(daemon: DaemonHandle): Promise<string> {
   return ((await response.json()) as { id: string }).id;
 }
 
-test("the tour dispatches Terra, pauses for a real review, reaches Idle, and completes", async ({
+test("the tour dispatches the live Sol default, pauses for a review, and completes", async ({
   dashboard,
   daemon,
 }) => {
@@ -287,7 +288,10 @@ test("the tour dispatches Terra, pauses for a real review, reaches Idle, and com
     /\[Mission Control See the work tour demo\]/,
   );
   await expect(dispatchDialog.getByRole("combobox", { name: "Agent" })).toBeVisible();
-  await expect(dispatchDialog.getByRole("combobox", { name: "Model" })).toBeVisible();
+  const model = dispatchDialog.getByRole("combobox", { name: "Model" });
+  await expect(model).toHaveValue("gpt-6-sol");
+  await expect(model.locator("option:checked")).toHaveText("gpt-6-sol");
+  await expect(model).toBeDisabled();
   await dialog.getByRole("button", { name: "Choose after work" }).click();
 
   dialog = step(dashboard, "Choose what follows");
@@ -313,6 +317,26 @@ test("the tour dispatches Terra, pauses for a real review, reaches Idle, and com
     || dispatchBox.y + dispatchBox.height <= tourBox.y
   );
   expect(tourCoversDispatch).toBe(false);
+
+  // Keep the browser's last model snapshot while the daemon discovers a newer Sol.
+  await dashboard.route("**/api/llm/status", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), codexModelIds: ["gpt-6-sol"] } });
+  });
+  writeCodexCatalogMode(daemon.home, "new-sol");
+  await api(daemon, "/api/harnesses/models?refresh=1");
+  await expect(model).toHaveValue("gpt-6-sol");
+  await dispatchNow.click();
+  await expect(dispatchDialog.getByText(/The tour model changed to gpt-6\.10-sol/)).toBeVisible();
+  const tasks = await api<Array<{ title: string }>>(daemon, "/api/tasks");
+  expect(tasks.some((task) => task.title === "Tour demo")).toBe(false);
+
+  await dashboard.unroute("**/api/llm/status");
+  await expect(model).toHaveValue("gpt-6.10-sol");
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    const evidence = artifactsDir("dispatch-modes");
+    await dashboard.screenshot({ path: join(evidence, "tour-catalog-refresh.png"), animations: "disabled" });
+  }
   await dispatchNow.click();
   await expect(dispatchDialog).toBeHidden();
 
@@ -321,6 +345,13 @@ test("the tour dispatches Terra, pauses for a real review, reaches Idle, and com
   await expect(dialog).toContainText("Step 9 of 14");
   await expectTourColumnHeaderForeground(dashboard, /^working$/i);
   await expect(dashboard.getByText("Tour demo", { exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const sessions = await api<Array<{ configuredModel?: string | null; task?: { title: string } }>>(
+      daemon,
+      "/api/sessions",
+    );
+    return sessions.find((session) => session.task?.title === "Tour demo")?.configuredModel;
+  }).toBe("gpt-6.10-sol");
 
   const review = raiseTourReview(daemon);
   await dialog.getByRole("button", { name: "Next" }).click();

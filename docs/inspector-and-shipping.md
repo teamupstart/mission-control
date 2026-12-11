@@ -26,6 +26,12 @@ Inspector finding to be resolved. Captured short commit IDs are resolved in the 
 before comparison with GitHub's full ID. A genuinely different PR head requires a fresh workflow
 submission; the gate shows both expected and observed commits instead of implying a review is
 still running. Existing waiting gates use the same normalization after restart.
+
+If the session has lost its PR association, the gate and **Check again** use the completed
+Pull Request action's recorded PR. The gate pins it when the Inspector ledger still shows
+it open in the same repository at the exact submitted commit. A stacked base is eligible.
+The gate then waits for a fresh Inspector observation and the required review.
+
 When a PR action publishes repairs made after review, the gate reports `reviewed_tree_changed`
 if the published tree matches the captured shipping result but differs from the reviewed tree.
 It shows the reviewed and published commits and trees. **Review pushed head** captures the
@@ -1183,6 +1189,12 @@ tell it to continue - so no delay after the merge is long enough to rule more wo
 The merge is recorded when it happens, and the task is first concluded once its agent
 **appears to have finished the episode**: idle, nothing queued, and not rolled onto new
 work. An agent that is mid-turn is left alone whatever its pull request did.
+
+A prompt that is entirely the agent's own plumbing is not new work. When a background
+`gh pr checks --watch` exits because you merged, Claude Code reports it as a
+`<task-notification>` prompt, often before Mission Control has seen the merge. That prompt
+neither rolls the episode over nor keeps the task open. A notification that arrives with
+text you typed still counts as a prompt.
 
 Once the agent is **gone for good**, though, any pull request it merged is its outcome -
 including one on an episode it had already rolled past. The two cases differ because a

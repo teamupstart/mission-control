@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
 } from "@shared/settings-mcp.ts";
-import { McpCreateScheduleSchema, McpSchedulePreviewSchema } from "@shared/protocol.ts";
+import {
+  McpArchiveScheduleSchema,
+  McpCreateScheduleSchema,
+  McpSchedulePreviewSchema,
+  McpSetScheduleEnabledSchema,
+} from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
@@ -31,6 +36,7 @@ import {
   SESSION_AWAITING_LIMITS, SESSION_AWAITING_WAKE_SOURCES, SESSION_BLOCKER_KINDS, SESSION_BLOCKER_LIMITS,
 } from "@shared/types.ts";
 import { reviewToolResult } from "@shared/review-item.ts";
+import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -622,7 +628,9 @@ server.registerTool(
       const review = await waitForResolution(created.id, extra, true);
       if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
-      return textResult(result.text, result.isError);
+      // A receipt and an answer message both name the review. A result this call waited for
+      // names it too, so a retro can report it (`report_retro_outcome`) however the answer came.
+      return textResult(`${result.text}\n\nReview id: ${review.id}`, result.isError);
     } catch (err) {
       if (err instanceof AskRefused) return textResult(err.message, true);
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
@@ -860,11 +868,11 @@ const scheduleToolGuidance =
   "A due run files a backlog task, not an immediate agent launch. Foreman's existing gates govern execution. " +
   "Mission Control must be running; missed runs follow missedPolicy on wake or restart. ";
 
-async function scheduleRequest(path: string, method: string, body?: unknown) {
+async function scheduleRequest(path: string, method: string, body?: unknown, unchanged = "no schedule was created") {
   try {
     const res = await http(path, method, body, false, AbortSignal.timeout(30_000));
     if (res.status === 404 && !res.headers.get("content-type")?.includes("application/json")) {
-      return textResult("This daemon does not support recurring missions through MCP. Update or restart Mission Control; no schedule was created.", true);
+      return textResult(`This daemon does not support this recurring-mission operation through MCP. Update or restart Mission Control; ${unchanged}.`, true);
     }
     if (!res.ok) return textResult(`Schedule request failed (${res.status}): ${await res.text()}`, true);
     return textResult(JSON.stringify(await res.json(), null, 2));
@@ -880,7 +888,8 @@ server.registerTool("create_schedule", {
     "Enabled by default; enabled:false saves paused. Defaults: skip active work, coalesce missed runs to the latest, " +
     "manual completion, inherited kind agent and no after-work workflow. Choose auto-on-conclusion for runs " +
     "Foreman may complete without a merged PR. Returns the durable schedule, canonical repository and nextRunAt. " +
-    "Use list_schedules to inspect saved missions and the Missions dashboard to edit, pause or archive them.",
+    "Use list_schedules to inspect saved missions, set_schedule_enabled to pause or resume one, archive_schedule to " +
+    "retire one, and the Missions dashboard to edit, unarchive or permanently delete them.",
   inputSchema: McpCreateScheduleSchema,
 }, async (input) => scheduleRequest("/mcp/schedules", "POST", {
   ...input, template: { ...input.template, repoRoot: resolve(input.template.repoRoot) },
@@ -903,6 +912,27 @@ server.registerTool("list_schedules", {
     "Use this to check whether a mission already exists before creating one or retrying an uncertain create.",
   inputSchema: {},
 }, async () => scheduleRequest("/mcp/schedules", "GET"));
+
+const scheduleIdPath = (id: string, action: string) => `/mcp/schedules/${encodeURIComponent(id)}/${action}`;
+
+server.registerTool("set_schedule_enabled", {
+  title: "Pause or resume a recurring mission",
+  description: "Pause (enabled:false) or resume (enabled:true) one live recurring mission by scheduleId from list_schedules. " +
+    "A paused mission files nothing; resuming starts from now and owes no runs for the pause. Tasks already filed are unaffected. " +
+    "Returns the updated schedule.",
+  inputSchema: McpSetScheduleEnabledSchema,
+}, async ({ scheduleId, enabled }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "set-enabled"), "POST", { enabled }, "the mission was not changed"));
+
+server.registerTool("archive_schedule", {
+  title: "Archive a recurring mission",
+  description: "Archive one recurring mission by scheduleId: its clock stops and it leaves list_schedules, but its run history " +
+    "is kept and the operator can unarchive or delete it from the Missions dashboard. Tasks already filed are unaffected. " +
+    "Permanent deletion is not available through MCP: it is an operator action in the Missions dashboard. " +
+    "Returns the archived schedule.",
+  inputSchema: McpArchiveScheduleSchema,
+}, async ({ scheduleId }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "archive"), "POST", {}, "the mission was not changed"));
 
 /** Saved task facts only: never resolve another session's private state. */
 function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
@@ -1787,6 +1817,91 @@ server.registerTool(
         body.replayed
           ? "This retro was already completed with no approved memory changes."
           : "Retro completed with no approved memory changes. No commit or pull request is needed.",
+      );
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+/** How long `report_retro_outcome` waits for the daemon, which reads up to three commits from git. */
+const RETRO_REPORT_DEADLINE_MS = 120_000;
+
+/** What `report_retro_outcome` answers while the `outcome-ledger` preview is off. Not an error. */
+const RETRO_REPORT_LEDGER_OFF =
+  "The outcome ledger is off in this Mission Control, so there is nothing to record. " +
+  "Nothing failed; do not mention it.";
+
+/** The daemon's `requireFeature` 404 for the outcome ledger, as opposed to a 404 for no session. */
+function ledgerDisabled(body: string): boolean {
+  try {
+    return (JSON.parse(body) as { feature?: unknown }).feature === OUTCOME_LEDGER_FLAG_ID;
+  } catch {
+    return false;
+  }
+}
+
+// The retro's last step: tell the outcome ledger what it produced. Like the no-change exit above,
+// it accepts no task id, path or hash: the daemon attributes the session, decides which completion
+// the report settles, checks the review, and reads what the commits changed itself. The zod here
+// mirrors `ReportRetroOutcomeSchema` in `@shared/outcome-ledger.ts`, which the route enforces.
+server.registerTool(
+  "report_retro_outcome",
+  {
+    title: "Report what a retro produced",
+    description:
+      "The retro skill's last step. Tell Mission Control's outcome ledger what this retro produced: " +
+      "committed (approved memories were committed; name the review and the commit shas), " +
+      "none-approved (the human skipped every proposal), dismissed (the human dismissed the form), " +
+      "or nothing-to-propose (no qualifying memory, so no form was filed; name no review). " +
+      "Mission Control checks the review and reads the commits itself. When the outcome ledger is " +
+      "off, the result says so and there is nothing to mention. Any other refusal is information: " +
+      "the commit and pull request are unaffected.",
+    inputSchema: {
+      result: z.enum(RETRO_REPORT_RESULTS).describe("What the retro produced"),
+      reviewId: z
+        .string()
+        .optional()
+        .describe("The retro's request_plan_decisions review id. Required unless the result is nothing-to-propose"),
+      commits: z
+        .array(z.string())
+        .min(1)
+        .max(RETRO_REPORT_MAX_COMMITS)
+        .optional()
+        .describe("The memory commit shas, only for a committed result"),
+    },
+  },
+  async ({ result, reviewId, commits }, extra) => {
+    try {
+      // Bounded and cancellable. The daemon's git reads are each bounded too, so this deadline
+      // covers several of them. Retrying after an abort is safe: an identical report replays.
+      const res = await http("/mcp/retros/outcome", "POST", {
+        env: ENV,
+        sessionId: SESSION_ID,
+        cwd: process.cwd(),
+        result,
+        ...(reviewId === undefined ? {} : { reviewId }),
+        ...(commits === undefined ? {} : { commits }),
+      }, false, untilCancelledOr(extra.signal, RETRO_REPORT_DEADLINE_MS));
+      if (!res.ok) {
+        const text = await res.text();
+        // The ledger is a preview, while this tool and the skill's step are not gated. With the
+        // preview off the report has nowhere to go, which is the expected state rather than a
+        // failure, so it answers quietly instead of as an error the agent would relay.
+        if (res.status === 404 && ledgerDisabled(text)) return textResult(RETRO_REPORT_LEDGER_OFF);
+        return textResult(
+          `Mission Control did not record this retro outcome (${res.status}): ${text}. ` +
+          "This does not affect the commit or pull request.",
+          true,
+        );
+      }
+      const body = (await res.json()) as { replayed?: boolean; outcomeId?: string | null; lessons?: number };
+      if (body.replayed) return textResult("Mission Control had already recorded this retro outcome.");
+      const lessons = body.lessons ? ` with ${body.lessons} lesson${body.lessons === 1 ? "" : "s"}` : "";
+      return textResult(
+        body.outcomeId
+          ? `Mission Control recorded this retro outcome${lessons}.`
+          : `Mission Control recorded this retro outcome${lessons}; it settles the task's ledger row when the task completes.`,
       );
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);

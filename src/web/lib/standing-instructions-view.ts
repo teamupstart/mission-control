@@ -1,9 +1,10 @@
 import {
   harnessOffersRuntime,
   standingInstructionsChannel,
+  visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
-import { AGENT_TYPES, SESSION_RUNTIMES } from "@shared/types.ts";
+import { SESSION_RUNTIMES } from "@shared/types.ts";
 import type { AgentType, SessionRuntime } from "@shared/types.ts";
 
 // How a standing-instructions delivery is put into words, and which sessions it reaches.
@@ -62,6 +63,11 @@ export const MECHANISM_PROSE: Record<StandingInstructionsMechanism, MechanismPro
     detail: "developerInstructions",
     inTranscript: false,
   },
+  "gemini-home-memory": {
+    channel: "system prompt",
+    detail: "global GEMINI.md in a launch-private GEMINI_CLI_HOME",
+    inTranscript: false,
+  },
 };
 
 /** One `✓` line of the reach block: a harness · runtime pair and the channel it uses. */
@@ -89,9 +95,11 @@ export interface ReachPair {
  * `?? "prompt-prefix"` mirrors the composer exactly: a pair with no channel of its own is
  * prefixed into turn one, and is reached, not excluded.
  */
-export function reachPairs(): ReachPair[] {
+export function reachPairs(
+  agents: readonly AgentType[] = visibleAgentTypes(false),
+): ReachPair[] {
   const rows: ReachPair[] = [];
-  for (const agent of AGENT_TYPES) {
+  for (const agent of agents) {
     for (const runtime of SESSION_RUNTIMES) {
       if (!harnessOffersRuntime(agent, runtime)) continue;
       const mechanism = standingInstructionsChannel(agent, runtime) ?? "prompt-prefix";

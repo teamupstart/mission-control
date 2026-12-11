@@ -138,6 +138,9 @@ function reloadOwedBase(s: Session, acks: Map<string, number>, cfg: SkillsConfig
 
 function hasCurrentReloadIdleSource(s: Session): boolean {
   const harness = harnessFor(s.agent);
+  // A runtime the reload command does not exist on is owed nothing (`SkillsSpec.reloadRuntimes`).
+  const runtimes = harness.skills?.reloadRuntimes;
+  if (runtimes && !runtimes.includes(s.runtime)) return false;
   if (harness.skills?.reloadIdleSource !== "transcript") return true;
   return harness.transcript?.locate(s) !== null;
 }

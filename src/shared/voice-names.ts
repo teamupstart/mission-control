@@ -51,6 +51,14 @@ export type VoiceControlWord = (typeof VOICE_CONTROL_WORDS)[number];
 export const SPOKEN_NAME_STATES = ["running", "hibernated", "not-running"] as const;
 export type SpokenNameState = (typeof SPOKEN_NAME_STATES)[number];
 
+/**
+ * Whether a roster entry can take a spoken message: running, or hibernated, which resumes on
+ * delivery. A not-running namesake drops out beside one that can, and is never a later second target.
+ */
+export function canTakeSpokenMessage(name: Pick<SpokenName, "state">): boolean {
+  return name.state !== "not-running";
+}
+
 /** A resident profile, or a session addressed through its task's call sign. */
 export const SPOKEN_NAME_KINDS = ["resident", "session"] as const;
 export type SpokenNameKind = (typeof SPOKEN_NAME_KINDS)[number];

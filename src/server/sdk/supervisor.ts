@@ -7,6 +7,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -59,9 +60,11 @@ import {
   reserveInjection,
   type HumanEchoTicket,
 } from "../injections.ts";
-import { getStandingInstructions, getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
+import { standingInstructionsForResume } from "../instructions/resume.ts";
+import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
+import { prepareSessionSkills, undeliveredSkillProblem } from "../skills/delivery.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
@@ -156,22 +159,6 @@ function outOfBandStandingText(delivery: StandingInstructionsDelivery | undefine
 }
 
 /**
- * What this session was sent at launch, for a resume to install again - or `""`.
- *
- * Only an out-of-band delivery is replayed. A session whose harness had no such channel
- * received its standing instructions as turn-one prose, which is already in the transcript
- * the resume reopens; re-sending it would be a second copy of a rule the operator wrote
- * once.
- */
-function standingInstructionsForResume(noteKey: string): string {
-  const snapshot = getStandingInstructions(noteKey);
-  if (!snapshot || snapshot.mechanism === "prompt-prefix" || snapshot.mechanism === "none") {
-    return "";
-  }
-  return snapshot.text;
-}
-
-/**
  * The owner of every embedded (SDK-runtime) session: its handle, its row, and its events.
  *
  * IN THE DAEMON, and for the Inspector's two reasons rather than by default. A packaged
@@ -217,9 +204,19 @@ class SessionFrozenError extends Error {}
 /** The refusal an automated turn meets on a paused session, held or frozen. */
 const SESSION_HELD = "this session is paused - its automated turns wait until it resumes";
 
+// `ps lstart` has whole-second resolution, and Linux derives it from boot time plus elapsed
+// ticks, so a driver's own start can read up to a second after the moment it was observed.
+const PROCESS_START_SLACK_MS = 2_000;
+
 export class SdkSupervisor {
   /** Live handles by session id. The only reference to a running driver. */
   private handles = new Map<string, SdkSessionHandle>();
+  /**
+   * The handle last adopted for each session id, kept past teardown while its process scans
+   * finish. A scan may record a lifetime only for its own handle, so a later adoption under
+   * the same id never inherits a predecessor's absence proof.
+   */
+  private lifetimeOwners = new Map<string, SdkSessionHandle>();
   /**
    * The tail of each session's delivery chain.
    *
@@ -537,6 +534,12 @@ export class SdkSupervisor {
      */
     extraDirs?: readonly string[];
     /**
+     * Skills turn one tells the agent to run (a plan's skills, Grill me first's). The launch is
+     * refused, before the driver starts, when its session skill folder could not be prepared
+     * and no global link delivers one of them. Omitted: nothing is required.
+     */
+    requiredSkills?: readonly string[];
+    /**
      * What the operator's repository standing instructions resolved to for this launch.
      *
      * The WHOLE delivery rather than the text, because this class is the only place that
@@ -601,8 +604,14 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
+      const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
+      // Keyed by this session's id, minted above before the driver exists.
+      const sessionSkills = prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id });
+      const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
+      if (undeliveredSkills) throw new Error(undeliveredSkills);
       handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
@@ -619,6 +628,7 @@ export class SdkSupervisor {
           ? { missionToolCaller: missionToolCaller(id) } : {}),
         residentMcp: input.residentMcp ?? null,
         extraDirs,
+        sessionSkillsDir: sessionSkills.directory,
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the
@@ -815,6 +825,7 @@ export class SdkSupervisor {
       agentSessionId: durable.agentSessionId ?? null,
     });
     this.handles.set(registration.id, handle);
+    this.lifetimeOwners.set(registration.id, handle);
     if (input.stateHome) this.stateHomes.set(registration.id, input.stateHome);
     this.unfinishedTurns.set(
       registration.id,
@@ -1804,8 +1815,10 @@ export class SdkSupervisor {
       const residentStateDir = await residentStateForTask(row.taskId);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
+      const scriptedAgent = voicePracticeLaunch(task);
       const handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         namedEnvironment,
         cwd: row.cwd,
         stateHome,
@@ -1828,6 +1841,9 @@ export class SdkSupervisor {
         // so a restart resumes exactly the servers it launched with.
         residentMcp: task ? this.residentMcp?.(task) ?? null : null,
         extraDirs,
+        // Rebuilt for the restored driver under the same session id: a restart may have swept
+        // the old folder, and the catalog or the enabled set may have moved since.
+        sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
         // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
         // ends the process that carried the operator's text, so a resume that omitted it
         // would quietly drop a rule the session had been running under - but re-reading live
@@ -2053,30 +2069,44 @@ export class SdkSupervisor {
     // stream ending must not leave a row claiming the session is still resumable.
     let outcome: SdkSessionStatus = "exited";
     let observedPid: number | null = null;
-    const captureProcess = async (pid: number | null) => {
+    // The scans behind the recorded lifetime, in the order they were asked for. Never awaited
+    // ahead of an event: a fleet scan takes seconds on a loaded machine, and holding `bound`
+    // behind one left the registry without the agent's identity while that agent was already
+    // calling Mission Control - a scout's report was then attributed to no work episode, and
+    // its completion refused it as never submitted. Unknown is already the safe answer here.
+    let lifetime = Promise.resolve();
+    const captureProcess = (pid: number | null): void => {
       // A replacement must never inherit its predecessor's absence proof. Null is unknown.
+      // Synchronous, so it still lands before the event that revealed the new pid.
       if (pid !== observedPid) recordSdkSessionProcess(id, null);
       observedPid = pid;
       if (!pid || !Number.isSafeInteger(pid) || pid <= 0) return;
-      try {
-        const snapshot = await (this.deps.processSnapshot ?? listProcessesSnapshot)();
-        const child = snapshot.processes.find((p) => p.pid === pid && p.startMs > 0);
-        if (!snapshot.unknownReason && child && this.handles.get(id) === handle && handle.recoveryProcessId === pid) {
-          // Capture while this driver is owned. Fingerprinting a later lookup would
-          // bless a replacement PID; retaining raw argv could disclose credentials.
-          const darwinIdentity = process.platform === 'darwin'
-            ? darwinCheckIdentity(`${child.startRaw} ${child.command}`) : null;
-          recordSdkSessionProcess(id, { pid, startMs: child.startMs, ...(darwinIdentity ? {darwinIdentity} : {}) });
-        }
-      } catch { /* Missing inventory leaves the lifetime unknown, never a guessed exit. */ }
+      // The driver held this pid when the scan was asked for, so its process started by then.
+      // A scan that answers after the driver exited can find the pid reused by a process that
+      // started later, and that one must never become this session's lifetime.
+      const requestedAt = Date.now();
+      lifetime = lifetime.then(async () => {
+        try {
+          const snapshot = await (this.deps.processSnapshot ?? listProcessesSnapshot)();
+          const child = snapshot.processes.find((p) => p.pid === pid && p.startMs > 0
+            && p.startMs <= requestedAt + PROCESS_START_SLACK_MS);
+          if (!snapshot.unknownReason && child && this.lifetimeOwners.get(id) === handle && handle.recoveryProcessId === pid) {
+            // Capture while this driver is owned. Fingerprinting a later lookup would
+            // bless a replacement PID; retaining raw argv could disclose credentials.
+            const darwinIdentity = process.platform === 'darwin'
+              ? darwinCheckIdentity(`${child.startRaw} ${child.command}`) : null;
+            recordSdkSessionProcess(id, { pid, startMs: child.startMs, ...(darwinIdentity ? {darwinIdentity} : {}) });
+          }
+        } catch { /* Missing inventory leaves the lifetime unknown, never a guessed exit. */ }
+      });
     };
     try {
-      if (handle.recoveryProcessId) await captureProcess(handle.recoveryProcessId);
+      if (handle.recoveryProcessId) captureProcess(handle.recoveryProcessId);
       for await (const evt of handle.events) {
         const pid = handle.recoveryProcessId ?? null;
         // No process scan per token. Binding retries a startup observation, and a changed
         // driver PID invalidates the saved lifetime before that driver's event is published.
-        if (pid !== observedPid || (evt.kind === "bound" && pid)) await captureProcess(pid);
+        if (pid !== observedPid || (evt.kind === "bound" && pid)) captureProcess(pid);
         let deferIdle = false;
         if (evt.kind === "bound") {
           recordSdkSessionBinding(id, evt.agentSessionId, evt.modelId);
@@ -2147,7 +2177,7 @@ export class SdkSupervisor {
       console.error(`[sdk] event stream for ${id} failed:`, err);
       outcome = "failed";
     } finally {
-      if ((handle.recoveryProcessId ?? null) !== observedPid) await captureProcess(handle.recoveryProcessId ?? null);
+      if ((handle.recoveryProcessId ?? null) !== observedPid) captureProcess(handle.recoveryProcessId ?? null);
       // A pipe or event stream may close while its child lives. Only the adapter can
       // acknowledge OS child closure (or disposal for an in-process runtime).
       void handle.runtimeClosed?.then(() => recordSdkRuntimeClosed(id, instance))
@@ -2185,6 +2215,12 @@ export class SdkSupervisor {
           console.error(`[sdk] final eviction for ${id} failed:`, err);
         }
       }
+      // Detached, so neither teardown nor a `stop()` awaiting this pump waits on a fleet scan.
+      // A stream that ends right after binding still records its lifetime once the scan
+      // answers, because ownership is released only after the last scan has.
+      void lifetime.then(() => {
+        if (this.lifetimeOwners.get(id) === handle) this.lifetimeOwners.delete(id);
+      });
     }
   }
 

@@ -1,15 +1,28 @@
 import type { OpenCardsReport, VoiceAnswer, VoiceTimeBounds } from "@shared/voice-answers.ts";
 import { optionLetter, VOICE_DASHBOARD_CONFIRM_MS, voiceFocusClockSkewMs, voiceReplyState } from "@shared/voice-answers.ts";
-import type { ReviewItem } from "@shared/types.ts";
+import type { PlanDecision, PlanDecisionAnswer, ReviewItem, ServerEvent } from "@shared/types.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import type { VoiceDecider } from "./decide.ts";
+import { badgeLetters, badgeSelection, isBadge, modelCardFill } from "./card-fill.ts";
+
+export type VoiceFocusSessionEvent = Extract<ServerEvent, { type: "voice_focus_session" }>;
+
+/** An inbox item "{name}, mark read" can read: a report, or a voice Reply (`voice-inbox-replies`). */
+export interface ReadTarget { kind: "report" | "reply"; id: string }
 
 export interface VoiceQuestions {
   inbox?: {
     forms(): ReviewItem[];
     formsEnabled(): boolean;
-    markReadTarget(target: SpokenName, openId: string | null): string | undefined;
-    markUndrawnReportRead(id: string): Promise<boolean>;
+    /**
+     * What "{name}, mark read" reads: the open report or Reply when it is that agent's, else the
+     * agent's only unread report or Reply, else nothing.
+     */
+    markReadTarget(target: SpokenName, open: ReadTarget | null): ReadTarget | undefined;
+    /** Which kind of unread item the agent has, reports first, for "Open the report first." */
+    unreadKind(target: SpokenName): ReadTarget["kind"] | undefined;
+    /** Mark a report or Reply read that no dashboard draws. */
+    markUndrawnRead(target: ReadTarget): Promise<boolean>;
     emit(event: import("@shared/voice-answers.ts").VoiceInboxEvent): void;
   };
   pending(): ReviewItem[];
@@ -21,6 +34,8 @@ export interface VoiceQuestions {
   dictate?(windowId: string, target: string, text: string, capture: string, interim: boolean): void;
   probeDictation?(windowId: string, sequence: number): void;
   confirmFocus(windowId: string, sequence: number): void;
+  /** Ask one dashboard window to open a session's conversation with the caret in its message box. */
+  focusSession?(event: VoiceFocusSessionEvent): void;
 }
 
 interface CardReportTiming {
@@ -59,6 +74,10 @@ export class VoiceOpenCards {
   private confirmationSequence = 0;
   private readonly confirmations = new Map<number, { windowId: string; finish: (ok: boolean) => void; dictation?: (target?: string) => void }>();
   private readonly openingQuestions = new Set<() => void>();
+  /** When each dashboard window last reported focus, for a voice focus while none holds it. */
+  private readonly lastFocusUs = new Map<string, number>();
+  /** Called when a window's stream closes, so a focus request sent to it stops waiting on it. */
+  readonly closed = new Set<(windowId: string) => void>();
 
   constructor(private readonly changed: () => void = () => {}, private readonly observed?: (report: OpenCardsReport) => void) {}
 
@@ -74,6 +93,7 @@ export class VoiceOpenCards {
       if (this.streams.get(windowId) !== token) return;
       this.streams.delete(windowId);
       for (const request of this.confirmations.values()) if (request.windowId === windowId) request.finish(false);
+      for (const listener of this.closed) listener(windowId);
       // Keep the report for reconnection, but its footer cannot show a live countdown.
       if (this.reports.has(windowId)) this.reportChanged();
       setTimeout(() => {
@@ -114,7 +134,10 @@ export class VoiceOpenCards {
     this.reports.set(report.windowId, { report: withdraw ? null : report, focusAtUs, revision, clockOffsetUs: stream.clockOffsetUs,
       observation, observationId, receivedAt, calibrating });
     if (!withdraw) this.observed?.(report);
-    if (!withdraw && report.focused) this.latestFocusUs = Math.max(this.latestFocusUs, focusAtUs);
+    if (!withdraw && report.focused) {
+      this.latestFocusUs = Math.max(this.latestFocusUs, focusAtUs);
+      this.lastFocusUs.set(report.windowId, focusAtUs);
+    }
     // The question was already drawn by the first receipt of this observation.
     const clamp = (stamp: number) => Math.max(stream.connectedAt, Math.min(stamp, receivedAt));
     const observedAt = this.current === report && observation
@@ -327,6 +350,28 @@ export class VoiceOpenCards {
     return live.length === 1 ? live[0] : undefined;
   }
 
+  /**
+   * The dashboard a voice focus moves: `owner`, the window whose field heard the command, while its
+   * stream is live; else the dashboard that holds focus; else the one focused most recently whose
+   * stream is still live. A standalone surface (the floating pill, the tray popover) is never one.
+   */
+  focusWindow(owner?: string): string | undefined {
+    if (owner && this.streams.has(owner)) return owner;
+    const current = this.current;
+    if (current) return current.windowId;
+    let latest: { windowId: string; at: number } | undefined;
+    for (const [windowId, at] of this.lastFocusUs) {
+      if (!this.streams.has(windowId) || !this.reports.get(windowId)?.report) continue;
+      if (!latest || at > latest.at) latest = { windowId, at };
+    }
+    return latest?.windowId;
+  }
+
+  /** Whether a window's stream is connected now. */
+  live(windowId: string): boolean {
+    return this.streams.has(windowId);
+  }
+
   footerOwner(reviewId: string): string | undefined {
     const current = this.current;
     return current?.cards.some(card => card.id === reviewId) ? current.windowId : undefined;
@@ -358,6 +403,7 @@ export class VoiceOpenCards {
       delete stream.resume;
     }
     this.reports.clear();
+    this.lastFocusUs.clear();
   }
 }
 
@@ -424,11 +470,39 @@ export function explicitAnswerText(body: string): string | undefined {
   return match?.[1]?.trim();
 }
 
-/** These commands request a particular option and cannot supply a written answer. */
+const choiceVerb = /^(?:i\s+)?(?:pick|choose|select)\s+(?:option\s+)?(.+?)\s*[.!?]*$/iu;
+
+/**
+ * These commands request a particular option and cannot supply a written answer. "Pick",
+ * "choose" and "select" count only before a letter, number or ordinal, so "pick a name for
+ * the branch" stays a message.
+ */
 export function requestedChoice(words: string): number | "recommended" | undefined {
   if (/^go with your recommendation[.!?]*$/iu.test(words)) return "recommended";
-  const selector = /^option\s+(.+?)\s*[.!?]*$/iu.exec(words)?.[1];
-  return selector ? spokenIndex(selector, true) : undefined;
+  const option = /^option\s+(.+?)\s*[.!?]*$/iu.exec(words)?.[1];
+  if (option) return spokenIndex(option, true);
+  const verb = choiceVerb.exec(words)?.[1];
+  return verb ? verbIndex(verb) : undefined;
+}
+
+/**
+ * After pick, choose or select, a badge is one letter or two capitals, so "select it" and
+ * "pick up" stay messages. Numbers and ordinals ("two", "the second one") always count.
+ */
+function verbIndex(selector: string): number | undefined {
+  const bare = selector.replace(/^(?:the |option )/iu, "").trim();
+  return isBadge(bare) ? spokenIndex(bare, true) : spokenIndex(selector, true, false);
+}
+
+/** A choice verb ("pick B") reads as a message when its agent has no question to answer. */
+export function verbChoice(words: string): boolean {
+  const selector = choiceVerb.exec(words)?.[1];
+  return !!selector && verbIndex(selector) !== undefined;
+}
+
+function selectionText(decision: PlanDecision, selection: PlanDecisionAnswer, badges = false): string {
+  return decision.options.flatMap((option, i) => selection.selected.includes(option.id)
+    ? [badges ? optionLetter(i) + " · " + option.label : option.label] : []).join(", ");
 }
 
 function normalizedLabel(text: string): string {
@@ -443,6 +517,12 @@ export async function matchAnswer(review: ReviewItem, words: string, allowText: 
   if (!decision) return allowText ? { selections: null, text: words, label: "written reply" } : null;
   const options = decision.options;
   const normalized = normalizedLabel(words);
+  const spoken = words.trim().replace(/[.!?]+$/u, "");
+  if (decision.multiSelect && (badgeLetters(spoken)?.length ?? 0) > 1) {
+    // "A C" ticks both options of a checkbox question. Short words ("do it") are not badges.
+    const selection = badgeSelection(decision, spoken);
+    return selection && { selections: [selection], text: selectionText(decision, selection), label: selectionText(decision, selection, true) };
+  }
   const choice = requestedChoice(words);
   let option;
   if (choice === "recommended") {
@@ -457,7 +537,13 @@ export async function matchAnswer(review: ReviewItem, words: string, allowText: 
     const exact = options.filter(o => normalizedLabel(o.label) === normalized);
     option = exact.length === 1 ? exact[0] : index === undefined ? undefined : options[index];
     if (!option && index !== undefined) return null;
-    if (!option && options.length) {
+    if (!option && options.length && decision.multiSelect) {
+      // A checkbox question can take several options, so the model reads each one.
+      const filled = await modelCardFill([decision], words, decider, target, signal);
+      if (filled === "failed") return "matcher-failed" as const;
+      const selection = filled[0];
+      if (selection) return { selections: [selection], text: selectionText(decision, selection), label: selectionText(decision, selection, true) };
+    } else if (!option && options.length) {
       const result = await decider.ask([{ kind: "option", text: words, prompt: decision.question,
         options: options.map(o => ({ ...o, detail: o.detail ?? "" })) }], { agents: target ? [target.agent] : [], signal }).catch(() => null);
       if (!result || result.failed) return "matcher-failed" as const;

@@ -563,9 +563,10 @@ SQLite, so a restart of either process changes nothing.
   `budget_spent` instead of escalating. With `open` it waits. With `kept` or `closed` it escalates
   as before, but only for a held verdict decided after your answer, so a Keep is always followed
   by one more verification. The three-attempt budget itself is unchanged.
-- **Held-gap recovery.** A recovery that would send held gaps waits while an intent card is open
-  or the mismatch state cannot be read, and never repeats the gaps of a verdict that your Keep
-  already sent. A session with no intent episode recovers as before.
+- **Held-gap recovery.** A recovery that would send held gaps waits while the episode's intent
+  card is open. After your answer it is unchanged: a Keep notice that reaches the session starts a
+  new work cycle, which retires the answered verdict's recovery, and one that fails leaves the
+  recovery to deliver the gaps.
 
 A failed draft does not lose the question: the card is filed with the current intent in the box.
 What the operator's answers do is described under

@@ -371,9 +371,8 @@ function escalationSummary(cause: RecoveryCause): string {
  * episode before it escalates: with no Foreman card for the episode it files one in place of the
  * escalation; while any intent card is open it waits; after the operator's answer it escalates as
  * today, but only for a held verdict decided after that answer, so a Keep is followed by at least one
- * new verification first. A held-gap recovery is today's, except that it waits while a card is open
- * or the state is unread, and does not repeat the gaps of a verdict the operator's answer already
- * sent. A session with no intent episode can have no card, so its recovery is today's. Every other decision,
+ * new verification first. A held-gap recovery is today's, except that it waits while the episode's
+ * card is open. Every other decision,
  * and the preview off, proceeds unchanged. The attempt limit is not consulted here:
  * `decideShipShepherd` alone spends the budget.
  */
@@ -386,17 +385,11 @@ export function intentMismatchGate(
   previewOn: boolean,
 ): IntentMismatchGate {
   if (!previewOn || decision.reason !== "held_gaps" || read === "disabled") return "proceed";
-  const answeredSince = (r: { answeredAt: number | null }) =>
-    r.answeredAt === null || (decision.decision?.decidedAt ?? 0) > r.answeredAt;
   if (decision.kind === "recover") {
-    // No intent episode: no card can exist, so this is today's recovery.
-    if (decision.episodeKey === null) return "proceed";
-    // Unread: whether an answer already sent these gaps is unknown, so the next pass decides.
-    if (read === null) return "wait";
-    // Another episode's card never covered these gaps.
-    if (read.episodeKey !== decision.episodeKey) return "proceed";
-    if (read.state === "open") return "wait";
-    return read.state === "none" || answeredSince(read) ? "proceed" : "wait";
+    // Only an open card for this episode holds the gaps. An answered card does not: a Keep whose
+    // notice reached the session starts a new work cycle, which retires this verdict's recovery, and
+    // one whose notice failed leaves the recovery as the gaps' way to the session.
+    return read !== null && read.episodeKey === decision.episodeKey && read.state === "open" ? "wait" : "proceed";
   }
   // Unread, or the daemon already sees another episode: decide nothing this pass.
   if (read === null || read.episodeKey !== decision.episodeKey) return "wait";
@@ -405,7 +398,7 @@ export function intentMismatchGate(
     case "open": return "wait";
     case "kept":
     case "closed":
-      return answeredSince(read) ? "proceed" : "wait";
+      return read.answeredAt === null || (decision.decision?.decidedAt ?? 0) > read.answeredAt ? "proceed" : "wait";
   }
 }
 

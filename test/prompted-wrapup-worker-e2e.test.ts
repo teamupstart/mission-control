@@ -3090,7 +3090,7 @@ test("evidence arriving or changing during verification leaves the generation un
  * version line, as `confirmed: <line>`. With `draftFails`, the draft call answers with text that is
  * not a draft.
  */
-function mkIntentStaleClaude(stale = true, draftFails = false): { bin: string; log: string } {
+function mkIntentStaleClaude(stale = true, draftFails = false, blankGap = false): { bin: string; log: string } {
   const dir = tmp("fake-claude-intent-stale-");
   const log = join(dir, "calls.log");
   const bin = join(dir, "claude");
@@ -3117,7 +3117,8 @@ process.stdin.on("end", () => {
     complete: false,
     summary: "the work retries the uploader, but the operator now wants the lexer",
     gaps: [{ id: "lexer-missing", severity: "blocking", kind: "incomplete", path: "src/lexer.ts",
-      detail: "no lexer retry exists", fix: "add the lexer retry" }],
+      detail: "no lexer retry exists", fix: "add the lexer retry" }${blankGap ? `,
+      { id: "blank", severity: "blocking", kind: "incomplete", path: "", detail: " ", fix: "" }` : ""}],
     ...(asked && ${stale} ? { intentStale: { reason: "The operator asked for the lexer after the intent was written." } } : {}),
   }) }));
 });
@@ -3141,13 +3142,15 @@ async function runIntentStalePass(opts: {
   budgetSpent?: boolean;
   /** Foreman's draft call answers with text that is not a draft. */
   draftFails?: boolean;
+  /** The verifier adds a blocking gap whose path is empty and whose detail is only a space. */
+  blankGap?: boolean;
   /** The daemon refuses the card with an error that names no open card. */
   filingRefused?: boolean;
   /** Fields laid over the session's goal record, such as the operator's confirmation. */
   goal?: Partial<typeof shipGoalRecord> & { operatorConfirmedAt?: number; operatorConfirmedVersion?: number };
 }) {
   const repo = tmp("pw-repo-");
-  const fake = mkIntentStaleClaude(!opts.plainHold, opts.draftFails);
+  const fake = mkIntentStaleClaude(!opts.plainHold, opts.draftFails, opts.blankGap);
   const goal = { ...shipGoalRecord, ...opts.goal };
   const episodeKey = `intent:${goal.objectiveVersion}:${goal.promptRevision}`;
   const session = mkSession(repo, { task: mkTaskSummary({ kind: "ship", workflowId: null }) });
@@ -3268,6 +3271,13 @@ for (const mismatch of ["none", "open", "kept", "closed"] as const) {
     }
   });
 }
+
+test("a gap that reads blank is left off the card rather than costing the filing", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", blankGap: true });
+  const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, out);
+  assert.deepEqual((filings[0]!.body as { gaps: string[] }).gaps, ["src/lexer.ts: no lexer retry exists"]);
+});
 
 test("a stale-intent card the daemon will not take falls back to today's hold: the gaps are delivered", async () => {
   const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", filingRefused: true });

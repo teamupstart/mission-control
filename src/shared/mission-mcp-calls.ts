@@ -32,3 +32,43 @@ export function missionMcpCallTag(tool: string, input: unknown): string {
   const action = input && typeof input === "object" ? (input as Record<string, unknown>)[field] : undefined;
   return typeof action === "string" && /^[a-z_]{1,40}$/.test(action) ? `${tool}:${action}` : `${tool}:unknown`;
 }
+
+/**
+ * The environment variable naming, comma separated, the only calls a launch-scoped Mission MCP
+ * server may make (`missionMcpCallTag` spellings). The daemon sets it on a system resident's
+ * (Copilot's) server, on launch and on resume. Absent on every other server, which keeps every tool.
+ */
+export const MISSION_MCP_ALLOWED_CALLS_ENV = "MISSION_MCP_ALLOWED_CALLS";
+
+/** The allowed calls an environment value names, or null when the server is not restricted. */
+export function parseMissionMcpAllowedCalls(raw: string | undefined): readonly string[] | null {
+  if (raw === undefined) return null;
+  return raw.split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+}
+
+/** Whether a restricted server offers `tool` at all: some allowed call names it or one of its actions. */
+export function missionMcpToolOffered(allowed: readonly string[] | null, tool: string): boolean {
+  return allowed === null || allowed.some((entry) => entry === tool || entry.startsWith(`${tool}:`));
+}
+
+/**
+ * Why a restricted server must not send a daemon request, or null to send it. The server fails
+ * closed here rather than leaving the decision to the daemon's gate alone: that gate recognises a
+ * system resident by the caller credential, so a request sent without one (the credential not yet
+ * readable) would reach the daemon as an anonymous machine-token call that no gate narrows.
+ */
+export function missionMcpCallRefusal(
+  allowed: readonly string[] | null,
+  tag: string | undefined,
+  credential: string,
+): string | null {
+  if (allowed === null) return null;
+  if (!tag) return "Mission Control refused this request: it was not made for a tool.";
+  if (!allowed.includes(tag)) {
+    return `Mission Control refused \`${tag}\`: this session may call only ${allowed.join(", ")}. Explain how the person can do this themselves instead.`;
+  }
+  if (!credential) {
+    return `Mission Control refused \`${tag}\`: this session's credential is not readable yet, and it sends no request without one. Try again in a moment.`;
+  }
+  return null;
+}

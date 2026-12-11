@@ -149,3 +149,27 @@ test("Copilot's standing instructions are its Persona, then its knowledge, then 
   const other = { ...run, profileId: "builtin:agent-shepherd", settings: { ...settings, identity } } as typeof run;
   assert.equal(composeResidentLaunch({ run: other, agent: "claude", runtime: "sdk" }, repository).standing.text.includes(COPILOT_KNOWLEDGE_HEADING), false);
 });
+
+test("a restricted MCP server fails closed: no tag, an unlisted call or no credential sends nothing", async () => {
+  const { missionMcpCallRefusal, missionMcpToolOffered, parseMissionMcpAllowedCalls } = await import("../src/shared/mission-mcp-calls.ts");
+  const allowed = parseMissionMcpAllowedCalls(COPILOT_MISSION_MCP_TOOLS.join(","));
+  assert.deepEqual(allowed, [...COPILOT_MISSION_MCP_TOOLS]);
+  assert.equal(parseMissionMcpAllowedCalls(undefined), null);
+  // Unrestricted servers are untouched, with or without a credential.
+  assert.equal(missionMcpCallRefusal(null, "dispatch_task", ""), null);
+  assert.equal(missionMcpCallRefusal(null, undefined, ""), null);
+  // Restricted: an allowed call with the session credential goes out.
+  assert.equal(missionMcpCallRefusal(allowed, "list_tasks", "credential"), null);
+  assert.equal(missionMcpCallRefusal(allowed, "mission_settings:get", "credential"), null);
+  // Everything else is refused before any request is made.
+  assert.match(missionMcpCallRefusal(allowed, "list_tasks", "") ?? "", /credential is not readable yet/);
+  assert.match(missionMcpCallRefusal(allowed, "dispatch_task", "credential") ?? "", /refused `dispatch_task`/);
+  assert.match(missionMcpCallRefusal(allowed, "mission_settings:set", "credential") ?? "", /refused `mission_settings:set`/);
+  assert.match(missionMcpCallRefusal(allowed, undefined, "credential") ?? "", /not made for a tool/);
+  // Only the tools its calls name are offered; `mission_settings` is, for its find and get.
+  assert.equal(missionMcpToolOffered(allowed, "list_tasks"), true);
+  assert.equal(missionMcpToolOffered(allowed, "mission_settings"), true);
+  assert.equal(missionMcpToolOffered(allowed, "dispatch_task"), false);
+  assert.equal(missionMcpToolOffered(allowed, "request_input"), false);
+  assert.equal(missionMcpToolOffered(null, "dispatch_task"), true);
+});

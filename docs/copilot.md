@@ -135,7 +135,10 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
 task, schedule, workflow and plan reads, `mission_settings` find and get, and
 `schedule_next_iteration`. The daemon refuses any other Mission MCP call from Copilot's session
 with `copilot_tool_not_allowed`, so it cannot change your settings, start work or message other
-sessions. It has no connectors or other MCP servers.
+sessions. Its own Mission MCP server enforces the same list before anything reaches the daemon: it
+offers only those tools, refuses any other call, and sends no request until the session's
+credential is readable, so no call can arrive unidentified. It has no connectors or other MCP
+servers.
 
 It also has none of its harness's built-in tools: no shell, no file reads or edits, no web fetches,
 no subagents and no skills. Its Agent SDK launch, and every resume of it, removes them from the

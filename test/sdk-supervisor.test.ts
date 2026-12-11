@@ -403,10 +403,15 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   const registry = new Registry();
   registry.upsertTask(mkTask({ id: "copilot-builtins-task", kind: "resident", status: "running", agent: "claude" }));
   const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
-  const session = await original.start({ ...START, taskId: "copilot-builtins-task" });
+  const { MISSION_MCP_ALLOWED_CALLS_ENV } = await import("../src/shared/mission-mcp-calls.ts");
+  const { COPILOT_MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
+  const descriptor = { serverName: "mission-control", command: "node", args: [], env: {} };
+  const session = await original.start({ ...START, mcp: descriptor, taskId: "copilot-builtins-task" });
   first.push({ kind: "bound", agentSessionId: "copilot-thread", transcriptPath: null, modelId: null, pid: null });
   await drain();
   assert.deepEqual(fake.calls[0]?.builtinTools, []);
+  // Its Mission MCP server is held to Copilot's calls, so it fails closed without its credential.
+  assert.equal(fake.calls[0]?.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
   await original.stopAll();
   // A restore re-derives the list from the run, so a resumed Copilot is no less limited.
   const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
@@ -415,13 +420,15 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   const resumed = fake.calls.find((call) => call.resume === "copilot-thread");
   assert.ok(resumed, `expected ${session.id} to resume`);
   assert.deepEqual(resumed.builtinTools, []);
+  assert.equal(resumed.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
   await restored.stopAll();
 
   const before = fake.calls.length;
   const plain = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
   t.after(() => plain.stopAll());
-  await plain.start({ ...START, taskId: null });
+  await plain.start({ ...START, mcp: descriptor, taskId: null });
   assert.equal("builtinTools" in fake.calls[before]!, false);
+  assert.equal(MISSION_MCP_ALLOWED_CALLS_ENV in (fake.calls[before]!.mcp?.env ?? {}), false);
 });
 
 test("a resident's measured native limit is persisted and replayed by a fresh supervisor", async t => {

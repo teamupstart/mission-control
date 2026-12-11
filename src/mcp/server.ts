@@ -29,7 +29,15 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { MISSION_MCP_CALLER_HEADER, MISSION_MCP_TOOL_HEADER, missionMcpCallTag } from "@shared/mission-mcp-calls.ts";
+import {
+  MISSION_MCP_ALLOWED_CALLS_ENV,
+  MISSION_MCP_CALLER_HEADER,
+  MISSION_MCP_TOOL_HEADER,
+  missionMcpCallRefusal,
+  missionMcpCallTag,
+  missionMcpToolOffered,
+  parseMissionMcpAllowedCalls,
+} from "@shared/mission-mcp-calls.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ReviewWaitResponse } from "@shared/async-input.ts";
@@ -108,6 +116,13 @@ const PRODUCT_ISSUE_CLIENT = productIssueClientFromEnvironment(
  */
 const currentToolCall = new AsyncLocalStorage<string>();
 
+/**
+ * The only calls this server may make, when the daemon restricted it (a system resident's server,
+ * `MISSION_MCP_ALLOWED_CALLS_ENV`), or null. A restricted server registers only the tools those
+ * calls name, and `http` sends nothing else, nor anything without the session's credential.
+ */
+const ALLOWED_CALLS = parseMissionMcpAllowedCalls(process.env[MISSION_MCP_ALLOWED_CALLS_ENV]);
+
 async function http(
   path: string,
   method: string,
@@ -129,7 +144,9 @@ async function http(
   const tool = currentToolCall.getStore();
   // Every request made for a tool names the tool and the calling session, so the daemon's gates
   // (`src/server/copilot/tool-gate.ts`) can decide by tool and caller whatever route it reaches.
-  const credential = tool || scoutCredential ? readSessionScoutSubmissionCredential(process.cwd()) : "";
+  const credential = tool || scoutCredential || ALLOWED_CALLS ? readSessionScoutSubmissionCredential(process.cwd()) : "";
+  const refusal = missionMcpCallRefusal(ALLOWED_CALLS, tool, credential);
+  if (refusal) throw new Error(refusal);
   if (tool) {
     headers[MISSION_MCP_TOOL_HEADER] = tool;
     if (credential) headers[MISSION_MCP_CALLER_HEADER] = credential;
@@ -369,8 +386,11 @@ const server = new McpServer(
 // per-action tool (`mission_settings`) is tagged with the action it asks for.
 {
   const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...args: unknown[]) => unknown) => unknown;
+  // A restricted server (`ALLOWED_CALLS`) does not offer a tool its allowed calls never name.
   (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
-    register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)));
+    missionMcpToolOffered(ALLOWED_CALLS, name)
+      ? register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)))
+      : undefined;
 }
 
 server.registerTool("list_workflow_runs", {

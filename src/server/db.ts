@@ -6874,46 +6874,6 @@ function rebuildDerivedPartialIndexIfStale(
  * per intent episode. `intent_standing_approvals` is one row per task that stopped the prompts:
  * revoking deletes it, and deleting the task does too.
  */
-/**
- * Schema 133: system residents (C5 and C6 in `docs/plans/copilot/phased-plan.md`).
- *
- * - `resident_profile_overrides`: one row per system resident the operator customized, the
- *   overrides as canonical JSON (`ResidentProfileOverridesSchema`). Only system residents accept
- *   them; Reset to defaults deletes the row. `revision` counts writes of the row itself.
- * - `resident_runs.system_live_slot`: the profile id on a system resident's open run, NULL on
- *   every other run and cleared when the run ends or fails. The partial unique index is what
- *   refuses a second live run of a system resident, whichever launch path asks.
- * - `system_resident_supervision`: the supervisor's durable state per system resident - the
- *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
- *   failures, why relaunching stopped, and the knowledge digest the live run launched with.
- *
- * Additive: an upgraded database gains two empty tables and a NULL column.
- */
-function migrateSystemResidents(d: DatabaseSync): void {
-  d.exec(`
-    CREATE TABLE IF NOT EXISTS resident_profile_overrides (
-      profile_id     TEXT PRIMARY KEY NOT NULL,
-      overrides_json TEXT NOT NULL,
-      revision       INTEGER NOT NULL,
-      updated_at     INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS system_resident_supervision (
-      profile_id      TEXT PRIMARY KEY NOT NULL,
-      request_id      TEXT,
-      request_reason  TEXT,
-      failures        INTEGER NOT NULL DEFAULT 0,
-      stopped_reason  TEXT,
-      stopped_at      INTEGER,
-      run_id          TEXT,
-      run_digest_hash TEXT,
-      updated_at      INTEGER NOT NULL
-    );
-  `);
-  addColumn(d, "resident_runs", "system_live_slot", "TEXT");
-  d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
-    ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
-}
-
 function migrateIntentProposals(d: DatabaseSync): void {
   d.exec("BEGIN IMMEDIATE;");
   try {
@@ -6955,6 +6915,47 @@ function migrateIntentProposals(d: DatabaseSync): void {
     } catch {}
     throw error;
   }
+}
+
+/**
+ * Schema 133: system residents (C5 and C6 in `docs/plans/copilot/phased-plan.md`).
+ *
+ * - `resident_profile_overrides`: one row per system resident the operator customized, the
+ *   overrides as canonical JSON (`ResidentProfileOverridesSchema`). Only system residents accept
+ *   them; Reset to defaults deletes the row. `revision` counts writes of the row itself.
+ * - `resident_runs.system_live_slot`: the profile id on a system resident's open run, NULL on
+ *   every other run and cleared when the run ends or fails. The partial unique index is what
+ *   refuses a second live run of a system resident, whichever launch path asks.
+ * - `system_resident_supervision`: the supervisor's durable state per system resident - the
+ *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
+ *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
+ *   version and Persona guidance) the live run launched with.
+ *
+ * Additive: an upgraded database gains two empty tables and a NULL column.
+ */
+function migrateSystemResidents(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS resident_profile_overrides (
+      profile_id     TEXT PRIMARY KEY NOT NULL,
+      overrides_json TEXT NOT NULL,
+      revision       INTEGER NOT NULL,
+      updated_at     INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS system_resident_supervision (
+      profile_id      TEXT PRIMARY KEY NOT NULL,
+      request_id      TEXT,
+      request_reason  TEXT,
+      failures        INTEGER NOT NULL DEFAULT 0,
+      stopped_reason  TEXT,
+      stopped_at      INTEGER,
+      run_id          TEXT,
+      run_digest_hash TEXT,
+      updated_at      INTEGER NOT NULL
+    );
+  `);
+  addColumn(d, "resident_runs", "system_live_slot", "TEXT");
+  d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
+    ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
 }
 
 /**

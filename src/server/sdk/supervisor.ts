@@ -17,6 +17,7 @@ import { darwinCheckIdentity } from "../../../scripts/darwin-process-identity.mj
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_MCP_ALLOWED_CALLS_ENV } from "@shared/mission-mcp-calls.ts";
 import { sessionScoutCredentialLocator } from "../scouts/submission-auth.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { modelBelongsToAnotherHarness } from "@shared/model.ts";
@@ -34,6 +35,7 @@ import type { Registry, SdkSessionRegistration } from "../registry.ts";
 import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
+  COPILOT_MISSION_MCP_TOOLS,
   intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
@@ -140,6 +142,7 @@ function missionToolCaller(sessionId: string) {
 function missionMcpForSession(
   descriptor: MissionMcpDescriptor | null,
   sessionId: string,
+  allowedCalls?: readonly string[],
 ): MissionMcpDescriptor | null {
   if (!descriptor) return null;
   const caller = missionToolCaller(sessionId);
@@ -149,8 +152,16 @@ function missionMcpForSession(
       ...descriptor.env,
       [MISSION_SESSION_ID_ENV]: caller.sessionId,
       [SCOUT_SESSION_LOCATOR_ENV]: caller.locator,
+      // A system resident's server makes only its own calls, and none without its credential, so
+      // its read-only boundary does not rest on the daemon recognising that credential.
+      ...(allowedCalls ? { [MISSION_MCP_ALLOWED_CALLS_ENV]: allowedCalls.join(",") } : {}),
     },
   };
+}
+
+/** The Mission MCP calls a launch is held to: Copilot's for a system resident (the launch with a built-in list). */
+function systemResidentMissionCalls(builtinTools: readonly string[] | undefined): readonly string[] | undefined {
+  return builtinTools ? COPILOT_MISSION_MCP_TOOLS : undefined;
 }
 
 /** The block a pair with an out-of-band channel carries there, or `""` for one without. */
@@ -629,7 +640,7 @@ export class SdkSupervisor {
         effort: input.effort,
         advisorModel: input.advisorModel,
         permissionMode: input.permissionMode,
-        mcp: missionMcpForSession(input.mcp, id),
+        mcp: missionMcpForSession(input.mcp, id, systemResidentMissionCalls(builtinTools)),
         ...(input.preapprovedMissionTools?.length ? { preapprovedMissionTools: input.preapprovedMissionTools } : {}),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
@@ -1857,7 +1868,7 @@ export class SdkSupervisor {
         // did, even if somebody has since edited the task's pin.
         advisorModel: row.advisorModel,
         permissionMode: row.permissionMode,
-        mcp: missionMcpForSession(mcp, row.id),
+        mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(builtinTools)),
         // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
         ...(preapprovedMissionTools.length ? { preapprovedMissionTools } : {}),
         ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),

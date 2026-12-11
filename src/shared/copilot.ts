@@ -28,7 +28,6 @@ export function estimateCopilotTokens(text: string): number {
   return Math.ceil(utf8.encode(text).length / COPILOT_BYTES_PER_TOKEN);
 }
 
-/** The code registries the generator can render as a digest section. */
 /**
  * The harness built-in tools a system resident keeps: none. Copilot reads Mission Control through
  * its Mission MCP tools alone (`COPILOT_MISSION_MCP_TOOLS`), so shell, file reads and edits, web
@@ -37,6 +36,7 @@ export function estimateCopilotTokens(text: string): number {
  */
 export const COPILOT_BUILTIN_TOOLS: readonly string[] = [];
 
+/** The code registries the generator can render as a digest section. */
 export const COPILOT_REGISTRIES = ["keyboard", "flags", "settings", "residents", "routes", "docs"] as const;
 export type CopilotRegistry = (typeof COPILOT_REGISTRIES)[number];
 

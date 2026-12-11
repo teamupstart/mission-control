@@ -105,10 +105,10 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 
 /**
- * The one owner of the Session-scoped skills preview's id. While it is on, a Claude session
- * Mission Control launches or resumes receives the enabled skills from its own private folder
- * (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links, which stay as
- * they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ * The one owner of the Session-scoped skills preview's id. While it is on, a Claude, Pi or
+ * Gemini CLI session Mission Control launches or resumes receives the enabled skills from its own
+ * private folder (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links,
+ * which stay as they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
  */
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 
@@ -116,10 +116,10 @@ export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
-    description: "Give each Claude session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
+    description: "Give each Claude, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
     stage: "preview",
     sessionSetting: "Only the operator can change how skills reach sessions.",
-    keywords: ["skills", "session", "claude", "add-dir", "global", "private folder"],
+    keywords: ["skills", "session", "claude", "pi", "gemini", "add-dir", "global", "private folder"],
   },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,

@@ -132,6 +132,15 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     // The launch's snapshot, carried whether or not this resume is managed: a conversation whose
     // task is gone resumes unmanaged and still has the rules it launched with.
     const standingInstructions = standingInstructionsForResume(session.agentSessionId ?? session.id);
+    // A resumed terminal agent gets a fresh private skill folder, owned by this lease's home,
+    // which its guard holds for as long as the agent runs. Nothing unless session delivery holds.
+    // Prepared first, so a harness that carries it in its private home builds that home with it.
+    const sessionSkills = prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
+      trustTarget: await sessionSkillsTrustTarget(session.agent, "terminal", {
+        forwardsAgentEnvironment: context.forwardsAgentEnvironment ?? context.resolveNamedEnvironment !== undefined,
+      }),
+    });
+    const sessionSkillsDir = sessionSkills.directory;
     if (needsTools) {
       const available = await missionToolsAvailability(session.agent);
       if (!available.available) throw new Error(available.reason ?? "Mission tools are unavailable");
@@ -147,24 +156,19 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
         if (!checked.ok) throw new Error(checked.reason);
       }
       const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home, cwd: session.cwd,
-        requiredTools, standingInstructions });
+        requiredTools, standingInstructions, sessionSkillsDir });
       argv.push(...rendered.args);
       toolsEnv = rendered.env ?? {};
       instrumented = rendered.instrumented;
-    } else if (standingInstructions && harness.resumeStandingInstructions) {
-      const rendered = await harness.resumeStandingInstructions({ stateHome: lease.home, cwd: session.cwd, standingInstructions });
+    } else if ((standingInstructions || sessionSkillsDir) && harness.resumeStandingInstructions) {
+      const rendered = await harness.resumeStandingInstructions({ stateHome: lease.home, cwd: session.cwd, standingInstructions,
+        sessionSkillsDir });
       argv.push(...rendered.args);
       toolsEnv = rendered.env ?? {};
     }
     const scope = harness.multiRepoDispatch;
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));
-    // A resumed terminal agent gets a fresh private skill folder, owned by this lease's home,
-    // which its guard holds for as long as the agent runs. Nothing unless session delivery holds.
-    argv.push(...prepareSessionSkills(session.agent, "terminal", { kind: "launch-home", path: lease.home }, {
-      trustTarget: await sessionSkillsTrustTarget(session.agent, "terminal", {
-        forwardsAgentEnvironment: context.forwardsAgentEnvironment ?? context.resolveNamedEnvironment !== undefined,
-      }),
-    }).args);
+    argv.push(...sessionSkills.args);
     const advisor = context.advisorModel && harness.advisor
       ? { args: harness.advisor.launchArgs(context.advisorModel), env: harness.advisor.launchEnv(context.advisorModel) }
       : { args: [], env: {} };

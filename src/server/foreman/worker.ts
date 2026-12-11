@@ -1438,7 +1438,8 @@ async function fileIntentMismatchCard(
  * `none` drafts and files the card in place of the escalation, `open` waits for the answer, and after
  * an answer (`kept` or `closed`) the escalation goes ahead as today, but only for a held verdict
  * newer than the answer, so a Keep is followed by at least one new verification first. A held-gap
- * recovery waits while a card is open and never repeats gaps the operator's answer already sent. The
+ * recovery waits while a card is open or the state cannot be read, and never repeats gaps the
+ * operator's answer already sent. The
  * recovery budget itself is untouched. True when the delivery goes ahead.
  */
 async function heldGapDeliveryProceeds(
@@ -1448,8 +1449,11 @@ async function heldGapDeliveryProceeds(
   previews: PassPreviews,
 ): Promise<boolean> {
   const { decision, session } = candidate;
-  // Decided without a read when it cannot matter: the preview is off, or the gaps are not held gaps.
-  if (!previews.editableIntent || decision.reason !== "held_gaps") return true;
+  // Decided without a read when it cannot matter: the preview is off, the gaps are not held gaps, or
+  // there is no intent episode a card could be filed for.
+  if (!previews.editableIntent || decision.reason !== "held_gaps" || decision.episodeKey === null) {
+    return intentMismatchGate(decision, null, previews.editableIntent) === "proceed";
+  }
   const read = await client.intentMismatch(session.id).catch(() => null);
   const gate = intentMismatchGate(decision, read, previews.editableIntent);
   if (gate !== "file" || read === null || read === "disabled" || decision.kind !== "escalate") return gate === "proceed";

@@ -988,7 +988,10 @@ test("a held-gap recovery waits while a card is open and never repeats gaps the 
   assert.equal(intentMismatchGate(recoverOn(answeredAt), mismatch("kept", answeredAt), true), "wait",
     "the Keep already sent this verdict's gaps once");
   assert.equal(intentMismatchGate(recoverOn(answeredAt), mismatch("closed", answeredAt), true), "wait");
-  assert.equal(intentMismatchGate(recover, null, true), "proceed", "an unread state is today's recovery");
+  assert.equal(intentMismatchGate(recover, null, true), "wait",
+    "an unread state cannot show that a Keep has not already sent these gaps");
+  const noEpisode = { ...recover, episodeKey: null };
+  assert.equal(intentMismatchGate(noEpisode, null, true), "proceed", "with no intent episode no card can exist");
   assert.equal(intentMismatchGate(recover, mismatch("open", null, "intent:2:1"), true), "proceed", "another episode's card");
   assert.equal(intentMismatchGate(recover, mismatch("open"), false), "proceed", "the preview off");
 });

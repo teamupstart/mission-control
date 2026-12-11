@@ -372,7 +372,8 @@ function escalationSummary(cause: RecoveryCause): string {
  * escalation; while any intent card is open it waits; after the operator's answer it escalates as
  * today, but only for a held verdict decided after that answer, so a Keep is followed by at least one
  * new verification first. A held-gap recovery is today's, except that it waits while a card is open
- * and does not repeat the gaps of a verdict the operator's answer already sent. Every other decision,
+ * or the state is unread, and does not repeat the gaps of a verdict the operator's answer already
+ * sent. A session with no intent episode can have no card, so its recovery is today's. Every other decision,
  * and the preview off, proceeds unchanged. The attempt limit is not consulted here:
  * `decideShipShepherd` alone spends the budget.
  */
@@ -388,8 +389,12 @@ export function intentMismatchGate(
   const answeredSince = (r: { answeredAt: number | null }) =>
     r.answeredAt === null || (decision.decision?.decidedAt ?? 0) > r.answeredAt;
   if (decision.kind === "recover") {
-    // An unread state, or another episode, is today's recovery: the card never covered those gaps.
-    if (read === null || read.episodeKey !== decision.episodeKey) return "proceed";
+    // No intent episode: no card can exist, so this is today's recovery.
+    if (decision.episodeKey === null) return "proceed";
+    // Unread: whether an answer already sent these gaps is unknown, so the next pass decides.
+    if (read === null) return "wait";
+    // Another episode's card never covered these gaps.
+    if (read.episodeKey !== decision.episodeKey) return "proceed";
     if (read.state === "open") return "wait";
     return read.state === "none" || answeredSince(read) ? "proceed" : "wait";
   }

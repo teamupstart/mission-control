@@ -127,6 +127,8 @@ test("Talk to it in the dock clears a fleet filter that hides the resident, then
   await page.locator("header.topbar").getByRole("button", { name: "Residents - 1 live", exact: true }).click();
   const dock = page.getByRole("dialog", { name: "Residents" });
   await expect(dock.locator(".residents-pop-row").first().getByLabel("Mode: Wakes only when I talk to it")).toHaveText("on call");
+  // The Profiles list carries no mode chip: a fifth cell wrapped Launch onto its own line.
+  await expect(dock.locator(".residents-pop-profiles .resident-mode-chip")).toHaveCount(0);
   await dock.getByRole("button", { name: "Talk to it", exact: true }).click();
   await expect(dock).toBeHidden();
   await expect(filter).toHaveValue("");

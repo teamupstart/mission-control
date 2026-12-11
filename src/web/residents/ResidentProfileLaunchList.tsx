@@ -1,7 +1,6 @@
 import { residentProfileChoiceName, type ResidentProfile } from "@shared/residents.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { ResidentChip } from "./ResidentChip.tsx";
-import { ResidentModeChip } from "./ResidentModeChip.tsx";
 import { residentProfileMark } from "./marker.ts";
 import type { ResidentLaunchState } from "./useResidentLaunches.ts";
 
@@ -30,7 +29,6 @@ export function ResidentProfileLaunchList({ profiles, launches, onLaunch }: {
               <span className="residents-pop-name-text">{profile.name}</span>
               {profile.builtin && <em className="resident-builtin-tag">built-in</em>}
             </span>
-            <ResidentModeChip loop={profile.settings.loop} />
             <span className="residents-pop-state" role="status">
               {state?.busy
                 ? "starting…"

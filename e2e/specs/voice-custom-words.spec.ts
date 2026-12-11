@@ -165,6 +165,33 @@ test("custom words are added, warned about, edited, tried, imported, exported an
   await editZodJs.getByRole("button", { name: "Save word" }).click();
   await expect.poll(() => savedWords(page, daemon)).toEqual([{ word: "ZodJS", heardAs: ["zed", "zod jay ess"], boost: "normal" }]);
   await expect(editZodJs).toHaveCount(0);
+
+  // A form changed while a new word is saving stays in the editor, which then edits the saved word.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/voice/config", async route => {
+    if (route.request().method() === "PUT") await held;
+    await route.fallback();
+  });
+  await group.getByRole("button", { name: "Add word" }).click();
+  await editor.getByRole("textbox", { name: "Word" }).fill("Hono");
+  await editor.getByRole("textbox", { name: "Heard as" }).fill("ho no");
+  await editor.getByRole("button", { name: "Save word" }).click();
+  await editor.getByRole("textbox", { name: "Heard as" }).fill("ho no, hoe no");
+  release();
+  await expect.poll(() => savedWords(page, daemon)).toEqual([
+    { word: "ZodJS", heardAs: ["zed", "zod jay ess"], boost: "normal" },
+    { word: "Hono", heardAs: ["ho no"], boost: "normal" },
+  ]);
+  await page.unroute("**/api/voice/config");
+  const editHono = group.getByRole("form", { name: "Edit Hono" });
+  await expect(editHono.getByRole("textbox", { name: "Heard as" })).toHaveValue("ho no, hoe no");
+  await editHono.getByRole("button", { name: "Save word" }).click();
+  await expect.poll(() => savedWords(page, daemon)).toEqual([
+    { word: "ZodJS", heardAs: ["zed", "zod jay ess"], boost: "normal" },
+    { word: "Hono", heardAs: ["ho no", "hoe no"], boost: "normal" },
+  ]);
+  await expect(editHono).toHaveCount(0);
 });
 
 test("Fix a word in Recently heard opens a new word from the selected span, and voice then writes it", async ({ dashboard: page, daemon }) => {

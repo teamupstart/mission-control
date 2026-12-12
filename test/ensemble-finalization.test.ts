@@ -600,6 +600,38 @@ test("a no_consensus decision retains every member and reaps nothing", async () 
   assert.equal(store.listArtifacts(runId).filter((a) => a.status === "ready").length, readyBefore, "every artifact is retained");
 });
 
+test("live expiry waits for retained ensemble members to settle", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { store, gateway, engine } = harness(new FakeFinalize());
+  const runId = await driveToDecision(store, gateway, engine);
+  const settling = deferred();
+  const release = deferred();
+  const cancel = gateway.cancel.bind(gateway);
+  t.mock.method(gateway, "cancel", async (taskId: string) => {
+    settling.resolve();
+    await release.promise;
+    return cancel(taskId);
+  });
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const decision = engine.decide({
+    runId, requestId: "req-nc-drain", expectedStatus: "awaiting_decision",
+    selection: { kind: "no_consensus", reason: "none was clearly best" },
+    rationale: "retain all", actorId: null,
+  });
+  try {
+    await settling.promise;
+    admitting = false;
+    assert.equal(store.getRun(runId)?.status, "finalizing");
+    assert.equal(liveRun.inFlight, 1);
+  } finally {
+    release.resolve();
+    await decision;
+  }
+  assert.equal(store.getRun(runId)?.status, "completed");
+  assert.equal(liveRun.inFlight, 0);
+});
+
 test("selected completion commits the terminal run before finalize bookkeeping", async () => {
   const finalize = new FakeFinalize();
   const { store, gateway, engine } = harness(finalize);

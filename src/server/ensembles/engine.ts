@@ -2691,6 +2691,7 @@ export class EnsembleEngine {
   // ---- terminal transitions ----
 
   private async completeRun(state: RunState): Promise<void> {
+    using _operation = liveRun.track();
     const readyArtifacts = state.artifacts.filter((a) => a.status === "ready");
     if (readyArtifacts.length === 0) {
       await this.failRun(state.run.id, "every member settled without producing an artifact");
@@ -3433,6 +3434,7 @@ export class EnsembleEngine {
     outcome: Extract<EnsembleOutcome, { kind: "no_consensus" | "retained" }>,
     now: number,
   ): Promise<"published"> {
+    using _operation = liveRun.track();
     const run = state.run;
     for (const member of state.members) {
       if (member.status === "submitted" || member.status === "reviewing") {

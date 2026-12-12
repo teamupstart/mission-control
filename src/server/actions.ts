@@ -411,7 +411,7 @@ export async function sendText(
   return withPaneLock<ActionResult>(
     session,
     () => ({ ok: false, error: PANE_BUSY, pasted: false }),
-    () => sendTextLocked(session, text, submit, deps, () => writeHold(session) ?? beforeWrite?.() ?? null),
+    () => sendTextLocked(session, text, submit, deps, phase => writeHold(session) ?? beforeWrite?.(phase) ?? null),
     lockOwner,
   );
 }
@@ -794,12 +794,12 @@ async function sendTextLocked(
 ): Promise<ActionResult> {
   const pane = deps.pane(session);
   if (!pane) return { ok: false, error: NO_HANDLE, pasted: false };
-  const typed = await writeText(pane, text, undefined, beforeWrite);
+  const typed = await writeText(pane, text, undefined, () => beforeWrite?.("preflight") ?? null);
   if (!typed.ok || !submit) return typed;
   // Re-probed rather than covered by the check above, exactly as the two `send-keys` calls
   // this replaced were: the mode can be entered between them, and the Enter is the half
   // that commits.
-  return sendKeys(pane, ["enter"], undefined, beforeWrite);
+  return sendKeys(pane, ["enter"], undefined, () => beforeWrite?.("submit") ?? null);
 }
 
 /**

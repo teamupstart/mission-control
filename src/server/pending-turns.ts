@@ -968,6 +968,14 @@ export class PendingTurnManager {
       (session.lastActivity ?? 0) >= boundary.activityObservedAt;
   }
 
+  private moveTerminalDrainBoundaries(sessionId: string, fromKey: string, toKey: string): void {
+    this.removeTerminalDrainBoundaries(fromKey, boundary => {
+      if (boundary.sessionId !== sessionId) return false;
+      this.addTerminalDrainBoundary(toKey, boundary);
+      return true;
+    });
+  }
+
   private moveConversationKey(sessionId: string, fromKey: string, toKey: string): void {
     this.cancelIdleTimer(fromKey);
     const candidate = this.pickup.get(fromKey);
@@ -978,6 +986,8 @@ export class PendingTurnManager {
     ) {
       if (candidate) candidate.ownershipUncertain = true;
       if (sdkHandoff) sdkHandoff.ownershipUncertain = true;
+      // The other session owns the queue, but the moving session still owns its drain holds.
+      this.moveTerminalDrainBoundaries(sessionId, fromKey, toKey);
       return;
     }
     if (!rekeyPendingTurns(fromKey, toKey, this.deps.now())) {
@@ -994,11 +1004,7 @@ export class PendingTurnManager {
       sdkHandoff.turn.noteKey = toKey;
       this.sdkHandoffs.set(toKey, sdkHandoff);
     }
-    this.removeTerminalDrainBoundaries(fromKey, boundary => {
-      if (boundary.sessionId !== sessionId) return false;
-      this.addTerminalDrainBoundary(toKey, boundary);
-      return true;
-    });
+    this.moveTerminalDrainBoundaries(sessionId, fromKey, toKey);
     this.registry.refreshPendingTurns(fromKey);
     this.registry.refreshPendingTurns(toKey);
   }

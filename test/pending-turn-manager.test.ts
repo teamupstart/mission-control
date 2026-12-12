@@ -323,6 +323,46 @@ test("reset clears only the resetting terminal's hold on a shared conversation",
   assert.equal(f.manager.hasInFlightTerminalWork(), false, "the reset terminal no longer owns a hold");
 });
 
+test("a rekeyed terminal can release its hold while another terminal owns pickup", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  const owner = "rekey-pickup-owner";
+  const other = "rekey-pickup-other";
+  let finishInjection!: () => void;
+  const injectionMayFinish = new Promise<void>(resolve => { finishInjection = resolve; });
+  let startInjection!: () => void;
+  const started = new Promise<void>(resolve => { startInjection = resolve; });
+  const f = terminalFixture(owner, async () => {
+    startInjection();
+    await injectionMayFinish;
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => {
+    finishInjection();
+    f.manager.stop();
+    clearPendingTurns(f.key);
+    Object.defineProperty(liveRun, "deadline", deadline);
+  });
+  f.manager.submit(f.id, "outbox pickup");
+  await started;
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const otherId = `terminal:${other}`;
+  assert.equal(f.registry.getSession(otherId)?.agentSessionId, f.key);
+  const release = f.manager.retainTerminalSubmission(otherId, Date.now());
+  assert.ok(release);
+  const rebound = f.registry.bindLaunchedAgentSession(otherId, "claude", `agent:${other}`);
+  assert.equal(rebound?.agentSessionId, `agent:${other}`);
+  release();
+
+  finishInjection();
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the original pickup to settle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
 test("a confirmed direct paste refusal removes only its own hold", async (t) => {
   const name = "direct-inject-refused";
   const f = await directTimedTerminal(t, name);

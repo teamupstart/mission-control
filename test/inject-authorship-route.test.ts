@@ -203,6 +203,59 @@ for (const expiresBeforePaste of [true, false]) test(
   },
 );
 
+test("terminal sends refuse to submit during drain, including literal newlines", async (t) => {
+  const { defaultPaneDeps } = await import("../src/server/actions.ts");
+  const { registry, app } = harness(async () => assert.fail("terminal sends do not use the SDK"));
+  const session = mkSession({ id: "terminal:raw-drain" });
+  t.mock.method(registry, "getSession", () => session);
+  let admitting = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const writes: string[] = [];
+  const ok = { ok: true, outcomeUnknown: false } as const;
+  let expireOnProbe = true;
+  const pane: BoundPane = {
+    kind: "multiplexer", backend: "tmux", label: "tmux", token: "raw-drain",
+    capture: null,
+    mode: async () => {
+      if (expireOnProbe) admitting = false;
+      return null;
+    },
+    write: {
+      text: async text => {
+        writes.push(text);
+        admitting = false;
+        return ok;
+      },
+      keys: async keys => { writes.push(...keys); return ok; },
+      paste: async () => assert.fail("send uses literal typing"),
+    },
+  };
+  t.mock.method(defaultPaneDeps, "pane", () => pane);
+  const request = async (text: string, submit: boolean) =>
+    await app.request(`/api/sessions/${session.id}/send`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ text, submit, origin: "workflow" }),
+    });
+  for (const [text, submit] of [["plain", true], ["line\nline", false]] as const) {
+    const response = await request(text, submit);
+    assert.equal(response.status, 409);
+    assert.partialDeepStrictEqual(await response.json(), { ok: false, pasted: false, code: LIVE_RUN_DRAINING_CODE });
+  }
+  admitting = true;
+  const lateRefusal = await request("expires during the pane probe", true);
+  assert.equal(lateRefusal.status, 409);
+  assert.partialDeepStrictEqual(await lateRefusal.json(), { ok: false, pasted: false, code: LIVE_RUN_DRAINING_CODE });
+  assert.deepEqual(writes, []);
+  assert.equal((await request("single-line draft", false)).status, 200);
+  assert.deepEqual(writes, ["single-line draft"]);
+
+  expireOnProbe = false;
+  admitting = true;
+  assert.equal((await request("admitted before expiry", true)).status, 200);
+  assert.deepEqual(writes, ["single-line draft", "admitted before expiry", "enter"]);
+});
+
 test("a human's own turn is never claimed, whatever the route does with it", async () => {
   // The boundary the whole guard rests on. Text the operator typed must reach the Goal, so
   // the route must not attribute it - and it must not reserve one either, or a released

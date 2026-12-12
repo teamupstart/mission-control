@@ -6860,6 +6860,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
+    // A literal newline can submit a terminal prompt even without the trailing Enter.
+    const literalSubmit = /[\r\n]/.test(parsed.data.text);
+    const startsTerminalTurn = session.runtime === "terminal" && (parsed.data.submit || literalSubmit);
+    const draining = () => ({
+      ok: false as const, pasted: false as const, error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE,
+    });
+    if (startsTerminalTurn && !liveRun.allowsStart()) return c.json(draining(), 409);
     // These words may race a delegated send of the same ones; say so before they are written.
     // An unsubmitted draft counts too: the operator's Enter turns it into a message outside
     // Mission Control, so it stays in flight until the race window closes.
@@ -6915,13 +6922,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         sent.ok ? 200 : 500,
       );
     }
-    const r = await sendText(
-      session,
-      parsed.data.text,
-      parsed.data.submit,
-      undefined,
-      () => foremanBlockedNow(registry, session.id, origin) ?? registry.promptResourceBlockerForSession(session.id),
-    );
+    using _operation = startsTerminalTurn ? liveRun.track() : undefined;
+    let admitted = false;
+    let drainRefused = false;
+    let releaseSubmission: (() => void) | undefined;
+    const r = await sendText(session, parsed.data.text, parsed.data.submit, undefined, phase => {
+      const blocker = foremanBlockedNow(registry, session.id, origin) ?? registry.promptResourceBlockerForSession(session.id);
+      if (blocker) return blocker;
+      if (startsTerminalTurn && !admitted) {
+        if (!liveRun.allowsStart()) {
+          drainRefused = true;
+          return draining().error;
+        }
+        admitted = true;
+      }
+      if (startsTerminalTurn && (phase === "submit" || literalSubmit)) {
+        releaseSubmission ??= pendingTurns?.retainTerminalSubmission(session.id, Date.now());
+      }
+      return null;
+    });
+    if (r.pasted === false) {
+      releaseSubmission?.();
+      if (drainRefused && otherSend) withdrawOtherSend(otherSend);
+    }
     // Refused before anything reached the pane (no handle, the pane lock held, a guard): the
     // person's words never landed. A write that was attempted, even one whose Enter failed and
     // left a draft, keeps the announcement.
@@ -6935,6 +6958,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: promptActor(origin, c.req.raw.headers),
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (drainRefused) return c.json(draining(), 409);
     return c.json(r, r.ok ? 200 : 500);
   });
 

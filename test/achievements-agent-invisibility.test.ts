@@ -3,7 +3,10 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { MISSION_MCP_TOOLS } from "../src/server/mission-mcp.ts";
+import { COPILOT_MISSION_MCP_TOOLS, COPILOT_WAKE_REFUSED_TOOLS, MISSION_MCP_TOOLS } from "../src/server/mission-mcp.ts";
+import { MISSION_MCP_RESTRICTED_ONLY_TOOLS, missionMcpToolOffered } from "../src/shared/mission-mcp-calls.ts";
+import { BUILTIN_RESIDENTS } from "../src/server/residents/builtin-residents.ts";
+import { BUILTIN_PERSONAS } from "../src/server/workflows/builtin-personas.ts";
 import { ACTION_EXCLUSIONS } from "../src/shared/telemetry-sources/action-exclusions.ts";
 import { baseSessionSettings } from "../src/server/session-settings.ts";
 import { typedSettings } from "../src/server/session-settings-owners.ts";
@@ -14,9 +17,17 @@ import { ACHIEVEMENTS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { TOPBAR_ITEMS, topbarItemAvailable } from "../src/shared/topbar-items-settings.ts";
 
 // Agents see nothing about achievements: no prompt, standing instruction, MCP tool or skill names
-// them. The one operator-approved exception is the `mission_settings` listing, which may carry the
-// Achievements flag and the achievements setting rows (the off switch, the chime, and the glyph's
-// title-bar visibility row). Every later achievements phase keeps this passing.
+// them. Two exceptions, each named here and nowhere else:
+//
+// - The `mission_settings` listing may carry the Achievements flag and the achievements setting
+//   rows (the off switch, the chime, and the glyph's title-bar visibility row).
+// - Copilot, and only Copilot, reads the person's progress through one tool,
+//   `copilot_get_achievements` (Phase 4 of `docs/plans/copilot/`). Its name may appear in Copilot's
+//   own Persona, its wake prompt, its tool list and the MCP server that offers it only to Copilot;
+//   no other agent's server lists it, and the daemon refuses every other caller
+//   (`test/copilot-memory-routes.test.ts`).
+//
+// Every later achievements phase keeps this passing.
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const ACHIEVEMENT = /achievement/i;
@@ -42,6 +53,20 @@ const AGENT_SURFACES = [
   "src/server/retro-tool.ts",
   "src/server/standards.ts",
   "skills",
+  // Every Persona's guidance, as written and as shipped: a Persona reaches whichever agent runs it.
+  "personas",
+  "src/server/workflows/builtin-personas.generated.ts",
+];
+
+/** The one tool through which Copilot reads the person's progress. */
+const COPILOT_EXCEPTION = "copilot_get_achievements";
+/** The only files that may name it: Copilot's tool lists, its Persona and its wake prompt. */
+const EXCEPTION_FILES = [
+  "personas/copilot.md",
+  "src/mcp/server.ts",
+  "src/server/mission-mcp.ts",
+  "src/server/residents/builtin-residents.ts",
+  "src/server/workflows/builtin-personas.generated.ts",
 ];
 
 function files(path: string): string[] {
@@ -52,15 +77,41 @@ function files(path: string): string[] {
     .filter((entry) => statSync(entry).isFile());
 }
 
-test("no prompt, instruction, harness, MCP source or skill mentions achievements", () => {
+test("no prompt, instruction, harness, MCP source, Persona or skill mentions achievements, but for Copilot's one tool", () => {
   const scanned = AGENT_SURFACES.flatMap(files);
   assert.ok(scanned.length > 100, "the surfaces resolve to real files");
-  const mentions = scanned.filter((file) => ACHIEVEMENT.test(readFileSync(file, "utf8"))).map((file) => relative(root, file));
+  const read = (file: string) => readFileSync(file, "utf8");
+  const mentions = scanned
+    .filter((file) => ACHIEVEMENT.test(read(file).replaceAll(COPILOT_EXCEPTION, "")))
+    .map((file) => relative(root, file));
   assert.deepEqual(mentions, []);
+  const naming = scanned.filter((file) => read(file).includes(COPILOT_EXCEPTION)).map((file) => relative(root, file)).sort();
+  assert.deepEqual(naming, EXCEPTION_FILES);
 });
 
-test("no Mission MCP tool is named for achievements", () => {
-  assert.deepEqual(MISSION_MCP_TOOLS.filter((tool) => ACHIEVEMENT.test(tool)), []);
+test("exactly one Mission MCP tool is named for achievements, and only Copilot has it", () => {
+  assert.deepEqual(MISSION_MCP_TOOLS.filter((tool) => ACHIEVEMENT.test(tool)), [COPILOT_EXCEPTION]);
+  assert.ok((COPILOT_MISSION_MCP_TOOLS as readonly string[]).includes(COPILOT_EXCEPTION));
+  // An ordinary session's server never offers it; Copilot's restricted server does.
+  assert.ok(MISSION_MCP_RESTRICTED_ONLY_TOOLS.includes(COPILOT_EXCEPTION));
+  assert.equal(missionMcpToolOffered(null, COPILOT_EXCEPTION), false);
+  // Only the daemon's own probe of a bundle sees it on an unrestricted server.
+  assert.equal(missionMcpToolOffered(null, COPILOT_EXCEPTION, true), true);
+  assert.equal(missionMcpToolOffered(COPILOT_MISSION_MCP_TOOLS, COPILOT_EXCEPTION), true);
+  assert.equal(missionMcpToolOffered(["list_tasks"], COPILOT_EXCEPTION), false);
+  // Reading progress is suggesting, so a wake may do it.
+  assert.equal((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(COPILOT_EXCEPTION), false);
+});
+
+test("among Personas and residents, only Copilot's are told about the tool", () => {
+  for (const persona of BUILTIN_PERSONAS) {
+    assert.equal(ACHIEVEMENT.test(persona.guidanceMarkdown), persona.id === "builtin:copilot", persona.id);
+  }
+  for (const resident of BUILTIN_RESIDENTS) {
+    const text = JSON.stringify(resident.settings);
+    assert.equal(text.includes(COPILOT_EXCEPTION), resident.id === "builtin:copilot", resident.id);
+    assert.equal(ACHIEVEMENT.test(text.replaceAll(COPILOT_EXCEPTION, "")), false, resident.id);
+  }
 });
 
 /** The keys the `mission_settings` listing may carry for achievements, and nothing else. */

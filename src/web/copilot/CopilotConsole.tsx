@@ -9,7 +9,14 @@ import {
   COPILOT_STARTERS,
   type CopilotConsoleSize,
 } from "@shared/copilot-console.ts";
-import type { CopilotStatus } from "@shared/copilot.ts";
+import {
+  COPILOT_MEMORY_PRIVACY_NOTE,
+  COPILOT_TEACHING_LEVEL_CHOICES,
+  COPILOT_TEACHING_LEVEL_LABELS,
+  type CopilotLearnerView,
+  type CopilotStatus,
+  type CopilotTeachingLevelChoice,
+} from "@shared/copilot.ts";
 import { canMessage } from "@shared/pane.ts";
 import { RESIDENT_OPENING_TURN, type ResidentRunSummary } from "@shared/residents.ts";
 import type { Session, TranscriptMessage } from "@shared/types.ts";
@@ -17,7 +24,8 @@ import { api, fetchTranscriptTail } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { TranscriptPanel, type TranscriptHandle } from "../components/TranscriptPanel.tsx";
-import { fetchCopilotStatus, restartCopilot } from "../residents/api.ts";
+import { fetchCopilotStatus, restartCopilot, updateCopilotSettings } from "../residents/api.ts";
+import { CopilotMemoryView, CopilotTipCard, useCopilotLearner } from "./CopilotMemory.tsx";
 import {
   COPILOT_LEFT_DOCK_MIN_WIDTH,
   dispatchCopilotSession,
@@ -193,6 +201,10 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   const local = useCopilotSession();
   const [conversed, markSent] = useConversed(session);
   const [status, refreshStatus] = useSupervisorStatus(layout.open && session === null);
+  // The learner view: read on load (it carries the pending tip for the tab's dot), whenever the
+  // pending tip or Copilot's run changes, and after a menu or memory change.
+  const [learner, refreshLearner] = useCopilotLearner(`${local.pendingTip?.ruleId ?? ""}:${local.pendingTip?.text ?? ""}:${run?.id ?? ""}`);
+  const [pane, setPane] = useState<"conversation" | "memory">("conversation");
   const regionRef = useRef<HTMLElement>(null);
   const transcriptRef = useRef<TranscriptHandle>(null);
   const starterBoxRef = useRef<HTMLTextAreaElement>(null);
@@ -328,7 +340,7 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   if (!layout.open) {
     return (
       <>
-        <CopilotTab unread={local.unread} dock={effective.dock} />
+        <CopilotTab unread={local.unread} tip={local.pendingTip !== null} dock={effective.dock} />
         <div id={announceId} className="sr-only" aria-live="polite">{announcement}</div>
       </>
     );
@@ -337,6 +349,12 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   const cap = run?.settings.loop.spendCapUsd ?? null;
   const spend = session ? copilotSpendLabel(session.cost?.costUsd, cap) : null;
   const model = session?.meta?.model ?? null;
+  const level = learner ? COPILOT_TEACHING_LEVEL_LABELS[learner.teachingLevel] : null;
+  const changeSettings = (patch: Parameters<typeof updateCopilotSettings>[0]): void => {
+    void updateCopilotSettings(patch).then(refreshLearner, (err: unknown) => {
+      dispatchCopilotSession({ type: "notice", text: `Copilot's settings did not change: ${err instanceof Error ? err.message : String(err)}` });
+    });
+  };
   const style: React.CSSProperties = effective.dock === "left"
     ? { width: effective.leftWidth }
     : effective.heightPercent !== null ? { height: `${effective.heightPercent}dvh` } : {};
@@ -357,6 +375,13 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
         {!effective.sheet && model && <Tooltip label="The model Copilot runs on"><span className="copilot-chip">{model}</span></Tooltip>}
         {!effective.sheet && spend && (
           <Tooltip label="What Copilot has spent this run, of its cap"><span className="copilot-chip">{spend}</span></Tooltip>
+        )}
+        {!effective.sheet && level && (
+          <Tooltip label={learner?.settings.teachingLevel === "automatic"
+            ? "How much Copilot explains, from your achievements level. Pin another from the menu."
+            : "How much Copilot explains, pinned from the menu"}>
+            <span className="copilot-chip copilot-level-chip">{level}</span>
+          </Tooltip>
         )}
         {effective.size === "peek" && (
           <>
@@ -392,7 +417,13 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
           sheet={effective.sheet}
           model={model}
           spend={spend}
+          learner={learner}
           onOpenSettings={onOpenSettings}
+          onOpenMemory={() => {
+            setPane("memory");
+            if (effective.size === "peek") dispatch({ type: "size", size: "half" });
+          }}
+          onSettings={changeSettings}
           // The supervisor's operator restart (`POST /api/copilot/restart`), the same path as Try again.
           onRestart={run ? () => {
             void restartCopilot().catch((err: unknown) => {
@@ -424,9 +455,14 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
           </Tooltip>
         </p>
       )}
+      {effective.size !== "peek" && pane === "conversation" && local.pendingTip && (
+        <CopilotTipCard tip={local.pendingTip} canAsk={session !== null && canMessage(session)} onAsk={send} />
+      )}
       {effective.size !== "peek" && (
         <div className="copilot-body">
-          {session === null ? (
+          {pane === "memory" ? (
+            <CopilotMemoryView view={learner} onChanged={refreshLearner} onBack={() => setPane("conversation")} />
+          ) : session === null ? (
             <SupervisorState status={status} onTryAgain={() => { void restartCopilot().then(refreshStatus, refreshStatus); }} />
           ) : firstRun ? (
             <CopilotGreeting
@@ -450,15 +486,16 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
 }
 
 /** The bottom-edge tab that opens a closed console, with the replies that came in meanwhile. */
-function CopilotTab({ unread, dock }: { unread: number; dock: CopilotEffectiveLayout["dock"] }): React.JSX.Element {
+function CopilotTab({ unread, tip, dock }: { unread: number; tip: boolean; dock: CopilotEffectiveLayout["dock"] }): React.JSX.Element {
   const countId = useId();
+  const tipId = useId();
   return (
     <Tooltip label="Open Copilot, Mission Control's guide (Shift+C)">
     <button
       type="button"
       className={`copilot-tab copilot-tab-${dock}`}
       aria-label="Open Copilot"
-      aria-describedby={unread > 0 ? countId : undefined}
+      aria-describedby={[unread > 0 ? countId : null, tip ? tipId : null].filter(Boolean).join(" ") || undefined}
       onClick={() => {
         // The tab is the same open as the shortcut: open, mark read, put the caret in the box.
         openCopilotConsole();
@@ -468,6 +505,11 @@ function CopilotTab({ unread, dock }: { unread: number; dock: CopilotEffectiveLa
       {unread > 0 && (
         <span id={countId} className="copilot-tab-badge">
           {unread} new {unread === 1 ? "reply" : "replies"}
+        </span>
+      )}
+      {tip && (
+        <span id={tipId} className="copilot-tab-tip">
+          <span className="sr-only">A tip is waiting</span>
         </span>
       )}
     </button>
@@ -560,11 +602,14 @@ function ResizeHandle({ effective }: { effective: CopilotEffectiveLayout }): Rea
   );
 }
 
-function CopilotMenu({ sheet, model, spend, onOpenSettings, onRestart }: {
+function CopilotMenu({ sheet, model, spend, learner, onOpenSettings, onOpenMemory, onSettings, onRestart }: {
   sheet: boolean;
   model: string | null;
   spend: string | null;
+  learner: CopilotLearnerView | null;
   onOpenSettings: () => void;
+  onOpenMemory: () => void;
+  onSettings: (patch: { tips?: { enabled: boolean }; dailyWakeOn?: boolean; teachingLevel?: CopilotTeachingLevelChoice }) => void;
   onRestart: (() => void) | null;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
@@ -612,6 +657,47 @@ function CopilotMenu({ sheet, model, spend, onOpenSettings, onRestart }: {
         <div id={menuId} className="copilot-menu" role="menu" aria-label="Copilot">
           {sheet && model && <div className="copilot-menu-note" role="presentation">Model: {model}</div>}
           {sheet && spend && <div className="copilot-menu-note" role="presentation">Spent: {spend}</div>}
+          <Tooltip label="See and forget what Copilot remembers about you">
+            <button type="button" role="menuitem" onClick={choose(onOpenMemory)}>What Copilot knows about you</button>
+          </Tooltip>
+          {learner && (
+            <>
+              <Tooltip label="Stop tips; the daily wake carries on">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={!learner.settings.tips.enabled}
+                  onClick={choose(() => onSettings({ tips: { enabled: !learner.settings.tips.enabled } }))}
+                >
+                  Quiet mode
+                </button>
+              </Tooltip>
+              <Tooltip label="Copilot's once-a-day check-in; turning it off stops tips too">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={learner.dailyWakeOn}
+                  onClick={choose(() => onSettings({ dailyWakeOn: !learner.dailyWakeOn }))}
+                >
+                  Daily wake
+                </button>
+              </Tooltip>
+              <div role="group" aria-label="Teaching level" className="copilot-menu-group">
+                <div className="copilot-menu-note" role="presentation">Teaching level</div>
+                {COPILOT_TEACHING_LEVEL_CHOICES.map((choice) => (
+                  <button
+                    key={choice}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={learner.settings.teachingLevel === choice}
+                    onClick={choose(() => onSettings({ teachingLevel: choice }))}
+                  >
+                    {choice === "automatic" ? "Automatic" : COPILOT_TEACHING_LEVEL_LABELS[choice]}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <Tooltip label="Open Copilot's resident profile">
             <button type="button" role="menuitem" onClick={choose(onOpenSettings)}>Settings</button>
           </Tooltip>
@@ -694,6 +780,7 @@ export function CopilotGreeting({ boxRef, disabled, onSend }: {
     <div className="copilot-greeting">
       <p className="copilot-greeting-text">{COPILOT_GREETING}</p>
       <p className="copilot-privacy">{COPILOT_PRIVACY_NOTE}</p>
+      <p className="copilot-privacy">{COPILOT_MEMORY_PRIVACY_NOTE}</p>
       <div className="copilot-starters" role="group" aria-label="Starter questions">
         {COPILOT_STARTERS.map((starter) => (
           <Tooltip key={starter} label="Ask Copilot this">

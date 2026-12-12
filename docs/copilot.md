@@ -7,7 +7,9 @@ Mission Control and cites the docs it answers from. It is being built in phases 
 The first phase shipped the knowledge Copilot reads and the two tools it looks things up with. The
 second runs Copilot as an always-on resident that Mission Control starts and keeps running: see
 [Lifecycle and cost](#lifecycle-and-cost). The third gives it a conversation surface of its own,
-the Copilot console: see [The console](#the-console).
+the Copilot console: see [The console](#the-console). The fourth lets it remember what you have
+learned and suggest the next thing: see [Memory](#memory), [Tips](#tips) and
+[The daily wake](#the-daily-wake).
 
 ## Knowledge pack
 
@@ -121,9 +123,12 @@ The tab counts the replies that arrived while the console was closed.
 The console is mounted once, outside the page you are on, so moving between pages keeps it open
 with its conversation where you left it. It is a region named **Copilot** with:
 
-- **A header:** a grab handle, the model Copilot runs on, what it has spent of its cap, the size
-  buttons, **Dock left** or **Dock bottom**, a menu with **Settings** (Copilot's resident profile)
-  and **Restart**, and close.
+- **A header:** a grab handle, the model Copilot runs on, what it has spent of its cap, its
+  [teaching level](#teaching-level), the size buttons, **Dock left** or **Dock bottom**, a menu,
+  and close. The menu holds **What Copilot knows about you** (see [Memory](#memory)), **Quiet
+  mode**, **Daily wake**, the **Teaching level** choices, **Settings** (Copilot's resident
+  profile) and **Restart**.
+- **A tip card**, above the conversation while a [tip](#tips) waits.
 - **A body:** Copilot's live conversation and its message box. While no run is live it shows what
   Mission Control is doing instead: **Starting**, **Restarting**, or why it stopped, with
   **Try again**. **Restart** and **Try again** both call `POST /api/copilot/restart`, the
@@ -145,7 +150,7 @@ voice status line, and the floating voice button moves onto the left of its head
 left, it ends above the floating voice button, and an open Residents drawer stays on the right.
 
 **First run.** Until you send Copilot a message, the body shows a fixed greeting, a one-line note
-on what Copilot can see, and three starter questions. The greeting costs nothing; a starter is sent
+on what Copilot can see, one on what it remembers, and three starter questions. The greeting costs nothing; a starter is sent
 as your message. Once you have spoken in a run, every window remembers it, so a long conversation
 never falls back to the greeting. A message Mission Control could not deliver stays in its box with
 a notice, and the greeting stays until one gets through.
@@ -185,9 +190,109 @@ console shows "Copilot couldn't find that on this screen." With no dashboard win
 returns that nothing was shown.
 
 **Never on a wake.** A daily wake may only suggest. Mission Control records whether the turn
-Copilot is in started with your message or with a wake, and refuses `copilot_show` on a wake turn
-with `copilot_wake_cannot_act`. A message you send during a wake makes the rest of that turn
+Copilot is in started with your message or with a wake, and refuses `copilot_show` and
+`spoken_reply` on a wake turn with `copilot_wake_cannot_act`, so a wake never moves your screen or
+speaks. A message you send during a wake makes the rest of that turn
 yours. A turn with no recorded origin counts as a wake, so the refusal fails closed.
+
+## Memory
+
+Copilot keeps a small, structured **learner record** of what it has taught you and what you have
+used, so it does not explain the same thing twice and can suggest the next thing. The record is
+`copilot-learner.json` in Copilot's durable state folder, written only by the daemon, atomically,
+and validated on every read and write. It holds:
+
+- **Lessons:** a topic Copilot taught, whether you went on to use it, and a short evidence note of
+  at most 120 characters, never the text of a message.
+- **Tips:** each [tip](#tips) rule's latest tip and what happened to it.
+- **Feature use:** first and last seen times and a count for each feature Copilot teaches, such
+  as dispatching, queueing in the backlog, binding a Workflow, a scout, a resident, voice, call
+  signs, a preview flag, the command palette, a shortcut, or opening the inbox from the keyboard.
+  Most come from records Mission Control already keeps; the last three come from the dashboard.
+- **Preferences** you told Copilot, such as shorter answers.
+
+Copilot reads the record with `copilot_get_learner` and writes one entry at a time with
+`copilot_record_learning`. A lesson is not taught again while it is waiting to land. When a
+lesson's feature-use counter appears within 14 days, it is marked learned. After 14 days without
+that sign Copilot may offer it once more, and never a third time. A new record starts from what
+Mission Control already shows, so someone who has used it for months is not told how to dispatch.
+
+**What Copilot knows about you**, in the console's menu, lists the lessons, tips and preferences in
+plain words. **Forget** on a row removes that one entry. **Reset Copilot's memory** asks first,
+then ends Copilot's conversation, clears its state folder (the record, its notes and its
+auto-memory) and starts it again; its settings are kept. **Reset state** on the Residents page does
+the same. A record that cannot be read is treated as empty, logged once, left untouched, and shown
+as **Memory needs repair** until you reset it.
+
+What Copilot remembers about you stays on this machine, and leaves it only inside the prompts
+Copilot sends its model provider. None of it reaches telemetry.
+
+### Teaching level
+
+Copilot explains at one of four levels: **Beginner**, **Intermediate**, **Advanced** or **Expert**.
+The header shows the level, and the menu's **Teaching level** pins one or returns to
+**Automatic**, which derives it from your [achievements](achievements.md) level: Newcomer and Solo
+are Beginner, Squad is Intermediate, Fleet is Advanced and Orchestrator is Expert. With achievements
+off it is Beginner. The level also paces tips: Advanced halves their rate, and Expert hears only
+what is new in this release.
+
+### Your progress
+
+`copilot_get_achievements` lets Copilot read your achievements level, unlocks and ladders, to judge
+what to suggest. It is the one exception to agents never seeing achievements: only Copilot's own
+session may call it, no other agent's Mission Control server offers it, and it is refused while
+the `achievements` flag or your achievements switch in Settings is off.
+
+## Tips
+
+Mission Control raises a tip when a fixed rule fires on its own records. No model decides when a
+tip appears. The rules, in order:
+
+| Rule | Fires when | Lands when you |
+| --- | --- | --- |
+| `first-dispatch` | You have never dispatched a task | Dispatch one |
+| `backlog-unused` | You dispatched three tasks and never queued one | Queue a task in the backlog |
+| `inbox-waiting` | A question has waited over half an hour | Open the inbox from the keyboard |
+| `voice-available` | This Mac can run voice and it is off | Turn voice on |
+| `call-signs` | Voice is on and three running sessions have no call sign | Set a call sign |
+| `workflow-none` | Five pull requests shipped without a Workflow | Bind a Workflow |
+| `scout-unused` | You have dispatched, and never run a scout | Run a scout |
+| `residents-none` | You have dispatched, and never launched a resident | Launch one |
+| `shortcuts` | A week of activity with no shortcut in the last week | Use a shortcut |
+| `palette` | You have dispatched, and never opened the command palette | Open it |
+| `preview-new` | A preview flag new in this release is still off | Turn one on |
+| `spend-near-cap` | A resident paused on its spend cap | |
+
+A waiting tip lights a dot on the Copilot tab and shows as a card at the top of the console:
+
+- **Show me** sends the tip's question to Copilot.
+- **Not now** hides it until the next tip.
+- **Don't suggest this** retires the rule; it never fires again.
+
+A tip whose feature you then use within 14 days is marked learned and never comes back. A tip that
+did not land may come back once, at least 14 days later.
+
+**Limits.** The daemon enforces them, whatever Copilot is told:
+
+- At most one tip waits at a time.
+- At most two a day, at least four hours apart. The `tips.perDay` setting lowers it to one.
+- **Quiet mode** in the menu stops tips. Turning the daily wake off stops them too.
+
+## The daily wake
+
+Once a day, inside Copilot's active hours, Copilot wakes on its own. If a tip is waiting, it reads
+your learner record and progress and rewrites the tip into one suggestion that fits you, at most 280
+characters (`copilot_record_learning` with `pendingTip`). It never creates a tip: only the rules
+do. A wake may only suggest. It cannot record lessons or preferences, move your screen, speak, or
+act, and when no tip is waiting it ends at once.
+
+- **Active hours** are Copilot's resident schedule: 09:00 to 18:00 on weekdays by default, in your
+  time zone. A wake outside them waits for the next active time. A message from you is never held.
+- **Wake time.** `dailyWake.time` (`HH:MM`) moves the wake to that time each day, at least six hours
+  after Copilot's last turn.
+- **Daily wake** in the menu turns the wake off, which also stops tips. It is the resident's loop
+  switch, so changing it restarts Copilot on the new revision. Quiet mode, the wake time and the
+  teaching level apply at once, without a restart.
 
 ## Lifecycle and cost
 
@@ -215,8 +320,10 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
   Nothing is shown while it is off.
 
 **Tools.** Copilot's Mission MCP tools are a fixed list: the two lookup tools above, task,
-schedule, workflow and plan reads, `mission_settings` find and get, `schedule_next_iteration`, and
-`copilot_show`, which moves only your dashboard view (see [Showing you around](#showing-you-around)). The daemon refuses any other Mission MCP call from Copilot's session
+schedule, workflow and plan reads, `mission_settings` find and get, `schedule_next_iteration`,
+`copilot_show`, which moves only your dashboard view (see [Showing you around](#showing-you-around)),
+its memory tools `copilot_get_learner`, `copilot_record_learning` and `copilot_get_achievements`
+(see [Memory](#memory)), and `spoken_reply`, to answer you by voice. The daemon refuses any other Mission MCP call from Copilot's session
 with `copilot_tool_not_allowed`, so it cannot change your settings, start work or message other
 sessions. Its own Mission MCP server enforces the same list before anything reaches the daemon: it
 offers only those tools, refuses any other call, and sends no request until the session's
@@ -231,6 +338,7 @@ its harness picker offers Claude Code alone and the daemon refuses an override n
 conversation never continues in a terminal, where those tools would come back.
 
 **Cost.** Each launch runs one opening turn with the knowledge digest in its standing
-instructions, which is most of the tokens a launch spends. Copilot then wakes once a day for a
-check-in that is told to answer in one line without calling a tool. Its spend cap is **$10 per
+instructions, which is most of the tokens a launch spends. Copilot then wakes once a day, inside its active hours, for
+the check-in described in [The daily wake](#the-daily-wake): a few tool calls and a one-line
+answer, or nothing at all when no tip is waiting. Its spend cap is **$10 per
 rolling 24 hours**; at the cap it pauses until spend leaves the window.

@@ -28,6 +28,11 @@ interface LoopDeps {
   refreshSession: (session: Session) => void;
   now?: () => number;
   messages?: (session: Session) => SessionMessages | null;
+  /**
+   * When a run's due wake actually fires, before its active hours apply: a system resident's daily
+   * wake time (`copilotDailyWakeAt`). Absent, or undefined for a run, the wake fires when due.
+   */
+  wakeAt?: (run: ResidentRun, dueAt: number, now: number) => number | undefined;
 }
 
 /** The daemon's only resident-turn owner. All decisions re-read the durable pinned run. */
@@ -190,13 +195,20 @@ export class ResidentLoop {
     // Outside its active hours the resident sleeps: the wake stays due, and fires when the next
     // window opens. Nothing durable changes, so turning the feature off sends it on time.
     const now = this.now();
-    const fireAt = residentSleepingUntil(current.settings.schedule, current.nextWakeAt, now) ?? current.nextWakeAt;
+    const due = this.deps.wakeAt?.(current, current.nextWakeAt, now) ?? current.nextWakeAt;
+    const fireAt = residentSleepingUntil(current.settings.schedule, due, now) ?? due;
     const timer = setTimeout(() => {
       this.timers.delete(id);
       void this.wake(id, "loop");
     }, Math.max(0, Math.min(2_147_483_647, fireAt - now)));
     timer.unref();
     this.timers.set(id, timer);
+  }
+  /** Arm a run's wake again from what is stored now: its wake time changed. */
+  rearm(id: string): void {
+    if (this.stopped) return;
+    this.cancelTimer(id);
+    this.enqueue(id);
   }
   pause(id: string, reason = RESIDENT_OPERATOR_PAUSE_REASON): void {
     liveRun(id);

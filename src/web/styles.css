@@ -46722,8 +46722,12 @@ button.vi { cursor: pointer; }
   background: var(--panel);
   box-shadow: var(--shadow);
 }
-/* Peek's bar sits on the bottom edge, so its menu opens upward. */
-.copilot-size-peek .copilot-menu { top: auto; bottom: calc(100% + 4px); }
+/* Peek's bar sits on the bottom edge, so its menu opens upward, as does Half's when docked at the
+   bottom: the page above has room for the whole menu, the console below may not. Never taller
+   than the window, scrolling within itself if it must. */
+.copilot-size-peek .copilot-menu,
+.copilot-dock-bottom.copilot-size-half:not(.copilot-sheet) .copilot-menu { top: auto; bottom: calc(100% + 4px); }
+.copilot-menu { max-height: calc(100dvh - 96px); overflow-y: auto; }
 .copilot-menu > button {
   padding: 6px 10px;
   border: 0;
@@ -46819,6 +46823,53 @@ button.vi { cursor: pointer; }
   color: var(--bg);
   font: 600 10.5px var(--sans);
 }
+
+/* A tip waiting in Copilot's console: a dot on the closed tab, and a card pinned above the body. */
+.copilot-tab-tip {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--select);
+}
+.copilot-tip {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  background: color-mix(in oklab, var(--select) 8%, transparent);
+}
+.copilot-tip-text { margin: 0; font: 13px/1.45 var(--sans); }
+.copilot-tip-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.copilot-menu-group { display: flex; flex-direction: column; border-top: 1px solid var(--border-soft); }
+.copilot-menu-group > button {
+  padding: 6px 10px 6px 18px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: 13px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.copilot-menu-group > button:is(:hover, :focus-visible) { background: color-mix(in oklab, var(--select) 16%, transparent); }
+.copilot-menu [aria-checked="true"]::before { content: "✓ "; }
+/* What Copilot knows about you. */
+.copilot-memory { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; overflow: auto; }
+.copilot-memory-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.copilot-memory-head h3 { margin: 0; font: 600 14px var(--sans); }
+.copilot-memory-group h4 { margin: 0 0 6px; color: var(--muted); font: 600 12px var(--sans); text-transform: uppercase; letter-spacing: 0.04em; }
+.copilot-memory-group ul { margin: 0; padding: 0; list-style: none; }
+.copilot-memory-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--border-soft); }
+.copilot-memory-label { flex: 1 1 auto; min-width: 0; font: 13px var(--sans); }
+.copilot-memory-detail { color: var(--muted); font: 12px var(--sans); }
+.copilot-memory-empty { margin: 0; color: var(--muted); font: 12.5px var(--sans); }
+.copilot-memory-repair { padding: 8px 10px; border: 1px solid var(--attention); border-radius: 6px; }
+.copilot-memory-repair p { margin: 0; }
+.copilot-memory-error { margin: 0; color: var(--attention); font: 12.5px var(--sans); }
+.copilot-memory-notice { margin: 0; color: var(--muted); font: 12.5px var(--sans); }
 
 /* The narrow sheet: full width, Peek and Tall only, chips in the menu. */
 .copilot-sheet > .copilot-head { gap: 6px; padding-right: 6px; }

@@ -1,4 +1,5 @@
 import { hibernatedTasks } from "@shared/hibernation.ts";
+import { reportCopilotFeatureUse, useCopilotFeatureReports } from "./copilot/feature-use.ts";
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
 import { FeatureFlagsContext } from "./useFeatureFlag.ts";
@@ -638,6 +639,8 @@ export function App(): React.JSX.Element {
   // Copilot's console: its live run is the system resident's, and its session is found through
   // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface.
   const copilotOn = resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
+  // The palette, shortcuts and the inbox key count toward Copilot's learner record (counts only).
+  useCopilotFeatureReports(copilotOn, bindings);
   const copilotRun = useMemo(
     () => copilotOn ? residentRuns.find((run) => isSystemResident(run)) ?? null : null,
     [copilotOn, residentRuns],
@@ -913,6 +916,7 @@ export function App(): React.JSX.Element {
   const openPalette = useCallback((): void => {
     paletteInvokerRef.current = captureFocusBookmark(document.activeElement);
     setPaletteOpen(true);
+    reportCopilotFeatureUse("palette-opened");
   }, []);
   /** The one Line drawer state is also part of the temporary tour's restoration snapshot. */
   const [lineDrawer, setLineDrawer] = useState<LineDrawerStage | null>(null);

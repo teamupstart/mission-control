@@ -351,6 +351,14 @@ and the dashboard reads the route with a plain request that records no action.
 Agents see nothing about achievements in prompts, standing instructions, MCP tools or skills. The
 event stream (`/events`) withholds `achievements` events from a caller carrying an agent's marks,
 exactly as `GET /api/achievements` refuses it.
-The one exception is the `mission_settings` listing, which names the Achievements flag and its
-setting rows: the off switch, the chime and the glyph's title-bar row.
+There are two exceptions, and only two:
+
+- The `mission_settings` listing names the Achievements flag and its setting rows: the off switch,
+  the chime and the glyph's title-bar row.
+- Copilot, and only Copilot, reads your level, unlocks and ladders through one tool,
+  `copilot_get_achievements` (`POST /mcp/copilot/progress`), to judge what to teach next and at
+  what [teaching level](copilot.md#teaching-level). Only Copilot's own session may call it, no other
+  agent's Mission Control server offers it, and it is refused while the flag or the off switch is
+  off. Its name appears only in Copilot's Persona, wake prompt and tool lists.
+
 `test/achievements-agent-invisibility.test.ts` holds that line.

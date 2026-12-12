@@ -20,7 +20,7 @@ const store = await import("../src/server/residents/store.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
-const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
+const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { CopilotSupervisor, COPILOT_PROFILE_ID, COPILOT_RELAUNCH_DELAY_MS, COPILOT_RETRY_DELAYS_MS, COPILOT_SHORT_RUN_MS } =
   await import("../src/server/copilot/supervisor.ts");
 const { readSystemResidentSupervision, writeSystemResidentSupervision } = await import("../src/server/copilot/supervision-store.ts");
@@ -89,7 +89,7 @@ function harness(mode: { current: DispatchMode } = { current: "start" }) {
 }
 
 /** A supervisor on the test's clock, with timers the test fires by hand. */
-function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string } = {}) {
+function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; stopSession?: (sessionId: string) => Promise<void> } = {}) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const completed: string[] = [];
   const flagListeners = new Set<() => void>();
@@ -113,6 +113,7 @@ function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string } 
     },
     clearTimer: (timer) => { (timer as unknown as { cleared: boolean }).cleared = true; },
     resetWait: { attempts: 1, intervalMs: 1 },
+    stopSession: over.stopSession,
   });
   supervisors.push(supervisor);
   const pending = () => timers.filter((timer) => !timer.cleared);
@@ -445,6 +446,30 @@ test("a restart completes the replaced run's task and leaves exactly one run", a
   assert.notEqual(liveRuns()[0]!.id, first.id);
   assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
   assert.equal(s.completed.length, 1, "the replaced run's task is completed, not left for the operator");
+});
+
+test("a reset stops the ended run's session, which completing its task leaves open, before clearing state", async () => {
+  const h = harness();
+  const stopped: string[] = [];
+  const s = supervise(h, {
+    stopSession: async (sessionId) => {
+      stopped.push(sessionId);
+      const row = getSdkSession(sessionId)!;
+      upsertSdkSession({
+        id: row.id, agent: row.agent ?? "claude", agentSessionId: row.agentSessionId, cwd: row.cwd, taskId: row.taskId,
+        model: row.model, effort: row.effort, permissionMode: row.permissionMode, status: "exited", turnInProgress: false,
+      });
+    },
+  });
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  const session = h.registry.getTask(store.getResidentRun(first.id)!.run.taskId)!.sessionId!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "reset", { resetState: true }), { ok: true });
+  assert.deepEqual(stopped, [session]);
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, first.id);
 });
 
 test("a restart while the relaunch timer is armed cancels it, so only one replacement starts", async () => {

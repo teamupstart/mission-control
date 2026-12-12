@@ -29,7 +29,7 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
-import { registerCopilotDocsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
@@ -46,7 +46,8 @@ import type { PauseManager } from "./pause/manager.ts";
 import { registerPauseRoutes } from "./pause/routes.ts";
 import { HibernationManager } from "./hibernation/manager.ts";
 import { registerHibernationRoutes } from "./hibernation/routes.ts";
-import { getAvailableResidentProfile as stateProfile } from "./residents/store.ts";
+import { getAvailableResidentProfile as stateProfile, liveSystemResidentRunId } from "./residents/store.ts";
+import { isSystemResident } from "@shared/residents.ts";
 import { InvalidTaskCursorError, readTaskPage, taskReadSnapshot } from "./mcp-task-reads.ts";
 import {
   CreateResidentMcpServerSchema,
@@ -62,6 +63,7 @@ import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
+import type { CopilotMemory } from "./copilot/memory.ts";
 import type { ResidentProfileOverrides } from "@shared/resident-overrides.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
@@ -1467,6 +1469,8 @@ export interface RouteDeps {
   residentLoop?: ResidentLoop;
   /** Keeps the system resident (Copilot) running; absent in builds and tests without one. */
   copilot?: CopilotSupervisor;
+  /** Copilot's learner record and tip engine (Phase 4); absent in builds and tests without one. */
+  copilotMemory?: CopilotMemory;
   ensembles?: EnsembleManager;
   /**
    * The owner of embedded (SDK-runtime) sessions.
@@ -1617,6 +1621,7 @@ export const ROUTE_DEP_NAMES = [
   "residents",
   "residentLoop",
   "copilot",
+  "copilotMemory",
   "ensembles",
   "sdkSessions",
   "recovery",
@@ -10653,6 +10658,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // `copilot_show`: open a screen, point at an element or start a tour on the person's dashboard,
   // and the windows' reports back. See `docs/copilot.md#showing-you-around`.
   registerCopilotShowRoutes(app, registry);
+  // What Copilot remembers about the person, its tips and the one read of their progress.
+  // See `docs/copilot.md#memory`.
+  registerCopilotMemoryRoutes(app, registry, deps.copilotMemory);
 
   // ---- achievements ----
 
@@ -11002,9 +11010,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, ResetResidentStateSchema);
     if (!parsed.ok) return parsed.res;
-    // A system resident's reset is refused while its run is live, like any resident's, until
-    // Phase 4 routes it through `restartSystemResident(id, "reset", { resetState: true })`.
-    try { await residents.resetState(c.req.param("id")); return c.json({ ok: true }); }
+    // A system resident always has a live run, so its reset completes that run, clears the folder
+    // and launches again (C6). Every other resident's reset is refused while a run is live.
+    const id = c.req.param("id");
+    const profile = registry.listResidentProfiles().find((candidate) => candidate.id === id);
+    if (profile && isSystemResident(profile) && deps.copilot && liveSystemResidentRunId(id)) {
+      if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can reset this resident's state." }, 403);
+      const reset = await deps.copilot.restartSystemResident(id, "reset", { resetState: true });
+      deps.copilotMemory?.cleared();
+      return reset.ok ? c.json({ ok: true }) : c.json({ error: reset.error }, 409);
+    }
+    try {
+      await residents.resetState(id);
+      if (profile && isSystemResident(profile)) deps.copilotMemory?.cleared();
+      return c.json({ ok: true });
+    }
     catch (error) { return c.json({ error: error instanceof Error ? error.message : "State reset failed" }, 409); }
   });
 
@@ -11026,6 +11046,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = residents.writeProfileOverrides(id, expected.expectedRevision, overrides, expected.expectedOverridesRevision);
     if (!result.ok) return c.json({ error: result.error, ...(result.profile ? { profile: result.profile } : {}) }, result.status);
     if (result.changed) deps.copilot?.profileChanged();
+    // Copilot's own settings apply live: the wake time re-arms its wake, and tips are decided again.
+    const live = liveSystemResidentRunId(id);
+    if (live) deps.residentLoop?.rearm(live);
+    deps.copilotMemory?.settingsChanged();
     return c.json(residents.profileOverrides(id));
   };
   app.put("/api/residents/profiles/:id/overrides", async (c) => {

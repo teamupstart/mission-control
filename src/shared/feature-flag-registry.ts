@@ -43,6 +43,15 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+/**
+ * The one owner of the resident model fallback preview's id. While it is on, a resident profile
+ * may name a second harness, model and effort that a run moves to when its primary is unavailable
+ * at launch or out of usage mid-run, and returns from at a later wake. Off, a stored fallback is
+ * ignored at launch and at turn end, and the editor hides it. See
+ * `docs/residents.md#model-fallback-preview`.
+ */
+export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
+
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 /**
  * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
@@ -278,6 +287,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["residents", "reference name", "call sign", "board card", "display"],
+  },
+  {
+    id: RESIDENT_MODEL_FALLBACK_FLAG_ID,
+    label: "Resident model fallback",
+    description: "Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
   },
   {
     id: HEADLESS_MODE_FLAG_ID,

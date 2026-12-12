@@ -1,5 +1,6 @@
 import { ResidentLoopControls, ResidentLoopStatusLine } from "./ResidentLoopControls.tsx";
 import { ResidentModeChip } from "./ResidentModeChip.tsx";
+import { ResidentFallbackChip } from "./ResidentFallbackChip.tsx";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { withoutSystemResidents, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import type { Session } from "@shared/types.ts";
@@ -204,6 +205,7 @@ export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
                           </button>
                         </Tooltip>
                       </div>
+                      <ResidentFallbackChip fallback={run.fallback} />
                       <ResidentLoopStatusLine loop={run} session={session} tags />
                       <div className="residents-pop-card-foot">
                         <ResidentLoopControls mark={mark} sessionId={session?.id ?? null} onTalk={() => {

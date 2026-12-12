@@ -227,8 +227,10 @@ permission mode at dispatch. It has no connectors or other MCP servers.
 It also has none of its harness's built-in tools: no shell, no file reads or edits, no web fetches,
 no subagents and no skills. Its Agent SDK launch, and every resume of it, removes them from the
 model rather than denying them when called. Only a harness that can withhold them runs Copilot, so
-its harness picker offers Claude Code alone and the daemon refuses an override naming another. Its
-conversation never continues in a terminal, where those tools would come back.
+its harness picker offers Claude Code alone and the daemon refuses an override naming another. For
+the same reason it has no [model fallback](residents.md#model-fallback-preview): a fallback runs on
+another harness, so its editor draws no fallback row and the daemon refuses an override naming one.
+Its conversation never continues in a terminal, where those tools would come back.
 
 **Cost.** Each launch runs one opening turn with the knowledge digest in its standing
 instructions, which is most of the tokens a launch spends. Copilot then wakes once a day for a

@@ -144,6 +144,23 @@ test("the flag on starts Copilot, shown only in its own section of the Residents
   });
   expect(onCodex.status).toBe(400);
   expect(((await onCodex.json()) as { error: string }).error).toMatch(/built-in tools cannot be limited/);
+  // It has no model fallback either: a fallback runs on another harness, so the Advanced row is
+  // not drawn for it, while an ordinary resident's editor draws it, and the daemon refuses one.
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
+  await expect(rail.getByRole("button").filter({ hasText: "Agent Shepherd" })).toHaveCount(1);
+  await rail.getByRole("button").filter({ hasText: "Agent Shepherd" }).click();
+  await expect(page.getByRole("region", { name: "Harness, model and effort", exact: true })
+    .locator("summary").filter({ hasText: "Advanced: model fallback" })).toBeVisible();
+  await rail.getByRole("button").filter({ hasText: "Copilot" }).filter({ hasText: "system" }).click();
+  await expect(editor.getByRole("region", { name: "Harness, model and effort", exact: true })).toBeVisible();
+  await expect(editor.getByText("Advanced: model fallback")).toHaveCount(0);
+  const withFallback = await fetch(`${daemon.baseURL}/api/residents/profiles/${encodeURIComponent(PROFILE_ID)}/overrides`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expectedRevision: overrides.revision, overrides: { execution: { fallback: { agent: "codex" } } } }),
+  });
+  expect(withFallback.status).toBe(400);
+  expect(((await withFallback.json()) as { error: string }).error).toMatch(/^the fallback: /);
   await expect(page.getByRole("region", { name: "Live run of Copilot" })).toContainText("Revision 1");
   await capture(page.locator("main.residents-page"), "03-copilot-section");
 

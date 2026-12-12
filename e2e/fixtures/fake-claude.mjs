@@ -130,6 +130,15 @@ const CAPACITY_TURN = "E2E_CLAUDE_AT_CAPACITY";
 const CAPACITY_ERROR =
   "API Error: Repeated 529 Overloaded errors. The API is at capacity - this is usually temporary. Try again in a moment.";
 let authenticationExpired = false;
+/**
+ * Ends its turn the way Claude Code does when the account's plan window is spent: an assistant
+ * frame tagged `rate_limit` carrying the usage-limit sentence, then an error `result` whose
+ * `terminal_reason` is `blocking_limit`. Every later prompt in the same process is refused the
+ * same way, as the real CLI keeps refusing until the window resets.
+ */
+const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
+const USAGE_LIMIT_ERROR = "You've hit your usage limit · resets 3pm (UTC)";
+let usageLimitReached = false;
 
 // An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
 // for default launches, but preserve a pinned model so browser specs can exercise the
@@ -1732,6 +1741,26 @@ function answer(prompts, record = {}) {
   emit({ type: "result", subtype: "success", session_id: SESSION_ID, ...turnUsage() });
 }
 
+function answerUsageLimit() {
+  appendTurn("assistant", [{ type: "text", text: USAGE_LIMIT_ERROR }]);
+  emit({
+    type: "assistant",
+    session_id: SESSION_ID,
+    parent_tool_use_id: null,
+    error: "rate_limit",
+    message: { role: "assistant", content: [{ type: "text", text: USAGE_LIMIT_ERROR }] },
+  });
+  emit({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    terminal_reason: "blocking_limit",
+    result: USAGE_LIMIT_ERROR,
+    session_id: SESSION_ID,
+    ...turnUsage(),
+  });
+}
+
 function answerCapacityFailure() {
   appendTurn("assistant", [{ type: "text", text: CAPACITY_ERROR }]);
   emit({
@@ -2453,6 +2482,11 @@ rl.on("line", (line) => {
     }
     if (prompt === CAPACITY_TURN) {
       answerCapacityFailure();
+      return;
+    }
+    if (prompt === USAGE_LIMIT_TURN) usageLimitReached = true;
+    if (usageLimitReached) {
+      answerUsageLimit();
       return;
     }
 

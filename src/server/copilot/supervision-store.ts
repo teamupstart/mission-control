@@ -1,7 +1,7 @@
 import { openDb } from "../db.ts";
 
 /**
- * The supervisor's durable state per system resident (`system_resident_supervision`, schema 134).
+ * The supervisor's durable state per system resident (`system_resident_supervision`, schema 135).
  * Mechanism only: `CopilotSupervisor` is the one writer and decides what each field means.
  */
 export interface SystemResidentSupervision {

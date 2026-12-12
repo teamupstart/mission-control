@@ -2278,7 +2278,9 @@ export class SdkSupervisor {
           } else if (evt.failure?.kind === "capacity") {
             // The queued turn is the retry, and the work is still unfinished until it ends.
             holdWorkCycle = true;
-          } else if (!evt.failure) {
+          } else {
+            // A clean turn, or one that ended for a reason no retry answers (`exhausted`): the
+            // capacity episode, if any, is over either way.
             this.capacityAttempts.delete(id);
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);

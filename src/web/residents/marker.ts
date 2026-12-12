@@ -49,6 +49,8 @@ export interface ResidentSessionMark extends ResidentChipMark {
   changedTo: number | null;
   /** The pinned revision's Control other sessions: whether this run asks for session control. */
   controlOtherSessions: boolean;
+  /** What its fallback chip says, when the run is on its fallback. Absent or null on its primary. */
+  fallback?: ResidentRunSummary["fallback"];
 }
 
 /**
@@ -197,6 +199,7 @@ export function residentSessionMark(
     revision: run.profileRevision,
     changedTo: profile && profile.revision > run.profileRevision ? profile.revision : null,
     controlOtherSessions: run.settings.authority.controlOtherSessions,
+    fallback: run.fallback,
   };
 }
 

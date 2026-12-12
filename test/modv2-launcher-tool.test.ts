@@ -37,7 +37,7 @@ test("the tool promises a summary the person confirms in the conversation before
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /only when the person asks/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never offer it unprompted/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /`brief`/);
-  assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never put secrets in `context`/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never put secrets in `brief` or `context`/);
   assert.doesNotMatch(LAUNCHER_TOOL_DESCRIPTION, /\/mission-dispatch/, "Claude never sends the person to a command; the tool is its own way in");
 });
 

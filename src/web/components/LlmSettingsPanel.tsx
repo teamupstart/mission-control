@@ -504,13 +504,13 @@ function AppWideProviderField({
 }
 
 const GEMINI_TRANSPORT_LABEL: Record<GeminiTransport, string> = {
-  headless: "Gemini CLI (headless)",
+  headless: "Antigravity CLI (headless)",
   sdk: "Gen AI SDK",
 };
 
 /**
- * How a call that runs on Gemini reaches it: the operator's own `gemini` CLI, or the Gen AI
- * SDK in-process. One control for every row above that resolves to Gemini, shown only while
+ * How a call that runs on Gemini reaches it: the operator's own Antigravity CLI (`agy`), or the
+ * Gen AI SDK in-process. One control for every row above that resolves to Gemini, shown only while
  * the `gemini-integration` preview flag is on. The stored value survives the flag being
  * turned off; this is simply not drawn then, because nothing runs on Gemini.
  */
@@ -532,14 +532,15 @@ function GeminiTransportGroup({
     <div className="foreman-models" data-anchor="models/gemini-transport">
       <p className="settings-group-label">Gemini transport</p>
       <p className="settings-hint foreman-models-hint">
-        How any call above that runs on Gemini reaches it. The Gemini CLI uses its own sign-in,
-        with every tool switched off. The Gen AI SDK needs <code>GEMINI_API_KEY</code> (or Vertex
-        AI settings) in Mission Control's environment, and in return validates structured replies
-        and accepts image evidence.
+        How any call above that runs on Gemini reaches it. The Antigravity CLI uses its own Google
+        sign-in, with telemetry off and every tool call agy asks permission for refused. The Gen AI
+        SDK needs{" "}
+        <code>GEMINI_API_KEY</code> (or Vertex AI settings) in Mission Control's environment, and
+        in return validates structured replies and accepts image evidence.
       </p>
       <label className="persona-chip-field">
         <span>Transport</span>
-        <Tooltip label={`How calls on Gemini are made. Default follows ${GEMINI_TRANSPORT_ENV_VAR}, then the Gemini CLI.`}>
+        <Tooltip label={`How calls on Gemini are made. Default follows ${GEMINI_TRANSPORT_ENV_VAR}, then the Antigravity CLI.`}>
           <select
             aria-label="Gemini transport"
             className="field-input"

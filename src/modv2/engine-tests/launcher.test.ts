@@ -437,10 +437,14 @@ test("/mission-control-dispatch with Headless mode off is refused by the daemon 
   // Headless mode is turned off after start-up: the daemon answers every /dispatch route with its disabled 404.
   registrationRefusal.current = { status: 404, body: { error: "This feature is disabled.", feature: "headless-mode" } };
   try {
-    const answer = await $.command.run({ ...DISPATCH("ship tidy the logging"), command: "mission-control-dispatch" });
-    await clock.settle();
-    expect(answer.exitCode).toBe(1);
-    expect(answer.text).toBeDefined();
+    // A task kind and the inbox words alike: none reaches a handler before the live Headless check.
+    for (const args of ["ship tidy the logging", "inbox", "pane"]) {
+      const answer = await $.command.run({ ...DISPATCH(args), command: "mission-control-dispatch" });
+      await clock.settle();
+      expect(answer.exitCode).toBe(1);
+      expect(answer.text).toBeDefined();
+    }
+    expect(seen.opened).toEqual([]);
     const ui = await $.ui.mount(BAND);
     expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /Ship a change · / })).toBeUndefined();

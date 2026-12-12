@@ -42,6 +42,7 @@ import {
   renderLauncherPicker,
   startLauncher,
   stopLauncher,
+  headlessRefusal,
   summonLauncher,
   toggleLauncher,
 } from "./launcher.ts";
@@ -367,6 +368,11 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
 /** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
 async function dispatchCommand($: EngineInterface, args: string, requireLauncherFlag = true): Promise<{ text?: string; exitCode?: number }> {
   const command = parseLauncherCommand(args);
+  if (!requireLauncherFlag) {
+    // Behind Headless mode alone: checked live before any argument, so `inbox` and `pane` are refused too.
+    const refused = await headlessRefusal();
+    if (refused !== null) return { text: refused, exitCode: 1 };
+  }
   if (command.type === "inbox") return focusInboxCommand($);
   if (command.type === "pane") return toggleComponent($, "inbox");
   const refused = await summonLauncher($, command, { requireLauncherFlag });

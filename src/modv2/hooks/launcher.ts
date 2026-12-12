@@ -422,6 +422,19 @@ export async function launcherSubmit($: EngineInterface, text: string): Promise<
 }
 
 /**
+ * Registers the session again and returns the daemon's refusal as a line, or `null` when it answered.
+ * Headless mode off is the daemon's disabled 404 here. `/mission-control-dispatch` runs this before
+ * every argument, the inbox words included, because it is behind Headless mode alone.
+ */
+export async function headlessRefusal(): Promise<string | null> {
+  if (!wiring) return LAUNCHER_UNAVAILABLE;
+  const mine = generation;
+  const answer = await wiring.register();
+  if (mine !== generation) return LAUNCHER_UNAVAILABLE;
+  return answer.kind === "ok" ? null : registrationFailedLine(answer);
+}
+
+/**
  * `/mission-dispatch` opening the menu, or a kind's chip, at any point in the session. The flag is
  * read fresh from a registration first, because flags apply live: with `modv2-launcher` off the
  * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.

@@ -5,6 +5,10 @@ import test from "node:test";
 import { cards, model, post, queued, registry, reviews, say, readHeard, act } from "./helpers/voice-http.ts";
 import { mockCaptureClock, put, question, answers } from "./helpers/voice-question.ts";
 
+// Every test that speaks runs on `mockCaptureClock`. The shared `afterEach` resets the router while
+// the previous test's mocks are still installed, so on real clocks the first capture can read the
+// restored clocks as a wall-clock step, or a pause between two real clock reads can do the same on a
+// loaded runner; either way the router refuses the capture as ambiguous and the fill never lands.
 async function form(count = 3) {
   const review = reviews.create("sdk:Steve", "plan-decisions", "Cache plan", "Choose settings",
     ["cache", "expiry", PLAN_APPROVAL_DECISION].slice(0, count).map(id => ({
@@ -54,6 +58,7 @@ test("fill-only ordinals include the appended approval. Submit requires an open 
 });
 
 test("the appended approval on a full-size plan accepts its printed, spoken and numeric positions and submits", async t => {
+  mockCaptureClock(t);
   const ids = Array.from({ length: PLAN_DECISION_LIMITS.decisions }, (_, i) => "decision-" + i);
   ids.push(PLAN_APPROVAL_DECISION);
   const review = reviews.create("sdk:Steve", "plan-decisions", "Full plan", "Choose", ids.map(id => ({
@@ -79,6 +84,7 @@ test("the appended approval on a full-size plan accepts its printed, spoken and 
 });
 
 test("clearing voice history during an option match discards its eventual fill and notice", async t => {
+  mockCaptureClock(t);
   const { review, fill } = await form(1);
   const decide = t.mock.method(model, "decide", async () => {
     registry.voiceRouter!.clearActionsAndHistory();
@@ -93,7 +99,8 @@ test("clearing voice history during an option match discards its eventual fill a
 });
 
 for (const surface of ["closed inbox", "focused Report reply"] as const) {
-  test(`a named fill for a closed plan is refused with a ${surface}`, async () => {
+  test(`a named fill for a closed plan is refused with a ${surface}`, async t => {
+    mockCaptureClock(t);
     const { review, fill } = await form(1);
     await say("Steve, first one A");
     const report = { kind: "report", id: "report", sessionId: review.sessionId, focused: true, actions: ["reply"] };
@@ -114,6 +121,7 @@ for (const surface of ["closed inbox", "focused Report reply"] as const) {
 }
 
 test("an unavailable option and an out-of-range ordinal each show a refusal and preserve the pending draft", async t => {
+  mockCaptureClock(t);
   const { review, fill } = await form(3);
   await say("Steve, first one B, second one A");
   const draft = structuredClone(fill());
@@ -136,7 +144,8 @@ test("an unavailable option and an out-of-range ordinal each show a refusal and 
   }
 });
 
-test("named commands require focus among two matching plans while unnamed replies follow the focused card", async () => {
+test("named commands require focus among two matching plans while unnamed replies follow the focused card", async t => {
+  mockCaptureClock(t);
   const { review, fill } = await form(1);
   const other = reviews.create(review.sessionId, "plan-decisions", "Another plan", "Choose", review.decisions!);
   const focus = (id: string) => put("/api/voice/open-cards", { windowId: "dashboard", focused: true, cards: [
@@ -203,6 +212,7 @@ test("a spoken submit refuses a complete form during an earlier async fill and a
 });
 
 test("resolve refuses an incomplete selection payload with a live voice submit ID and leaves the review pending", async t => {
+  mockCaptureClock(t);
   const { review, fill } = await form(2);
   let submitId = "";
   t.after(registry.subscribe(event => { if (event.type === "voice_form_submit") submitId = event.submitId; }));
@@ -220,6 +230,7 @@ test("resolve refuses an incomplete selection payload with a live voice submit I
 });
 
 test("an overdue submit ID cannot resolve the form before its timeout callback gets to run", async t => {
+  mockCaptureClock(t);
   const { review, fill } = await form(1);
   let submitId = "";
   t.after(registry.subscribe(event => { if (event.type === "voice_form_submit") submitId = event.submitId; }));

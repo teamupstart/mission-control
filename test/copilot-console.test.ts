@@ -25,7 +25,10 @@ import { CopilotMemoryView } from "../src/web/copilot/CopilotMemory.tsx";
 import {
   CopilotGreeting,
   copilotAskNotRunning,
+  copilotMentionsSidekick,
+  copilotModelChip,
   copilotSendFailed,
+  lastReplyText,
   copilotSpendLabel,
   humanTurn,
   transcriptShowsConversation,
@@ -288,4 +291,26 @@ test("a failed memory read says so and offers Try again, instead of loading fore
   assert.match(stale, /could not be refreshed/);
   assert.match(stale, /Try again/);
   assert.match(stale, /Lessons/);
+});
+
+test("the model chip names the fallback model and why while Copilot runs on it", () => {
+  assert.deepEqual(copilotModelChip(null, "Sonnet 5.5"), { text: "Sonnet 5.5", fallback: false, tooltip: "The model Copilot runs on" });
+  assert.equal(copilotModelChip({ fallback: null }, null), null);
+  const chip = copilotModelChip({ fallback: { agent: "codex", model: "gpt-5.6-terra", reason: "Claude Code reached its usage limit." } }, "Sonnet 5.5");
+  assert.equal(chip?.text, "GPT-5.6 Terra (fallback)");
+  assert.equal(chip?.fallback, true);
+  assert.match(chip?.tooltip ?? "", /because of: Claude Code reached its usage limit\./);
+  // A fallback with no catalog model is named by its harness.
+  assert.equal(copilotModelChip({ fallback: { agent: "codex", model: null, reason: null } }, null)?.text, "Codex (fallback)");
+});
+
+test("the Sidekick footer follows Copilot's latest reply, not the person's message", () => {
+  assert.equal(copilotMentionsSidekick("Watching CI all week is Sidekick's job."), true);
+  assert.equal(copilotMentionsSidekick("Your sidekicks are fine."), false);
+  assert.equal(copilotMentionsSidekick(null), false);
+  assert.equal(lastReplyText([
+    { role: "assistant", text: "Ask Sidekick." },
+    { role: "user", text: "What about Sidekick?" },
+  ]), "Ask Sidekick.");
+  assert.equal(lastReplyText([{ role: "user", text: "Sidekick?" }, { role: "assistant", text: "  " }]), null);
 });

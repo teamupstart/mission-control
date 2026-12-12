@@ -4,11 +4,12 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { disableSessionScopedSkills } from "../fixtures/skills-global-install.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
-// Session-scoped skills (preview), the global cleanup and its switch.
+// Session-scoped skills, the global cleanup and its switch.
 //
-// The operator turns the preview on in Settings. Mission Control stops filling the machine-wide
+// The operator turns the flag on in Settings. Mission Control stops filling the machine-wide
 // skills folders and removes the links it created there, every Mission Control session gets its
 // skills from its own folder, and Settings > Skills offers one switch that puts the links back.
 // Only this layer connects the flag in the browser, the reconcile it triggers, the folders on
@@ -39,7 +40,7 @@ async function screenshot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(EVIDENCE, `${name}.png`) });
 }
 
-async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
+async function turnOnSessionScopedSkills(page: Page, daemon: DaemonHandle): Promise<void> {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
@@ -54,14 +55,15 @@ async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
   await expect(flags.getByRole("button", { name: "Session-scoped skills: on" })).toHaveAttribute("aria-pressed", "true");
 }
 
-test("the preview removes Mission Control's global links, and the Skills switch puts them back", async ({ dashboard, daemon }) => {
+test("turning on session-scoped delivery removes Mission Control's global links, and the Skills switch puts them back", async ({ dashboard, daemon }) => {
+  await disableSessionScopedSkills(daemon);
   const view = await (await fetch(`${daemon.baseURL}/api/skills`)).json() as { skills: Array<{ id: string; name: string }> };
   const linked = view.skills.map((skill) => `mission-${skill.id}`).sort();
   for (const folder of FOLDERS) {
     await expect.poll(() => ours(daemon, folder), { message: `the shipped reconciler fills ${folder}` }).toEqual(linked);
   }
 
-  // Preview off: the panel is the one that shipped. No switch, the global copy, the Writes ~/ badge.
+  // Flag off: the panel is the one that shipped. No switch, the global copy, the Writes ~/ badge.
   await dashboard.goto(`${daemon.baseURL}/#/settings/skills`);
   const head = dashboard.locator(".settings-panel-head");
   await expect(head.getByRole("heading", { name: "Skills" })).toBeVisible();
@@ -69,10 +71,10 @@ test("the preview removes Mission Control's global links, and the Skills switch 
   await expect(dashboard.getByText("so they reach every", { exact: false })).toBeVisible();
   await expect(dashboard.getByRole("checkbox", { name: "Also install for sessions Mission Control didn't start" })).toHaveCount(0);
 
-  // Preview on: the reconcile it triggers takes every link of ours out of every folder.
-  await turnOnPreview(dashboard, daemon);
+  // Turning the flag back on removes Mission Control's links.
+  await turnOnSessionScopedSkills(dashboard, daemon);
   for (const folder of FOLDERS) {
-    await expect.poll(() => ours(daemon, folder), { message: `the preview cleared ${folder}` }).toEqual([]);
+    await expect.poll(() => ours(daemon, folder), { message: `session-scoped delivery cleared ${folder}` }).toEqual([]);
   }
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/skills`);
@@ -115,17 +117,18 @@ test("the preview removes Mission Control's global links, and the Skills switch 
 });
 
 test("a skill folder the operator wrote survives the cleanup", async ({ dashboard, daemon }) => {
+  await disableSessionScopedSkills(daemon);
   const view = await (await fetch(`${daemon.baseURL}/api/skills`)).json() as { skills: Array<{ id: string }> };
   await expect.poll(() => ours(daemon, "claude-skills").length).toBe(view.skills.length);
   // A real folder under our prefix: somebody's own work, never a link of ours.
   const own = join(daemon.home, "claude-skills", "mission-hand-written");
   mkdirSync(own);
-  await turnOnPreview(dashboard, daemon);
+  await turnOnSessionScopedSkills(dashboard, daemon);
   await expect.poll(() => ours(daemon, "claude-skills")).toEqual(["mission-hand-written"]);
   expect(existsSync(own)).toBe(true);
 });
 
-test("with the preview on, Claude and Codex launches get their own folders and nothing is written to the global folders", async ({ dashboard, daemon }) => {
+test("Claude and Codex launches get private skills and write no global links by default", async ({ dashboard, daemon }) => {
   const runtime = await fetch(`${daemon.baseURL}/api/harnesses/config`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -133,7 +136,6 @@ test("with the preview on, Claude and Codex launches get their own folders and n
   });
   expect(runtime.ok, await runtime.text()).toBe(true);
   mkdirSync(join(daemon.home, ".codex", "sessions"), { recursive: true });
-  await turnOnPreview(dashboard, daemon);
   for (const folder of FOLDERS) await expect.poll(() => ours(daemon, folder)).toEqual([]);
 
   for (const [agent, task] of [["claude", "Summarize the readme"], ["codex", "Count the files"]] as const) {
@@ -184,9 +186,10 @@ async function openInbox(page: Page): Promise<Locator> {
 }
 
 test("the first removal raises one inbox notice from Mission Control, and later removals raise none", async ({ dashboard, daemon }) => {
+  await disableSessionScopedSkills(daemon);
   await expect.poll(() => ours(daemon, "claude-skills").length).toBeGreaterThan(0);
   expect(notices(daemon)).toBe(0);
-  await turnOnPreview(dashboard, daemon);
+  await turnOnSessionScopedSkills(dashboard, daemon);
   await expect.poll(() => notices(daemon), { message: "the cleanup posted its notice" }).toBe(1);
 
   await dashboard.goto(`${daemon.baseURL}/#/`);

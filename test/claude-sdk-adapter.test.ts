@@ -2416,3 +2416,21 @@ test("failed authentication relaunch preserves positive closure after the pidles
   assert.equal(confirmed, true);
   assert.equal(starts.length, 1);
 });
+
+test("a launch's per-call refusal is a PreToolUse deny, before any allow rule; without one nothing is refused", async () => {
+  const refused = fakeDeps();
+  await claudeSdkSpec(refused.deps).launch(launchOpts({
+    refuseToolCall: (tool: string) => tool.startsWith("mcp__github__") ? `no ${tool} on a wake` : null,
+  }));
+  const hooks = (await refused.started).options.hooks as Record<string, Array<{ hooks: Array<(input: Record<string, unknown>) => Promise<unknown>> }>>;
+  const pre = hooks.PreToolUse![0]!.hooks[0]!;
+  assert.deepEqual(await pre({ tool_name: "mcp__github__create_issue", tool_input: {}, tool_use_id: "t1" }), {
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "no mcp__github__create_issue on a wake" },
+  });
+  assert.deepEqual(await pre({ tool_name: "mcp__mission-control__list_tasks", tool_input: {}, tool_use_id: "t2" }), {});
+
+  const plain = fakeDeps();
+  await claudeSdkSpec(plain.deps).launch(launchOpts());
+  const plainHooks = (await plain.started).options.hooks as typeof hooks;
+  assert.deepEqual(await plainHooks.PreToolUse![0]!.hooks[0]!({ tool_name: "mcp__github__create_issue", tool_input: {}, tool_use_id: "t3" }), {});
+});

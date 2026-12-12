@@ -5,6 +5,7 @@ import { HARNESS_CAPABILITIES } from "../../src/shared/harness-capabilities.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { disableSessionScopedSkills } from "../fixtures/skills-global-install.ts";
 
 const EVIDENCE = artifactsDir("skills-default");
 
@@ -23,9 +24,16 @@ test("a fresh installation shows every shipped skill on and keeps operator opt-o
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/skills`);
   const master = dashboard.getByRole("checkbox", { name: "Enable Mission Control skills" });
-  const row = dashboard.getByRole("checkbox", { name: new RegExp(`^Enable /${view.skills[0]!.name} in every`) });
+  const skillRow = (name: string) => dashboard.getByRole("checkbox", {
+    name: new RegExp(`^Enable /${name} in every .* session Mission Control starts$`),
+  });
+  const row = skillRow(view.skills[0]!.name);
+  const globalInstall = dashboard.getByRole("checkbox", { name: "Also install for sessions Mission Control didn't start" });
   await expect(master).toBeVisible();
   await expect(row).toBeVisible();
+  await expect(globalInstall).toBeVisible();
+  await expect(globalInstall).not.toBeChecked();
+  await expect(dashboard.getByText("sessions Mission Control starts", { exact: true })).toBeVisible();
 
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
@@ -37,11 +45,11 @@ test("a fresh installation shows every shipped skill on and keeps operator opt-o
   // pre-change build, where the master and catalog rows start unchecked.
   await expect(master).toBeChecked();
   for (const skill of view.skills) {
-    await expect(dashboard.getByRole("checkbox", { name: new RegExp(`^Enable /${skill.name} in every`) })).toBeChecked();
+    await expect(skillRow(skill.name)).toBeChecked();
   }
   // The setup skill ships in the bundle like the rest, and starts on with them.
   expect(view.skills.map((skill) => skill.id)).toContain("setup");
-  const setup = dashboard.getByRole("checkbox", { name: /^Enable \/setup in every/ });
+  const setup = skillRow("setup");
   await expect(setup).toBeChecked();
   if (process.env.MC_E2E_EVIDENCE) {
     await setup.scrollIntoViewIfNeeded();
@@ -75,6 +83,7 @@ for (const masterEnabled of [true, false]) {
     dashboard,
     daemon,
   }) => {
+    await disableSessionScopedSkills(daemon);
     // Seed a pre-rollout installation while the daemon is stopped. All migration,
     // link reconciliation, browser edits and later restarts use production paths.
     const disable = await fetch(`${daemon.baseURL}/api/skills/config`, {

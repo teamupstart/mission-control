@@ -5,7 +5,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
-import { keepGlobalSkillLinks, waitForSessionScopedSkills } from "../fixtures/skills-global-install.ts";
+import { disableSessionScopedSkills, keepGlobalSkillLinks } from "../fixtures/skills-global-install.ts";
 
 // The scripted terminal boundary, so a terminal launch is observable without a real terminal;
 // the SDK fake stays a real subprocess either way.
@@ -18,17 +18,8 @@ test.use({
   },
 });
 
-// Session-scoped skills (preview), Claude.
-//
-// The operator turns the preview on in Settings, dispatches a Claude task, and the launched
-// agent is handed its own skill folder by `--add-dir`. Only this layer connects those: a
-// switch in the browser, a route that stores it, a launch the daemon builds, and a folder on
-// disk the agent process is pointed at. No model tokens: the fake claude records its argv.
-//
-// These cases keep the machine-wide links by turning the global install switch on first, so the
-// duplicate rule leaves every skill they deliver out of the bundle. The second case removes one
-// link and the bundle carries it. With the switch off the preview removes the links
-// (`skills-global-install.spec.ts`).
+// Fake Claude records its launch arguments. The global install switch leaves globally
+// delivered skills out of the private bundle. Removing a link makes the bundle carry its skill.
 
 const EVIDENCE = artifactsDir("session-scoped-skills");
 
@@ -69,26 +60,8 @@ function heldIn(folder: string): string[] {
   return existsSync(dir) ? readdirSync(dir).sort() : [];
 }
 
-async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
-  await keepGlobalSkillLinks(daemon);
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flags = page.getByRole("region", { name: "Feature flags", exact: true });
-  await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
-  const row = flags.getByRole("button", { name: /^Session-scoped skills:/ });
-  await expect(row).toHaveAttribute("aria-pressed", "false");
-  await expect(flags.getByText("Give each Claude, Codex, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own.", { exact: false })).toBeVisible();
-  if (process.env.MC_E2E_EVIDENCE) {
-    mkdirSync(EVIDENCE, { recursive: true });
-    await page.screenshot({ path: join(EVIDENCE, "flag-row-off.png") });
-  }
-  await row.click();
-  await expect(flags.getByRole("button", { name: "Session-scoped skills: on" })).toHaveAttribute("aria-pressed", "true");
-  if (process.env.MC_E2E_EVIDENCE) await page.screenshot({ path: join(EVIDENCE, "flag-row-on.png") });
-  await waitForSessionScopedSkills(daemon);
-  await page.goto(`${daemon.baseURL}/#/`);
-}
-
 async function dispatchClaude(page: Page, daemon: DaemonHandle, task: string): Promise<void> {
+  await page.goto(`${daemon.baseURL}/#/`);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
@@ -120,14 +93,14 @@ const RUNTIMES = [
 ] as const;
 
 for (const { runtime, owner } of RUNTIMES) {
-test(`with the preview on, a dispatched Claude ${runtime} session is handed its own skill folder`, async ({ dashboard, daemon }) => {
+test(`a dispatched Claude ${runtime} session is handed its own skill folder`, async ({ dashboard, daemon }) => {
   await useRuntime(daemon, runtime);
   // Claude Code's user config, in this daemon's throwaway HOME. The launch records the skill
   // root as trusted here, so a real terminal would not stop on its add-dir trust question.
   const claudeConfig = join(daemon.home, ".claude.json");
   writeFileSync(claudeConfig, JSON.stringify({ numStartups: 1, projects: {} }, null, 2));
 
-  await turnOnPreview(dashboard, daemon);
+  await keepGlobalSkillLinks(daemon);
   await dispatchClaude(dashboard, daemon, "Summarize the readme");
   await expect(dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first()).toBeVisible();
 
@@ -164,11 +137,11 @@ test(`a skill with no global link reaches a Claude ${runtime} session through it
   const view = await (await fetch(`${daemon.baseURL}/api/skills`)).json() as { skills: Array<{ id: string; name: string }> };
   const skill = view.skills[0]!;
   const link = join(daemon.home, "claude-skills", `mission-${skill.id}`);
+  await keepGlobalSkillLinks(daemon);
   await expect.poll(() => existsSync(link), { message: "the shipped reconciler links every enabled skill" }).toBe(true);
 
   // A machine where Claude Code has run: the terminal launch needs its config to record trust.
   writeFileSync(join(daemon.home, ".claude.json"), JSON.stringify({ projects: {} }));
-  await turnOnPreview(dashboard, daemon);
   // The global link fixture goes; the daemon is not told, as when an operator deletes it by hand.
   rmSync(link);
   await dispatchClaude(dashboard, daemon, "Draft release notes");
@@ -194,9 +167,9 @@ test(`a skill with no global link reaches a Claude ${runtime} session through it
 });
 }
 
-test("with the preview off, a dispatched Claude terminal session is handed no skill folder", async ({ dashboard, daemon }) => {
+test("with the flag explicitly off, a dispatched Claude terminal session is handed no skill folder", async ({ dashboard, daemon }) => {
+  await disableSessionScopedSkills(daemon);
   await useRuntime(daemon, "terminal");
-  await dashboard.goto(`${daemon.baseURL}/#/`);
   await dispatchClaude(dashboard, daemon, "Count the files");
   await expect(dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first()).toBeVisible();
   await expect.poll(() => terminalLaunchText(daemon).length).toBeGreaterThan(0);
@@ -209,7 +182,6 @@ test("with no Claude config to record trust in, a terminal launch starts without
   // No ~/.claude.json in this daemon's HOME. Handing the folder over would stop a real terminal
   // on Claude's trust question with "start without it" preselected; the launch carries nothing.
   expect(existsSync(join(daemon.home, ".claude.json"))).toBe(false);
-  await turnOnPreview(dashboard, daemon);
   await dispatchClaude(dashboard, daemon, "List the scripts");
   await expect(dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first()).toBeVisible();
   await expect.poll(() => terminalLaunchText(daemon).length).toBeGreaterThan(0);

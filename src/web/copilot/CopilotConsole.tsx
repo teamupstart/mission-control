@@ -18,6 +18,8 @@ import {
   type CopilotTeachingLevelChoice,
 } from "@shared/copilot.ts";
 import { canMessage } from "@shared/pane.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { modelLabel } from "@shared/model.ts";
 import { RESIDENT_OPENING_TURN, type ResidentRunSummary } from "@shared/residents.ts";
 import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { api, fetchTranscriptTail } from "../lib/api.ts";
@@ -48,6 +50,21 @@ export interface CopilotConsoleProps {
   run: ResidentRunSummary | null;
   /** Open Copilot's resident profile, the console menu's Settings. */
   onOpenSettings: () => void;
+  /**
+   * Sidekick, for the footer shown when Copilot hands work to it (R2.2): open its live session, or
+   * launch it through the dashboard's own Launch click, the one path that can give it its
+   * session-control grant. Copilot itself never launches Sidekick. Null hides the footer.
+   */
+  sidekick?: CopilotSidekick | null;
+}
+
+export interface CopilotSidekick {
+  /** Sidekick's live session id, or null while no Sidekick run is live. */
+  sessionId: string | null;
+  /** A launch is in flight from this window. */
+  launching: boolean;
+  onOpen: (sessionId: string) => void;
+  onLaunch: () => void;
 }
 
 const COMPOSER_PLACEHOLDER = "Ask Copilot…";
@@ -141,18 +158,30 @@ export function lastReplyLine(messages: readonly Pick<TranscriptMessage, "role" 
   return null;
 }
 
-/** Copilot's latest reply line, read while Peek shows it and again whenever a reply finishes. */
-function useLastReply(sessionId: string | null, completedAt: number | null, watching: boolean): string | null {
-  const [reply, setReply] = useState<{ id: string | null; line: string | null }>({ id: null, line: null });
+/** Copilot's latest whole reply, for the footer's hand-off check. */
+export function lastReplyText(messages: readonly Pick<TranscriptMessage, "role" | "text">[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role === "assistant" && message.text.trim()) return message.text;
+  }
+  return null;
+}
+
+/**
+ * Copilot's latest reply, read while the console is open and again whenever a reply finishes:
+ * its first line for the Peek bar, and the whole reply for the Sidekick footer.
+ */
+function useLastReply(sessionId: string | null, completedAt: number | null, watching: boolean): { line: string | null; text: string | null } {
+  const [reply, setReply] = useState<{ id: string | null; line: string | null; text: string | null }>({ id: null, line: null, text: null });
   useEffect(() => {
     if (!watching || !sessionId) return;
     const abort = new AbortController();
     fetchTranscriptTail(sessionId, abort.signal)
-      .then((body) => setReply({ id: sessionId, line: lastReplyLine(body?.messages ?? []) }))
+      .then((body) => setReply({ id: sessionId, line: lastReplyLine(body?.messages ?? []), text: lastReplyText(body?.messages ?? []) }))
       .catch(() => {});
     return () => abort.abort();
   }, [sessionId, completedAt, watching]);
-  return reply.id === sessionId ? reply.line : null;
+  return reply.id === sessionId ? reply : { line: null, text: null };
 }
 
 /** The supervisor's state while no run is live, polled only while the console shows it. */
@@ -196,13 +225,40 @@ export function copilotSpendLabel(spent: number | null | undefined, cap: number 
   return cap ? `${formatUsd(spent)} of ${formatUsd(cap)}` : formatUsd(spent);
 }
 
-export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleProps): React.JSX.Element {
+/**
+ * The model chip: the model Copilot's session runs on, or, while its run is on its fallback
+ * (Phase 0's `execution_slot`), the fallback's model marked "(fallback)" with why it left its
+ * primary for the tooltip.
+ */
+export function copilotModelChip(
+  run: Pick<ResidentRunSummary, "fallback"> | null,
+  sessionModel: string | null,
+): { text: string; fallback: boolean; tooltip: string } | null {
+  if (run?.fallback) {
+    const model = modelLabel(run.fallback.model) ?? AGENT_IDENTITY[run.fallback.agent].label;
+    const why = run.fallback.reason ? ` because of: ${run.fallback.reason}` : "";
+    return {
+      text: `${model} (fallback)`,
+      fallback: true,
+      tooltip: `Copilot is on its fallback model${why}. It returns to its usual model at a daily wake once that is available again.`,
+    };
+  }
+  return sessionModel ? { text: sessionModel, fallback: false, tooltip: "The model Copilot runs on" } : null;
+}
+
+/** Whether Copilot's reply hands the request to Sidekick, so the console offers it (R2.2). */
+export function copilotMentionsSidekick(reply: string | null): boolean {
+  return reply !== null && /\bSidekick\b/.test(reply);
+}
+
+export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }: CopilotConsoleProps): React.JSX.Element {
   const [layout, dispatch] = useCopilotLayout();
   const windowWidth = useWindowWidth();
   const effective = effectiveCopilotLayout(layout, windowWidth);
   const local = useCopilotSession();
   const [conversed, markSent] = useConversed(session);
-  const [status, refreshStatus] = useSupervisorStatus(layout.open && session === null);
+  // Polled while no run is live, open or closed, so the closed tab can say Copilot is paused.
+  const [status, refreshStatus] = useSupervisorStatus(session === null);
   // The learner view: read on load (it carries the pending tip for the tab's dot), whenever the
   // pending tip or Copilot's run changes, and after a menu or memory change.
   const [learner, refreshLearner, learnerError] = useCopilotLearner(`${local.pendingTip?.ruleId ?? ""}:${local.pendingTip?.text ?? ""}:${run?.id ?? ""}:${local.learnerNonce}`);
@@ -242,7 +298,7 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   const firstRun = session !== null && conversed === false;
   /** Put the caret in whichever box the body shows now; false while none is mounted. */
   const peek = effective.size === "peek";
-  const lastReply = useLastReply(session?.id ?? null, completedAt, layout.open && peek);
+  const lastReply = useLastReply(session?.id ?? null, completedAt, layout.open);
   const focusComposer = useCallback((report?: ComposerFocusReport): boolean => {
     if (peek || firstRun) {
       const box = peek ? peekBoxRef.current : starterBoxRef.current;
@@ -355,7 +411,13 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   if (!layout.open) {
     return (
       <>
-        <CopilotTab unread={local.unread} tip={local.pendingTip !== null} dock={effective.dock} />
+        <CopilotTab
+          unread={local.unread}
+          tip={local.pendingTip !== null}
+          dock={effective.dock}
+          fallback={run?.fallback ? copilotModelChip(run, null)!.text : null}
+          paused={session === null && status?.stoppedReason ? status.stoppedReason : null}
+        />
         <div id={announceId} className="sr-only" aria-live="polite">{announcement}</div>
       </>
     );
@@ -363,7 +425,8 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
 
   const cap = run?.settings.loop.spendCapUsd ?? null;
   const spend = session ? copilotSpendLabel(session.cost?.costUsd, cap) : null;
-  const model = session?.meta?.model ?? null;
+  const chip = copilotModelChip(run, session?.meta?.model ?? null);
+  const model = chip?.text ?? null;
   const level = learner ? COPILOT_TEACHING_LEVEL_LABELS[learner.teachingLevel] : null;
   const changeSettings = (patch: Parameters<typeof updateCopilotSettings>[0]): void => {
     void updateCopilotSettings(patch).then(refreshLearner, (err: unknown) => {
@@ -387,7 +450,11 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
       <ResizeHandle effective={effective} />
       <header className="copilot-head">
         <h2 id={titleId} className="copilot-title">Copilot</h2>
-        {!effective.sheet && model && <Tooltip label="The model Copilot runs on"><span className="copilot-chip">{model}</span></Tooltip>}
+        {!effective.sheet && chip && (
+          <Tooltip label={chip.tooltip}>
+            <span className={`copilot-chip${chip.fallback ? " copilot-chip-fallback" : ""}`}>{chip.text}</span>
+          </Tooltip>
+        )}
         {!effective.sheet && spend && (
           <Tooltip label="What Copilot has spent this run, of its cap"><span className="copilot-chip">{spend}</span></Tooltip>
         )}
@@ -402,7 +469,7 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
           <>
             <Tooltip label="Show the conversation">
               <button type="button" className="copilot-peek-line" onClick={() => dispatch({ type: "size", size: "half" })}>
-                {lastReply ?? "Ask Copilot about Mission Control"}
+                {lastReply.line ?? "Ask Copilot about Mission Control"}
               </button>
             </Tooltip>
             <PeekComposer
@@ -497,28 +564,70 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
           )}
         </div>
       )}
+      {effective.size !== "peek" && pane === "conversation" && sidekick && (sidekick.sessionId !== null || copilotMentionsSidekick(lastReply.text)) && (
+        <SidekickFooter sidekick={sidekick} />
+      )}
       <div id={announceId} className="sr-only" aria-live="polite">{announcement}</div>
     </section>
   );
 }
 
+/**
+ * The console's footer when Copilot hands a request to Sidekick (R2.1, R2.2): Open Sidekick while a
+ * Sidekick run is live, otherwise Launch Sidekick, which is the dashboard's own Launch click and so
+ * the one path that gives Sidekick its session-control grant.
+ */
+function SidekickFooter({ sidekick }: { sidekick: CopilotSidekick }): React.JSX.Element {
+  const live = sidekick.sessionId;
+  return (
+    <footer className="copilot-foot">
+      <span className="copilot-foot-note">Watching work, follow-ups and messages to sessions are Sidekick's job.</span>
+      {live !== null ? (
+        <Tooltip label="Open Sidekick's conversation">
+          <button type="button" className="btn" onClick={() => sidekick.onOpen(live)}>Open Sidekick</button>
+        </Tooltip>
+      ) : (
+        <Tooltip label="Launch Sidekick, the project manager on call, with your click's session control">
+          <button type="button" className="btn" disabled={sidekick.launching} onClick={sidekick.onLaunch}>
+            {sidekick.launching ? "Launching Sidekick…" : "Launch Sidekick"}
+          </button>
+        </Tooltip>
+      )}
+    </footer>
+  );
+}
+
 /** The bottom-edge tab that opens a closed console, with the replies that came in meanwhile. */
-function CopilotTab({ unread, tip, dock }: { unread: number; tip: boolean; dock: CopilotEffectiveLayout["dock"] }): React.JSX.Element {
+function CopilotTab({ unread, tip, dock, fallback, paused }: {
+  unread: number;
+  tip: boolean;
+  dock: CopilotEffectiveLayout["dock"];
+  /** The fallback model's chip text while Copilot's run is on its fallback. */
+  fallback: string | null;
+  /** Why Copilot stopped, while it is paused with no run. */
+  paused: string | null;
+}): React.JSX.Element {
   const countId = useId();
   const tipId = useId();
+  const stateId = useId();
   return (
     <Tooltip label="Open Copilot, Mission Control's guide (Shift+C)">
     <button
       type="button"
       className={`copilot-tab copilot-tab-${dock}`}
       aria-label="Open Copilot"
-      aria-describedby={[unread > 0 ? countId : null, tip ? tipId : null].filter(Boolean).join(" ") || undefined}
+      aria-describedby={[unread > 0 ? countId : null, tip ? tipId : null, fallback || paused ? stateId : null].filter(Boolean).join(" ") || undefined}
       onClick={() => {
         // The tab is the same open as the shortcut: open, mark read, put the caret in the box.
         openCopilotConsole();
       }}
     >
       <span aria-hidden="true">Copilot</span>
+      {paused ? (
+        <span id={stateId} className="copilot-tab-state copilot-tab-paused">Paused</span>
+      ) : fallback && (
+        <span id={stateId} className="copilot-tab-state copilot-tab-fallback">{fallback}</span>
+      )}
       {unread > 0 && (
         <span id={countId} className="copilot-tab-badge">
           {unread} new {unread === 1 ? "reply" : "replies"}
@@ -742,6 +851,13 @@ function SupervisorState({ status, onTryAgain }: { status: CopilotStatus | null;
       <div className="copilot-state" role="status">
         <p className="copilot-state-title">Copilot stopped</p>
         <p className="copilot-state-detail">{status.stoppedReason}</p>
+        <p className="copilot-state-detail">
+          When neither its model nor its fallback can start, check that Claude Code and Codex are installed and signed in
+          in{" "}
+          <Tooltip label="Open Settings > Setup to check Claude Code and Codex">
+            <a href="#/settings/setup">Settings &gt; Setup</a>
+          </Tooltip>.
+        </p>
         <Tooltip label="Start Copilot again">
           <button type="button" className="btn" onClick={onTryAgain}>Try again</button>
         </Tooltip>

@@ -1,0 +1,65 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { COPILOT_PROFILE_ID, copilotRegion, daemonApi, evidence, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expect, test } from "../fixtures/test.ts";
+
+// Copilot's model fallback (Phase 5 of `docs/plans/copilot/`). Copilot ships with GPT-5.6 Terra
+// on Codex at medium effort as its fallback. When Claude reports its usage limit, Copilot moves to
+// it, in a read-only sandbox with no network, and the console's chip and the collapsed tab read
+// "GPT-5.6 Terra (fallback)" with the reason. The fake Agent SDKs (Claude and Codex) answer every
+// turn, so no model tokens are spent.
+
+const capture = evidence("copilot-fallback");
+
+interface RunRow { id: string; execution_slot: string; launch_state: string; fallback_reason: string | null }
+
+const liveRuns = (daemon: Parameters<typeof withDaemonDb>[0]) => withDaemonDb(daemon, (db) => db.prepare(
+  "SELECT id, execution_slot, launch_state, fallback_reason FROM resident_runs WHERE profile_id = ? AND ended_at IS NULL",
+).all(COPILOT_PROFILE_ID)) as RunRow[];
+
+test("a usage limit moves Copilot to GPT-5.6 Terra, shown on the console's chip and the collapsed tab", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await daemonApi(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
+  // A resident Codex launch reads its model's context window from the native catalog.
+  mkdirSync(join(daemon.home, ".codex"), { recursive: true });
+  writeFileSync(join(daemon.home, ".codex/models_cache.json"), JSON.stringify({ models: [
+    { slug: "gpt-5.6-terra", context_window: 272_000, effective_context_window_percent: 95 },
+  ] }));
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  await page.reload();
+  await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+  const console = copilotRegion(page);
+  await expect(console.getByText("Sonnet 5.5", { exact: true })).toBeVisible();
+
+  // Claude reports its usage limit: the run ends, and a new one starts on the fallback, launched
+  // only because Codex opened its thread read-only with no network.
+  const box = console.getByRole("textbox", { name: "Message Copilot" });
+  await box.fill("E2E_CLAUDE_USAGE_LIMIT");
+  await box.press("Enter");
+  let moved: RunRow | undefined;
+  await expect.poll(() => {
+    moved = liveRuns(daemon).find((run) => run.id !== live.runId);
+    return moved ? [moved.execution_slot, moved.launch_state] : null;
+  }, { timeout: 60_000 }).toEqual(["fallback", "launched"]);
+  expect(moved!.fallback_reason).toBeTruthy();
+  // The move is not a failure: the old run has ended, and the supervisor counts no failed launch.
+  expect(liveRuns(daemon).map((run) => run.id)).toEqual([moved!.id]);
+  const status = await daemonApi<{ failures: number; stoppedReason: string | null }>(daemon, "/api/copilot/status");
+  expect([status.failures, status.stoppedReason]).toEqual([0, null]);
+
+  // Open, the model chip names the fallback, and its description says why.
+  const chip = console.getByText("GPT-5.6 Terra (fallback)", { exact: true });
+  await expect(chip).toBeVisible({ timeout: 30_000 });
+  await expect(chip).toHaveAccessibleDescription(/^Copilot is on its fallback model because of: .+\. It returns to its usual model/);
+  await capture(console, "01-console-fallback-chip");
+
+  // Collapsed, the tab says what Copilot is running on.
+  await console.getByRole("button", { name: "Close Copilot" }).click();
+  const tab = page.getByRole("button", { name: "Open Copilot", exact: true });
+  await expect(tab).toContainText("GPT-5.6 Terra (fallback)");
+  await capture(tab, "02-tab-fallback");
+});

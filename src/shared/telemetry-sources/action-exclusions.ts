@@ -34,6 +34,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/copilot/learning/read", "Copilot's own read of its learner record (copilot_get_learner). Copilot memory never reaches telemetry: no catalog entry names it."],
   ["POST", "/mcp/copilot/learning", "Copilot recording a lesson, preference or tip in its learner record (copilot_record_learning). Copilot memory never reaches telemetry."],
   ["POST", "/mcp/copilot/progress", "Copilot's read of the person's progress, its one exception to agents never seeing it. Private to Copilot; never counted or exported."],
+  ["POST", "/mcp/copilot/settings", "Copilot's private self-edit of its own profile (update_copilot_settings): its daily wake, tips, teaching level and active hours. Private to Copilot; never counted or exported."],
   ["GET", "/api/copilot/learner", "The console's read of What Copilot knows about you. Copilot memory never reaches telemetry."],
   ["POST", "/api/copilot/learner/forget", "The operator's Forget on one row of What Copilot knows about you. Copilot memory never reaches telemetry."],
   ["POST", "/api/copilot/tips/:ruleId", "The Copilot tip card's Show me, Not now and Don't suggest this. Copilot memory and tips never reach telemetry."],

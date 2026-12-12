@@ -13,6 +13,7 @@ import { RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.t
 import {
   RESIDENT_FALLBACK_PAUSE_REASON,
   RESIDENT_RETURN_PAUSE_REASON,
+  isSystemResident,
   residentFallbackFor,
   residentFallbackRequestId,
   residentLoops,
@@ -27,19 +28,37 @@ import { taskHasRepository } from "@shared/task.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import { reportBucket } from "@shared/session.ts";
+import { COPILOT_RELAUNCH_DELAY_MS, COPILOT_RETRY_DELAYS_MS } from "../copilot/supervisor.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { harnessFor } from "../harness/index.ts";
 import { harnessUsageBlockedUntil } from "../harness/usage-windows.ts";
 import type { DriverTurnDone, TurnDelivered } from "../registry.ts";
 import { residentGuardrail } from "./loop-store.ts";
-import { getResidentRun, listOpenResidentRuns, residentProfileRevision, residentRunForTask, residentRunIdentityByRequest } from "./store.ts";
+import {
+  getResidentRun,
+  listOpenResidentRuns,
+  liveSystemResidentRunId,
+  residentProfileRevision,
+  residentRunForTask,
+  residentRunIdentityByRequest,
+} from "./store.ts";
 import type { ResidentLaunchOutcome } from "./manager.ts";
 
 /** How often a fallback run with no wake and no stored reset asks whether its primary is back. */
 export const RESIDENT_RETURN_CHECK_INTERVAL_MS = 3_600_000;
 /** How long a relaunch waits for the new run's session before giving up on re-sending a message. */
 const REQUEUE_SESSION_WAIT_MS = 120_000;
+/** Time for a relaunch, once due, to reach its session. */
+const SYSTEM_HANDOFF_LAUNCH_MARGIN_MS = 5 * 60_000;
+/**
+ * How long a system resident's unanswered message waits for its supervisor's next run after a
+ * move that did not launch: past the supervisor's last scheduled attempt, the first relaunch's
+ * delay plus every retry delay after it, with time for that attempt to launch.
+ */
+export const SYSTEM_HANDOFF_WAIT_MS = COPILOT_RELAUNCH_DELAY_MS
+  + COPILOT_RETRY_DELAYS_MS.reduce((total, ms) => total + ms, 0)
+  + SYSTEM_HANDOFF_LAUNCH_MARGIN_MS;
 
 /** The executable Setup's presence row resolves for each resident harness. */
 const RESIDENT_EXECUTABLE = {
@@ -127,7 +146,7 @@ export async function residentLaunchExecution(
 
 /** The launch-path surface this module drives. */
 export interface ResidentFallbackLauncher {
-  launch(profileId: string, input: LaunchResident, options?: { execution?: ResidentLaunchExecution }): Promise<ResidentLaunchOutcome>;
+  launch(profileId: string, input: LaunchResident, options?: { execution?: ResidentLaunchExecution; systemLaunch?: boolean }): Promise<ResidentLaunchOutcome>;
   /** Why the launch path would refuse this launch before reserving anything. See `ResidentManager.launchProblem`. */
   launchProblem(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number): string | null;
   /** The launch's answer once it has settled. See `ResidentManager.settledLaunch`. */
@@ -428,6 +447,7 @@ export class ResidentFallback {
     const stored = getResidentRun(runId);
     if (!stored) return { ok: false, refused: "No such resident run." };
     const { run } = stored;
+    const system = isSystemResident(run);
     const task = this.deps.registry.getTask(run.taskId);
     // The new run keeps the replaced run's whole repository set and its run instructions, as
     // Restart on new profile does, so a replay compares equal to the request that reserved it.
@@ -463,11 +483,18 @@ export class ResidentFallback {
       if (unready) return { ok: false, refused: unready };
       // The replaced run stops waking at once, before the launch awaits. It ends only once its
       // replacement has launched; a launch that fails resumes it (`settleMove`).
-      if (!residentRunIdentityByRequest(requestId)) this.deps.pause(run.id, plan.pauseReason);
+      if (!residentRunIdentityByRequest(requestId)) {
+        this.deps.pause(run.id, plan.pauseReason);
+        // A system resident (Copilot) holds one live slot, so its run ends before the replacement
+        // can reserve it, and a move that then does not launch cannot resume it: its supervisor
+        // relaunches instead (`src/server/copilot/supervisor.ts`).
+        if (system) this.deps.residents.endRun(run.id);
+      }
     }
     let outcome: ResidentLaunchOutcome;
     try {
-      outcome = await this.deps.residents.launch(run.profileId, request, { execution });
+      // A system resident launches only through the supervisor's path; a move is that path's.
+      outcome = await this.deps.residents.launch(run.profileId, request, { execution, ...(system ? { systemLaunch: true } : {}) });
     } catch (error) {
       // A launch that threw settles like one that answered: by its reservation, if it made one,
       // so the replaced run never resumes beside a replacement that is launching or launched.
@@ -502,6 +529,19 @@ export class ResidentFallback {
     if (next?.launchState === "pending") return;
     if (next?.launchState !== "launched") {
       const replaced = getResidentRun(run.id)?.run;
+      if (replaced && replaced.endedAt !== null && isSystemResident(replaced)) {
+        // A system resident's run ended before its move launched: close its task, and its
+        // supervisor launches it again. The message the move was carrying goes to that next run,
+        // so the operator's question is not dropped with the task.
+        if (plan.message) void this.handOnToNextRun(replaced, plan.message);
+        const task = this.deps.registry.getTask(replaced.taskId);
+        if (task && !isTerminalTask(task.status)) {
+          await this.deps.completeTask(task.id, `Could not move to its ${plan.slot}; Mission Control starts it again.`).catch((error: unknown) => {
+            console.error(`[residents] could not complete the replaced task ${task.id}:`, error);
+          });
+        }
+        return;
+      }
       if (!replaced || replaced.endedAt !== null) return;
       plan.restore?.();
       if (replaced.pauseReason !== plan.pauseReason) return;
@@ -529,6 +569,51 @@ export class ResidentFallback {
         console.error(`[residents] could not complete the replaced task ${task.id}:`, error);
       });
     }
+  }
+
+  /**
+   * Send a system resident's unanswered message to the next run its supervisor launches, once
+   * that run has launched. Waits `SYSTEM_HANDOFF_WAIT_MS`; logs, and drops it, past that or at stop.
+   */
+  private async handOnToNextRun(ended: ResidentRun, text: string): Promise<void> {
+    const next = await this.nextSystemRun(ended);
+    if (!next) {
+      console.error(`[residents] no run of ${ended.profileId} launched after its move did not; the unanswered message was not sent again`);
+      return;
+    }
+    if (this.requeued.has(next.id)) return;
+    this.requeued.add(next.id);
+    await this.requeue(next.id, next.taskId, text);
+  }
+
+  private nextSystemRun(ended: ResidentRun): Promise<ResidentRun | null> {
+    const live = (): ResidentRun | null => {
+      const id = liveSystemResidentRunId(ended.profileId);
+      if (!id || id === ended.id) return null;
+      const run = getResidentRun(id)?.run;
+      return run && run.endedAt === null && run.launchState === "launched" ? run : null;
+    };
+    const now = live();
+    if (now) return Promise.resolve(now);
+    if (this.stopped) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let unsubscribe = (): void => {};
+      const finish = (run: ResidentRun | null): void => {
+        clearTimeout(timer);
+        unsubscribe();
+        this.subscriptions = this.subscriptions.filter((entry) => entry !== cancel);
+        resolve(run);
+      };
+      const cancel = (): void => finish(null);
+      const timer = setTimeout(cancel, SYSTEM_HANDOFF_WAIT_MS);
+      timer.unref?.();
+      unsubscribe = this.deps.registry.subscribe((event) => {
+        if (event.type !== "session_upsert" && event.type !== "task_upsert" && event.type !== "resident_run_upsert") return;
+        const run = live();
+        if (run) finish(run);
+      });
+      this.subscriptions.push(cancel);
+    });
   }
 
   /** Send the message again once the new run's session exists. */

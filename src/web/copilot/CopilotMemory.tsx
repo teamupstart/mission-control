@@ -119,7 +119,7 @@ export function CopilotMemoryView({ view, loadError = null, onChanged, onBack }:
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const forget = (kind: "lesson" | "tip" | "preference", id: string) => {
+  const forget = (kind: "lesson" | "tip" | "preference" | "connector", id: string) => {
     setError(null);
     forgetCopilotMemory(kind, id).then(onChanged, (cause: unknown) => setError(cause instanceof Error ? cause.message : "Not forgotten."));
   };
@@ -173,6 +173,17 @@ export function CopilotMemoryView({ view, loadError = null, onChanged, onBack }:
           <MemoryGroup title="Preferences" empty="You haven't told Copilot any preferences.">
             {preferences.map(([key, value]) => (
               <MemoryRow key={key} label={key.replace(/-/g, " ")} detail={value} onForget={() => forget("preference", key)} />
+            ))}
+          </MemoryGroup>
+          {/* Forgetting a grant makes Copilot ask in the inbox again before it next uses that connector. */}
+          <MemoryGroup title="Connectors you allowed" empty="Copilot hasn't asked to use a connector.">
+            {(learner!.connectorGrants ?? []).map((grant) => (
+              <MemoryRow
+                key={grant.connector}
+                label={grant.connector}
+                detail={grant.scope ? `Allowed: ${grant.scope}` : "Allowed"}
+                onForget={() => forget("connector", grant.connector)}
+              />
             ))}
           </MemoryGroup>
         </>

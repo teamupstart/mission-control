@@ -1106,6 +1106,7 @@ test("Skills preflight refuses known blockers and startup reconciliation retries
   mkdirSync(blocked);
   const desired = SkillsConfigSchema.parse({
     enabled: true,
+    globalInstall: true,
     skills: { "pull-request": true },
     generation: 0,
     generationAt: 0,

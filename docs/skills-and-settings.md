@@ -45,12 +45,15 @@ Two things worth knowing:
   you switch sessions, so attach yours when you're ready to send. (The
   [dispatch form](dispatch-and-backlog.md#dispatch-an-agent) is the one that keeps its attachments across a close.)
 
-## Skills (every session, mixed reload behavior)
+<a id="skills-every-session-mixed-reload-behavior"></a>
 
-Settings (the topbar gear, or ⌘,) has a **Skills** catalog: read what a skill does,
-switch it on, and it applies to **every** session on this machine whose harness has a
-skills directory - including sessions this app never launched. How a running session notices
-the change depends on its harness.
+## Skills
+
+In Settings > **Skills**, switch on a catalog skill to make it available to Claude Code,
+Codex, Pi and Gemini CLI sessions that Mission Control starts or resumes. Gemini CLI
+also requires its own preview flag. Each session gets its enabled skills from a private
+folder. To include sessions you start yourself, turn on **Also install for sessions Mission
+Control didn't start**.
 
 On an installation with no saved Skills settings, the master switch and every valid shipped
 skill start on. Mission Control saves that default when the daemon starts. A saved master-off
@@ -65,12 +68,8 @@ Mockups stays inactive until you turn it on. Disabling Mockups after that upgrad
 off across later restarts and upgrades; the rollout is not repeated for each release.
 
 Skills are ordinary native harness skills, living in `skills/<id>/SKILL.md` in this repo
-so they're versioned and reviewed with the app. Enabling one symlinks it into
-`mission-<id>` under **each declaring harness's own directory** - `~/.claude/skills` for
-Claude, `~/.agents/skills` for Codex, `~/.pi/agent/skills` for Pi, and `~/.gemini/skills` for
-Gemini CLI while the `gemini-integration` preview flag is on - which is that agent's own loading
-path; the harness never reimplements it. Turning the Gemini preview off takes Mission Control's
-links back out of `~/.gemini/skills`.
+so they're versioned and reviewed with the app. Mission Control copies the enabled skills
+into its private session folders under `mission-<id>`, and each harness loads them natively.
 
 The **Pull Request** row applies whenever a session prepares, opens, or reports a
 PR. GitHub Inspector-gated workflows also require it for **Prepare PR in session** and invoke it
@@ -244,33 +243,19 @@ not been set up, and offering a setup task, is not part of this row. Its routing
 stage of [task shaping](task-shaping.md) records a skill routed with that point as
 `unsupported` and never announces it inside another task. The procedure lives in [`skills/setup/SKILL.md`](../skills/setup/SKILL.md).
 
-**Being loaded and being noticed are two capabilities, and only the second differs.** A
-Claude session re-reads its directory only when told, so the daemon types `/reload-skills`
-into its pane when it next goes quiet. Codex declares no reload command, because it
-watches its own directory - which means a Codex session picks the change up with nothing
-typed at it at all, and is deliberately excluded from the pane broadcast rather than sent a
-slash command that would land in its composer as text. Pi's reload is launch-scoped: a Pi
-session dispatched by Mission Control has an injected identity, so its exact transcript can
-prove idle and the daemon can safely type `/reload`; an operator-started Pi session has no
-such binding and picks changes up only on its next launch or restart. A Gemini CLI terminal
-session is sent `/skills reload` once its transcript proves it idle. An embedded Gemini session
-(`gemini --acp`) has no such command, so it is owed nothing and reads the directory at its next
-launch. Gemini has no typed skill invocation either: a workflow that requires a skill asks it to
-activate the skill by name.
+How a running session picks up changes depends on its harness and runtime.
 
-Three things worth knowing before you switch one on:
+- Claude Code gets `/reload-skills` when Mission Control can safely send it. Codex watches
+  its skill roots and needs no reload command.
+- A Mission Control Pi terminal session gets `/reload` when its transcript confirms it is
+  idle. Embedded Pi and hand-started Pi sessions read changes at their next launch.
+- A Gemini CLI terminal session gets `/skills reload` when its transcript confirms it is
+  idle. Embedded Gemini CLI (`gemini --acp`) reads changes at its next launch. Workflows ask
+  Gemini CLI to activate a required skill by name.
 
-- **The blast radius is the point, and it's global.** These are your own directories,
-  shared by every agent of that kind on the machine. The harness only ever creates or
-  removes entries under its own `mission-` prefix (and the `fleet-` one it used
-  before the rename), and only ones that are symlinks - your own skill directories are
-  untouchable by construction, not by
-  care. **Turning the master switch off is the real uninstall**: it's the only control
-  that both removes every link and records that you wanted them gone, so nothing brings
-  them back. Removing the links any other way is temporary - the daemon reconciles
-  every declared directory against this config on every start, so a config still saying
-  "on" re-creates them. (The tray's "Remove Claude integrations" is hooks and the MCP
-  server only; it does not touch skills.)
+- **The master switch disables the catalog.** Turning it off removes enabled skills from
+  session folders and removes Mission Control's global links. The tray's **Remove Claude
+  integrations** action removes hooks and the MCP server only.
 - **Enabling a skill loads it; it does not oblige the agent to use it.** Native skills
   are model-invoked, so each row carries an **enforcement badge** saying which rung it
   sits on. "When relevant" means exactly that.
@@ -278,17 +263,21 @@ Three things worth knowing before you switch one on:
   reach.** It counts the sessions the daemon will type at, which is the ones whose harness
   declares a reload command and whose per-session readiness source is currently available.
   It excludes Codex sessions that watch automatically and operator-started Pi sessions that
-  require a restart, while counting identity-bound dispatched Pi sessions. Reach is the
-  `skills` capability; the count is the reload-readiness contract, and they are
-  deliberately different questions.
+  require a restart, while counting identity-bound dispatched Pi sessions.
 
-### Session-scoped skills (preview)
+<a id="session-scoped-skills-preview"></a>
 
-The **Session-scoped skills** preview flag (`session-scoped-skills`, Settings > Feature flags)
-gives each Claude, Codex, Pi and Gemini CLI session Mission Control launches or resumes, on the
-terminal or the embedded runtime, its enabled skills from a private folder of its own, and
-stops installing them machine-wide: sessions Mission Control did not start no longer load them.
-The plan is [Session-scoped skills](plans/session-scoped-skills/plan.md).
+### Session-scoped skills
+
+Mission Control originally chose global installation so the catalog would reach every native
+session on the machine. Session-scoped delivery reverses that decision. A session you start
+by hand, even in a Mission Control worktree, no longer receives the catalog by default. Turn
+on **Also install for sessions Mission Control didn't start** to restore that reach. Mission
+Control now maintains private skill folders per session and uses each harness's launch
+mechanism to deliver them. [Session-scoped skills plan](plans/session-scoped-skills/plan.md)
+
+The **Session-scoped skills** flag (`session-scoped-skills`) is on by default in **Settings >
+Feature flags > Advanced**. An explicit off choice still takes precedence.
 [Codex](#codex-session-skills) has its own section below.
 
 - **The global folders.** While the flag is on, the reconciler writes a harness's global folder
@@ -374,8 +363,7 @@ The plan is [Session-scoped skills](plans/session-scoped-skills/plan.md).
   for each running terminal session before the reload loop types `/skills reload`. An embedded
   session (`gemini --acp`) has no reload command and reads it at its next launch. A launch whose
   private home cannot be written fails rather than starting without its folder, on either
-  runtime. Two known
-  gaps while the preview runs: a skill you add to `~/.gemini/skills` by hand appears in a
+  runtime. A skill you add to `~/.gemini/skills` by hand appears in a
   running session's home at the next Skills change or launch, and a skill Gemini CLI installs
   while a session runs lands in that session's private home and goes with it.
 - **Trust.** A real terminal asks "Adding a new directory ... Is this a directory you created
@@ -414,7 +402,7 @@ The plan is [Session-scoped skills](plans/session-scoped-skills/plan.md).
   session leaves (`session_remove`). Folders whose owner is gone are swept when the daemon's
   first discovery pass completes, on each new launch, and on each toggle.
 - **Required skills.** A launch's required skill (Plan, Pull Request, Retro, Grill me first) is
-  checked against the catalog while the preview is on. Once the launch has prepared its folder, a
+  checked against the catalog while the flag is on. Once the launch has prepared its folder, a
   launch whose turn one names a skill (a plan's skills, Grill me first's) is refused when the
   folder could not be delivered and no global link provides that skill, rather than started with
   an instruction it cannot follow. A folder its launch did not carry is never left on disk, so

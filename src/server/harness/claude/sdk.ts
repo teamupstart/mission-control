@@ -397,6 +397,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * in the same turn cannot lend each other their halves.
    */
   private readonly prPending = new Set<string>();
+  /** Asked before every tool call (`SdkLaunchOptions.refuseToolCall`); set once at launch. */
+  refuseToolCall: ((toolName: string) => string | null) | null = null;
   /** Armed by `clearContext`, spent by the next `bind` - see both for why it must exist. */
   private clearing = false;
   /**
@@ -1074,6 +1076,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
    */
   hooks(): Record<string, unknown> {
     const pre = async (input: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      // A refusal is a hook deny, which Claude Code applies before any allow rule or permission
+      // mode, so a pre-approved tool is refused too.
+      const refusal = typeof input.tool_name === "string" ? this.refuseToolCall?.(input.tool_name) ?? null : null;
+      if (refusal) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal } };
+      }
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
       const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : null;
       if (input.tool_name === "Bash" && toolUseId && opensPullRequest(toolInput.command)) {
@@ -1851,6 +1859,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         );
       }
       const session = new ClaudeSdkSession(opts.cwd, opts.resume, authTiming);
+      if (opts.refuseToolCall) session.refuseToolCall = opts.refuseToolCall;
       // Turn one is queued before the query is constructed, so the first thing the CLI
       // reads is the intent - there is no separate "type the prompt" step to race.
       if (opts.prompt) session.seed(opts.prompt);

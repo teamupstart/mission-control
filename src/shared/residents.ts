@@ -460,10 +460,15 @@ export function residentFallbackSettings(
         nativeSources: importsAll ? "all" : "pinned",
         selected: settings.mcp.selected.filter((ref) => ref.source === "custom" && customApplies(ref.id, fallback.agent)),
       };
+  // A system resident's connectors are refused on a wake by a per-call check its primary's harness
+  // asks before each tool call (`systemResidentWakeToolRefusal`). A fallback harness that cannot
+  // withhold its built-in tools runs it in a read-only sandbox with approvals off, where no call
+  // reaches Mission Control first, so there it runs with no connectors at all.
+  const withheld = settings.identity.system === true && !HARNESS_CAPABILITIES[fallback.agent].builtinToolAllowlist;
   return {
     ...settings,
     execution: { agent: fallback.agent, model: fallback.model, effort: fallback.effort, fallback },
-    mcp,
+    mcp: withheld ? { ...mcp, nativeSources: "pinned", inheritDefaults: false, selected: [] } : mcp,
   };
 }
 
@@ -740,6 +745,8 @@ export interface ResidentProfile {
  */
 export const BUILTIN_RESIDENT_PROFILE_ID_PREFIX = "builtin:";
 export const BUG_FIX_INSPECTOR_PROFILE_ID = `${BUILTIN_RESIDENT_PROFILE_ID_PREFIX}bug-fix-inspector`;
+/** The built-in Sidekick's profile id: Copilot's console offers to open or launch it (`docs/copilot.md#copilot-and-sidekick`). */
+export const SIDEKICK_PROFILE_ID = `${BUILTIN_RESIDENT_PROFILE_ID_PREFIX}sidekick`;
 
 /**
  * The preview flag a built-in resident profile follows, or null for one that is always offered.

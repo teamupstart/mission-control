@@ -427,10 +427,10 @@ export class ResidentManager {
       if (!persona) return "the selected Persona no longer exists";
       if (persona.archivedAt !== null) return `the Persona ${persona.name} is archived`;
     }
-    const execution = this.executionProblem(settings);
+    const execution = this.executionProblem(settings, slot);
     if (execution) return execution;
     if (slot === "fallback") return null;
-    const fallback = settings.execution.fallback && this.executionProblem(this.fallbackSettings(settings));
+    const fallback = settings.execution.fallback && this.executionProblem(this.fallbackSettings(settings), "fallback");
     if (fallback) return `the fallback: ${fallback}`;
     return residentSpendProblem(settings);
   }
@@ -442,7 +442,7 @@ export class ResidentManager {
   }
 
   /** Why the harness these settings name cannot run them, or null. */
-  private executionProblem(settings: ResidentProfileRevision): string | null {
+  private executionProblem(settings: ResidentProfileRevision, slot: "primary" | "fallback" = "primary"): string | null {
     if (!isResidentAgent(settings.execution.agent)) {
       return `${settings.execution.agent} cannot run a resident`;
     }
@@ -452,9 +452,10 @@ export class ResidentManager {
       return `${settings.execution.agent} has no Agent SDK driver, so it cannot run a resident`;
     }
     // A system resident's read-only boundary covers its harness's own tools too, so it runs only
-    // where they can be withheld (`residentBuiltinToolsForTask`).
+    // where they can be withheld, or on its fallback held in a read-only sandbox
+    // (`residentSystemBoundaryForTask`).
     if (settings.identity.system === true) {
-      const harness = systemResidentHarnessProblem(settings.execution.agent);
+      const harness = systemResidentHarnessProblem(settings.execution.agent, slot);
       if (harness) return harness;
     }
     if (settings.workspace.additionalRepoRoots.length > 0 && !capabilitiesFor(settings.execution.agent).multiRepoDispatch) {
@@ -636,6 +637,11 @@ export class ResidentManager {
     const coupled = overrides === null ? null : coupleExecutionOverride(overrides, profile.settings);
     const harness = coupled?.execution?.agent ? systemResidentHarnessProblem(coupled.execution.agent) : null;
     if (harness) return { ok: false, status: 400, error: harness, profile };
+    // A system resident's fallback is the one it ships with, the operator's choice of harness and
+    // boundary (Phase 5): an override naming another, or none, is refused here, where nothing is stored.
+    if (coupled?.execution && Object.hasOwn(coupled.execution, "fallback")) {
+      return { ok: false, status: 400, error: `${profile.name}'s model fallback ships with Mission Control and cannot be changed.`, profile };
+    }
     if (coupled) {
       const previous = profile.settings.identity.referenceName ?? null;
       const merged = { ...profile.settings, identity: { ...profile.settings.identity, ...coupled.identity } };

@@ -1905,6 +1905,10 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
           : {}),
         allowedTools: askChannel.allowedTools,
         disallowedTools: askChannel.disallowedTools,
+        // A system resident keeps only the built-ins it was launched with (`builtinTools`), so
+        // Bash, file edits, web fetches, subagents and skills are not offered to it at all.
+        // Spread conditionally so every other session's options object is what it always was.
+        ...(opts.builtinTools ? { tools: [...opts.builtinTools] } : {}),
         // The secondary worktrees of a multi-repo task. Spread conditionally so an
         // ordinary session's options object is exactly what it always was.
         //

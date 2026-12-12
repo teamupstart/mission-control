@@ -178,12 +178,17 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Copilot's docs lookup adds POST /mcp/copilot/docs/search and POST /mcp/copilot/docs/read,
   // which answer 404 with `copilot` off.
   // The bundled setup skill adds a `setup` entry to GET /api/skills's skill list (no new route).
+  // Copilot as a system resident adds GET, PUT and DELETE /api/residents/profiles/:id/overrides
+  // and GET /api/copilot/status, which answer 503 with no resident service or supervisor.
+  // The Copilot console adds POST /api/copilot/restart, which answers 503 with no supervisor, and
+  // copilot_show's POST /mcp/copilot/show and POST /api/copilot/show/:requestId, which answer 404
+  // with `copilot` off; GET /api/ui/config's default body adds the console's `copilot` layout.
   // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
   // Repository field resolves to, for the editor's hint (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 574);
+  assert.equal(others.length, 581);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "aaacdb2c1e25eb5653b1b38c4734c3b75daa6ee70fb9e265484c257544edd8c5");
+    "21d982fd13bdbcf7a8b4907fa2a92e03f9e9cd37798df322288f8140d6876c2c");
 });
 
 function sourceFiles(dir: string): string[] {

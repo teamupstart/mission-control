@@ -405,6 +405,23 @@ test("secondary worktrees reach the driver as additionalDirectories, and only wh
   assert.equal("additionalDirectories" in withoutDirs.options, false);
 });
 
+test("a launch's built-in tool list reaches the driver as tools, and an ordinary launch keeps the default set", async () => {
+  // A system resident (Copilot) launches with no built-ins: `tools: []` compiles to `--tools ""`,
+  // which removes Bash, file edits, web fetches, subagents and skills from the model.
+  const system = fakeDeps();
+  await claudeSdkSpec(system.deps).launch(launchOpts({ builtinTools: [] }));
+  assert.deepEqual((await system.started).options.tools, []);
+
+  const named = fakeDeps();
+  await claudeSdkSpec(named.deps).launch(launchOpts({ builtinTools: ["Read"] }));
+  assert.deepEqual((await named.started).options.tools, ["Read"]);
+
+  // Absent, not empty, on every other launch: an empty list would strip every session's tools.
+  const plain = fakeDeps();
+  await claudeSdkSpec(plain.deps).launch(launchOpts());
+  assert.equal("tools" in (await plain.started).options, false);
+});
+
 test("a session skill folder rides additionalDirectories after the worktrees, and nothing changes without one", async () => {
   const both = fakeDeps();
   await claudeSdkSpec(both.deps).launch(launchOpts({ extraDirs: ["/wt/one-1"], sessionSkillsDir: "/state/session-skills/sdk-1/claude" }));

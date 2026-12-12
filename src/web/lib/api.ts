@@ -1752,7 +1752,7 @@ export async function fetchQueue(
 
 /** The newest turns of a session's conversation, or null on a failed read. */
 export const fetchTranscriptTail = (id: string, signal?: AbortSignal) =>
-  fetchJsonWithSignal<{ messages?: TranscriptMessage[] }>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal);
+  fetchJsonWithSignal<{ messages?: TranscriptMessage[]; truncated?: boolean }>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal);
 
 /**
  * The page of turns immediately before a byte offset - the conversation panel's

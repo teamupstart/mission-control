@@ -2955,6 +2955,13 @@ export interface Task {
    */
   residentRestart?: TaskResidentRestart | null;
   /**
+   * True on a system resident's (Copilot's) task, live or ended, and absent on every other task.
+   * Derived from the task's durable resident run every time the task is loaded or published, so
+   * it outlives the run. The dashboard's fleet surfaces and the line summary leave such a task,
+   * and the session it ran, out: Copilot is drawn only in its section of the Residents page.
+   */
+  systemResident?: boolean;
+  /**
    * What this task's dispatch is waiting on while it provisions, or null when it waits on
    * nothing worth naming. Present only while a pool's dependency claim runs a step in one of
    * its worktrees.
@@ -4524,6 +4531,15 @@ export type ServerEvent =
    */
   | { type: "voice_focus_session"; windowId: string; requestId: string; sessionId: string; resident: boolean; activate: boolean;
       dictation?: { capture: string; target: string; text: string } }
+  /**
+   * Copilot asked to show the person something (`copilot_show`, C9 in
+   * `docs/plans/copilot/phased-plan.md`): every dashboard window opens the console, opens `route`,
+   * then points at `target` or starts `tour`, and reports what it did once
+   * (`POST /api/copilot/show/:requestId`). `unknown` is set when the daemon found no registered
+   * target or tour by that id: the window shows the not-found line and moves nothing. Sent only
+   * while the `copilot` flag is on, and only on a human turn. Never replayed.
+   */
+  | { type: "copilot_show"; requestId: string; route: string | null; target: string | null; tour: string | null; unknown: boolean }
   | { type: "voice_card_remove"; id: string }
   | { type: "voice_card"; card: import("./voice-routing.ts").VoiceCard; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_state"; state: import("./voice.ts").VoiceState }

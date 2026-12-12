@@ -1,4 +1,4 @@
-import { RESIDENT_LOOP_OFF_REFUSAL, residentLoops, type ResidentPacingReceipt, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
+import { RESIDENT_LOOP_OFF_REFUSAL, isSystemResident, residentLoops, type ResidentPacingReceipt, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import type { TranscriptMessage } from "@shared/types.ts";
 import { residentWakeMarker } from "@shared/resident-turn.ts";
 import type { DelegatedConversation } from "../delegated-turns.ts";
@@ -138,10 +138,31 @@ export function requestResidentRun(id: string, at: number): void {
 export function clearResidentRunRequest(id: string): boolean {
   return !!openDb().prepare("UPDATE resident_runs SET run_requested_at = NULL WHERE id = ? AND run_requested_at IS NOT NULL").run(id).changes;
 }
+/**
+ * A human message reached the run, or a human turn is pending or running: the turn it is in now is
+ * a human one (`turn_origin`, C10). Set for the rest of that turn even when it began as a wake,
+ * because the operator is present and has spoken.
+ */
 export function humanResidentTurn(id: string, preservePacing = false): void {
   openDb().prepare(`UPDATE resident_runs SET next_wake_at = NULL, wake_reason = NULL, ${preservePacing ? "" : `${CLEAR_REQUEST},`}
-    loop_state = CASE WHEN loop_state = 'paused' THEN 'paused' ELSE 'working' END
+    loop_state = CASE WHEN loop_state = 'paused' THEN 'paused' ELSE 'working' END, turn_origin = 'human'
     WHERE id = ? AND ended_at IS NULL`).run(id);
+}
+
+/** Where the turn a resident run is in now came from (C10 in `docs/plans/copilot/phased-plan.md`). */
+export type ResidentTurnOrigin = "wake" | "human";
+
+/**
+ * The origin of the turn `runId` is in, read at the moment a tool is called. A run with no recorded
+ * origin (one from before the column, or a turn nothing has classified yet, such as its opening
+ * turn) reads as `human` for an ordinary resident and as `wake` for a system resident, so a refusal
+ * keyed on it fails closed. An unknown run reads as `wake`.
+ */
+export function residentTurnOrigin(runId: string): ResidentTurnOrigin {
+  const row = openDb().prepare("SELECT turn_origin FROM resident_runs WHERE id = ?").get(runId) as { turn_origin: string | null } | undefined;
+  if (row?.turn_origin === "wake" || row?.turn_origin === "human") return row.turn_origin;
+  const run = row ? getResidentRun(runId)?.run : undefined;
+  return run && !isSystemResident(run) ? "human" : "wake";
 }
 export function completeResidentGeneration(id: string, generation: number, at: number): boolean {
   return inResidentTransaction(() => {
@@ -200,7 +221,9 @@ export function claimResidentWake(id: string, trigger: "loop" | "run_now", offse
     const epochs = openDb().prepare("SELECT compaction_epoch, reanchored_epoch FROM resident_runs WHERE id = ?")
       .get(id) as { compaction_epoch: number; reanchored_epoch: number };
     const reanchor = restatement && epochs.compaction_epoch > epochs.reanchored_epoch ? epochs.compaction_epoch : null;
-    openDb().prepare("UPDATE resident_runs SET last_seq = ?, loop_state = 'working', next_wake_at = NULL WHERE id = ?").run(seq, id);
+    // The loop claims a wake only while the session is idle with nothing pending, so this never
+    // relabels a human turn in progress (C10).
+    openDb().prepare("UPDATE resident_runs SET last_seq = ?, loop_state = 'working', next_wake_at = NULL, turn_origin = 'wake' WHERE id = ?").run(seq, id);
     openDb().prepare(`INSERT INTO resident_iterations (run_id, seq, trigger, delivery, transcript_offset, claimed_at, conversation_key,
       wake_text, reanchor_epoch) VALUES (?, ?, ?, 'claimed', ?, ?, ?, ?, ?)`).run(id, seq, trigger, offset, at, conversationKey,
       reanchor === null ? null : residentWakeTurn(id, seq, run.settings.loop.prompt, restatement), reanchor);

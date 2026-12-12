@@ -299,7 +299,10 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
   const levels = capabilitiesFor(agent).effort?.levels ?? [];
   const [pendingHarness, setPendingHarness] = useState<ResidentAgent | null>(null);
   // A preview harness is offered only while its flag is on, but a saved choice stays listed.
-  const harnesses = useOfferedResidentAgents([agent]);
+  // A system resident runs only on a harness that can withhold its built-in tools; a saved
+  // choice stays listed, as above, so the daemon's refusal can name it.
+  const harnesses = useOfferedResidentAgents([agent])
+    .filter((id) => id === agent || draft.identity.system !== true || capabilitiesFor(id).builtinToolAllowlist);
   const pendingSources = pendingHarness && capabilitiesFor(pendingHarness).mcpSelection?.allNativeSources;
   const chooseHarness = (next: ResidentAgent): void => {
     if (next === agent) return;
@@ -381,11 +384,13 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
         />
       )}
     </div>
-    <ResidentFallbackFields draft={draft} disabled={disabled}
+    {/* A system resident has no fallback: one must run on another harness, and only a harness
+        that can withhold its built-in tools may run a system resident. */}
+    {draft.identity.system !== true && <ResidentFallbackFields draft={draft} disabled={disabled}
       onChange={(fallback) => {
         const { fallback: _previous, ...execution } = draft.execution;
         update("execution", fallback ? { ...execution, fallback } : execution);
-      }} />
+      }} />}
   </>);
 }
 

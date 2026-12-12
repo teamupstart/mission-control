@@ -28,6 +28,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  MISSION_MCP_ALLOWED_CALLS_ENV,
+  MISSION_MCP_CALLER_HEADER,
+  MISSION_MCP_TOOL_HEADER,
+  missionMcpCallRefusal,
+  missionMcpCallTag,
+  missionMcpToolOffered,
+  parseMissionMcpAllowedCalls,
+} from "@shared/mission-mcp-calls.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ReviewWaitResponse } from "@shared/async-input.ts";
@@ -39,6 +49,7 @@ import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
 import { COPILOT_SEARCH_LIMIT, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
   WORKFLOW_IMAGE_LIMITS,
@@ -99,6 +110,20 @@ const PRODUCT_ISSUE_CLIENT = productIssueClientFromEnvironment(
   process.env[PRODUCT_ISSUE_CLIENT_ENV],
 );
 
+/**
+ * The tool call in progress, as `missionMcpCallTag` spells it. Set around every tool handler by
+ * the `registerTool` wrapper below, so `http` can name the tool on every request it makes for it
+ * without any handler passing it along.
+ */
+const currentToolCall = new AsyncLocalStorage<string>();
+
+/**
+ * The only calls this server may make, when the daemon restricted it (a system resident's server,
+ * `MISSION_MCP_ALLOWED_CALLS_ENV`), or null. A restricted server registers only the tools those
+ * calls name, and `http` sends nothing else, nor anything without the session's credential.
+ */
+const ALLOWED_CALLS = parseMissionMcpAllowedCalls(process.env[MISSION_MCP_ALLOWED_CALLS_ENV]);
+
 async function http(
   path: string,
   method: string,
@@ -117,10 +142,17 @@ async function http(
     "content-type": "application/json",
     "x-harness-token": readClientToken(),
   };
-  if (scoutCredential) {
-    const credential = readSessionScoutSubmissionCredential(process.cwd());
-    if (credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
+  const tool = currentToolCall.getStore();
+  // Every request made for a tool names the tool and the calling session, so the daemon's gates
+  // (`src/server/copilot/tool-gate.ts`) can decide by tool and caller whatever route it reaches.
+  const credential = tool || scoutCredential || ALLOWED_CALLS ? readSessionScoutSubmissionCredential(process.cwd()) : "";
+  const refusal = missionMcpCallRefusal(ALLOWED_CALLS, tool, credential);
+  if (refusal) throw new Error(refusal);
+  if (tool) {
+    headers[MISSION_MCP_TOOL_HEADER] = tool;
+    if (credential) headers[MISSION_MCP_CALLER_HEADER] = credential;
   }
+  if (scoutCredential && credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
   return fetch(BASE_URL + path, {
     method,
     headers,
@@ -348,6 +380,19 @@ const server = new McpServer(
   { name: "mission-control", version: "0.1.0" },
   { instructions: TASK_REFERENCE_RULE },
 );
+
+// Run every tool handler inside its call's tag, so `http` names the tool on each request it makes.
+// Wrapped once here, before any tool is registered, rather than at each registration: a tool
+// added later is tagged without remembering to. The tag reads the call's own input, so a
+// per-action tool (`mission_settings`) is tagged with the action it asks for.
+{
+  const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...args: unknown[]) => unknown) => unknown;
+  // A restricted server (`ALLOWED_CALLS`) does not offer a tool its allowed calls never name.
+  (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
+    missionMcpToolOffered(ALLOWED_CALLS, name)
+      ? register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)))
+      : undefined;
+}
 
 server.registerTool("list_workflow_runs", {
   description: "List your own Mission Control workflow runs, with optional status, workflowId and session filters. Reading other sessions' runs requires a read-only inspection or session-control grant. Follow nextCursor for more results. Use get_workflow_run before changing a run.",
@@ -1754,6 +1799,38 @@ server.registerTool(
       }
       const more = at < pages ? `\n\n(Page ${at} of ${pages}. Call copilot_read_doc with page ${at + 1} for more.)` : "";
       return textResult(`${key} (page ${at} of ${pages})\n\n${text}${more}`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's pointer (docs/copilot.md#showing-you-around): open a dashboard screen, point at one
+// registered element, or start a guided tour, on the person's own dashboard. Copilot only, and only
+// on a human turn: a wake turn is refused with `copilot_wake_cannot_act`.
+server.registerTool(
+  "copilot_show",
+  {
+    title: "Show the person something in Mission Control",
+    description:
+      "Open a screen of the person's Mission Control dashboard, point at one element on it, or start a guided " +
+      "tour, while you explain. The Copilot console stays open. Give at least one of route, target or tour. " +
+      `Targets are ${Object.keys(COPILOT_PAGE_TARGETS).join(", ")}, or settings:<anchor> for one Settings ` +
+      "control (for example settings:voice/mode). The reply says what the dashboard did, including when it " +
+      "could not find the element. Only when the person asked; never on a wake.",
+    inputSchema: {
+      route: CopilotShowFieldsSchema.shape.route.describe("A dashboard hash to open, for example #/settings/voice or #/library"),
+      target: CopilotShowFieldsSchema.shape.target.describe("The element to point at, for example dispatch-button or settings:voice/mode"),
+      tour: CopilotShowFieldsSchema.shape.tour.describe(`A guided tour to start: ${COPILOT_SHOW_TOURS.join(", ")}`),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ route, target, tour }) => {
+    try {
+      const res = await http("/mcp/copilot/show", "POST", { route, target, tour }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { outcome?: string; message?: string; error?: string; code?: string };
+      if (!res.ok) return textResult(`Not shown (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      return textResult(body.message ?? `The dashboard answered: ${body.outcome ?? "nothing"}.`);
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

@@ -117,7 +117,7 @@ import { SpokenNameField } from "./SpokenNameField.tsx";
 import { rosterWithout, VoiceRosterContext } from "../lib/voice-roster.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { taskSpokenNameKey, validateSpokenName } from "@shared/voice-names.ts";
-import type { ResidentProfile } from "@shared/residents.ts";
+import { withoutSystemResidents, type ResidentProfile } from "@shared/residents.ts";
 import { ResidentDispatch } from "../residents/ResidentDispatch.tsx";
 import {
   freshResidentDispatchDraft,
@@ -1122,7 +1122,8 @@ function DispatchDraftOwner({
                     : { ...current, requestId: crypto.randomUUID() });
                 onClose();
               },
-              profiles: residentProfiles,
+              // Copilot is started by Mission Control, never dispatched.
+              profiles: withoutSystemResidents(residentProfiles),
               personas,
               onEditProfile: (profileId) => {
                 onClose();

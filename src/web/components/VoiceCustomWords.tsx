@@ -21,8 +21,11 @@ import { Tooltip } from "./Tooltip.tsx";
 /** A new entry asked for from Recently heard: the misheard words, and a counter so a repeat opens it again. */
 export interface CustomWordDraft { heardAs: string; request: number }
 
-/** The editor's fields, and the word being edited by its key, or null for a new word. */
-interface Editor { editing: string | null; word: string; heardAs: string; boost: VoiceCustomWordBoost }
+/**
+ * The editor's fields, the word being edited by its key (null for a new word), and which opening
+ * of the editor this is, so a save that lands later finds the editor it came from.
+ */
+interface Editor { session: number; editing: string | null; word: string; heardAs: string; boost: VoiceCustomWordBoost }
 
 /** Where the edited word is in `list` now, or -1 for a new word or one no longer listed. */
 function editedIndex(editor: Editor | null, list: readonly VoiceCustomWord[]): number {
@@ -82,6 +85,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
   const groupRef = useRef<HTMLDivElement>(null);
   const wordRef = useRef<HTMLInputElement>(null);
   const handled = useRef<number | null>(null);
+  const sessions = useRef(0);
   // Opening the editor asks for the Word field; the request is served once the field is drawn.
   const [focusWord, setFocusWord] = useState(0);
   useEffect(() => {
@@ -92,7 +96,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
   useEffect(() => {
     if (!draft || handled.current === draft.request) return;
     handled.current = draft.request;
-    setEditor({ editing: null, word: "", heardAs: draft.heardAs, boost: "normal" });
+    setEditor({ session: ++sessions.current, editing: null, word: "", heardAs: draft.heardAs, boost: "normal" });
     setProblem(null);
     groupRef.current?.scrollIntoView?.({ block: "nearest" });
     setFocusWord(count => count + 1);
@@ -119,12 +123,18 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
     if (at < 0) next.push(result.entry);
     else next[at] = result.entry;
     setProblem(null);
-    // A failed save keeps the editor and what was typed, so Try again needs no retyping.
-    if (await save(next)) setEditor(current => current === editor ? null : current);
+    // A failed save keeps the editor and what was typed, so Try again needs no retyping. After a
+    // save, the editor closes unless it was changed meanwhile; then it keeps the newer fields and
+    // edits the word just saved. Another editor opened meanwhile is left alone.
+    const saved = customWordKey(result.entry.word);
+    if (await save(next)) {
+      setEditor(current => current === editor ? null
+        : current?.session === editor.session ? { ...current, editing: saved } : current);
+    }
   };
 
-  const open = (next: Editor) => {
-    setEditor(next);
+  const open = (fields: Omit<Editor, "session">) => {
+    setEditor({ ...fields, session: ++sessions.current });
     setProblem(null);
     setFocusWord(count => count + 1);
   };

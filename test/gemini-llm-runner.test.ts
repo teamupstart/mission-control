@@ -36,7 +36,8 @@ import { dirname } from "node:path";
 import { createInterface } from "node:readline";
 const argv = process.argv.slice(2);
 const log = (entry) => appendFileSync(process.env.SCRIPTED_RECORD, JSON.stringify(entry) + "\\n");
-if (argv[0] === "--version") { process.stdout.write("1.5.28\\n"); process.exit(0); }
+if (argv[0] === "--version") { setTimeout(() => { process.stdout.write("1.5.28\\n"); process.exit(0); }, Number(process.env.SCRIPTED_VERSION_DELAY_MS || 0)); }
+else {
 if (argv[0] !== "acp") process.exit(64);
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
 const usage = { inputTokens: 10, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 12 };
@@ -95,11 +96,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "initialize": return ok({ protocolVersion: 1, agentCapabilities: {} });
     case "session/new": return ok({ sessionId: "scripted-session", modes: { currentModeId: process.env.SCRIPTED_START_MODE || "default" }, models: { currentModelId: "gemini-4-neon-high", availableModels: [{ modelId: "gemini-4-neon-high" }] } });
     case "session/set_mode": return ok({});
-    case "session/close": return ok({});
+    case "session/close": return process.env.SCRIPTED_NO_CLOSE_ACK ? undefined : ok({});
     case "session/prompt": return void prompt(frame.id, frame.params.sessionId, frame.params.prompt.map((b) => b.text).join(""));
     default: return send({ id: frame.id, error: { code: -32601, message: "Method not found" } });
   }
 });
+}
 `);
 chmodSync(SCRIPTED_AGY, 0o755);
 
@@ -563,6 +565,22 @@ test("a read or listing outside the workspace that agy asks about is refused, an
   for (const line of answers) {
     assert.deepEqual(line.answer, { outcome: { outcome: "selected", optionId: "deny" } }, "never the allow option");
   }
+});
+
+test("the version probe counts against the call's budget, so a slow probe cannot stretch it", async () => {
+  const started = Date.now();
+  const { value, lines } = await withScriptedAgy({ SCRIPTED_VERSION_DELAY_MS: "10000" }, () => runner.run("plain", { timeoutMs: 1_500 }));
+  assert.ok(value instanceof Error);
+  assert.match(value.message, /gemini headless run timed out/);
+  assert.ok(Date.now() - started < 6_000, `the call took ${Date.now() - started} ms against a 1.5 s budget`);
+  assert.equal(lines.length, 0, "no ACP session was started after the budget ran out");
+});
+
+test("an agy that never acknowledges session/close still returns its answer, inside the budget", async () => {
+  const started = Date.now();
+  const { value } = await withScriptedAgy({ SCRIPTED_NO_CLOSE_ACK: "1" }, () => runner.run("plain", { timeoutMs: 20_000 }));
+  assert.equal(value, "scripted answer");
+  assert.ok(Date.now() - started < 12_000, `release waited ${Date.now() - started} ms on the missing close`);
 });
 
 test("a session that does not start in default mode is moved to default before the prompt", async () => {

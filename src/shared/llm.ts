@@ -452,8 +452,10 @@ export interface LlmRunOptions {
   thinking?: "off";
   /**
    * A system prompt that REPLACES the provider's own default one, for a call that needs no agent
-   * framing. A runner whose provider has no system prompt slot puts it ahead of the prompt.
-   * Omit for the provider's default, which is every other caller's behaviour.
+   * framing. A runner whose provider has no system prompt slot puts it ahead of the prompt. Gemini's
+   * `headless` transport (agy) offers only a slot that appends to agy's own instructions, so there
+   * it is appended, not a replacement. Omit for the provider's default, which is every other
+   * caller's behaviour.
    */
   systemPrompt?: string;
   /** Wall-clock budget for the whole call. Omit to take the runner's own default. */

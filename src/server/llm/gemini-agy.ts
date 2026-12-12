@@ -35,7 +35,9 @@ import { isProviderCapacityMessage, ProviderFailure } from "./provider-failure.t
 //    lockdown is enforced on our side of the protocol, not left to a print-mode policy;
 //  - the client advertises no file system and no terminal, and passes no MCP server;
 //  - a caller's system prompt reaches agy's own slot (`_meta.antigravity.systemPrompt.append`,
-//    measured to take effect) instead of being pasted ahead of the prompt.
+//    measured to take effect) instead of being pasted ahead of the prompt. agy offers no way to
+//    replace its default instructions, so here `LlmRunOptions.systemPrompt` is APPENDED to them,
+//    the one deviation from that option's contract (stated there too).
 //
 // The refusal reaches only the calls agy asks about. agy's `default` mode grants reads inside
 // the workspace without asking ("workspace-scoped read access under the default review mode ...
@@ -65,6 +67,8 @@ const FAILURE_DETAIL_MAX = 300;
 const CLOSE_GRACE_MS = 2_000;
 /** How long the run waits for agy's last frames after it exits on its own. */
 const EXIT_DRAIN_MS = 1_000;
+/** How long a best-effort `session/close` may wait for agy's acknowledgement before release. */
+const SESSION_CLOSE_WAIT_MS = 2_000;
 
 /** The first frame of the quota refusal agy streams as a reply (`spike-findings.md` answer 15). */
 const QUOTA_REFUSAL = /\bindividual quota reached\b/i;
@@ -262,6 +266,15 @@ function childTransport(child: ChildProcess): AppServerTransport {
   };
 }
 
+/** Wait for `work`, but for no longer than `ms`. */
+function boundedWait(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  return Promise.race([work.then(() => {}), expiry]).finally(() => clearTimeout(timer));
+}
+
 function exitedWithin(child: ChildProcess, ms: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -296,11 +309,26 @@ export async function runAgyOneShot(
   if (opts.images && opts.images.length > 0) {
     throw new Error("The Gemini headless transport (Antigravity CLI) cannot attach images. Switch the Gemini transport to sdk in Settings > Models to send image evidence.");
   }
-  const executable = await locateExecutable("agy", opts.signal);
-  opts.signal?.throwIfAborted();
-  if (!executable) throw new Error('agent binary "agy" not found in the executable environment. Install the Antigravity CLI and sign in with `agy acp --login`.');
-  await requireAgyVersion(executable.path, opts.signal);
-  opts.signal?.throwIfAborted();
+  // `timeoutMs` bounds the whole call, so the clock starts before the locator and the version
+  // probe, and the run itself gets only what they left.
+  const budgetMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const startedAt = performance.now();
+  const preflightDeadline = AbortSignal.timeout(budgetMs);
+  const preflight = opts.signal ? AbortSignal.any([opts.signal, preflightDeadline]) : preflightDeadline;
+  const preflightTimedOut = (): boolean => preflightDeadline.aborted && !opts.signal?.aborted;
+  let executable: Awaited<ReturnType<typeof locateExecutable>>;
+  try {
+    executable = await locateExecutable("agy", preflight);
+    preflight.throwIfAborted();
+    if (!executable) throw new Error('agent binary "agy" not found in the executable environment. Install the Antigravity CLI and sign in with `agy acp --login`.');
+    await requireAgyVersion(executable.path, preflight);
+    preflight.throwIfAborted();
+  } catch (error) {
+    if (preflightTimedOut()) throw new Error("gemini headless run timed out");
+    throw error;
+  }
+  const remainingMs = Math.max(0, budgetMs - (performance.now() - startedAt));
+  if (remainingMs === 0) throw new Error("gemini headless run timed out");
 
   const env: Record<string, string> = agentSubprocessEnv(process.env);
   let child: ChildProcess;
@@ -384,7 +412,7 @@ export async function runAgyOneShot(
     // Awake time, not wall time (see `host-suspend.ts`).
     const timer = setAwakeTimeout(
       () => settle(() => reject(new Error("gemini headless run timed out")), true),
-      opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      remainingMs,
     );
     const onAbort = (): void => settle(() => reject(new Error("gemini headless run aborted")), true);
     opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -460,7 +488,9 @@ export async function runAgyOneShot(
       const usage = agyPromptUsage(modelId, answer.usage);
       // Reported before any refusal below: a turn that answered nothing still spent.
       report(sessionId || randomUUID(), usage ? [usage] : []);
-      await client.request("session/close", { sessionId }).catch(() => {});
+      // Best effort, and bounded: the answer is already in hand, and an agy that never
+      // acknowledges the close must not hold the run until its budget reports a timeout.
+      await boundedWait(client.request("session/close", { sessionId }).catch(() => {}), SESSION_CLOSE_WAIT_MS);
       return { answer, usage };
     })().then(
       ({ answer, usage }) => settle(() => {

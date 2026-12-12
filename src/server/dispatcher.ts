@@ -2835,11 +2835,12 @@ export class Dispatcher {
         acceptanceAbort?.abort();
         throw err;
       }
+      // A write with an unknown outcome still owns acknowledgement tracking in a timed run.
+      if (sent.ok || sent.pasted) didSubmit();
       if (!sent.ok) {
         acceptanceAbort?.abort();
         throw new Error(`could not send the initial prompt: ${sent.error ?? "unknown"}`);
       }
-      didSubmit();
       if (!accepted) return;
       if (await accepted) return;
       liveRun.assertCanStart();

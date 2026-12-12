@@ -414,6 +414,7 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
   const session = mkSession({ state: "idle", cwd: CWD });
   let sends = 0;
   let expireOnSend = true;
+  let outcomeUnknown = false;
   let acknowledge!: (accepted: boolean) => void;
   let waits = 0;
   const registry = {
@@ -429,7 +430,9 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
     inject: async () => {
       sends++;
       if (expireOnSend) admitting = false;
-      return { ok: true, pasted: true, submitVerified: true };
+      return outcomeUnknown
+        ? { ok: false, pasted: true, submitVerified: false, error: "paste outcome unknown" }
+        : { ok: true, pasted: true, submitVerified: true };
     },
   });
   const deliver = (dispatcher as unknown as {
@@ -437,11 +440,17 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
   }).deliverIntent.bind(dispatcher);
   await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
   assert.equal(sends, 0, "readiness completion cannot start a late task prompt");
-  for (const expectedAttempts of [1, 2]) {
+  for (const scenario of [
+    { expectedAttempts: 1, outcomeUnknown: false },
+    { expectedAttempts: 2, outcomeUnknown: false },
+    { expectedAttempts: 1, outcomeUnknown: true },
+  ]) {
+    const { expectedAttempts } = scenario;
     sends = 0;
     waits = 0;
     admitting = true;
     expireOnSend = expectedAttempts === 1;
+    outcomeUnknown = scenario.outcomeUnknown;
     let finished = false;
     const delivery = deliver(session.id, "work", CWD, true, mkTask()).then(
       () => { finished = true; },

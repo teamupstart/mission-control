@@ -450,7 +450,7 @@ export class PendingTurnManager {
     }
     this.resetPreserve.set(sessionId, preserve);
     this.cancelIdleTimer(key);
-    this.terminalDrainBoundaries.delete(key);
+    this.removeTerminalDrainBoundaries(key, entry => entry.sessionId === sessionId);
 
     const active = this.activeDeliveries.get(sessionId);
     if (active) {
@@ -465,7 +465,7 @@ export class PendingTurnManager {
     const current = this.registry.getSession(sessionId);
     // An accepted turn may have installed this boundary just before the reset marker became
     // visible. Reset owns all later work, so an old turn must not hold its new outbox closed.
-    this.terminalDrainBoundaries.delete(key);
+    this.removeTerminalDrainBoundaries(key, entry => entry.sessionId === sessionId);
     for (const turn of current?.pendingTurns ?? []) {
       if (turn.state === "uncertain") preserve.add(turn.id);
     }

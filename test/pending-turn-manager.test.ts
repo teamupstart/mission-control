@@ -305,6 +305,24 @@ test("a second terminal sharing the conversation cannot settle the submitting te
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
+test("reset clears only the resetting terminal's hold on a shared conversation", async (t) => {
+  const owner = "direct-inject-reset-owner";
+  const other = "direct-inject-reset-other";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([
+    { ...discovered(owner), agentSessionId: f.key },
+    { ...discovered(other), agentSessionId: f.key },
+  ]);
+  const otherId = `terminal:${other}`;
+  assert.ok(f.manager.retainTerminalSubmission(otherId, Date.now()));
+  await f.manager.invalidateForReset(otherId);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the submitting terminal still owns its hold");
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the reset terminal no longer owns a hold");
+});
+
 test("a confirmed direct paste refusal removes only its own hold", async (t) => {
   const name = "direct-inject-refused";
   const f = await directTimedTerminal(t, name);

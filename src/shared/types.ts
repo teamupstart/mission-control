@@ -1279,6 +1279,8 @@ export interface PaneDialog {
    * folder-trust check. A driver is told which.
    */
   kind?: "permission" | "question" | "plan" | "approval" | "trust";
+  /** Collect a human answer in the attention inbox only, bound to this exact request. */
+  operatorInboxOnly?: true;
   /**
    * The questions of a multi-question form; absent for a pane dialog and for a driver
    * request that asks one thing. See `SessionRequestQuestion`.

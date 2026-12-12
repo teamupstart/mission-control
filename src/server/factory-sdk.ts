@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { withAgentTraceContext } from "./agent-trace-context.ts";
 import { withWorkUnit } from "./agent-work-unit.ts";
+import type { FactoryInbox } from "./factory-droid/inbox.ts";
 import type { SdkLaunchOptions } from "./harness/types.ts";
 import { spawnSdkChild } from "./sdk/spawn-child.ts";
 import { resolveBinPath } from "./util/exec.ts";
@@ -21,6 +22,8 @@ type Request = (method: string, params?: Record<string, unknown>) => Promise<unk
 interface FactorySessionOptions extends FactoryConnectionOptions {
   /** Private home and transcript belong to this exact native session. */
   managedId?: string;
+  /** Only the managed driver wires a fresh operator inbox to every turn. */
+  operatorRequests?: true;
   resumeId?: string;
   /** Exact ID from the local Droid catalog. On resume this is an assertion. */
   model?: string;
@@ -39,6 +42,7 @@ export interface FactorySession {
 }
 
 interface FactoryTextTurnOptions {
+  inbox?: FactoryInbox;
   onAccepted?: () => void;
   onUsage?: (usage: z.infer<typeof tokenUsageSchema>) => void;
   onText?: (delta: { messageId: string; blockIndex: number; text: string }) => void;
@@ -52,7 +56,7 @@ interface FactoryTransport {
   request: Request;
   signal: AbortSignal;
   invalidate(): void;
-  subscribe(listener: (params: unknown) => void): () => void;
+  subscribe(listener: (params: unknown) => void, inbox?: FactoryInbox): () => void;
 }
 
 const tokenUsageSchema = z.object({
@@ -80,6 +84,7 @@ const UNCONFIRMED_TURN = "The Factory turn ended without a confirmed result.";
 
 const frameSchema = z.object({
   jsonrpc: z.literal("2.0"),
+  type: z.string().optional(),
   id: z.unknown().optional(),
   method: z.string().optional(),
   params: z.unknown().optional(),
@@ -107,7 +112,6 @@ const initializedSchema = z.object({
   settings: z.unknown().optional(),
 });
 const resumedSchema = z.object({ cwd: z.string().min(1), settings: z.unknown().optional() });
-const sessionOptions = { autoRejectPermissionRequests: true, disableBuiltinSkills: true };
 const notificationSchema = z.object({
   sessionId: z.string().optional(),
   notification: z.object({ type: z.string() }).loose(),
@@ -144,6 +148,7 @@ async function withFactoryTransport<T>(
   }, options.childOwner);
   const lifetime = new AbortController();
   let listener: ((params: unknown) => void) | undefined;
+  let inbox: FactoryInbox | undefined;
   let pending: { id: string; resolve(result: unknown): void; reject(reason: Error): void } | undefined;
   let closing = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -190,8 +195,19 @@ async function withFactoryTransport<T>(
       if (!line) continue;
       try {
         const frame = frameSchema.parse(JSON.parse(line));
-        // This client has no operator approval channel.
-        if (frame.method && frame.id != null) return fail();
+        // Reverse requests have their own id space and can arrive in the same
+        // read as our send acknowledgement. They never consume the pending call.
+        if (frame.method !== undefined && frame.id != null) {
+          const { id, method, params } = frame;
+          const active = inbox;
+          if (!active || closing || frame.type !== "request" || typeof id !== "string" || !id || id.length > 500 ||
+            frame.result !== undefined || frame.error !== undefined || JSON.stringify(frame).includes(apiKey)) return fail();
+          active.receive(id, method, params, (result) => {
+            if (closing || lifetime.signal.aborted || inbox !== active) throw new Error(failure);
+            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", factoryApiVersion: "1.0.0", type: "response", id, result }) + "\n");
+          });
+          continue;
+        }
         if (frame.method === "droid.session_notification") {
           listener?.(frame.params);
           if (lifetime.signal.aborted) return;
@@ -230,9 +246,10 @@ async function withFactoryTransport<T>(
       request,
       signal: lifetime.signal,
       invalidate: fail,
-      subscribe(next) {
+      subscribe(next, requests) {
         listener = next;
-        return () => { listener = undefined; };
+        inbox = requests;
+        return () => { listener = undefined; inbox = undefined; };
       },
     });
   } catch (error) {
@@ -282,6 +299,8 @@ export async function withFactorySession<T>(
     const models = modelId !== undefined || reasoningEffort !== undefined ? await readFactoryModels(request) : undefined;
     if (models && modelId !== undefined) validateFactoryModel(models, modelId, reasoningEffort);
     const managedId = options.managedId;
+    const interactive = Boolean(managedId && options.operatorRequests);
+    const sessionOptions = { autoRejectPermissionRequests: !interactive, disableBuiltinSkills: true };
     let boundModelId: string | null = null;
     const verifyBinding = (result: unknown) => {
       if (!managedId) return;
@@ -332,7 +351,7 @@ export async function withFactorySession<T>(
       if (transport.signal.aborted) throw new Error(failure);
       return await operation({
         id, cwd, modelId: boundModelId, pid: transport.pid, signal: transport.signal,
-        sendText: factoryTextSender(transport, id),
+        sendText: factoryTextSender(transport, id, interactive),
         async interrupt() {
           const ack = await request("droid.interrupt_session");
           if (!turnAcknowledgmentSchema.safeParse(ack).success) {
@@ -347,12 +366,14 @@ export async function withFactorySession<T>(
   });
 }
 
-function factoryTextSender(transport: FactoryTransport, sessionId: string): FactorySession["sendText"] {
+function factoryTextSender(transport: FactoryTransport, sessionId: string, interactive: boolean): FactorySession["sendText"] {
   let busy = false;
   return async (text, options = {}) => {
     if (busy) throw new Error("A Factory turn is already running.");
     if (transport.signal.aborted || options.signal?.aborted) throw new Error("The Factory turn cannot start.");
 
+    if (Boolean(options.inbox) !== interactive) throw new Error("Factory turn has no matching permission policy.");
+    const { inbox } = options;
     busy = true;
     const turnId = randomUUID();
     let resolveOutcome!: (result: FactoryTurnOutcome) => void;
@@ -362,7 +383,10 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
       rejectOutcome = reject;
     });
     let completed = false;
-    const abort = () => rejectOutcome(new Error(UNCONFIRMED_TURN));
+    const abort = () => {
+      inbox?.close();
+      rejectOutcome(new Error(UNCONFIRMED_TURN));
+    };
     transport.signal.addEventListener("abort", abort, { once: true });
     options.signal?.addEventListener("abort", transport.invalidate, { once: true });
     const timer = setTimeout(transport.invalidate, TURN_TIMEOUT_MS);
@@ -371,7 +395,11 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
       const parsed = notificationSchema.safeParse(params);
       if (!parsed.success || (parsed.data.sessionId !== undefined && parsed.data.sessionId !== sessionId)) return;
       const { notification } = parsed.data;
-      if (notification.type === "assistant_text_delta") {
+      if (notification.type === "permission_resolved") {
+        inbox?.resolve(z.string().parse(notification.requestId));
+      } else if (inbox && notification.type === "ask_user_resolved") {
+        for (const id of z.array(z.string()).parse(notification.requestIds)) inbox.resolve(id);
+      } else if (notification.type === "assistant_text_delta") {
         const delta = textDeltaSchema.parse(notification);
         options.onText?.({ messageId: delta.messageId, blockIndex: delta.blockIndex, text: delta.textDelta });
       } else if (notification.type === "agent_turn_completed") {
@@ -381,12 +409,13 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
         }
         if (notification.turnId !== turnId) return;
         completed = true;
+        inbox?.close();
         const usage = tokenUsageSchema.safeParse(notification.tokenUsage);
         if (usage.success) options.onUsage?.(usage.data);
         const reason = notification.reason;
         resolveOutcome(reason === "completed" ? "completed" : reason === "cancelled" ? "interrupted" : "failed");
       }
-    });
+    }, inbox);
     try {
       // A response can arrive after the completion notification on a fast turn.
       const [, result] = await Promise.all([

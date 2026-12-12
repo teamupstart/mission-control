@@ -20,14 +20,20 @@ let sessionId;
 let turnId;
 
 for await (const line of createInterface({ input: process.stdin })) {
-  const { method, params, id } = JSON.parse(line);
+  const { method, params, id, type, result, factoryApiVersion } = JSON.parse(line);
+  if (type === "response") {
+    assert.equal(factoryApiVersion, "1.0.0");
+    appendFileSync("calls.jsonl", JSON.stringify({ method: "answer", id, result }) + "\n");
+    if (id !== "interrupt") notify({ type: "agent_turn_completed", turnId, reason: "completed" });
+    continue;
+  }
   appendFileSync("calls.jsonl", JSON.stringify({ method, text: params.text, pid: process.pid }) + "\n");
   if (method === "droid.list_models") {
     write({ id, result: { models: [{
       id: "fixture-pinned", displayName: "Pinned", supportedReasoningEfforts: ["low", "high"],
     }] } });
   } else if (method === "droid.initialize_session" || method === "droid.load_session") {
-    assert.equal(params.autoRejectPermissionRequests, true);
+    assert.equal(params.autoRejectPermissionRequests, false);
     assert.equal(params.disableBuiltinSkills, true);
     sessionId = params.sessionId;
     assert.equal(basename(process.env.HOME), "factory-droid-" + sessionId);
@@ -48,6 +54,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     const delta = (textDelta) => notify({
       type: "assistant_text_delta", messageId: "reply-" + turnId, blockIndex: 0, textDelta,
     });
+    if (params.text.startsWith("permission") || params.text === "interrupt" || params.text === "ask") {
+      // Request before the acknowledgement exercises independent request ids and deferred display.
+      const ask = params.text === "ask";
+      write({
+        type: "request", factoryApiVersion: "1.0.0", id: params.text,
+        method: ask ? "droid.ask_user" : "droid.request_permission",
+        params: ask ? {
+          toolCallId: "q", questions: [{ index: 7, topic: "Scope", question: "Which tests?", options: ["All", "Unit"] }],
+        } : {
+          toolUses: [{
+            toolUse: { type: "tool_use", id: "action", name: "Execute", input: { command: "npm test" } },
+            confirmationType: "exec", details: { type: "exec", command: "npm", fullCommand: "npm test" },
+          }],
+          options: [{ label: "Allow", value: "proceed_once" }, { label: "Never", value: "cancel" }],
+        },
+      });
+      write({ id, result: {} });
+      if (params.text === "permission-crash") process.stdout.write("", () => process.exit(1));
+      continue;
+    }
     delta("reply ");
     if (params.text === "reject") {
       write({ id, error: { code: -1, message: process.env.FACTORY_API_KEY } });

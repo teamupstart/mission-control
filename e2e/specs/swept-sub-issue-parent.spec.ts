@@ -58,7 +58,7 @@ test("the editor shows the parent of a swept sub-issue beside its upstream link"
     data: {
       revision: await taskSourcesRevision(dashboard, daemon),
       sources: [
-        { id: "gh-e2e", kind: "github-issues", label: "demo issues", repoRoot: daemon.repo, config: { labelsAny: ["mission"] } },
+        { id: "gh-e2e", kind: "github-issues", label: "demo issues", repoRoot: daemon.repo, config: { repo: "acme/demo-repo", labelsAny: ["mission"] } },
       ],
     },
   });

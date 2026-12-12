@@ -90,6 +90,7 @@ test("SourceCard hides Gemini when off, shows it when on, and retains saved Gemi
       kinds: [{ kind: "github-issues", label: "GitHub issues", blurb: "Files open issues." }],
       status: [],
       writeback: [],
+      repositories: [],
     };
     return {
       view,

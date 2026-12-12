@@ -183,10 +183,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Copilot console adds POST /api/copilot/restart, which answers 503 with no supervisor, and
   // copilot_show's POST /mcp/copilot/show and POST /api/copilot/show/:requestId, which answer 404
   // with `copilot` off; GET /api/ui/config's default body adds the console's `copilot` layout.
+  // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
+  // Repository field resolves to, for the editor's hint (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 581);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4c485b37182f2eeb632866ba3f8dd231a5b4c1472dc5611fa8e746302bcc18bd");
+    "21d982fd13bdbcf7a8b4907fa2a92e03f9e9cd37798df322288f8140d6876c2c");
 });
 
 function sourceFiles(dir: string): string[] {

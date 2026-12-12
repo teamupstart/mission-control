@@ -63,8 +63,8 @@ test("binds one owned native Droid, acknowledges before completion, interrupts a
   assert.equal((await next("state")).state, "working");
   assert.equal(await handle.sendIfIdle({ text: "busy" }), null);
   await assert.rejects(handle.send({ text: "busy" }), /busy/);
-  assert.equal(sdk.answersRequests, false);
-  await assert.rejects(handle.answer("unknown", { kind: "text", text: "yes" }), /does not accept/);
+  assert.equal(sdk.answersRequests, true);
+  await assert.rejects(handle.answer("unknown", { kind: "text", text: "yes" }), /no longer current/);
   await Promise.all([handle.interrupt(), handle.interrupt()]);
   assert.equal((await next("turn_done")).usage, null);
   assert.deepEqual(await next("state"), { kind: "state", state: "idle", activity: "Interrupted" });
@@ -210,4 +210,44 @@ test("refuses disabled preview, inaccessible credentials and unsupported launch 
   await chmod(key, 0o644);
   await assert.rejects(launch(), { code: "missing-key" });
   await assert.rejects(calls(), { code: "ENOENT" });
+});
+
+test("the managed driver correlates native answers and retires each request before completing", async (t) => {
+  const { launch, calls } = await fixture(t);
+  const { handle, next } = await launch();
+  await next("state");
+  for (const [text, number, label] of [
+    ["permission", 1, "Allow once"], ["permission-deny", 2, "Deny"], ["ask", 2, "Unit"], ["interrupt", 1, "Allow once"],
+  ] as const) {
+    await handle.send({ text });
+    assert.equal((await next("state")).state, "working");
+    const { request } = await next("request");
+    assert.equal(request.operatorInboxOnly, true);
+    assert.notEqual(request.id, text);
+    const answer = { kind: "option" as const, number, label };
+    await assert.rejects(handle.answer(text, answer));
+    if (text === "interrupt") await handle.interrupt();
+    else await handle.answer(request.id, answer);
+    assert.equal((await next("request_resolved")).requestId, request.id);
+    await assert.rejects(handle.answer(request.id, answer));
+    await next("turn_done");
+    assert.equal((await next("state")).state, "idle");
+  }
+  assert.deepEqual((await calls()).filter((c) => c.method === "answer"), [
+    { method: "answer", id: "permission", result: { selectedOption: "proceed_once" } },
+    { method: "answer", id: "permission-deny", result: { selectedOption: "cancel" } },
+    { method: "answer", id: "ask", result: { answers: [{ index: 7, question: "Which tests?", answer: "Unit" }] } },
+    { method: "answer", id: "interrupt", result: { selectedOption: "cancel" } },
+  ]);
+});
+
+test("loss of Droid retires its request before exit and cannot accept a late approval", async (t) => {
+  const { launch, calls } = await fixture(t);
+  const { handle, next } = await launch({ prompt: "permission-crash" });
+  await next("state");
+  const { request } = await next("request");
+  assert.equal((await next("request_resolved")).requestId, request.id);
+  await next("exited");
+  await assert.rejects(handle.answer(request.id, { kind: "option", number: 1, label: "Allow once" }));
+  assert.ok(!(await calls()).some((c) => c.method === "answer"));
 });

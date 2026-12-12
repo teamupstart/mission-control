@@ -55,6 +55,8 @@ function gate() {
   return { reached, released, reach, release };
 }
 type Gate = ReturnType<typeof gate>;
+/** When set, the daemon answers every session registration with this refusal (Headless mode off answers 404). */
+const registrationRefusal: { current: { status: number; body: unknown } | null } = { current: null };
 
 /**
  * The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast, `logs`
@@ -104,6 +106,9 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     }
     const refused = confirm === "refused" && path === "/dispatch/drafts/d1/confirm";
     if (refused) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: "unknown repository nope" }) } };
+    if (registrationRefusal.current && path.startsWith("/dispatch/sessions")) {
+      return { value: { status: registrationRefusal.current.status, ok: false, headers: {}, text: JSON.stringify(registrationRefusal.current.body) } };
+    }
     const body = path.startsWith("/dispatch/sessions") ? registration
       : path.startsWith("/dispatch/inbox") ? INBOX
       : path.startsWith("/dispatch/dispatch-options") ? OPTIONS
@@ -408,6 +413,43 @@ test("/mission-dispatch with the flag off says so and draws nothing", async ($, 
   expect(seen.tools).toEqual([]);
   expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
   await ui.unmount();
+});
+
+test("/mission-control-dispatch opens the menu with only Headless mode on, where /mission-dispatch is refused", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(seen.commands).toContain("mission-control-dispatch");
+  const refused = await $.command.run(DISPATCH(""));
+  expect(refused.text).toMatch(/launcher is a preview that is turned off/);
+  const answer = await $.command.run({ ...DISPATCH(""), command: "mission-control-dispatch" });
+  await clock.settle();
+  expect(answer.text).toBeUndefined();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("/mission-control-dispatch with Headless mode off is refused by the daemon and draws no launcher", async ($, on) => {
+  const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  // Headless mode is turned off after start-up: the daemon answers every /dispatch route with its disabled 404.
+  registrationRefusal.current = { status: 404, body: { error: "This feature is disabled.", feature: "headless-mode" } };
+  try {
+    const answer = await $.command.run({ ...DISPATCH("ship tidy the logging"), command: "mission-control-dispatch" });
+    await clock.settle();
+    expect(answer.exitCode).toBe(1);
+    expect(answer.text).toBeDefined();
+    const ui = await $.ui.mount(BAND);
+    expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /Ship a change · / })).toBeUndefined();
+    expect(seen.fills).toEqual([]);
+    expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+    await ui.unmount();
+  } finally {
+    registrationRefusal.current = null;
+  }
 });
 
 test("/mission-dispatch over an open chip leaves it and says how to finish it", async ($, on) => {

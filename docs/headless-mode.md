@@ -206,6 +206,8 @@ After work names the kind's default and the other choices the daemon offers, so 
 
 The mod refuses a confirmation unless it names the latest proposal and you sent a message after it, typed at the terminal or through Remote Control. A slash command, a notification or another session's message does not count, so Claude cannot approve its own proposal. Neither call waits on you. Claude Code ends a `tool.run` hook that holds a call past its 10-second budget, and Claude then reads `no hook answered this call`, which is why the tool no longer holds the call open behind a chip. A refusal of either call tells Claude what to ask you, and the tool's description tells Claude never to create the task another way. A prompt that asks for Mission Control also carries the existing one-line nudge to the tool. You confirm in the conversation because you asked for the task and are at the terminal; this is not a session-initiated request for an absent operator, which belongs in the attention inbox.
 
+**`/mission-control-dispatch`** opens the same launcher and takes the same arguments as `/mission-dispatch`. It is behind Headless mode alone, so unlike `/mission-dispatch` it does not need the `modv2-launcher` flag: it works as soon as `mctl setup` has installed the mod, and with Headless mode off the daemon refuses the registration as it does for every command.
+
 **Dispatching at any time.** `/mission-dispatch` opens the same launcher at any point in the session, including a resume or after `/clear`, where the first menu never shows by itself. It keeps v1's name and arguments but draws v2's menu and chip instead of v1's dialogs:
 
 | Arguments | Does |

@@ -25,7 +25,7 @@ import {
 import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
-import { LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
+import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
 import {
@@ -365,11 +365,11 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
 }
 
 /** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
-async function dispatchCommand($: EngineInterface, args: string): Promise<{ text?: string; exitCode?: number }> {
+async function dispatchCommand($: EngineInterface, args: string, requireLauncherFlag = true): Promise<{ text?: string; exitCode?: number }> {
   const command = parseLauncherCommand(args);
   if (command.type === "inbox") return focusInboxCommand($);
   if (command.type === "pane") return toggleComponent($, "inbox");
-  const refused = await summonLauncher($, command);
+  const refused = await summonLauncher($, command, { requireLauncherFlag });
   // An opened launcher answers nothing: the menu or the chip above the prompt is the answer.
   return refused === null ? {} : { text: refused, exitCode: 1 };
 }
@@ -387,6 +387,7 @@ export function register(on: On, options: PluginOptions): void {
       ].map((command) => $.command.register(command)),
     );
     await $.command.register(LAUNCHER_COMMAND);
+    await $.command.register(CONTROL_DISPATCH_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
     launch = { cwd: e.cwd, isInteractive: e.isInteractive };
@@ -452,6 +453,7 @@ export function register(on: On, options: PluginOptions): void {
   on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
+  on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {
     poller?.noteActivity(await $.clock.now());

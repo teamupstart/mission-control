@@ -129,11 +129,13 @@ import {
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   withOperatorInputTools,
+  withSystemResidentTools,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
   type MissionMcpRequirement,
 } from "./mission-mcp.ts";
+import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
 import { grillAction, grillFirstForAgent, grillSkillId } from "./grill-first.ts";
@@ -661,9 +663,13 @@ export class Dispatcher {
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
-      const missionMcp = withOperatorInputTools(
-        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
-        capabilitiesFor(task.agent).missionTools?.mechanism,
+      // A system resident's requirement is its own tool list alone (C2), last so nothing is added after it.
+      const missionMcp = withSystemResidentTools(
+        withOperatorInputTools(
+          kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
+          capabilitiesFor(task.agent).missionTools?.mechanism,
+        ),
+        task.kind === "resident" && isSystemResidentTask(task.id),
       );
       // Which runtime this launch takes, resolved ONCE and read twice: the guard below and
       // the fork further down. Resolved before provisioning so the guard can refuse before

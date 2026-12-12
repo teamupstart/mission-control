@@ -6,7 +6,7 @@ import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
-import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { residentBuiltinToolsForTask, residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -17,6 +17,7 @@ import { darwinCheckIdentity } from "../../../scripts/darwin-process-identity.mj
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_MCP_ALLOWED_CALLS_ENV } from "@shared/mission-mcp-calls.ts";
 import { sessionScoutCredentialLocator } from "../scouts/submission-auth.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { modelBelongsToAnotherHarness } from "@shared/model.ts";
@@ -34,6 +35,8 @@ import type { Registry, SdkSessionRegistration } from "../registry.ts";
 import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
+  COPILOT_MISSION_MCP_TOOLS,
+  copilotRequirementTools,
   intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
@@ -143,6 +146,7 @@ function missionToolCaller(sessionId: string) {
 function missionMcpForSession(
   descriptor: MissionMcpDescriptor | null,
   sessionId: string,
+  allowedCalls?: readonly string[],
 ): MissionMcpDescriptor | null {
   if (!descriptor) return null;
   const caller = missionToolCaller(sessionId);
@@ -152,8 +156,25 @@ function missionMcpForSession(
       ...descriptor.env,
       [MISSION_SESSION_ID_ENV]: caller.sessionId,
       [SCOUT_SESSION_LOCATOR_ENV]: caller.locator,
+      // A system resident's server makes only its own calls, and none without its credential, so
+      // its read-only boundary does not rest on the daemon recognising that credential.
+      ...(allowedCalls ? { [MISSION_MCP_ALLOWED_CALLS_ENV]: allowedCalls.join(",") } : {}),
     },
   };
+}
+
+/** The Mission MCP calls a launch is held to: Copilot's for a system resident (the launch with a built-in list). */
+function systemResidentMissionCalls(builtinTools: readonly string[] | undefined): readonly string[] | undefined {
+  return builtinTools ? COPILOT_MISSION_MCP_TOOLS : undefined;
+}
+
+/**
+ * The Mission tools a launch pre-approves. A system resident's are its own requirement tools, so
+ * none of them waits on a permission answer nobody gives when automatic dispatch permissions are
+ * off: it relaunches on its own, and a held call would keep its one live run occupied.
+ */
+function preapprovedMissionToolsFor(builtinTools: readonly string[] | undefined, preapproved: readonly string[]): readonly string[] {
+  return builtinTools ? copilotRequirementTools() : preapproved;
 }
 
 /** The block a pair with an out-of-band channel carries there, or `""` for one without. */
@@ -616,6 +637,8 @@ export class SdkSupervisor {
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
+      const builtinTools = await residentBuiltinToolsForTask(input.agent, input.taskId);
+      const preapproved = preapprovedMissionToolsFor(builtinTools, input.preapprovedMissionTools ?? []);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
       const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
       // Keyed by this session's id, minted above before the driver exists.
@@ -629,14 +652,15 @@ export class SdkSupervisor {
         stateHome,
         prompt: input.prompt,
         residentStateDir,
+        ...(builtinTools ? { builtinTools } : {}),
         namedEnvironment,
         residentCompaction: await residentNativeCompactionForTask(input.taskId),
         model: input.model,
         effort: input.effort,
         advisorModel: input.advisorModel,
         permissionMode: input.permissionMode,
-        mcp: missionMcpForSession(input.mcp, id),
-        ...(input.preapprovedMissionTools?.length ? { preapprovedMissionTools: input.preapprovedMissionTools } : {}),
+        mcp: missionMcpForSession(input.mcp, id, systemResidentMissionCalls(builtinTools)),
+        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(id) } : {}),
@@ -1880,14 +1904,20 @@ export class SdkSupervisor {
     // completed - says nothing about the bundle a rebuild or a calmer boot will find, so the
     // row is DEFERRED: left `suspended` for the next restore rather than failed and evicted.
     if (capabilitiesFor(row.agent).missionTools?.mechanism === "mcp-client") {
-      const ask = "this session requires Mission Control's request_input and request_plan_decisions tools, but";
+      // A system resident also needs its own tools, which its standing instructions direct it to
+      // use. A harness it cannot run on is still a system resident here; its launch refuses below.
+      const systemResident = await residentBuiltinToolsForTask(row.agent, row.taskId).then((tools) => tools !== undefined, () => true);
+      const required = systemResident ? [...new Set([...OPERATOR_INPUT_TOOLS, ...copilotRequirementTools()])] : OPERATOR_INPUT_TOOLS;
+      const ask = systemResident
+        ? `this session requires Mission Control's ${required.join(", ")} tools, but`
+        : "this session requires Mission Control's request_input and request_plan_decisions tools, but";
       if (!mcp) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be resolved for the resume - rebuild with: npm run build`);
       }
       let published: Awaited<ReturnType<typeof verifyMissionMcpTools>>;
       try {
-        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(OPERATOR_INPUT_TOOLS, mcp);
+        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(required, mcp);
       } catch (error) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be checked: ${error instanceof Error ? error.message : String(error)}`);
@@ -1921,6 +1951,8 @@ export class SdkSupervisor {
     let launched: SdkSessionHandle | null = null;
     try {
       const residentStateDir = await residentStateForTask(row.taskId);
+      const builtinTools = await residentBuiltinToolsForTask(row.agent, row.taskId);
+      const preapproved = preapprovedMissionToolsFor(builtinTools, preapprovedMissionTools);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
       const scriptedAgent = voicePracticeLaunch(task);
@@ -1934,6 +1966,7 @@ export class SdkSupervisor {
         // agent start the task over on top of whatever it had already done.
         prompt: "",
         residentStateDir,
+        ...(builtinTools ? { builtinTools } : {}),
         residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
         model: row.model,
         effort: row.effort,
@@ -1941,9 +1974,9 @@ export class SdkSupervisor {
         // did, even if somebody has since edited the task's pin.
         advisorModel: row.advisorModel,
         permissionMode: row.permissionMode,
-        mcp: missionMcpForSession(mcp, row.id),
+        mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(builtinTools)),
         // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
-        ...(preapprovedMissionTools.length ? { preapprovedMissionTools } : {}),
+        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
         ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(row.id) } : {}),
@@ -2245,7 +2278,9 @@ export class SdkSupervisor {
           } else if (evt.failure?.kind === "capacity") {
             // The queued turn is the retry, and the work is still unfinished until it ends.
             holdWorkCycle = true;
-          } else if (!evt.failure) {
+          } else {
+            // A clean turn, or one that ended for a reason no retry answers (`exhausted`): the
+            // capacity episode, if any, is over either way.
             this.capacityAttempts.delete(id);
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);

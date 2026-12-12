@@ -793,6 +793,13 @@ export interface SdkSpec {
    * type. It has to be declared.
    */
   answersRequests: boolean;
+  /**
+   * Why this harness's account cannot start a session now, for a reason Setup's presence check
+   * does not see: for Claude Code, `claude auth status` saying it is signed out. Null when it can,
+   * or when the answer cannot be read. Absent: presence is the whole answer. Asked by a resident's
+   * model fallback (`src/server/residents/fallback.ts`) before a launch and before a return.
+   */
+  accountProblem?(): Promise<string | null>;
 }
 
 /**
@@ -937,6 +944,13 @@ export interface SdkLaunchOptions {
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
   residentStateDir?: string;
+  /**
+   * The only built-in tools this launch keeps; absent keeps the harness's own set. A system
+   * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today), on launch and on
+   * every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
+   * refuses the launch on any other (`residentBuiltinToolsForTask`).
+   */
+  builtinTools?: readonly string[];
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
   cwd: string;
   /** Disposable Mission Control state home shared by this session's agent and MCP children. */
@@ -1230,13 +1244,22 @@ export interface SdkUsage {
 }
 
 /**
- * Why a provider ended a turn early, when the supervisor can do something about it.
+ * Why a provider ended a turn early, when something in the daemon can act on it.
  *
- * `capacity`: the selected model was overloaded and the harness's own retries are spent.
- * The work is unfinished, so the supervisor retries with backoff instead of reporting the
- * turn as complete. `message` is the provider's own sentence, for the card.
+ * - `capacity`: the selected model was overloaded and the harness's own retries are spent.
+ *   The work is unfinished, so the supervisor retries with backoff instead of reporting the
+ *   turn as complete.
+ * - `exhausted`: the account is out of usage - a plan's usage window, credits or quota - so
+ *   waiting minutes will not help. The supervisor treats the turn as ended, exactly as it does
+ *   one with no failure; only a consumer that opts in acts on it (a resident's model fallback,
+ *   `src/server/residents/fallback.ts`).
+ *
+ * `message` is the provider's own sentence, for the card. Append-only: a consumer that switches
+ * over `kind` keeps today's behaviour for a kind it does not name.
  */
-export type SdkTurnFailure = { kind: "capacity"; message: string };
+export type SdkTurnFailure =
+  | { kind: "capacity"; message: string }
+  | { kind: "exhausted"; message: string };
 
 /**
  * What a driver tells the daemon about its session.

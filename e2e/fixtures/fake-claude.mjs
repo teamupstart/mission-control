@@ -130,6 +130,15 @@ const CAPACITY_TURN = "E2E_CLAUDE_AT_CAPACITY";
 const CAPACITY_ERROR =
   "API Error: Repeated 529 Overloaded errors. The API is at capacity - this is usually temporary. Try again in a moment.";
 let authenticationExpired = false;
+/**
+ * Ends its turn the way Claude Code does when the account's plan window is spent: an assistant
+ * frame tagged `rate_limit` carrying the usage-limit sentence, then an error `result` whose
+ * `terminal_reason` is `blocking_limit`. Every later prompt in the same process is refused the
+ * same way, as the real CLI keeps refusing until the window resets.
+ */
+const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
+const USAGE_LIMIT_ERROR = "You've hit your usage limit · resets 3pm (UTC)";
+let usageLimitReached = false;
 
 // An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
 // for default launches, but preserve a pinned model so browser specs can exercise the
@@ -1208,6 +1217,8 @@ emit({ type: "system", subtype: "init", session_id: SESSION_ID, model: MODEL });
 function replyTo(prompt) {
   const publish = /^Publish (\S+) as a Claude artifact\./.exec(prompt);
   if (publish) return publishReply(publish[1]);
+  // Copilot's console spec: an answer carrying an in-app link, which must navigate in place.
+  if (prompt.includes(COPILOT_LINK_TURN)) return "Open [Voice settings](#/settings/voice?anchor=voice%2Fmode) to choose how voice listens.";
   return `Mock reply to: ${prompt}`;
 }
 
@@ -1730,6 +1741,26 @@ function answer(prompts, record = {}) {
   emit({ type: "result", subtype: "success", session_id: SESSION_ID, ...turnUsage() });
 }
 
+function answerUsageLimit() {
+  appendTurn("assistant", [{ type: "text", text: USAGE_LIMIT_ERROR }]);
+  emit({
+    type: "assistant",
+    session_id: SESSION_ID,
+    parent_tool_use_id: null,
+    error: "rate_limit",
+    message: { role: "assistant", content: [{ type: "text", text: USAGE_LIMIT_ERROR }] },
+  });
+  emit({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    terminal_reason: "blocking_limit",
+    result: USAGE_LIMIT_ERROR,
+    session_id: SESSION_ID,
+    ...turnUsage(),
+  });
+}
+
 function answerCapacityFailure() {
   appendTurn("assistant", [{ type: "text", text: CAPACITY_ERROR }]);
   emit({
@@ -2060,6 +2091,21 @@ async function withMissionMcp(work) {
   } finally {
     child.stdin.end();
   }
+}
+
+/**
+ * Copilot's console specs: a turn that calls `copilot_show` through the real Mission Control MCP
+ * server, with the JSON after the marker as its arguments, and answers with what it returned.
+ */
+const COPILOT_SHOW_TURN = "E2E_COPILOT_SHOW";
+const COPILOT_LINK_TURN = "E2E_COPILOT_LINK";
+async function runCopilotShow(prompt) {
+  const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_SHOW_TURN) + COPILOT_SHOW_TURN.length).trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name: "copilot_show", arguments: args });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `copilot_show answered: ${text}`;
+  });
 }
 
 /** A conversation delegates work through the real MCP server without a model call. */
@@ -2438,6 +2484,11 @@ rl.on("line", (line) => {
       answerCapacityFailure();
       return;
     }
+    if (prompt === USAGE_LIMIT_TURN) usageLimitReached = true;
+    if (usageLimitReached) {
+      answerUsageLimit();
+      return;
+    }
 
     // A message that arrives while a turn is open is ABSORBED BY THAT TURN, and the turn
     // still ends with exactly one `result`. That is what Claude Code does - it attaches the
@@ -2488,6 +2539,10 @@ rl.on("line", (line) => {
     // card stays "working" until the archive exists, exactly as a real one would.
     if (prompt.includes(SCOUT_MARKER) || prompt === SCOUT_SUBMIT_STAGED || prompt.includes("E2E_REPORT_")) {
       beginScoutTurn(prompt);
+      return;
+    }
+    if (prompt.includes(COPILOT_SHOW_TURN)) {
+      beginHeldTurn(runCopilotShow(prompt));
       return;
     }
 

@@ -12,6 +12,7 @@ import {
   achievementById,
   ladderById,
   parseTierKey,
+  yeggePhrase,
   type AchievementBatchView,
   type AchievementEmblem,
   type AchievementGroup,
@@ -133,10 +134,10 @@ export function levelSentence(level: number): string {
   return `${levelEarned(level)}: ${def.yeggeLine.charAt(0).toLowerCase()}${def.yeggeLine.slice(1)}.`;
 }
 
-/** "Level 3 · Yegge level 7". */
+/** "Level 3 · Yegge level 7", "Level 5 · Beyond Yegge 8"; level 0, which nobody reaches, is "Level 0". */
 export function levelEyebrow(level: number): string {
   const def = LEVELS[level];
-  return def?.yegge ? `Level ${level} · Yegge level ${def.yegge}` : `Level ${level}`;
+  return def && def.yegge.relation !== "below" ? `Level ${level} · ${yeggePhrase(def.yegge)}` : `Level ${level}`;
 }
 
 /** The digest's lead line for a level: "Level 3 reached: Fleet." */

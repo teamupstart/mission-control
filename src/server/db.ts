@@ -463,7 +463,18 @@ let checkpointer: WalCheckpointer | undefined;
 // 133: `sdk_sessions.ended_unexpectedly_at`, when a session's runtime went away without anybody
 //      asking, and its one-time backfill for resident episodes an older build left recoverable
 //      while their task still runs. Added and backfilled in one transaction.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 133;
+// 134: resident model fallback (`resident-model-fallback`): `resident_runs.execution_slot`, which
+//      of its profile's executions a run launched on (`primary` or `fallback`), and the nullable
+//      `resident_runs.fallback_reason` saying why it is on its fallback, and the nullable
+//      `resident_runs.usage_exhausted_at` (epoch ms) when a fallback run's primary reported its
+//      usage limit, which holds its return. Every existing run reads as `primary`, with neither.
+//      No backfill.
+// 135: system residents (Copilot): `resident_profile_overrides` and `system_resident_supervision`,
+//      two new empty tables, and the nullable `resident_runs.system_live_slot` with its partial
+//      unique index. No existing run belongs to a system resident, so every slot stays NULL.
+// 136: the per-turn origin of a resident run (`resident_runs.turn_origin`, `wake` or `human`), a
+//      nullable column (C10 in `docs/plans/copilot/phased-plan.md`). Existing rows stay NULL.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 136;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4709,6 +4720,25 @@ function migrate(d: DatabaseSync): void {
   // the standing task after. Zero on every existing run, which owes nothing until it compacts.
   addColumn(d, "resident_runs", "compaction_epoch", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "resident_runs", "reanchored_epoch", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 134: which execution a run launched on, and why it is its fallback. Every run before
+  // the model fallback existed launched on its primary. Then when the primary reported its usage
+  // limit, for a run that moved to its fallback because of it, which holds the return while no
+  // usage reading newer than it says the window has reset. One commit for the three, not one each
+  // (`test/db-schema-commits.test.ts`).
+  if (!hasColumn(d, "resident_runs", "usage_exhausted_at")) {
+    d.exec("BEGIN IMMEDIATE;");
+    try {
+      addColumn(d, "resident_runs", "execution_slot", "TEXT NOT NULL DEFAULT 'primary'");
+      addColumn(d, "resident_runs", "fallback_reason", "TEXT");
+      addColumn(d, "resident_runs", "usage_exhausted_at", "INTEGER");
+      d.exec("COMMIT;");
+    } catch (error) {
+      try {
+        d.exec("ROLLBACK;");
+      } catch {}
+      throw error;
+    }
+  }
   // A wake's exact text when it restated the standing task, and the compaction it restated
   // after. NULL on every other wake, whose text is still its marker and the loop prompt.
   addColumn(d, "resident_iterations", "wake_text", "TEXT");
@@ -6593,6 +6623,8 @@ function migrate(d: DatabaseSync): void {
   migrateIntentChangeLog(d);
   migrateIntentProposals(d);
   migrateRunIntentAdoptions(d);
+  migrateSystemResidents(d);
+  migrateResidentTurnOrigin(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -6929,6 +6961,68 @@ function migrateIntentProposals(d: DatabaseSync): void {
     } catch {}
     throw error;
   }
+}
+
+/**
+ * Schema 135: system residents (C5 and C6 in `docs/plans/copilot/phased-plan.md`).
+ *
+ * - `resident_profile_overrides`: one row per system resident the operator customized, the
+ *   overrides as canonical JSON (`ResidentProfileOverridesSchema`). Only system residents accept
+ *   them; Reset to defaults deletes the row. `revision` counts writes of the row itself.
+ * - `resident_runs.system_live_slot`: the profile id on a system resident's open run, NULL on
+ *   every other run and cleared when the run ends or fails. The partial unique index is what
+ *   refuses a second live run of a system resident, whichever launch path asks.
+ * - `system_resident_supervision`: the supervisor's durable state per system resident - the
+ *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
+ *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
+ *   version and Persona guidance) the live run launched with.
+ *
+ * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
+ */
+function migrateSystemResidents(d: DatabaseSync): void {
+  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS resident_profile_overrides (
+        profile_id     TEXT PRIMARY KEY NOT NULL,
+        overrides_json TEXT NOT NULL,
+        revision       INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS system_resident_supervision (
+        profile_id      TEXT PRIMARY KEY NOT NULL,
+        request_id      TEXT,
+        request_reason  TEXT,
+        failures        INTEGER NOT NULL DEFAULT 0,
+        stopped_reason  TEXT,
+        stopped_at      INTEGER,
+        run_id          TEXT,
+        run_digest_hash TEXT,
+        updated_at      INTEGER NOT NULL
+      );
+    `);
+    addColumn(d, "resident_runs", "system_live_slot", "TEXT");
+    d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
+      ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
+}
+
+/**
+ * Schema 136: `resident_runs.turn_origin` (C10 in `docs/plans/copilot/phased-plan.md`), the origin
+ * of the turn a resident run is in NOW, not of the run: `wake` when the loop claimed a wake, `human`
+ * once a human message is delivered. A run is one long conversation in which the two interleave.
+ * Read through `residentTurnOrigin`, where NULL fails closed for a system resident: Copilot's tools
+ * that act on the dashboard are refused on a wake turn. Additive: existing rows stay NULL.
+ */
+function migrateResidentTurnOrigin(d: DatabaseSync): void {
+  addColumn(d, "resident_runs", "turn_origin", "TEXT");
 }
 
 /**
@@ -9014,7 +9108,34 @@ function rowsToTasks(rows: TaskRow[]): Task[] {
   // automatic cleanup is mid-retry has a row that projects to anything.
   const cleanup = taskAutomaticCleanupSummaries(rows.map((r) => r.id));
   const restarts = taskResidentRestartSummaries(rows.map((r) => r.id));
-  return rows.map((r) => rowToTask(r, byTask.get(r.id) ?? [], cleanup.get(r.id) ?? null, restarts.get(r.id) ?? null));
+  const system = systemResidentTaskIds();
+  return rows.map((r) => withSystemResidentMark(
+    rowToTask(r, byTask.get(r.id) ?? [], cleanup.get(r.id) ?? null, restarts.get(r.id) ?? null),
+    system,
+  ));
+}
+
+/**
+ * Every task a system resident's run owns, ended runs included (`Task.systemResident`). Read from
+ * the revision each run launched on, so it holds after the run ends and needs no column of its
+ * own. Only built-in profiles can carry the system mark, and Copilot's runs are few.
+ */
+export function systemResidentTaskIds(): Set<string> {
+  const rows = openDb().prepare(
+    `SELECT DISTINCT u.task_id AS task_id
+       FROM resident_runs u
+       JOIN resident_profile_revisions r ON r.profile_id = u.profile_id AND r.revision = u.profile_revision
+      WHERE u.profile_id LIKE 'builtin:%' AND json_extract(r.settings_json, '$.identity.system') = 1`,
+  ).all() as Array<{ task_id: string }>;
+  return new Set(rows.map((row) => row.task_id));
+}
+
+/** `task` with `systemResident` set when `system` holds its id, and without the key otherwise. */
+export function withSystemResidentMark(task: Task, system: ReadonlySet<string>): Task {
+  if (system.has(task.id)) return task.systemResident ? task : { ...task, systemResident: true };
+  if (!("systemResident" in task)) return task;
+  const { systemResident: _dropped, ...rest } = task;
+  return rest;
 }
 
 const TerminalLaunchSchema = z.object({ resourceId: z.string().min(1), sessionId: z.string().min(1) });
@@ -9665,12 +9786,13 @@ export function getTask(id: string): Task | undefined {
     | TaskRow
     | undefined;
   if (!r) return undefined;
-  return rowToTask(
+  const task = rowToTask(
     r,
     taskReposFor(r.id),
     taskAutomaticCleanupSummaries([r.id]).get(r.id) ?? null,
     taskResidentRestartSummaries([r.id]).get(r.id) ?? null,
   );
+  return task.kind === "resident" ? withSystemResidentMark(task, systemResidentTaskIds()) : task;
 }
 
 export function taskIdForSession(sessionId: string): string | null {

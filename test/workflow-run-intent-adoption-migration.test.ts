@@ -27,6 +27,7 @@ test("a schema 131 database gains the empty run intent adoption table", () => {
   db.closeDb();
 
   const upgraded = db.openDb();
+  // Later schemas build on this one: it upgrades all the way to the current version.
   assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
   assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 132);
   assert.ok(tables().includes("workflow_run_intent_adoptions"));

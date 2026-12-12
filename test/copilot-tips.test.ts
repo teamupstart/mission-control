@@ -229,9 +229,9 @@ test("pendingTip input is refused past 280 characters", () => {
 });
 
 test("teaching level: every threshold, no data, and a pin", () => {
-  assert.equal(LEVELS.length, 5, "the achievements ladder this table maps is 0 to 4");
+  assert.equal(LEVELS.length, 6, "the achievements ladder this table maps is 0 to 5");
   assert.equal(copilotTeachingLevel(null), "beginner");
-  assert.deepEqual([0, 1, 2, 3, 4].map((level) => copilotTeachingLevel(level)), ["beginner", "beginner", "intermediate", "advanced", "expert"]);
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((level) => copilotTeachingLevel(level)), ["beginner", "beginner", "intermediate", "advanced", "expert", "expert"]);
   assert.deepEqual(COPILOT_TEACHING_THRESHOLDS.map((t) => t.level), [...COPILOT_TEACHING_LEVELS]);
   for (const pinned of COPILOT_TEACHING_LEVELS) {
     assert.equal(copilotTeachingLevel(4, pinned), pinned);

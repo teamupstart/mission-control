@@ -232,7 +232,7 @@ Copilot sends its model provider. None of it reaches telemetry.
 Copilot explains at one of four levels: **Beginner**, **Intermediate**, **Advanced** or **Expert**.
 The header shows the level, and the menu's **Teaching level** pins one or returns to
 **Automatic**, which derives it from your [achievements](achievements.md) level: Newcomer and Solo
-are Beginner, Squad is Intermediate, Fleet is Advanced and Orchestrator is Expert. With achievements
+are Beginner, Squad is Intermediate, Fleet is Advanced, and Orchestrator and Maestro are Expert. With achievements
 off it is Beginner. The level also paces tips: Advanced halves their rate, and Expert hears only
 what is new in this release.
 

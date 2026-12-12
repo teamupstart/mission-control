@@ -8,6 +8,7 @@ import {
   type ResidentRunSummary,
 } from "@shared/residents.ts";
 import { quotedReferenceName, normalizeSpokenName } from "@shared/voice-names.ts";
+import { withoutSystemResidents } from "@shared/residents.ts";
 import { activeReferenceName } from "@shared/voice-practice-names.ts";
 import type { Session, Task } from "@shared/types.ts";
 
@@ -98,7 +99,8 @@ export function residentMarksBySession(
 ): ReadonlyMap<string, ResidentSessionMark> {
   const out = new Map<string, ResidentSessionMark>();
   if (runs.length === 0) return out;
-  const runByTask = new Map(runs.map((run) => [run.taskId, run]));
+  // A system resident (Copilot) has no marker: it is drawn only on the Residents page.
+  const runByTask = new Map(withoutSystemResidents(runs).map((run) => [run.taskId, run]));
   const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
   const firstByTitle = new Map<string, ResidentSessionMark>();
   for (const session of sessions) {

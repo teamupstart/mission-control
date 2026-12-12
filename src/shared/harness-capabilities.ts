@@ -708,6 +708,14 @@ interface HarnessCapabilitiesBase {
   sdkDriverStoppable: boolean;
   /** Measured resident maintenance layers. Claude native threshold failed the 2.1.310 probe. */
   residentCompaction: { betweenIterations: boolean; nativeBackstop: boolean } | null;
+  /**
+   * Whether an Agent SDK launch can be limited to a named list of the harness's own built-in
+   * tools (shell, file edits and the rest), with every other built-in removed from the model.
+   * A system resident (Copilot) runs only on a harness that declares it, because its read-only
+   * boundary covers those tools as well as Mission MCP calls (`residentBuiltinToolsForTask`).
+   * Null for a harness whose native tools cannot be withheld at launch.
+   */
+  builtinToolAllowlist: { mechanism: "sdk-tools-option" } | null;
   /** Matches this entry's key in `HARNESS_CAPABILITIES`. */
   id: AgentType;
   /** Preview flag gating visibility and new dispatches for this harness, or null when generally available. */
@@ -885,6 +893,8 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     },
     clearContext: { command: "/clear" },
     residentCompaction: { betweenIterations: true, nativeBackstop: false },
+    // The Agent SDK `tools` option (`--tools`): a list names every built-in the session keeps.
+    builtinToolAllowlist: { mechanism: "sdk-tools-option" },
     mcp: { cli: "claude", scope: "user", envFlag: "-e", serverName: "mission-control", migration: { kind: "jsonc", homeFile: ".claude.json", key: "mcpServers" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: {
@@ -1098,6 +1108,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // this said while the value was null, a line that would land in the prompt as text.
     clearContext: { command: "/clear" },
     residentCompaction: { betweenIterations: true, nativeBackstop: true },
+    builtinToolAllowlist: null,
     // `codex mcp add <name> --env K=V -- <cmd>`: a different CLI and a different config
     // file from Claude's, which is what `cli` and `envFlag` carry. `scope: null` is the
     // real difference - Codex writes one registration and has no `-s user|project` to
@@ -1264,6 +1275,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // summarises rather than clears). Hookless sessions have no attributable transcript path.
     clearContext: { command: "/new" },
     residentCompaction: null,
+    builtinToolAllowlist: null,
     // Null: pi has no MCP client at all - it extends via in-process TS extensions, not MCP - so
     // the installer says so rather than shelling out to a registration CLI that does not exist.
     mcp: null,
@@ -1336,6 +1348,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // continues in a new process seeded with it (`GeminiSdkSession.compact`). The backstop is
     // Gemini CLI's own compression, `model.compressionThreshold` in the launch's private home.
     residentCompaction: { betweenIterations: true, nativeBackstop: true },
+    builtinToolAllowlist: null,
     // `sdk` is `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over stdio.
     runtimes: ["terminal", "sdk"],
     // `gemini --resume <sessionId>` reopens a saved conversation in a terminal.

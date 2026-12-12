@@ -28,6 +28,14 @@ export function estimateCopilotTokens(text: string): number {
   return Math.ceil(utf8.encode(text).length / COPILOT_BYTES_PER_TOKEN);
 }
 
+/**
+ * The harness built-in tools a system resident keeps: none. Copilot reads Mission Control through
+ * its Mission MCP tools alone (`COPILOT_MISSION_MCP_TOOLS`), so shell, file reads and edits, web
+ * fetches, subagents and skills are removed from the model at launch and on every resume, not
+ * merely denied when called.
+ */
+export const COPILOT_BUILTIN_TOOLS: readonly string[] = [];
+
 /** The code registries the generator can render as a digest section. */
 export const COPILOT_REGISTRIES = ["keyboard", "flags", "settings", "residents", "routes", "docs"] as const;
 export type CopilotRegistry = (typeof COPILOT_REGISTRIES)[number];
@@ -125,4 +133,24 @@ export interface CopilotDocPage {
   page: number;
   pages: number;
   text: string;
+}
+
+/**
+ * `GET /api/copilot/status`: what the daemon's Copilot supervisor is doing, for the Residents
+ * page's Copilot section. See `docs/copilot.md#lifecycle-and-cost`.
+ */
+export interface CopilotStatus {
+  profileId: string;
+  enabled: boolean;
+  /** The live run, or null while none is. */
+  runId: string | null;
+  /** Consecutive failed launch attempts. */
+  failures: number;
+  /** Why relaunching stopped after the third consecutive failure, or null while it continues. */
+  stoppedReason: string | null;
+  stoppedAt: number | null;
+  /** When the next relaunch or retry is due, or null when none is scheduled. */
+  nextAttemptAt: number | null;
+  /** Set while a flag-off completion or a restart on new settings waits for Copilot to be idle. */
+  waitingForIdle: "complete" | "restart" | null;
 }

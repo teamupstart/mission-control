@@ -189,10 +189,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `copilot` off.
   // Session-scoped skills Phase 4 adds `globalInstall` and `delivery` (null with the preview off)
   // to GET /api/skills's body (no new route).
+  // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
+  // Repository field resolves to, for the editor's hint (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 588);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "9614d4bfde74b3ade1a52dd7159eeb0eeb1e117c539357477a053e9903100441");
+    "7fcdd5c3f1ede503c7e7e88ffebe54fd914e8db3ecfdac0fedd678511c2aa935");
 });
 
 function sourceFiles(dir: string): string[] {

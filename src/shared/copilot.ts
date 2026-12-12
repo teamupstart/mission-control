@@ -293,7 +293,7 @@ const stamp = z.number().int().nonnegative();
 const LessonIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/);
 
 /** A lesson Copilot taught, and whether it landed. */
-export const CopilotLessonSchema = z.object({
+export const CopilotLessonSchema = z.looseObject({
   id: LessonIdSchema,
   topic: z.string().min(1).max(COPILOT_TOPIC_CHARS),
   state: z.enum(["taught", "learned", "dismissed"]),
@@ -311,7 +311,7 @@ export type CopilotLesson = z.infer<typeof CopilotLessonSchema>;
  * One tip rule's latest tip. `pending` is waiting in the console; `shown` was seen (Show me,
  * Not now, or a later tip took its place); `learned` and `dismissed` are never raised again.
  */
-export const CopilotTipSchema = z.object({
+export const CopilotTipSchema = z.looseObject({
   ruleId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
   state: z.enum(["pending", "shown", "learned", "dismissed"]),
   raisedAt: stamp,
@@ -326,7 +326,7 @@ export const CopilotTipSchema = z.object({
 });
 export type CopilotTip = z.infer<typeof CopilotTipSchema>;
 
-export const CopilotFeatureUseRecordSchema = z.object({ firstAt: stamp, lastAt: stamp, count: z.number().int().positive() });
+export const CopilotFeatureUseRecordSchema = z.looseObject({ firstAt: stamp, lastAt: stamp, count: z.number().int().positive() });
 export type CopilotFeatureUseRecord = z.infer<typeof CopilotFeatureUseRecordSchema>;
 
 const PreferenceKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);

@@ -102,7 +102,10 @@ export function writeCopilotLearner(learner: CopilotLearner, profileId = PROFILE
   // Exclusive and no-follow: a name planted in the folder is never written through.
   const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    writeSync(fd, text);
+    // A short write must never be renamed over the record: write every byte before the sync.
+    const bytes = Buffer.from(text);
+    let written = 0;
+    while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
     fsyncSync(fd);
   } catch (error) {
     closeSync(fd);

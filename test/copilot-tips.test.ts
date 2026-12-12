@@ -209,6 +209,10 @@ test("landing: a counter seen after teaching, within 14 days, moves the lesson o
   };
   assert.equal(withLandedLessons(withFeatureUse(lesson, "task-queued", T0 + DAY), T0 + DAY)!.lessons[0]!.state, "learned");
   assert.equal(withLandedLessons(withFeatureUse(lesson, "task-queued", T0 + 20 * DAY), T0 + 20 * DAY), null);
+  // Offered again on day 16: a use within 14 days of that second offer lands it.
+  const reoffered = { ...lesson, lessons: [{ ...lesson.lessons[0]!, offeredAgainAt: T0 + 16 * DAY }] };
+  assert.equal(withLandedLessons(withFeatureUse(reoffered, "task-queued", T0 + 20 * DAY), T0 + 20 * DAY)!.lessons[0]!.state, "learned");
+  assert.equal(withLandedLessons(withFeatureUse(reoffered, "task-queued", T0 + 31 * DAY), T0 + 31 * DAY), null);
 });
 
 test("pendingCopilotTip carries the rule's question and the tip's own text", () => {

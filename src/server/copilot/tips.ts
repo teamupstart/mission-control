@@ -238,7 +238,9 @@ export function withLandedLessons(learner: CopilotLearner, now: number): Copilot
     return { ...tip, state: "learned" as const, learnedAt: now };
   });
   const lessons = learner.lessons.map((lesson) => {
-    if (lesson.state !== "taught" || !landed(lesson.feature, lesson.taughtAt)) return lesson;
+    // A lesson offered again lands within 14 days of either offer.
+    if (lesson.state !== "taught") return lesson;
+    if (!landed(lesson.feature, lesson.taughtAt) && !(lesson.offeredAgainAt !== null && landed(lesson.feature, lesson.offeredAgainAt))) return lesson;
     changed = true;
     return { ...lesson, state: "learned" as const, updatedAt: now };
   });

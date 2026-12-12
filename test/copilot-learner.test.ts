@@ -85,6 +85,11 @@ test("the writer validates, writes atomically with no temporary left behind, and
   assert.equal(read.exists, true);
   assert.deepEqual(read.learner.preferences, { "answer-length": "short" });
   assert.deepEqual((read.learner as Record<string, unknown>).futureField, { kept: true }, "unknown fields survive a write");
+  // Nested records keep a newer build's fields too.
+  const nested = { ...emptyCopilotLearner(T0), featuresUsed: { "palette-opened": { firstAt: T0, lastAt: T0, count: 1, source: "window" } } };
+  writeCopilotLearner(nested);
+  assert.equal((readCopilotLearner(T0).learner.featuresUsed["palette-opened"] as Record<string, unknown>).source, "window");
+  writeCopilotLearner(learner);
   assert.deepEqual(readdirSync(dirname(copilotLearnerPath())).filter((name) => name.endsWith(".tmp")), []);
   assert.throws(() => writeCopilotLearner({ ...emptyCopilotLearner(T0), preferences: { "Bad Key": "x" } }), "an invalid record is never written");
   assert.deepEqual(readCopilotLearner(T0).learner.preferences, { "answer-length": "short" });
@@ -124,6 +129,15 @@ test("a new record is seeded from the daemon's records, so an experienced person
   assert.equal(learner.featuresUsed["task-dispatched"]?.count, 1);
   assert.equal(learner.featuresUsed["task-queued"]?.count, 1);
   assert.notEqual(h.tips.at(-1)?.ruleId, "first-dispatch");
+});
+
+test("a dispatch queued before the first evaluation is counted once, by the seed; a dashboard use still counts", () => {
+  const h = harness({ tasks: [mkTask({ id: "early", status: "running", createdAt: T0 - 60_000 })] });
+  h.memory.noteUses(["task-dispatched", "palette-opened"], T0 - 60_000);
+  h.memory.evaluate();
+  const learner = readCopilotLearner(h.now()).learner;
+  assert.equal(learner.featuresUsed["task-dispatched"]?.count, 1);
+  assert.equal(learner.featuresUsed["palette-opened"]?.count, 1);
 });
 
 test("first-dispatch is raised and announced once, lands when a task is dispatched, and is never raised again", () => {

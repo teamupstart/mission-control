@@ -54,6 +54,8 @@ const COMPOSER_PLACEHOLDER = "Ask Copilot…";
 const STATUS_POLL_MS = 2_000;
 /** How many frames an open waits for the composer to mount before giving up on it. */
 const FOCUS_FRAMES = 60;
+/** How long after a focus request the body swapping its composer still carries the caret over. */
+const FOCUS_SWAP_MS = 5_000;
 /** Peek's bar, which the page reserves below its content. */
 const PEEK_HEIGHT_PX = 44;
 const STATIC_WINDOW_WIDTH = 1400;
@@ -261,9 +263,11 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   // only a new request moves the caret, and a re-render must not steal it back.
   const focusComposerRef = useRef(focusComposer);
   focusComposerRef.current = focusComposer;
+  const lastFocusRequestAt = useRef(0);
   const focusSoon = useCallback((report?: ComposerFocusReport): (() => void) => {
     // A request to type returns to the conversation, whose composer the attempts below wait for.
     setPane("conversation");
+    lastFocusRequestAt.current = Date.now();
     let frames = 0;
     let handle = 0;
     const attempt = (): void => {
@@ -282,6 +286,15 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
     if (local.focusNonce === 0) return;
     return focusSoon();
   }, [local.focusNonce, focusSoon]);
+  // Until the conversation is read the body draws the transcript's box, then swaps to the
+  // greeting's when there is none yet. A caret a request just placed in the box that left goes to
+  // the box that replaced it; focus anywhere else is left alone.
+  useEffect(() => {
+    if (Date.now() - lastFocusRequestAt.current > FOCUS_SWAP_MS) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active !== regionRef.current) return;
+    focusComposerRef.current();
+  }, [firstRun]);
   // A voice "focus Copilot" lands through the shared composer-focus request, with its report.
   useComposerFocusRequest(session?.id ?? "", (report) => {
     focusSoon(report);

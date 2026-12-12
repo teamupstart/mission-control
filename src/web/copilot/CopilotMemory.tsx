@@ -50,6 +50,10 @@ export function CopilotTipCard({ tip, canAsk, onAsk }: {
   onAsk: (question: string) => Promise<boolean> | void;
 }): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
+  // The tip whose question Copilot already has: a retry after a failed acknowledgement only
+  // acknowledges, so the question is never sent twice.
+  const identity = `${tip.ruleId}:${tip.raisedAt}`;
+  const [asked, setAsked] = useState<string | null>(null);
   const act = (action: "show" | "hide" | "dismiss") => {
     setError(null);
     copilotTipAction(tip.ruleId, action).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Copilot did not take that."));
@@ -64,7 +68,12 @@ export function CopilotTipCard({ tip, canAsk, onAsk }: {
             className="btn"
             disabled={!canAsk}
             onClick={() => {
-              void Promise.resolve(onAsk(tip.question)).then((sent) => { if (sent !== false) act("show"); });
+              if (asked === identity) { act("show"); return; }
+              void Promise.resolve(onAsk(tip.question)).then((sent) => {
+                if (sent === false) return;
+                setAsked(identity);
+                act("show");
+              });
             }}
           >
             Show me
@@ -131,15 +140,16 @@ export function CopilotMemoryView({ view, loadError = null, onChanged, onBack }:
           <p>Copilot's learner record could not be read, so Copilot treats it as empty. Reset clears it.</p>
         </div>
       )}
-      {view === null && loadError !== null ? (
+      {loadError !== null && (
         <div className="copilot-memory-repair" role="alert">
-          <p className="copilot-state-title">Copilot's memory could not be read</p>
+          <p className="copilot-state-title">{view === null ? "Copilot's memory could not be read" : "Copilot's memory could not be refreshed"}</p>
           <p>{loadError}</p>
           <Tooltip label="Read Copilot's memory again">
             <button type="button" className="btn btn-ghost" onClick={onChanged}>Try again</button>
           </Tooltip>
         </div>
-      ) : view === null ? <p role="status">Loading…</p> : (
+      )}
+      {view === null ? (loadError === null && <p role="status">Loading…</p>) : (
         <>
           <MemoryGroup title="Lessons" empty="Copilot hasn't taught you anything yet.">
             {learner!.lessons.map((lesson) => (

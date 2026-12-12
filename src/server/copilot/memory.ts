@@ -219,17 +219,23 @@ export class CopilotMemory {
     const live = this.deps.read();
     const level = copilotTeachingLevel(live.achievementsLevel, live.settings.teachingLevel);
     let result: CopilotLearnerUpdate;
+    let seeded = false;
     try {
       result = this.update((learner) => {
         let next = learner;
-        for (const use of uses) next = withFeatureUse(next, use.feature, use.at);
+        // A new record's seed already counts what the daemon's records show, so a queued use of
+        // one of those features would count twice; a dashboard-only use is not in the seed.
+        for (const use of uses) {
+          if (seeded && SEEDED_FEATURES.has(use.feature)) continue;
+          next = withFeatureUse(next, use.feature, use.at);
+        }
         next = this.withPreviewFlagsSeen(next, now);
         next = withLandedLessons(next, now) ?? next;
         next = withStalePendingRetired(next, this.records(next, now), !live.settings.tips.enabled || !live.loopEnabled) ?? next;
         const rule = nextCopilotTip(this.records(next, now), next, live.settings, level, live.loopEnabled);
         if (rule) next = withRaisedTip(next, rule, now);
         return next === learner ? null : next;
-      }, now);
+      }, now, () => { seeded = true; });
     } catch (error) {
       console.error("[copilot] the tip engine could not update the learner record:", error);
       return;
@@ -271,8 +277,8 @@ export class CopilotMemory {
   }
 
   /** A change through the one writer, seeded from the daemon's records when the record is new. */
-  private update(mutate: (learner: CopilotLearner) => CopilotLearner | null, now = this.now()): CopilotLearnerUpdate {
-    return updateCopilotLearner(mutate, { now, seed: (empty) => this.seed(empty, now) });
+  private update(mutate: (learner: CopilotLearner) => CopilotLearner | null, now = this.now(), onSeed?: () => void): CopilotLearnerUpdate {
+    return updateCopilotLearner(mutate, { now, seed: (empty) => { onSeed?.(); return this.seed(empty, now); } });
   }
 
   /**
@@ -481,6 +487,11 @@ function replaceTip(learner: CopilotLearner, tip: CopilotLearner["tips"][number]
 function replaceLesson(learner: CopilotLearner, lesson: CopilotLearner["lessons"][number]): CopilotLearner {
   return { ...learner, lessons: learner.lessons.map((candidate) => candidate.id === lesson.id ? lesson : candidate) };
 }
+
+/** The features a new record's seed counts from the daemon's records (`seed`). */
+const SEEDED_FEATURES: ReadonlySet<CopilotFeature> = new Set<CopilotFeature>([
+  "task-dispatched", "task-queued", "scout-run", "workflow-bound", "call-sign-set", "resident-launched", "voice-enabled",
+]);
 
 /** Pull requests merged from tasks with no Workflow armed. A read failure counts none. */
 function prsShippedWithoutWorkflow(): number {

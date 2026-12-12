@@ -276,4 +276,10 @@ test("a failed memory read says so and offers Try again, instead of loading fore
   assert.doesNotMatch(failed, /Loading…/);
   const loading = renderToStaticMarkup(createElement(CopilotMemoryView, { view: null, onChanged: () => {}, onBack: () => {} }));
   assert.match(loading, /Loading…/);
+  // A failed refresh shows beside the memory already read, with Try again.
+  const cached = { status: "ok", learner: { lessons: [], tips: [], preferences: {}, featuresUsed: {} } } as unknown as Parameters<typeof CopilotMemoryView>[0]["view"];
+  const stale = renderToStaticMarkup(createElement(CopilotMemoryView, { view: cached, loadError: "network down", onChanged: () => {}, onBack: () => {} }));
+  assert.match(stale, /could not be refreshed/);
+  assert.match(stale, /Try again/);
+  assert.match(stale, /Lessons/);
 });

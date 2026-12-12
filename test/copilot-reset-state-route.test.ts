@@ -31,7 +31,7 @@ seedResidentRun("task-copilot");
 const { getResidentProfile } = await import("../src/server/residents/store.ts");
 for (const id of ["builtin:copilot", "builtin:agent-shepherd"]) registry.upsertResidentProfile(getResidentProfile(id)!);
 
-function harness(result: { ok: true } | { ok: false; error: string } = { ok: true }, enabled = true) {
+function harness(result: { ok: true } | { ok: false; error: string } = { ok: true }, enabled = true, resetSucceeds = false) {
   const restarts: Array<{ id: string; reason: string; options: unknown }> = [];
   const resets: string[] = [];
   let cleared = 0;
@@ -40,7 +40,7 @@ function harness(result: { ok: true } | { ok: false; error: string } = { ok: tru
     status: () => ({ enabled }),
   } as unknown as CopilotSupervisor;
   const residents = {
-    resetState: async (id: string) => { resets.push(id); throw new Error("A resident's state cannot be reset while it runs"); },
+    resetState: async (id: string) => { resets.push(id); if (!resetSucceeds) throw new Error("A resident's state cannot be reset while it runs"); },
   } as unknown as ResidentManager;
   const copilotMemory = { cleared: () => { cleared += 1; } } as unknown as CopilotMemory;
   const app = buildApp({
@@ -106,9 +106,11 @@ test("a stopped Copilot (no live run, still on) is reset through the supervisor,
   assert.deepEqual(h.resets, []);
 });
 
-test("with Copilot off and no live run, its reset only clears the state", async () => {
-  const h = harness({ ok: true }, false);
-  await h.reset("builtin:copilot");
+test("with Copilot off and no live run, its reset only clears the state, and the memory hears of it", async () => {
+  const h = harness({ ok: true }, false, true);
+  const res = await h.reset("builtin:copilot");
+  assert.equal(res.status, 200);
   assert.deepEqual(h.restarts, []);
   assert.deepEqual(h.resets, ["builtin:copilot"]);
+  assert.equal(h.cleared(), 1);
 });

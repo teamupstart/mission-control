@@ -189,7 +189,7 @@ import {
   reduceHookSubagents,
   type HookSubagentState,
 } from "./harness/hook-subagents.ts";
-import type { HookSpec } from "./harness/types.ts";
+import type { HookSpec, SdkTurnFailure } from "./harness/types.ts";
 // Who typed a given user turn, reserved at delivery by every non-human sender. Read here so
 // a packet this daemon typed is never captured as the human's Goal - see
 // `isDaemonAuthoredPrompt`. The CONSUMING reader: one delivery buys one suppression, so the
@@ -454,11 +454,20 @@ export interface SessionCompacted {
   sessionId: string;
 }
 
+/** A driver-run session's turn ended. See `Registry.onDriverTurnDone`. */
+export interface DriverTurnDone {
+  sessionId: string;
+  /** Why the provider ended it early, or null for an ordinary end. */
+  failure: SdkTurnFailure | null;
+}
+
 /** One pending turn's bytes positively reached the agent. See `Registry.onTurnDelivered`. */
 export interface TurnDelivered {
   sessionId: string;
   /** The `pending_turns` row id returned by `submit()`. */
   turnId: string;
+  /** The operator's own words, when a person wrote the turn rather than the daemon. */
+  humanText?: string;
   deliveredAt: number;
   /** For a spoken message, the work-cycle generation observed at handoff. */
   spoken?: { generation: number };
@@ -2865,6 +2874,17 @@ export class Registry extends EventEmitter {
     return () => this.off("session_compacted", fn);
   }
 
+  /**
+   * A driver-run session's turn ended, with the failure its provider reported, if any. Internal,
+   * like `onCompacted`: a resident's model fallback relaunches on an `exhausted` one, and an
+   * ordinary end tells it the last human message was answered (`src/server/residents/fallback.ts`).
+   * Listeners must not throw.
+   */
+  onDriverTurnDone(fn: (e: DriverTurnDone) => void): () => void {
+    this.on("driver_turn_done", fn);
+    return () => this.off("driver_turn_done", fn);
+  }
+
   /** Internal Inspector-to-workflow wakeup. This is deliberately not browser SSE. */
   onInspectionUpdated(fn: (e: InspectionUpdated) => void): () => void {
     this.on("inspection_updated", fn);
@@ -4338,6 +4358,9 @@ export class Registry extends EventEmitter {
           this.applyWorkCycleOnly(s, "turn_completed", now, now);
         }
         this.recordDriverTurnUsage(s, evt.usage, now, evt.usageSnapshot);
+        // After the idle transition above, so a listener that relaunches the session's work
+        // elsewhere reads it idle. Nothing else changes: an exhausted turn ends like any other.
+        this.emit("driver_turn_done", { sessionId: id, failure: evt.failure ?? null } satisfies DriverTurnDone);
         return;
       case "rate_limits":
         this.recordRateLimits(evt.rateLimits);

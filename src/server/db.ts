@@ -463,7 +463,13 @@ let checkpointer: WalCheckpointer | undefined;
 // 133: `sdk_sessions.ended_unexpectedly_at`, when a session's runtime went away without anybody
 //      asking, and its one-time backfill for resident episodes an older build left recoverable
 //      while their task still runs. Added and backfilled in one transaction.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 133;
+// 134: resident model fallback (`resident-model-fallback`): `resident_runs.execution_slot`, which
+//      of its profile's executions a run launched on (`primary` or `fallback`), and the nullable
+//      `resident_runs.fallback_reason` saying why it is on its fallback, and the nullable
+//      `resident_runs.usage_exhausted_at` (epoch ms) when a fallback run's primary reported its
+//      usage limit, which holds its return. Every existing run reads as `primary`, with neither.
+//      No backfill.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 134;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4709,6 +4715,25 @@ function migrate(d: DatabaseSync): void {
   // the standing task after. Zero on every existing run, which owes nothing until it compacts.
   addColumn(d, "resident_runs", "compaction_epoch", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "resident_runs", "reanchored_epoch", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 134: which execution a run launched on, and why it is its fallback. Every run before
+  // the model fallback existed launched on its primary. Then when the primary reported its usage
+  // limit, for a run that moved to its fallback because of it, which holds the return while no
+  // usage reading newer than it says the window has reset. One commit for the three, not one each
+  // (`test/db-schema-commits.test.ts`).
+  if (!hasColumn(d, "resident_runs", "usage_exhausted_at")) {
+    d.exec("BEGIN IMMEDIATE;");
+    try {
+      addColumn(d, "resident_runs", "execution_slot", "TEXT NOT NULL DEFAULT 'primary'");
+      addColumn(d, "resident_runs", "fallback_reason", "TEXT");
+      addColumn(d, "resident_runs", "usage_exhausted_at", "INTEGER");
+      d.exec("COMMIT;");
+    } catch (error) {
+      try {
+        d.exec("ROLLBACK;");
+      } catch {}
+      throw error;
+    }
+  }
   // A wake's exact text when it restated the standing task, and the compaction it restated
   // after. NULL on every other wake, whose text is still its marker and the loop prompt.
   addColumn(d, "resident_iterations", "wake_text", "TEXT");

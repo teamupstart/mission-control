@@ -78,7 +78,11 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(instructions).toBeDisabled();
   await expect(instructions).toHaveValue("");
   await expect(shipped.getByRole("checkbox", { name: /Control other sessions/ })).toBeChecked();
-  await expect(shipped.getByLabel("Spend per 24 hours (USD)", { exact: true })).toHaveValue("40");
+  // Sidekick ships on call: it wakes only when spoken to, so no loop prompt or guardrails show.
+  await expect(shipped.getByRole("radio", { name: /^Wakes only when I talk to it/ })).toBeChecked();
+  await expect(shipped.getByRole("radio", { name: /^Wakes only when I talk to it/ })).toBeDisabled();
+  await expect(shipped.getByLabel("Spend per 24 hours (USD)", { exact: true })).toHaveCount(0);
+  await expect(shipped.getByRole("region", { name: "Compaction" })).toBeVisible();
   await capture(page.locator("main.residents-page"), "01-sidekick-read-only");
 
   // The daemon refuses the archive the editor does not offer.
@@ -124,6 +128,9 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(draftPersona).toBeEnabled();
   await expect(draftPersona).toHaveValue(PERSONA_ID);
   await expect(draftPersona.getByRole("option", { name: PERSONA_LABEL })).toHaveCount(1);
+  // The copy carries Sidekick's mode: on call, and the operator may switch it to a loop.
+  await expect(draft.getByRole("radio", { name: /^Wakes only when I talk to it/ })).toBeChecked();
+  await expect(draft.getByRole("radio", { name: /^Keeps working on a loop/ })).toBeEnabled();
   const draftInstructions = draft.getByLabel("Profile instructions");
   await expect(draftInstructions).toBeEnabled();
   await expect(draftInstructions).toHaveValue("");
@@ -207,7 +214,7 @@ test("an operator Persona that already held the name Sidekick leaves the built-i
 });
 
 test("a custom Project Manager profile stays listed and editable beside Sidekick", async ({ dashboard: page, daemon }) => {
-  await api(daemon, "/api/residents/profiles", { settings: {
+  await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Project Manager", description: "My own planning resident" },
     instructions: { markdown: "Plan my week." },
   } });
@@ -270,6 +277,10 @@ test("a launched Sidekick runs on its pinned revision and its reference name rea
   const detail = page.locator(".console-detail");
   // The run pinned the Sidekick Persona: the resident band names it beside the revision.
   await expect(page.getByRole("group", { name: `Resident ${BUILTIN}` })).toContainText(`${BUILTIN} · revision 1`);
+  // A new Sidekick launch is on call: its band wears the chip and offers Talk to it.
+  const band = page.getByRole("group", { name: `Resident ${BUILTIN}` });
+  await expect(band.getByLabel("Mode: Wakes only when I talk to it")).toHaveText("on call");
+  await expect(band.getByRole("button", { name: "Talk to it" })).toBeVisible();
   const launched = withDaemonDb(daemon, (db) => db.prepare(
     "SELECT persona_snapshot FROM resident_runs WHERE profile_id = 'builtin:sidekick' AND ended_at IS NULL",
   ).get()) as { persona_snapshot: string } | undefined;

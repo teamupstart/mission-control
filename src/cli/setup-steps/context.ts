@@ -21,6 +21,13 @@ export interface SetupDeps {
   /** The user's home directory, for `claude` detection. */
   home: string;
   /**
+   * Set when Claude loads the mod with `claude --plugin-dir` from this folder instead of an install
+   * (`MISSION_MOD_PLUGIN_DIR`, which `npm run dev:headless-mode` sets). The mod step then checks the
+   * folder and installs nothing, and doctor checks the folder in place of the installed mod, so the
+   * operator's own user-scope install is left as it is.
+   */
+  devPluginDir?: string;
+  /**
    * When present, what one `mctl setup` run has already established is kept here and shared by its
    * steps, so the closing doctor step does not ask the daemon or `claude` the same question again:
    * the first `/api/health` reading, the `mod-calls` verdict on the bytes that were published, and
@@ -31,7 +38,7 @@ export interface SetupDeps {
   runCache?: {
     reading?: Promise<import("./checks.ts").HealthReading>;
     modCalls?: import("./types.ts").DoctorCheck;
-    installed?: { mod: import("./checks.ts").InstalledMod | null };
+    installed?: import("./checks.ts").InstalledListing;
   };
 }
 
@@ -50,6 +57,7 @@ export function defaultModSource(env: Readonly<Record<string, string | undefined
 export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
   const env = partial.env ?? process.env;
   const home = partial.home ?? env.HOME ?? homedir();
+  const devPluginDir = partial.devPluginDir ?? (env.MISSION_MOD_PLUGIN_DIR?.trim() || undefined);
   return {
     env,
     exec: partial.exec ?? realExec,
@@ -57,6 +65,7 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
     home,
     stateDir: partial.stateDir ?? resolveStateDir(env, home),
     modSource: partial.modSource ?? defaultModSource(env),
+    ...(devPluginDir ? { devPluginDir } : {}),
     ...(partial.runCache ? { runCache: partial.runCache } : {}),
     ...(partial.modsProbe ? { modsProbe: partial.modsProbe } : {}),
   };

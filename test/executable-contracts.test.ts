@@ -160,6 +160,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/util/exec.ts": [
     { operation: "execFile", command: "resolved", contract: "locator-result", reason: "shared locator-backed execution primitive" },
   ],
+  "src/server/voice-practice/agent.ts": [
+    { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "the scripted practice agent starts Mission Control's MCP server from the absolute Node or Electron runtime the daemon recorded in its MCP descriptor" },
+  ],
   "src/server/voice/macos-supervisor.ts": [
     { operation: "execFileSync", command: "command", contract: "fixed-os-utility", reason: "Only the macOS process table can establish that no listener executable remains during recovery." },
   ],
@@ -188,6 +191,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   ],
   "src/server/workflows/persona-workload/git.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved Git reads closed argv against a verified sparse view through a private bare wrapper" },
+  ],
+  "src/server/workflows/persona-workload/node-runtime.ts": [
+    { operation: "execFile", command: "runtime.command", contract: "current-runtime", reason: "the repository reviewer starts Mission Control's own runtime once, with only the confined PATH and its run-as-Node variable, before leasing a checkout" },
   ],
   "src/server/workflows/persona-workload/providers.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved provider CLI verifies its build and isolated MCP inventory before one SDK workload" },

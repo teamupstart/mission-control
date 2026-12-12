@@ -1,7 +1,6 @@
 import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
 import { existsSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Session, ToolCall, TranscriptAdvisor, TranscriptMessage } from "@shared/types.ts";
 import type { EmitReplyRecord, TranscriptSpec } from "../types.ts";
@@ -9,6 +8,7 @@ import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import { readRange } from "../../util/file-tail.ts";
 import { conversationText } from "./scaffolding.ts";
 import { claudePassiveRead } from "./meta.ts";
+import { CLAUDE_PROJECTS_DIR, claudeProjectDir } from "./project-dir.ts";
 
 // Claude Code's session transcript: where it lives, and what one of its records means.
 //
@@ -20,9 +20,6 @@ import { claudePassiveRead } from "./meta.ts";
 
 const NL = 0x0a; // "\n"
 
-/** Root of Claude's per-project transcript store. */
-const PROJECTS_DIR = join(homedir(), ".claude", "projects");
-
 /**
  * Resolve a session's transcript file.
  *
@@ -30,8 +27,7 @@ const PROJECTS_DIR = join(homedir(), ".claude", "projects");
  * hook - the exact file, no derivation, immune to how Claude encodes project
  * dirs and to compaction/resume/rename. As a fallback for a session whose hook
  * predates transcript reporting, we reconstruct Claude's documented layout:
- * the project dir is the cwd with every `/` and `.` replaced by `-`, and the
- * file is named by the session id.
+ * the project dir is `claudeProjectDir(cwd)`, and the file is named by the session id.
  *
  * Returns null when neither locates a file (no hook yet, or a session with no id or cwd
  * to derive from). It no longer checks the agent: this function is only reachable
@@ -42,14 +38,14 @@ const PROJECTS_DIR = join(homedir(), ".claude", "projects");
  */
 export function resolveTranscriptPath(
   session: Pick<Session, "cwd" | "agentSessionId" | "transcriptPath">,
-  projectsDir: string = PROJECTS_DIR,
+  projectsDir: string = CLAUDE_PROJECTS_DIR,
 ): string | null {
   if (session.transcriptPath && existsSync(session.transcriptPath)) return session.transcriptPath;
   if (!session.agentSessionId || !session.cwd) return null;
-  // Current Claude escapes underscores and spaces too. Retain the older spelling for
-  // conversations written by older installations.
-  for (const encoded of new Set([session.cwd.replace(/[^a-zA-Z0-9-]/g, "-"), session.cwd.replace(/[/.]/g, "-")])) {
-    const derived = join(projectsDir, encoded, `${session.agentSessionId}.jsonl`);
+  // Current Claude escapes underscores and spaces too (`claudeProjectDir`). Retain the older
+  // spelling for conversations written by older installations.
+  for (const dir of new Set([claudeProjectDir(session.cwd, projectsDir), join(projectsDir, session.cwd.replace(/[/.]/g, "-"))])) {
+    const derived = join(dir, `${session.agentSessionId}.jsonl`);
     if (existsSync(derived)) return derived;
   }
   return null;
@@ -188,7 +184,29 @@ function claudeIdentity(rec: Record<string, unknown>, role: string, text: string
   return { id, ts: Number.isNaN(ts) ? 0 : ts };
 }
 
+/**
+ * A record the CLI writes into the parent chain on its own behalf: a hook result, a reminder,
+ * an environment or tool-listing attachment, a meta record, a system note. None is anyone's
+ * input, but the next record names it as its parent, so dropping it would cut the chain that
+ * attributes a written final to its request. A `queued_command` attachment is the one
+ * attachment that can carry someone's words; it is decoded as a message or left out.
+ */
+function claudeScaffoldLink(o: unknown): { id: string; parentId: string | null } | null {
+  if (!o || typeof o !== "object") return null;
+  const rec = o as Record<string, unknown>;
+  if (rec.isSidechain || rec.parent_tool_use_id || typeof rec.uuid !== "string" || !rec.uuid) return null;
+  if (typeof rec.parentUuid !== "string" && rec.parentUuid !== null) return null;
+  const attachment = rec.type === "attachment" && (rec.attachment as { type?: unknown } | undefined)?.type !== "queued_command";
+  const meta = rec.isMeta === true && (rec.type === "user" || rec.type === "assistant");
+  return attachment || meta || rec.type === "system" ? { id: rec.uuid, parentId: rec.parentUuid } : null;
+}
+
 function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
+  const scaffold = claudeScaffoldLink(o);
+  if (scaffold) {
+    emit({ kind: "link", ...scaffold });
+    return;
+  }
   const record = decodeClaudeRecord(o);
   if (!record) return;
   const { id, role, text, parentId, final, takenMidTurn } = record;

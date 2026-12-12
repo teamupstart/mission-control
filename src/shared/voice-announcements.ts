@@ -8,9 +8,18 @@
 
 import { z } from "zod";
 import { VOICE_SPEECH_NEURAL_VOICES } from "./voice-models.ts";
+import { normalizeSpokenName, residentSpokenNameKey, type SpokenName } from "./voice-names.ts";
+import type { SpokenAnswerLevel } from "./voice.ts";
 
 /** The preview flag. Off by default; it also needs `voice` and Speak replies aloud. */
 export const VOICE_SPOKEN_REPLIES_FLAG = "voice-spoken-replies" as const;
+
+/**
+ * Spoken answer length (`voice-answer-length` preview), Phase 3 of
+ * `docs/plans/spoken-replies-inbox-and-answer-length/phased-plan.md`. Off by default; effective
+ * only while `voice` and `voice-spoken-replies` are on. Independent of `voice-inbox-replies`.
+ */
+export const VOICE_ANSWER_LENGTH_FLAG = "voice-answer-length" as const;
 
 /** The ten built-in Supertonic 3 voices a speaker can be assigned, in catalog order. */
 export const SPEAKER_VOICE_IDS = VOICE_SPEECH_NEURAL_VOICES.map(voice => voice.id) as readonly string[];
@@ -89,6 +98,103 @@ export function boundedSpokenLine(text: string): string | null {
   return line;
 }
 
+// ---- spoken answer length (`voice-answer-length`) ----
+
+/**
+ * The budget of each answer length. Brief is today's `SPOKEN_LINE_LIMITS`; Detailed and Extended
+ * are the longer answers an agent writes for listening, spoken in parts, one sentence at a time.
+ */
+export const SPOKEN_LENGTH_BUDGETS: Record<SpokenAnswerLevel, { sentences: number; words: number }> = {
+  brief: SPOKEN_LINE_LIMITS,
+  detailed: { sentences: 5, words: 90 },
+  extended: { sentences: 10, words: 160 },
+};
+
+const SENTENCE_END = /[.!?]+["'”’»)\]}]*(?=\s|$)/gu;
+// Words whose closing full stop never ends a sentence: "e.g. CI" is one sentence, as is "Dr. Lee".
+const ABBREVIATIONS = new Set(["e.g", "i.e", "etc", "vs", "mr", "mrs", "ms", "dr"]);
+// A single initial ("J. Smith") or an initialism written with stops ("the U.S. team").
+const INITIALS = /^(?:\p{Lu}\.)*\p{Lu}$/u;
+
+/**
+ * The sentences of a spoken line, in order, with whitespace collapsed. Abbreviation-aware: a full
+ * stop after "e.g.", "i.e.", "etc.", "vs.", a title such as "Dr.", or a single initial does not end a
+ * sentence, and neither does a dot between digits ("v2.3", "1.5"). Used for every level only while
+ * `voice-answer-length` is on; with it off the Brief counter (`spokenSentences`) is unchanged.
+ */
+export function spokenSentenceList(text: string): string[] {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const sentences: string[] = [];
+  let start = 0;
+  for (const match of line.matchAll(SENTENCE_END)) {
+    if (match[0].startsWith(".") && !match[0].startsWith("..")) {
+      const word = /(?:^|[\s("'“‘])([\p{L}.]+)$/u.exec(line.slice(start, match.index))?.[1];
+      if (word && (ABBREVIATIONS.has(word.toLowerCase()) || INITIALS.test(word))) continue;
+    }
+    const end = match.index + match[0].length;
+    const sentence = line.slice(start, end).trim();
+    if (sentence) sentences.push(sentence);
+    start = end;
+  }
+  const rest = line.slice(start).trim();
+  if (rest) sentences.push(rest);
+  return sentences;
+}
+
+/** The whole line within the level's budget, counted with `spokenSentenceList`, or null. Never cropped. */
+export function boundedSpokenAnswer(text: string, level: SpokenAnswerLevel): string | null {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const budget = SPOKEN_LENGTH_BUDGETS[level];
+  if (!line || spokenWords(line) > budget.words || spokenSentenceList(line).length > budget.sentences) return null;
+  return line;
+}
+
+/**
+ * Plain-speech spellings of the symbols an agent's spoken answer commonly carries, applied while
+ * `voice-answer-length` is on before the sensitive checks run on each sentence: "PR #2075" is said
+ * "PR number 2075", a dash between words is a pause, "40%" is "40 percent", an ellipsis is a full
+ * stop, "pass/fail" is "pass or fail" and "R&D" is "R and D". Paths, links, code, credentials and long
+ * digit runs are left as they are, so they still fail the checks.
+ *
+ * A rule rewrites only where the spoken form keeps the meaning; anywhere else the symbol stays and
+ * the sentence fails safe, so the answer falls back to the takeaway. A dash between numbers is a
+ * range ("10–20 seconds"), never a pause. A slash is read as "or" only in a recognized pair of
+ * alternatives (`SLASH_ALTERNATIVES`): "CI/CD" and "TCP/IP" are names and "docs/readme" is a path,
+ * so they stay as written.
+ */
+/** The slash pairs read as alternatives ("pass/fail" is "pass or fail"), in either order, any case. */
+const SLASH_ALTERNATIVES = new Set([
+  "and/or", "either/or", "pass/fail", "yes/no", "on/off", "true/false", "read/write", "start/stop", "open/closed",
+  "enable/disable", "enabled/disabled", "success/failure", "input/output", "before/after", "push/pull", "up/down",
+  "in/out", "his/her", "he/she", "win/loss",
+].flatMap(pair => [pair, pair.split("/").reverse().join("/")]));
+
+export function normalizeSpokenSymbols(text: string): string {
+  return text
+    .replace(/#(?=\d)/gu, "number ")
+    // A pause beside a word ("merged — 84 percent"), never between two numbers, which is a range.
+    .replace(/(?<=\p{L})\s*[—–]\s*(?=[\p{L}\p{N}])|(?<=\p{N})\s*[—–]\s*(?=\p{L})/gu, ", ")
+    .replace(/(?<=\d)\s?%/gu, " percent")
+    .replace(/\s*(?:…|\.{3,})/gu, ".")
+    // A sentence's own closing stop may follow ("pass/fail."); a dot inside the token ("a/b.ts") may not.
+    .replace(/(?<![\p{L}\p{N}_./\\-])(\p{L}+)\/(\p{L}+)(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}_])/gu,
+      (pair, first: string, second: string) => SLASH_ALTERNATIVES.has(pair.toLowerCase()) && pair === pair.toLowerCase() ? `${first} or ${second}` : pair)
+    .replace(/(?<=[\p{L}\p{N}])\s*&\s*(?=[\p{L}\p{N}])/gu, " and ");
+}
+
+/**
+ * An answer the agent wrote for listening, as it may be said at `level`, or null when it may not:
+ * symbols normalized, within the level's budget, and every sentence plain enough to say aloud
+ * (`speechSafeTopic`). A caller falls back to a shorter version on null; nothing is cropped.
+ */
+export function speakableAnswer(text: string | null | undefined, level: SpokenAnswerLevel): string | null {
+  if (!text?.trim()) return null;
+  const line = boundedSpokenAnswer(normalizeSpokenSymbols(text), level);
+  if (!line) return null;
+  const words = SPOKEN_LENGTH_BUDGETS[level].words;
+  return spokenSentenceList(line).every(sentence => speechSafeTopic(sentence, words) !== null) ? line : null;
+}
+
 // A conservative allowlist: plain words and light punctuation. Anything else (code, markup,
 // links, paths, addresses) makes the topic unsafe to say aloud.
 const PLAIN_TOPIC = /^[\p{L}\p{N} .,'’"“”!?:;()&-]+$/u;
@@ -144,6 +250,48 @@ export function inboxAnnouncementLine(kind: InboxAnnouncementKind, topic: string
     : kind === "decisions" ? `I need your decisions in the inbox: ${safe}.`
     : `I need your answer in the inbox: ${safe}.`;
   return boundedSpokenLine(line) ?? GENERIC[kind];
+}
+
+// ---- the speaker's call sign ----
+
+/**
+ * The name a speaker answers to on the voice roster, or null when it has none: a resident's
+ * reference name or else its profile name, or the call sign of the task a session runs. A task
+ * title is never a spoken name, so a session whose task has no call sign, or whose call sign
+ * another agent now answers to, has no name to say and none is invented.
+ */
+export function speakerCallSign(sourceKey: string,
+  roster: readonly Pick<SpokenName, "key" | "kind" | "name" | "sessionId" | "state">[]): string | null {
+  const split = sourceKey.indexOf(":");
+  const kind = sourceKey.slice(0, split);
+  const id = sourceKey.slice(split + 1);
+  if (split < 1 || !id) return null;
+  if (kind === "resident") return roster.find(entry => entry.kind === "resident" && entry.key === residentSpokenNameKey(id))?.name ?? null;
+  if (kind !== "session") return null;
+  const named = roster.filter(entry => entry.kind === "session" && entry.sessionId === id);
+  // A session runs one task: an entry that only remembers it as a last session never outranks the running one.
+  return (named.find(entry => entry.state === "running") ?? named[0])?.name ?? null;
+}
+
+/**
+ * The line as heard with the speaker's call sign first: "Finch: CI passed on the branch." The
+ * colon form adds no word but the name, a speech voice reads it as a short pause, and unlike
+ * "Finch, CI passed" it cannot be heard as the operator addressing Finch. A line that already
+ * starts with the name as a whole word, in any case and after an opening quote, is left alone,
+ * so it is never said twice. With no name the line is unchanged. The spoken-line budget is
+ * applied to the line before this, so the name never counts against it.
+ */
+export function withCallSign(line: string, callSign: string | null | undefined): string {
+  const name = callSign?.replace(/\s+/gu, " ").trim().normalize("NFC");
+  if (!name) return line;
+  const spoken = normalizeSpokenName(name);
+  const startsWithName = (text: string) => {
+    const said = normalizeSpokenName(text);
+    return said.startsWith(spoken) && !/^[\p{L}\p{N}]/u.test(said.slice(spoken.length));
+  };
+  // As written first, so a name that itself opens with punctuation, such as "(Finch)", still matches.
+  const already = startsWithName(line) || startsWithName(line.replace(/^[\s"“'‘(]+/u, ""));
+  return already ? line : `${name}: ${line}`;
 }
 
 export const SPOKEN_REPLIES_PRIVACY_NOTE =

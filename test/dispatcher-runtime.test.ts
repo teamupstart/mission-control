@@ -52,7 +52,8 @@ const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
 const { withTaskKindContract } = await import("../src/server/task-contract.ts");
 const { taskPlanDiscovery } = await import("../src/server/plans/inputs.ts");
 const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
-const { HarnessesConfigSchema } = await import("../src/shared/protocol.ts");
+const { HarnessesConfigSchema, TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
+const { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } = await import("../src/shared/voice-practice.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { SessionActionManager } = await import("../src/server/workflows/session-actions.ts");
 const { GRILL_SESSION_ACTION_ID } = await import("../src/server/workflows/builtin-session-actions.ts");
@@ -545,6 +546,9 @@ test("a plan launch carries the contract into turn one and requires the tools it
   // And the launch reached our MCP server, which it only does because the kind declared a
   // requirement: nothing in this dispatch's options asked for one.
   assert.ok(start.mcp, "a plan launch carries the Mission MCP descriptor");
+  // The skills turn one names reach the supervisor, which refuses the start when its session
+  // skill folder failed open and no global link delivers one of them.
+  assert.deepEqual(start.requiredSkills, ["html-plans", "phased-plan"]);
 });
 
 test("a plan launch is refused when the built bundle cannot publish the review tool", async () => {
@@ -638,6 +642,7 @@ test("a grill-first launch delivers the resolved Grill action ahead of its contr
   assert.ok(contract > grill, "the Grill block comes before the ship contract, which still follows");
   assert.ok(required.includes("request_plan_decisions"), `the launch requires the decisions tool: ${required.join(", ")}`);
   assert.ok(supervisor.starts[0]!.mcp, "and carries the Mission MCP server that publishes it");
+  assert.deepEqual(supervisor.starts[0]!.requiredSkills, ["grill"], "the Grill skill is required of the launch");
 });
 
 test("a build with no supervisor refuses the runtime rather than silently using the other", async () => {
@@ -674,6 +679,43 @@ test("a managed Pi chat launches with healthy extension tools and no MCP descrip
   assert.equal(supervisor.starts.length, 1);
   assert.equal(supervisor.starts[0]!.agent, "pi");
   assert.equal(supervisor.starts[0]!.mcp, null);
+});
+
+// The voice practice agent is a scripted player on the Agent SDK runtime (docs/voice.md, "The
+// practice agents"): it needs no `claude` binary and ignores the configured Claude runtime.
+test("a voice practice agent dispatches through the supervisor with Claude on the terminal and no claude binary", async (t) => {
+  const repo = seedRepo("voice-practice-repo");
+  setHarnessesConfig({ sessionRuntime: { claude: "terminal" } });
+  const bin = process.env.MISSION_CLAUDE_BIN;
+  process.env.MISSION_CLAUDE_BIN = join(home, "no-such-claude");
+  t.after(() => { process.env.MISSION_CLAUDE_BIN = bin; });
+  const registry = new Registry();
+  registry.upsertTask(mkTask({
+    id: "task-practice", status: "dispatching", repoRoot: repo, agent: "claude", kind: "chat", workflowId: null,
+    title: VOICE_PRACTICE_TITLES.agent, intent: voicePracticeIntent("agent", "Echo"),
+    labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], callSign: "Echo",
+  }));
+  registry.upsertTask(mkTask({
+    id: "task-ordinary-chat", status: "dispatching", repoRoot: repo, agent: "claude", kind: "chat", workflowId: null,
+  }));
+  const supervisor = fakeSupervisor(registry);
+  const dispatcher = new Dispatcher(registry, async () => {}, {
+    supervisor,
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await dispatcher.dispatch("task-practice");
+  const practice = registry.getTask("task-practice")!;
+  assert.equal(practice.status, "running", practice.error ?? "the practice agent must reach running");
+  assert.equal(supervisor.starts.length, 1);
+  assert.equal(supervisor.starts[0]!.taskId, "task-practice");
+
+  // The same settings refuse an ordinary Claude chat, which does need the binary.
+  await dispatcher.dispatch("task-ordinary-chat");
+  const ordinary = registry.getTask("task-ordinary-chat")!;
+  assert.equal(ordinary.status, "failed");
+  assert.match(ordinary.error ?? "", /not found on PATH/);
+  assert.equal(supervisor.starts.length, 1);
 });
 
 test("Pi refuses chat, plan, and scout dispatch when the installed bridge lacks a required tool", async (t) => {

@@ -23,7 +23,7 @@ import { mergeConversation } from "../src/web/lib/episodes.ts";
 import { TASK_KINDS } from "../src/shared/types.ts";
 import { isShippingTaskKind } from "../src/shared/task.ts";
 import { liveReportsKey, sessionReportsFor } from "../src/web/lib/sessionReports.ts";
-import { transcriptRows } from "../src/web/lib/tools.ts";
+import { transcriptRows } from "../src/shared/transcript-tools.ts";
 import type { Session, TranscriptMessage } from "../src/shared/types.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
 import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";

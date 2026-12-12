@@ -80,6 +80,12 @@ test("unpriced model validation never silently disables a configured spend cap",
   }
 });
 
+test("an on-call profile launches on an unpriced model: it runs no guardrails, so its stored cap blocks nothing", () => {
+  const settings = ResidentProfileRevisionSchema.parse({ identity: { name: "on call" }, execution: { agent: "codex", model: "unknown-new-model" }, loop: { enabled: false } });
+  assert.equal(settings.loop.spendCapUsd, 20);
+  assert.equal(residentSpendProblem(settings), null);
+});
+
 for (const model of ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"]) {
   test(`${model} can retain the default resident spend cap`, () => {
     const settings = ResidentProfileRevisionSchema.parse({ identity: { name: "Agent Wrangler" }, execution: { agent: "codex", model } });

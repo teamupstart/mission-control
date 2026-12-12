@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { VOICE_BACKENDS } from "./voice.ts";
-import { normalizeSpokenName, type SpokenName } from "./voice-names.ts";
-import { heardForm, matchHeardName, nearHeardNames, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_NOISE_WORDS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { canTakeSpokenMessage, normalizeSpokenName, type SpokenName } from "./voice-names.ts";
+import { heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames, preferRunningName, sameHeardName, VOICE_PREFIX_NOISE_WORDS } from "./voice-heard-words.ts";
 import { recognizeResend, type HeardMessage, type ResendOf, type ResendRecipient, type ResentBy, type VoiceCardResend } from "./voice-resend.ts";
 
 
@@ -82,6 +82,19 @@ export interface HeardEntry {
   resentBy?: ResentBy;
   /** Memory only, on a resend command: the message it resends. */
   resendOf?: ResendOf;
+  /** Typed on the voice practice page rather than heard. Routed the same way, among practice agents only. */
+  typed?: true;
+}
+
+/**
+ * A typed practice line's capture ID: `typed:<uuid>`, and its separated parts `typed:<uuid>:<n>`.
+ * A listener's capture ID cannot contain `:` (`VoiceUtteranceSchema`), so no heard capture can
+ * carry this prefix, and a stored heard-log row keeps its typed provenance in its ID alone.
+ */
+export const TYPED_CAPTURE_PREFIX = "typed:";
+
+export function isTypedCaptureId(id: string): boolean {
+  return id.startsWith(TYPED_CAPTURE_PREFIX);
 }
 
 export function voiceCardCanExpire(card: VoiceCard): boolean {
@@ -186,6 +199,7 @@ function addressedCommand(text: string, wrappersClosed: boolean): VoiceAddressed
 
 interface Token { raw: string; index: number }
 
+/** The heard forms of the one or two (`HEARD_NAME_WORDS`) words from `token` that can be one name: two only with spaces between them. */
 function namesStartingAt(text: string, token: Token, next?: Token): [string] | [string, string] {
   const first = normalized(token.raw);
   if (!next || !/^\s+$/u.test(text.slice(token.index + token.raw.length, next.index))) return [first];
@@ -372,6 +386,7 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
   if (picks.length) return { kind: "ignored", reason: "ambiguous-pick" };
 
   const names = context.roster.map((target) => ({ target, name: normalized(target.name) }));
+  // Spelled as one name. A split one ("Bug fix" for Bugfix) leaves no message below, after a shorter exact name had its turn.
   if (names.some(({ name }) => name === phrase)) return { kind: "ignored", reason: "no-message" };
   const leadingNames = namesStartingAt(text, firstToken, secondToken);
   // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
@@ -410,8 +425,14 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
       const heard = laterNames[length - 1];
       // A quote around the name alone can mark an address. Words inside a quoted sentence belong to the message.
       if (quote && quote.start < nameOffset && heard !== quote.name) continue;
-      const matches = names.filter(({ name }) => name === heard).map(({ target }) => target);
-      if (!matches.length) continue;
+      const named = heard === undefined ? [] : names.filter(({ name }) => sameHeardName(heard, name)).map(({ target }) => target);
+      if (!named.length) continue;
+      const matches = named.filter(canTakeSpokenMessage);
+      // A name only stopped agents answer to is message text, its words included: no shorter name inside it splits.
+      if (!matches.length) {
+        addressLength = Math.max(addressLength, length);
+        break;
+      }
       const preceding = text.slice(offset, at.index);
       const wrappers = preceding.match(/(?:^|[,\s])([\p{Ps}\p{Pi}"'\s]+)$/u)?.[1] ?? "";
       const wrapperStart = at.index - wrappers.length;
@@ -493,6 +514,20 @@ export function spokenWords(text: string): { word: string; index: number }[] {
   return Array.from(text.matchAll(SPOKEN_WORD), (match) => ({ word: match[0], index: match.index }));
 }
 
+/** The most words a capture of nothing but known fillers or openers can have and still hold nothing to route. */
+export const VOICE_FILLER_ONLY_WORDS = 2;
+
+/**
+ * Whether the whole capture is one or two known fillers or openers ("Um.", "Hmm, uh", "Mm-hmm."), none of
+ * them a roster name spelled exactly: nothing to route, ask about or resend, in Push-to-talk and Always-on alike.
+ */
+export function fillerOnlyCapture(text: string, roster: readonly SpokenName[]): boolean {
+  const words = spokenWords(text).map(({ word }) => normalized(word));
+  const names = new Set(roster.map(target => normalized(target.name)));
+  return words.length > 0 && words.length <= VOICE_FILLER_ONLY_WORDS && !names.has(normalized(text)) &&
+    words.every(word => isPrefixFillerOrOpener(word) && !names.has(word));
+}
+
 /** A boundary the recognizer wrote right after the name: a comma or a sentence or clause mark. */
 function delimitedAfter(text: string, token: Token): boolean {
   return /[\p{Sentence_Terminal};:…][\p{Pe}\p{Pf}"']*$/u.test(token.raw) ||
@@ -538,7 +573,7 @@ function exactNameAt(text: string, start: Token, next: Token | undefined, names:
     const last = length === 1 ? start : next!;
     const possessive = POSSESSIVE.test(last.raw);
     const spelled = possessive ? heard[length - 1]!.replace(/[’']s$/u, "") : heard[length - 1]!;
-    const found = names.filter(({ name }) => name === spelled).map(({ target }) => target);
+    const found = names.filter(({ name }) => sameHeardName(spelled, name)).map(({ target }) => target);
     if (found.length) return { target: preferRunning(found)[0]!, possessive };
   }
   return null;
@@ -631,7 +666,7 @@ function addressInWindow(utterance: VoiceUtterance, { roster, localHold }: Voice
     const { start } = candidate;
     // A filler or opener that only sounds like a name ("well" for Will) is not an address.
     const heardWord = normalized(start.raw);
-    if ([VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS, VOICE_PREFIX_NOISE_WORDS].some(words => words.has(heardWord))) continue;
+    if (isPrefixFillerOrOpener(heardWord) || VOICE_PREFIX_NOISE_WORDS.has(heardWord)) continue;
     const decision = opening(candidate);
     const prefix = text.slice(0, start.index);
     let ask = soundAlikeAsk(decision, prefix);
@@ -663,7 +698,7 @@ function recoverCancel(utterance: VoiceUtterance): Decision | null {
     if (!start) break;
     const known = tokens.slice(0, skip).every((token) => {
       const word = normalized(token.raw);
-      return VOICE_PREFIX_FILLERS.has(word) || VOICE_PREFIX_OPENERS.has(word) || (VOICE_PREFIX_NOISE_WORDS.has(word) && delimitedAfter(text, token));
+      return isPrefixFillerOrOpener(word) || (VOICE_PREFIX_NOISE_WORDS.has(word) && delimitedAfter(text, token));
     });
     if (known && barePhrase(text.slice(start.index)) === "cancel") return { kind: "control", command: "cancel", prefix: text.slice(0, start.index) };
   }

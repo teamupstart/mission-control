@@ -1,6 +1,7 @@
 import type { SpokenName } from "./voice-names.ts";
 import { VOICE_COMMON_WORDS } from "./voice-common-words.ts";
-import { heardForm, matchHeardName, nearHeardNames, VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { VOICE_FOCUS_VERBS, type FocusVerb } from "./voice-focus-verbs.ts";
+import { heardForm, isPrefixFillerOrOpener, matchHeardName, nearHeardNames } from "./voice-heard-words.ts";
 import { relayedAt, spokenWords, VOICE_ADDRESS_WINDOW_WORDS } from "./voice-routing.ts";
 
 /**
@@ -24,22 +25,6 @@ export const VOICE_FOCUS_NAME_WORDS = 4;
 const COURTESY = [["thank", "you"], ["please"], ["thanks"], ["now"]] as const;
 /** At most a four-word name and "thank you" after the verb. */
 const FOCUS_TAIL_WORDS = VOICE_FOCUS_NAME_WORDS + 2;
-
-/** How speech-to-text writes the "to" of "switch to": "switch two Steve", "swap 2 Steve". */
-const TO_FORMS = ["to", "two", "too", "2"] as const;
-
-/**
- * The focus command's verbs, by first word, and the word that may or must follow it as part of the
- * verb. "focus" takes an optional "on". "switch" and "swap" need "to", and are ordinary speech
- * ("switch to the main branch"), so with them a name nobody answers to is not the command and falls
- * through to ordinary routing. An exact, sound-alike or near-miss name works as it does after "focus".
- */
-interface FocusVerb { word: string; next: readonly string[]; nextRequired: boolean; namesOnly: boolean }
-const FOCUS_VERBS: readonly FocusVerb[] = [
-  { word: "focus", next: ["on"], nextRequired: false, namesOnly: false },
-  { word: "switch", next: TO_FORMS, nextRequired: true, namesOnly: true },
-  { word: "swap", next: TO_FORMS, nextRequired: true, namesOnly: true },
-];
 
 export type VoiceFocusMatch =
   | { kind: "exact" | "phonetic"; target: SpokenName }
@@ -77,7 +62,7 @@ interface VerbAt { at: number; length: 1 | 2; verb: FocusVerb }
 function verbsAt(words: readonly Located[], pending = false): VerbAt[] {
   const verbs: VerbAt[] = [];
   for (let at = 0; at < Math.min(words.length, VOICE_ADDRESS_WINDOW_WORDS); at++) {
-    const verb = FOCUS_VERBS.find((candidate) => candidate.word === words[at]!.normalized);
+    const verb = VOICE_FOCUS_VERBS.find((candidate) => candidate.word === words[at]!.normalized);
     if (!verb) continue;
     const next = words[at + 1]?.normalized;
     if (next !== undefined && verb.next.includes(next)) verbs.push({ at, length: 2, verb });
@@ -194,7 +179,7 @@ function parseFocusAt(text: string, words: readonly Located[], verb: VerbAt, ros
   return {
     command: "focus",
     prefix: text.slice(0, verbWord.index),
-    leadOnlyFillers: lead.every((w) => VOICE_PREFIX_FILLERS.has(w.normalized) || VOICE_PREFIX_OPENERS.has(w.normalized)),
+    leadOnlyFillers: lead.every((w) => isPrefixFillerOrOpener(w.normalized)),
     nameText,
     match: match.kind === "none" ? { kind: "unknown" }
       : match.kind === "near" || match.candidates.length > 1 ? { kind: "ask", candidates: match.candidates }

@@ -21,6 +21,11 @@ import { MERMAID_MAX_DIAGRAMS } from "../lib/mermaidPreview.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import type { MarkdownDiagramRegistry } from "./markdownDiagramRegistry.tsx";
 
+/** A web link, by its scheme: `http-notes.md` is a relative path, not an `http:` URL. */
+function isWebLink(href: string | undefined): boolean {
+  return /^https?:/i.test(href ?? "");
+}
+
 export type WorkspaceLinkHandler = (href: string, probe?: boolean) => boolean | Promise<boolean>;
 
 /*
@@ -72,6 +77,10 @@ function WorkspaceAnchor({
   // navigation nobody asked for. Written links keep their existing behaviour, where the
   // default is only cancelled once the handler confirms it opened the file here.
   const marked = String(props.className ?? "").split(" ").includes(WORKSPACE_PATH_CLASS);
+  // A web URL is never a checkout file, so it leaves in a new tab exactly as it does from a
+  // Markdown body with no session behind it - a plan body that gained a link handler must not
+  // start navigating the dashboard away on its `https:` links.
+  const external = isWebLink(href);
 
   // Where the link actually goes, which is the one thing markdown's own rendering hides -
   // and, for a checkout-contained link, that clicking it opens the file here rather than
@@ -87,6 +96,8 @@ function WorkspaceAnchor({
       <a
         {...props}
         href={href}
+        target={external ? "_blank" : undefined}
+        rel={external ? "noreferrer noopener" : undefined}
         onClick={(event) => {
           if (marked) event.preventDefault();
           let shouldOpen = claimed;
@@ -295,8 +306,8 @@ function MarkdownBody({
           <a
             {...props}
             href={href}
-            target={href?.startsWith("http") ? "_blank" : undefined}
-            rel={href?.startsWith("http") ? "noreferrer noopener" : undefined}
+            target={isWebLink(href) ? "_blank" : undefined}
+            rel={isWebLink(href) ? "noreferrer noopener" : undefined}
           >
             {children}
           </a>

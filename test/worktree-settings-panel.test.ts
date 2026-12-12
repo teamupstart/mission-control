@@ -117,18 +117,19 @@ function render(next: Partial<WorktreesState> = {}): string {
   return renderToStaticMarkup(createElement(WorktreeSettingsPanel, { state: { ...state, ...next } }));
 }
 
-test("the panel renders policy, native lifecycle, exact path actions, and legacy remediation", () => {
+test("the panel renders policy and native lifecycle with exact path actions, and no Treehouse section", () => {
   const html = render();
   assert.match(html, /data-anchor="worktrees\/policy"/);
   assert.match(html, /data-anchor="worktrees\/native-pools"/);
-  assert.match(html, /data-anchor="worktrees\/legacy-drain"/);
+  assert.doesNotMatch(html, /worktrees\/legacy-drain/);
   assert.match(html, /over the maximum/);
   assert.match(html, /Destroy fixed pool set/);
   assert.match(html, /Terminal backend for slot 1/);
   assert.match(html, /Use global defaults/);
   assert.match(html, /Setup argv for new and swept slots/);
   assert.doesNotMatch(html, /sweep is paused/);
-  assert.match(html, /Treehouse status cannot provide stable lease identity/);
+  assert.doesNotMatch(html, /Treehouse/);
+  assert.doesNotMatch(html, /Return legacy lease/);
   assert.doesNotMatch(html, /Force/);
 });
 
@@ -137,8 +138,8 @@ test("the pane keeps the house style: no numbered eyebrows and no selection acce
   for (const eyebrow of ["01 ·", "02 ·", "03 ·", "Pool ledger", "Manager-owned paths only"]) {
     assert.ok(!html.includes(eyebrow), `${eyebrow} should no longer be rendered`);
   }
-  // Pools first, then Defaults, then Treehouse - the order the anchors are now bound to.
-  const order = ["worktrees/native-pools", "worktrees/policy", "worktrees/legacy-drain"]
+  // The tunable settings lead, then the pool ledger - the order the anchors are bound to.
+  const order = ["worktrees/policy", "worktrees/retention", "worktrees/native-pools"]
     .map((anchor) => html.indexOf(anchor));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   assert.ok(order.every((at) => at > 0));
@@ -265,8 +266,9 @@ test("Default maximum does not claim authority over a pool that set its own", ()
   // fixture has one, at 16 against a default of 16, which is exactly how a coincidence
   // hides it. Pin the qualified wording so the copy cannot drift back.
   const html = render();
-  assert.match(html, /Every bar above whose pool has not set its own maximum is drawn against this number/);
-  assert.ok(!html.includes("Every bar above is drawn against this number"));
+  assert.match(html, /Every bar below whose pool has not set its own maximum is drawn against this number/);
+  assert.ok(!html.includes("Every bar above"));
+  assert.match(html, /Open its pool below to see or clear that override/);
 });
 
 test("loading, empty, and unavailable each get copy rather than a heading over nothing", () => {
@@ -284,24 +286,6 @@ test("loading, empty, and unavailable each get copy rather than a heading over n
   assert.match(unavailable, /This is an outage, not an empty machine/);
   assert.doesNotMatch(unavailable, /No pools yet/);
   assert.doesNotMatch(unavailable, /wt-skeleton/);
-});
-
-test("Treehouse states its classification counts only when at least one is non-zero", () => {
-  const html = render();
-  assert.match(html, /identityUnverifiable/);
-
-  const drained = render({
-    inventory: {
-      ...inventory,
-      legacy: {
-        capability: { kind: "conditional-json", version: "v2.1.1", diagnostic: null },
-        totals: { ownedExact: 0, identityUnverifiable: 0, foreign: 0, unreadable: 0 },
-        items: [],
-      },
-    },
-  });
-  assert.match(drained, /Nothing left to drain\./);
-  assert.doesNotMatch(drained, /wt-legacy-totals/);
 });
 
 const queuedDestroy: WorktreeOperationView = {
@@ -431,4 +415,10 @@ test("Dismiss never claims a failure without confirmed removals changed nothing"
   });
   assert.match(html, /dismissing it does not undo or retry anything/);
   assert.doesNotMatch(html, /nothing was changed/);
+});
+
+test("the retention window input accepts a window under seven days", () => {
+  const html = render({});
+  assert.match(html, /id="task-retention-days"[^>]*min="1"[^>]*max="90"/);
+  assert.match(html, /allowed: (<!-- -->)?1(<!-- -->)?–(<!-- -->)?90(<!-- -->)? days/);
 });

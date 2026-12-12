@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { run } from "../src/server/util/exec.ts";
-import { worktreeReturnBlocker } from "../src/server/git/worktree-return-safety.ts";
+import { worktreeReturnBlocker, type IgnoredReturnInventory } from "../src/server/git/worktree-return-safety.ts";
 import { tempDir } from "./temp-root.mjs";
 
 function fixture(t: TestContext) {
@@ -200,6 +200,29 @@ test("allowing ignored files never allows tracked or untracked work", async (t) 
   execFileSync("git", ["-C", path, "checkout", "--", "tracked"]);
   writeFileSync(join(path, "stray"), "x\n");
   assert.equal(await worktreeReturnBlocker(path, { ignoredFiles: "allow" }), "checkout has uncommitted or untracked work");
+});
+
+test("disposable preflight reports only ignored entries and still requires clean, published work", async (t) => {
+  const { path, git } = fixture(t);
+  writeFileSync(join(path, ".gitignore"), "cache/\n");
+  git("add", ".gitignore");
+  git("commit", "-m", "ignore cache");
+  mkdirSync(join(path, "cache"));
+  writeFileSync(join(path, "cache", "local work"), "keep this");
+  const captures: IgnoredReturnInventory[] = [];
+  const options = { expectedBranch: "main", captureIgnored: (inventory: IgnoredReturnInventory) => {
+    captures.push(inventory);
+    return null;
+  } };
+  assert.equal(await worktreeReturnBlocker(path, options), "checkout has unpublished commits");
+  git("push", "origin", "main");
+  writeFileSync(join(path, "untracked"), "also keep this");
+  assert.equal(await worktreeReturnBlocker(path, options), "checkout has uncommitted or untracked work");
+  assert.deepEqual(captures, []);
+  rmSync(join(path, "untracked"));
+  assert.equal(await worktreeReturnBlocker(path, options), null);
+  assert.deepEqual(captures.map(({ roots }) => roots), [["cache"]]);
+  assert.match(await worktreeReturnBlocker(path, { expectedBranch: "main" }) ?? "", /ignored work/);
 });
 
 test("a recorded merged head stands in for publication only when it is exactly HEAD", async (t) => {

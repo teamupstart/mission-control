@@ -307,60 +307,21 @@ test("Settings Worktrees configures, inventories, previews, blocks, launches, an
     occupant.kill("SIGKILL");
   }
 
-  // Legacy capability is isolated from native inventory, which stays fully usable whether
-  // this machine has the compatibility binary or not.
-  await expect(dashboard.getByRole("heading", { name: "Treehouse", exact: true })).toBeVisible();
-  await shoot(dashboard, "01-desktop-inventory-and-legacy", true);
-
-  // A missing binary has a direct remediation and does not erase the native ledger.
-  const current = await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees`)).json() as WorktreeInventory;
-  const missingPage = await context.newPage();
-  await missingPage.route("**/api/worktrees", (route) => route.fulfill({
-    contentType: "application/json",
-    body: JSON.stringify({
-      ...current,
-      legacy: {
-        capability: { kind: "missing", version: null, diagnostic: "Treehouse is not installed; install v2.1.1 or newer to drain historical leases." },
-        totals: { ownedExact: 0, identityUnverifiable: 0, foreign: 0, unreadable: 0 },
-        items: [],
-      },
-    } satisfies WorktreeInventory),
-  }));
-  await missingPage.goto(`${daemon.baseURL}/#/settings/worktrees`);
-  await expect(missingPage.getByText(/Treehouse is not installed/)).toBeVisible();
-  await expect(missingPage.getByRole("heading", { name: "Pools", exact: true })).toBeVisible();
-  await missingPage.close();
-
-  // The built panel renders the complete legacy classification vocabulary. Only an exact
-  // persisted owner gets an action; unverifiable, foreign, and unreadable rows stay diagnostic.
-  const legacyPage = await context.newPage();
-  await legacyPage.route("**/api/worktrees", (route) => route.fulfill({
-    contentType: "application/json",
-    body: JSON.stringify({
-      ...current,
-      legacy: {
-        capability: { kind: "conditional-json", version: "v2.1.1", diagnostic: null },
-        totals: { ownedExact: 1, identityUnverifiable: 1, foreign: 1, unreadable: 1 },
-        items: [
-          { id: "legacy-exact", classification: "ownedExact", repoRoot: daemon.repo, path: `${daemon.repo}/.trees/exact`, owner: { kind: "task", id: "task-exact", position: 0 }, leaseId: "lease-exact", holder: "mission-control", acquiredAt: "2026-08-16T12:00:00Z", processes: { state: "known", count: 0, reason: null }, dirty: false, canReturn: true, diagnostic: null },
-          { id: "legacy-unverifiable", classification: "identityUnverifiable", repoRoot: daemon.repo, path: `${daemon.repo}/.trees/unverifiable`, owner: { kind: "task", id: "task-old", position: 0 }, leaseId: null, holder: "mission-control", acquiredAt: null, processes: { state: "unknown", count: null, reason: "identity unavailable" }, dirty: null, canReturn: false, diagnostic: "Treehouse cannot prove the historical lease identity." },
-          { id: "legacy-foreign", classification: "foreign", repoRoot: daemon.repo, path: `${daemon.repo}/.trees/foreign`, owner: null, leaseId: "lease-foreign", holder: "someone-else", acquiredAt: "2026-08-16T12:00:00Z", processes: { state: "known", count: 0, reason: null }, dirty: false, canReturn: false, diagnostic: "This lease belongs to another holder." },
-          { id: "legacy-unreadable", classification: "unreadable", repoRoot: daemon.repo, path: daemon.repo, owner: null, leaseId: null, holder: null, acquiredAt: null, processes: { state: "unknown", count: null, reason: "status unavailable" }, dirty: null, canReturn: false, diagnostic: "Treehouse status could not be read." },
-        ],
-      },
-    } satisfies WorktreeInventory),
-  }));
-  await legacyPage.goto(`${daemon.baseURL}/#/settings/worktrees`);
-  await expect(legacyPage.getByRole("button", { name: "Return legacy lease" })).toHaveCount(1);
-  for (const classification of ["identityUnverifiable", "foreign", "unreadable"]) {
-    await expect(legacyPage.getByText(classification, { exact: true })).toBeVisible();
-  }
-  await expect(legacyPage.getByText("Force", { exact: true })).toHaveCount(0);
-  await shoot(legacyPage, "05-legacy-classification-gates", true);
-  await legacyPage.close();
+  // The tunable settings lead the pane, above the pool ledger, so a person does not scroll
+  // past every pool to reach them. The Treehouse section is gone entirely.
+  const heading = (name: string) => dashboard.getByRole("heading", { name, exact: true });
+  const top = async (name: string) => (await heading(name).boundingBox())!.y;
+  await expect(heading("Defaults")).toBeVisible();
+  expect(await top("Defaults")).toBeLessThan(await top("Task worktree retention"));
+  expect(await top("Task worktree retention")).toBeLessThan(await top("Pools"));
+  await expect(dashboard.getByRole("checkbox", { name: "Use native worktrees by default" })).toBeVisible();
+  await expect(dashboard.getByRole("spinbutton", { name: "Default maximum native slots" })).toBeVisible();
+  await expect(dashboard.getByText(/Treehouse/)).toHaveCount(0);
+  await heading("Defaults").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await shoot(dashboard, "01-desktop-settings-first-inventory");
 
   // The page itself never overflows sideways. Slot detail owns the bounded horizontal
-  // scroll at a narrow viewport, and every policy/legacy card stacks within the pane.
+  // scroll at a narrow viewport, and every policy card stacks within the pane.
   await dashboard.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => dashboard.evaluate(() => ({
     client: document.documentElement.clientWidth,
@@ -1300,7 +1261,8 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   const transient = await acquire("transient quarantine");
   const dirty = await acquire("dirty quarantine");
   const legacy = await acquire("legacy quarantine");
-  for (const lease of [transient, dirty, legacy]) {
+  const retiredGo = await acquire("retired Go quarantine");
+  for (const lease of [transient, dirty, legacy, retiredGo]) {
     expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, {
       data: { leaseId: lease.leaseId },
     })).ok()).toBe(true);
@@ -1320,13 +1282,17 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
       quarantine_reason = 'available slot HEAD moved outside an allocator transition',
       quarantine_category = NULL, quarantined_at = NULL
       WHERE last_released_lease_id = ? AND state = 'available'`).run(legacy.leaseId).changes)).toBe(1);
+    const goReason = `Pool contamination in ${retiredGo.path}: 1 ignored Go source file(s): "scratch.go"`;
+    expect(Number(db.prepare(`UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
+      quarantine_reason = ?, quarantine_category = 'state', quarantined_at = ?
+      WHERE last_released_lease_id = ? AND state = 'available'`).run(goReason, threeHoursAgo, retiredGo.leaseId).changes)).toBe(1);
   });
   // The other is real: the next acquire screens the dirty idle slot, quarantines it as a
   // positively bad fact, and grants a fresh slot instead.
   writeFileSync(join(dirty.path, "unfinished.txt"), "someone's work\n");
   const quarantinedFrom = Date.now();
   const fresh = await acquire("granted beside the quarantines");
-  expect([transient.path, dirty.path, legacy.path]).not.toContain(fresh.path);
+  expect([transient.path, dirty.path, legacy.path, retiredGo.path]).not.toContain(fresh.path);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const pool = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
@@ -1335,6 +1301,13 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   const transientRow = pool.locator(".wt-slot", { hasText: transient.path });
   const dirtyRow = pool.locator(".wt-slot", { hasText: dirty.path });
   const legacyRow = pool.locator(".wt-slot", { hasText: legacy.path });
+  const retiredGoRow = pool.locator(".wt-slot", { hasText: retiredGo.path });
+  const retiredGoStatus = retiredGoRow.getByText("Reconcile returns it once re-proven", { exact: true });
+  await expect(retiredGoStatus).toBeVisible();
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await retiredGoRow.locator(".wt-quarantine-meta").screenshot({ path: `${EVIDENCE}retired-go-recovery-status.png` });
+  }
 
   // The legacy row says the time was not recorded, beside its reason, rather than inventing one.
   await expect(legacyRow.getByText("quarantined", { exact: true })).toBeVisible();
@@ -1375,6 +1348,7 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   // The transient one is re-proven and back; its quarantine record goes with it.
   await expect(transientRow.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   await expect(transientRow.locator(".wt-quarantine")).toHaveCount(0);
+  await expect(retiredGoRow.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   // The dirty one stays, and observing it again did not move the moment it entered.
   await expect(dirtyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(dirtyRow.locator("time")).toHaveAttribute("datetime", new Date(dirtyAt).toISOString());

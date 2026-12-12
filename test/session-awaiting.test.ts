@@ -6,6 +6,7 @@ import type { ReportAwaitingBody, ReportBlockerBody } from "../src/shared/protoc
 import type { Session } from "../src/shared/types.ts";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // A session idle on purpose while a background process finishes (issue #1596). The record is
 // keyed by the note key like a blocker, but it ends on the session's own next turn, on exit,
@@ -1849,7 +1850,7 @@ test("the daemon refuses prompted completion while a wait stands without spendin
   const noteKey = `agent-aw-prompted-${++seq}`;
   const d = mkDiscovered({ agentSessionId: noteKey } as Partial<DiscoveredSession>);
   registry.applyDiscovery([d]);
-  registry.upsertGoal(d.syntheticId, {
+  seedGoal(registry, d.syntheticId, {
     prompt: "Implement the fix", text: "Implement the fix", objective: "Implement the fix",
     focus: "Implement the fix", relationship: "initial", rationale: "Initial task objective",
     objectiveVersion: 1, promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "heuristic",

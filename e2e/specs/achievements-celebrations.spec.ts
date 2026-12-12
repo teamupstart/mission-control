@@ -18,7 +18,8 @@ import { voiceStateOff, type VoiceState } from "../../src/shared/voice.ts";
  *
  * - An ordinary unlock is a ribbon under the title bar, led by its biggest unlock with "+n more";
  *   View opens the page at that item, and ✕ or its own timeout dismisses it.
- * - A level reached is the Level up dialog; the first enable's backfill and turning achievements
+ * - A level reached is the Level up dialog, Maestro's included ("Level 5 · Beyond Yegge 8", the
+ *   top-level note in place of a next stop); the first enable's backfill and turning achievements
  *   back on are one summary dialog each.
  * - A spoken reply playing or push-to-talk held delays a celebration until the daemon's
  *   `voice_state` clears.
@@ -187,7 +188,7 @@ test("a completed chat task is one ribbon led by Tasks completed · 1; View, ✕
   await expect(shown).toContainText("Ladder tier");
   await expect(shown.locator(".unlock-ribbon-more")).toContainText("+1 more");
   await expect(shown.locator(".unlock-ribbon-more")).toContainText("First chat");
-  await expect(shown.getByRole("img", { name: "Level 0 of 4" })).toBeVisible();
+  await expect(shown.getByRole("img", { name: "Level 0 of 5" })).toBeVisible();
   // It sits directly under the title bar, once it has finished rising into place.
   await settled(shown);
   const bar = await page.getByRole("banner").boundingBox();
@@ -246,7 +247,73 @@ test("reaching Squad is the Level up dialog, and its content clears the border",
   await dialog.getByRole("button", { name: "View your track" }).click();
   await expect(page).toHaveURL(/#\/achievements$/);
   await expect(levelUp(page)).toHaveCount(0);
-  await expect(page.getByRole("main")).toContainText(/Level 2 of 4/);
+  await expect(page.getByRole("main")).toContainText(/Level 2 of 5/);
+});
+
+/**
+ * A task with two repositories whose pull request merged in both: its primary's on its binding,
+ * its secondary's on `work_episode_prs`. Written while the daemon runs, after the flag is on, so
+ * only a live read finds it.
+ */
+function seedCrossRepositoryShip(daemon: DaemonHandle): void {
+  const at = Date.now() - 60_000;
+  withDaemonDb(daemon, (db) => {
+    insertRow(db, "tasks", {
+      id: "e2e-cross-repo", title: "Ship across two repositories", intent: "One change in two repositories.", kind: "ship",
+      agent: "claude", repo_root: daemon.repo, status: "done", created_at: at, updated_at: at,
+    });
+    insertRow(db, "task_repos", { task_id: "e2e-cross-repo", repo_root: `${daemon.repo}-lib`, position: 0 });
+    insertRow(db, "task_work_episode_bindings", {
+      task_id: "e2e-cross-repo", episode_id: "e2e-cross-episode", session_id: "e2e-cross-session", agent_session_id: "e2e-cross-session",
+      pr_url: "https://github.com/example/repo/pull/501", merged_at: at, bound_at: at, updated_at: at,
+    });
+    insertRow(db, "work_episode_prs", {
+      episode_id: "e2e-cross-episode", repo_root: `${daemon.repo}-lib`, session_id: "e2e-cross-session", task_id: "e2e-cross-repo",
+      pr_url: "https://github.com/example/lib/pull/502", pr_state: "merged", merged_at: at, updated_at: at,
+    });
+  });
+}
+
+test("reaching Maestro is the Level up dialog: Beyond Yegge 8, and the top-level note in place of a next stop", async ({ dashboard: page, daemon }) => {
+  // Level 4, with every Maestro gate but Cross-repository ship already earned and celebrated.
+  await open(page, daemon, () => seedCelebrated(
+    daemon,
+    [
+      "first-ship", "three-at-once", "prs-shipped:1", "prs-shipped:10", "prs-shipped:50", "on-the-calendar",
+      "ten-at-once", "prs-shipped:100", "prs-shipped:250", "standing-orders", "command-deck", "your-own-resident", "workflow-author",
+      "ensembles-run:1", "ensembles-run:5", "all-stations",
+      "spoken-messages:10", "spoken-messages:50", "spoken-messages:100", "spoken-messages:250", "spoken-messages:500",
+    ],
+    { "prs-shipped": 250, "ensembles-run": 5, "spoken-messages": 500 },
+    4,
+  ));
+  await expect.poll(async () => (await view(daemon)).level).toBe(4);
+  seedCrossRepositoryShip(daemon);
+  // A task reaching done makes Cross-repository ship read its records again.
+  await completeChatTask(daemon);
+  const dialog = levelUp(page);
+  await expect(dialog).toBeVisible({ timeout: 20_000 });
+  await expect(dialog.getByRole("heading", { name: "Maestro" })).toBeVisible();
+  await expect(dialog).toContainText("Level 5 · Beyond Yegge 8");
+  await expect(dialog).not.toContainText(/Yegge (level )?null/);
+  await expect(dialog).toContainText(
+    "You earned Ensembles run · 5, All stations, Spoken messages · 500 and Cross-repository ship: conducting ensembles and residents by voice, across repositories.",
+  );
+  // The top level: no next stop, the note instead, and the track's sixth station is the current one.
+  await expect(dialog).not.toContainText("Next stop");
+  await expect(dialog).toContainText("The highest level for now; more may come in a later release.");
+  const track = dialog.getByRole("list", { name: "Level track" });
+  await expect(track.locator(":scope > li")).toHaveCount(6);
+  await expect(track.locator("[aria-current=step]")).toContainText("Maestro");
+  await expect(track.locator("[aria-current=step] .level-yegge")).toHaveText("Beyond Yegge 8");
+  await expect(dialog).toContainText(/Also unlocked: .*Cross-repository ship/);
+  await expect(ribbon(page)).toHaveCount(0);
+  await expectContentClearsBorder(dialog);
+  await capture(dialog, "level-up-maestro");
+  expect((await view(daemon)).level).toBe(5);
+  await dialog.getByRole("button", { name: "View your track" }).click();
+  await expect(page).toHaveURL(/#\/achievements$/);
+  await expect(page.getByRole("main")).toContainText(/Level 5 of 5/);
 });
 
 test("the first enable's backfill is one summary dialog with its counts and what counts from today", async ({ dashboard: page, daemon }) => {

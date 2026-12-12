@@ -40,7 +40,9 @@ is on. Its app-owned calls have two transports, chosen under **Gemini transport*
 built-in tool, extension and MCP server switched off and bills through the Gemini CLI's own sign-in;
 `sdk` calls `@google/genai` with `GEMINI_API_KEY` or Vertex AI settings from Mission Control's
 environment, and is the one that validates structured replies against their schema and accepts image
-evidence. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
+evidence. A `headless` call refused because the Gemini CLI has no sign-in method (exit 41, "Please set
+an Auth method") or because Google refused a personal account counts as an authentication failure,
+not a retryable one. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
 transport can bound a tool grant, so on Gemini the GitHub Inspector reviews the diff it is handed
 without repository tools, and a repository-reading Persona or the Local Inspector asks for Claude Code or
 Codex instead. Turning the flag off keeps every saved Gemini choice: each one is reported on its row and
@@ -65,7 +67,10 @@ The other half of the rule is what a row's own Provider select does: because it 
 about exactly that row, changing it sends that row's model back to *Inherit* unless the new
 provider offers the same id, and the row says what it reset.
 
-Codex's shipped deep and balanced fallbacks use `gpt-6.2-sol`; cheap jobs use `gpt-6-luna`.
+Codex deep and balanced calls inherit the highest-versioned visible Sol in the signed-in
+account's model catalog. When discovery fails or the catalog offers no visible Sol, they
+use the highest-versioned Sol in the built-in catalog. Saved models and environment
+overrides retain precedence. Cheap jobs use `gpt-6-luna`.
 Claude's deep, balanced, and cheap fallbacks use Opus 5.5, Sonnet 5, and Haiku 4.5. Gemini's use
 `gemini-2.5-pro`, `gemini-2.5-flash`, and `gemini-2.5-flash-lite`. Saved
 model choices remain pinned to the exact id the operator selected.

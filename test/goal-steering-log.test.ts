@@ -26,7 +26,7 @@ const restore = configureClaudeRunnerTransport(() => "print");
 const { Registry } = await import("../src/server/registry.ts");
 const { startGoalRefiner } = await import("../src/server/goal/refiner.ts");
 const { openDb, closeDb, getSessionGoal, upsertSessionGoalWithSteering, upsertSessionGoalWithSteeringNotes,
-  readSessionGoalSteering, pruneSessionGoalSteering } = await import("../src/server/db.ts");
+  readSessionGoalSteering, pruneSessionGoalSteering, sessionGoalSteeringCovers } = await import("../src/server/db.ts");
 const { reserveInjection, confirmReservedInjection } = await import("../src/server/injections.ts");
 after(() => { restore(); rmSync(home, { recursive: true, force: true }); });
 
@@ -298,6 +298,26 @@ test("revision controls ordering and cutoff even when timestamps tie; pruning pr
   pruneSessionGoalSteering([id], 101);
   assert.equal(readSessionGoalSteering(id, 3).length, 2);
   assert.equal(pruneSessionGoalSteering(["another-live-key"], 101), 2);
+});
+
+test("steering coverage proves only an unbroken run of classified steering revisions", async () => {
+  const id = "steering-coverage";
+  const registry = session(id);
+  assert.equal(sessionGoalSteeringCovers(id, 1, 1), true, "no later revision needs no proof");
+  for (const relationship of ["steer", "steer", "amend", "steer"] as const) {
+    registry.captureAcceptedPrompt(id, `Instruction as ${relationship} ${registry.getGoal(id)!.promptRevision}`, id);
+    await classify(registry, id, relationship);
+  }
+  assert.equal(registry.getGoal(id)!.promptRevision, 5);
+  assert.equal(sessionGoalSteeringCovers(id, 1, 3), true, "revisions 2 and 3 were steering");
+  assert.equal(sessionGoalSteeringCovers(id, 1, 5), false, "the amendment at revision 4 breaks the run");
+  assert.equal(sessionGoalSteeringCovers(id, 3, 5), false);
+  assert.equal(sessionGoalSteeringCovers(id, 4, 5), true, "steering after the amendment stands on its own");
+  assert.equal(sessionGoalSteeringCovers(id, 5, 6), false, "an unresolved revision is never steering");
+  assert.equal(sessionGoalSteeringCovers(id, 3, 2), false, "a revision cannot move backwards");
+  assert.equal(sessionGoalSteeringCovers("another-session", 1, 3), false, "steering belongs to its own conversation");
+  pruneSessionGoalSteering(["another-live-key"], Date.now() + 1);
+  assert.equal(sessionGoalSteeringCovers(id, 1, 3), false, "pruned steering proves nothing");
 });
 
 test("steering pruning with no live keys deletes expired rows but retains cutoff and newer rows", () => {

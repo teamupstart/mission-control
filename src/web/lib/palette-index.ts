@@ -21,7 +21,8 @@
 // Pure data and pure functions - no React - for the same reason `settings-search.ts` is: the
 // providers, the component and the tests all read the SAME rows.
 
-import type { FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
 import { ensembleStageWord, type EnsembleStrategyId, type EnsembleSummary } from "@shared/ensemble.ts";
 import { creatableStrategies } from "@shared/ensemble-strategies.ts";
 import type { MissionSchedule } from "@shared/schedules.ts";
@@ -38,7 +39,7 @@ import { personaRoutingLabel } from "../library/library-model.ts";
 import { runTriageRound, runTriageSentence } from "../workflows/run-model.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import type { TourId } from "../tour/contracts.ts";
-import { TOUR_ENTRIES, tourEntry } from "../tour/entries.ts";
+import { availableTourEntries, tourEntry } from "../tour/entries.ts";
 import { visibleSettingsCategories, settingsCategory } from "./settings-registry.ts";
 import { settingsControls, type SettingsBindings } from "./settings-search.ts";
 
@@ -78,6 +79,7 @@ export const PALETTE_KINDS = [
   "setting",
   "panel",
   "resident",
+  "copilot-ask",
 ] as const;
 export type PaletteKind = (typeof PALETTE_KINDS)[number];
 
@@ -112,6 +114,8 @@ export const PALETTE_KIND_INFO: Record<PaletteKind, PaletteKindInfo> = {
   panel: { id: "panel", label: "panel", glyph: "⚙", group: "settings" },
   // The Residents button's own glyph, so a live resident row reads as the drawer it opens from.
   resident: { id: "resident", label: "resident", glyph: "⌂", group: "jump" },
+  // Copilot's row: the question typed into the palette, sent to Copilot's console.
+  "copilot-ask": { id: "copilot-ask", label: "Copilot", glyph: "✦", group: "do" },
 };
 
 export function paletteKindGroup(kind: PaletteKind): PaletteGroup {
@@ -143,7 +147,9 @@ export type PaletteTarget =
   | { kind: "report-product-issue" }
   | { kind: "open-mission"; scheduleId: string }
   | { kind: "residents-dock" }
-  | { kind: "open-resident"; sessionId: string };
+  | { kind: "open-resident"; sessionId: string }
+  /** Open the Copilot console and send `query` as a question. */
+  | { kind: "ask-copilot"; query: string };
 
 export interface PaletteRow {
   /** Unique across every provider. Prefixed by kind, so two stores cannot collide on an id. */
@@ -216,6 +222,11 @@ export interface PaletteStores {
    * Achievements has not turned them off. Absent means not shown, so the page has no row.
    */
   achievements?: boolean;
+  /**
+   * Whether Copilot is on, so any typed query also offers "Ask Copilot: <query>". Absent means
+   * off, and no such row.
+   */
+  copilot?: boolean;
 }
 
 /** One live resident, as the palette names and finds it. */
@@ -574,7 +585,7 @@ const strategyProvider: PaletteProvider = {
  */
 const commandProvider: PaletteProvider = {
   id: "commands",
-  rows: () => [
+  rows: ({ featureFlags }) => [
     {
       id: "command:browse-tours",
       kind: "command",
@@ -583,7 +594,8 @@ const commandProvider: PaletteProvider = {
       keywords: ["tour", "learn", "help", "onboarding", "startup"],
       target: { kind: "browse-tours" },
     },
-    ...TOUR_ENTRIES.map((tour): PaletteRow => ({
+    // A tour that needs a preview (voice practice needs voice) has a row only while it is on.
+    ...availableTourEntries({ voice: resolveFeatureFlag(VOICE_FLAG, featureFlags) }).map((tour): PaletteRow => ({
       id: tour.palette.rowId,
       kind: "command",
       title: tour.palette.title,
@@ -756,6 +768,7 @@ export function paletteRows(stores: PaletteStores): PaletteRow[] {
 function routeDestination(route: MissionRoute): string {
   switch (route.page) {
     case "voice-card": return "the confirmation card";
+    case "voice-practice": return "Voice practice";
     case "library":
       return "the Library";
     case "runs":
@@ -808,6 +821,8 @@ export function paletteRowHint(row: PaletteRow): string {
       return "Open the Residents drawer, or the dock in the top bar when residents live on the Board and Console.";
     case "open-resident":
       return "Open this resident's conversation.";
+    case "ask-copilot":
+      return "Open the Copilot console and send this question to Copilot.";
   }
 }
 
@@ -891,7 +906,23 @@ export function searchPalette(
     const commands = all.filter((row) => paletteKindGroup(row.kind) === "do");
     return result([...attention, ...commands], kind);
   }
-  return result(all.filter((row) => haystack(row).includes(q)), kind);
+  const matches = all.filter((row) => haystack(row).includes(q));
+  return result(stores.copilot ? [...matches, askCopilotRow(query.trim())] : matches, kind);
+}
+
+/**
+ * "Ask Copilot: <query>": offered for every typed query while Copilot is on, after whatever
+ * else matched, since the question itself is the row's whole content.
+ */
+export function askCopilotRow(query: string): PaletteRow {
+  return {
+    id: "copilot-ask",
+    kind: "copilot-ask",
+    title: `Ask Copilot: ${query}`,
+    detail: "Open the Copilot console and send this",
+    keywords: [],
+    target: { kind: "ask-copilot", query },
+  };
 }
 
 /**

@@ -54,7 +54,77 @@ lines.on("close", () => { writeFileSync("drained", "stdin closed"); process.exit
   assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
 });
 
-test("failed Claude query construction stops its child and waits for close before rejecting", { timeout: 10_000 }, async t => {
+// The voice practice agent (docs/voice.md, "The practice agents") runs through this same transport,
+// on the daemon's own binary in place of a `node` the SDK would pick. `sdkSpawnCommand` composes the
+// command; this proves the composition against the spawn call the installed SDK actually makes.
+test("a scripted player runs on the given runtime with its script first, once, and the runtime's environment", { timeout: 15_000 }, async (t) => {
+  const root = tempDir("mission-sdk-scripted-");
+  let childPid: number | null = null;
+  t.after(() => {
+    if (childPid) { try { process.kill(childPid, "SIGKILL"); } catch { /* Already reaped. */ } }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const script = join(root, "practice-agent.mjs");
+  writeFileSync(script, `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync("launch.json", JSON.stringify({ execPath: process.execPath, execArgv: process.execArgv,
+  argv: process.argv.slice(1), proof: process.env.VOICE_PRACTICE_PROOF ?? null }));
+const emit = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === "control_request") emit({ type: "control_response", response: {
+    subtype: "success", request_id: frame.request_id, response: {}
+  } });
+  if (frame.type === "user") {
+    emit({ type: "system", subtype: "init", session_id: "scripted-proof", model: "fake" });
+    emit({ type: "result", subtype: "success", session_id: "scripted-proof", is_error: false });
+  }
+});
+lines.on("close", () => process.exit(0));
+`);
+  const handle = await claudeSdkSpec({ ...defaultClaudeSdkDeps,
+    executable: async () => { throw new Error("a scripted launch never looks for claude"); },
+    env: () => ({ PATH: process.env.PATH }) }).launch({ cwd: root, stateHome: root,
+    prompt: "fixture only", model: null, effort: null, permissionMode: null,
+    mcp: { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} },
+    scriptedAgent: { script, runtime: { command: process.execPath, env: { VOICE_PRACTICE_PROOF: "1" } } },
+    extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null });
+  childPid = handle.recoveryProcessId ?? null;
+  for await (const event of handle.events) {
+    if (event.kind === "bound") break;
+    assert.notEqual(event.kind, "exited");
+  }
+  const launch = JSON.parse(readFileSync(join(root, "launch.json"), "utf8")) as
+    { execPath: string; execArgv: string[]; argv: string[]; proof: string | null };
+  assert.equal(launch.execPath, process.execPath, "the runtime is ours, not a node the SDK chose");
+  assert.deepEqual(launch.execArgv, [], "no runtime flag the SDK chose reaches our binary");
+  assert.equal(launch.argv[0], script, "the script leads the arguments");
+  assert.equal(launch.argv.filter((arg) => arg === script).length, 1, "and appears once");
+  assert.equal(launch.proof, "1", "the runtime's environment reaches the player");
+  await handle.stop();
+  for await (const event of handle.events) if (event.kind === "exited") break;
+});
+
+// SDK 0.3.333 defaults to stdin delivery, which an operator's Claude Code older than 2.1.326 cannot read.
+test("a session's MCP servers reach Claude Code on argv, and a launch without servers names no delivery", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const capture = (({ options }: { options?: Record<string, unknown> }) => {
+    seen.push(options ?? {});
+    return {};
+  }) as unknown as Parameters<typeof startClaudeQuery>[1];
+  const base = {cwd: "/fixture", pathToClaudeCodeExecutable: "/fake/claude", env: {}, abortController: new AbortController(),
+    canUseTool: async () => ({behavior: "deny" as const, message: "fixture"}), settingSources: [], hooks: {}, includePartialMessages: false};
+  const mcpServers = {"mission-control": {type: "stdio", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {}}};
+  await startClaudeQuery({prompt: (async function* () {})(), options: {...base, mcpServers}}, capture);
+  await startClaudeQuery({prompt: (async function* () {})(), options: base}, capture);
+  assert.equal(seen[0]!.mcpServersDelivery, "argv");
+  assert.deepEqual(seen[0]!.mcpServers, mcpServers);
+  assert.equal("mcpServersDelivery" in seen[1]!, false);
+});
+
+test("failed Claude query construction stops its child and waits for close before rejecting",{ timeout: 10_000 }, async t => {
   const root = tempDir("mission-sdk-construction-");
   const failure = new Error("construction failed after spawn");
   let stopRequests = 0;

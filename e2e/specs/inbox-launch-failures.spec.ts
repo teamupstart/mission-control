@@ -93,6 +93,19 @@ test("a dispatch that did not start is a Did not start row in the inbox, and its
     await expect(row).toContainText("Nothing will retry it until you press Retry.");
     await expect(row.getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(row.getByRole("button", { name: "Show" })).toBeVisible();
+    // The inbox's one header layout ("Session names in the inbox"): a row about no session leads
+    // with its kind's mark and names what it is about, in the list row and in the pane header,
+    // with "time · kind · what stopped it" below the name and Show at the name's right.
+    const option = inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: title });
+    await expect(option.locator(".inbox-split-row-subject .inbox-subject-glyph")).toHaveText("⊘");
+    await expect(option.locator(".inbox-split-row-subject .inbox-subject-name")).toHaveText(title);
+    await expect(option.locator(".cs-mark")).toHaveCount(0);
+    await expect(option.locator(".inbox-split-row-title")).toContainText("Did not start");
+    const head = row.locator(".inbox-head");
+    await expect(head.locator(".inbox-head-line > .inbox-glyph")).toHaveText("⊘");
+    await expect(head.locator(".inbox-head-name")).toHaveText(title);
+    await expect(head.locator(".inbox-head-actions").getByRole("button", { name: "Show" })).toBeVisible();
+    await expect(head.locator(".inbox-head-fact")).toHaveText([/ago|just now/, "Did not start", "chat · stopped while provisioning"]);
     await shoot(dashboard, "01-did-not-start-row", inbox);
     // Listed under All only: the To answer tab agrees with "Nothing to answer".
     const toAnswer = inbox.getByRole("tab", { name: /To answer/ });

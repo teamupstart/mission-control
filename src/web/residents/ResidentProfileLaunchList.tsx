@@ -1,4 +1,4 @@
-import { residentProfileChoiceName, type ResidentProfile } from "@shared/residents.ts";
+import { residentProfileChoiceName, withoutSystemResidents, type ResidentProfile } from "@shared/residents.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { ResidentChip } from "./ResidentChip.tsx";
 import { residentProfileMark } from "./marker.ts";
@@ -16,7 +16,7 @@ export function ResidentProfileLaunchList({ profiles, launches, onLaunch }: {
 }): React.JSX.Element {
   return (
     <ul className="residents-pop-list residents-pop-profiles">
-      {profiles.map((profile) => {
+      {withoutSystemResidents(profiles).map((profile) => {
         const state = launches[profile.id];
         const mark = residentProfileMark(profile);
         const repo = profile.settings.workspace.defaultRepoRoot;

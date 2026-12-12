@@ -58,7 +58,7 @@ async function launch(daemon: DaemonHandle, name: string): Promise<ResidentProfi
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
     // A long cadence keeps the resident waiting between steps instead of iterating under the test.
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, {
     repoRoot: daemon.repo, requestId: `launch-${name.toLowerCase().replace(/\W+/g, "-")}`,

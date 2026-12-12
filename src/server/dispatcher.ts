@@ -1,6 +1,6 @@
 import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
-import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
@@ -8,6 +8,7 @@ import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
 import { withWorkUnit, workUnitEnv } from "./agent-work-unit.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
+import { prepareSessionSkills, sessionSkillsTrustTarget, undeliveredSkillProblem } from "./skills/delivery.ts";
 import {
   expectTerminalLaunchWorkUnit,
   settleTerminalLaunchWorkUnit,
@@ -70,7 +71,8 @@ import {
 import type { Persona } from "@shared/workflow.ts";
 import { piManagedRuntimeReady } from "@shared/pi-managed-runtime.ts";
 import { deriveTitle as deriveTaskTitle } from "@shared/title.ts";
-import { WORKTREES_DIR, envVar } from "./config.ts";
+import { isVoicePracticeTask } from "@shared/voice-practice.ts";
+import { WORKTREES_DIR, envVar, voicePracticeAgentPath } from "./config.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { resolveAgentBin } from "./harness/index.ts";
 import { askChannelContribution, systemPromptAppendArgs } from "./ask-channel.ts";
@@ -123,24 +125,27 @@ import { stackPrInstruction } from "./stacking/lineage.ts";
 import { FULL_SHA } from "./workflows/commit-id.ts";
 import {
   kindMissionMcpRequirement,
+  intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   withOperatorInputTools,
+  withSystemResidentTools,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
   type MissionMcpRequirement,
 } from "./mission-mcp.ts";
-import { isPlanTask } from "./plans/prompt.ts";
+import { isSystemResidentTask } from "./residents/store.ts";
+import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
-import { grillAction, grillFirstForAgent } from "./grill-first.ts";
+import { grillAction, grillFirstForAgent, grillSkillId } from "./grill-first.ts";
 import { withTaskKindContract } from "./task-contract.ts";
 import type { shapeTask } from "./shaping/engine.ts";
 import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type LaunchShaping } from "./shaping/launch.ts";
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -606,9 +611,10 @@ export class Dispatcher {
       reserveTaskPlans(task);
       const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
       const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
+      const level = operatorAnswerLevel(task.intent, policy);
       const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
       const markPrompt = (prompt: string) => markedOrigin
-        ? markOperatorRequest(prompt, markedOrigin, policy)
+        ? markOperatorRequest(prompt, markedOrigin, policy, level)
         : prompt;
       const confirmRequest = (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => {
         if (!origin) return;
@@ -616,7 +622,7 @@ export class Dispatcher {
           if (!fingerprint) return;
           const session = this.registry.getSession(sessionId);
           const identity = session?.agentSessionId ? this.registry.operatorReplyIdentity(sessionId) : null;
-          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null);
+          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null, level);
         };
         // Pi can publish its session while the operator is answering a startup question.
         const failed = (error: unknown) => console.error("Could not confirm operator dispatch", error);
@@ -654,22 +660,32 @@ export class Dispatcher {
         throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const missionMcp = withOperatorInputTools(
-        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence),
-        capabilitiesFor(task.agent).missionTools?.mechanism,
+      // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
+      // even if the preview is toggled while this launch provisions.
+      const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
+      // A system resident's requirement is its own tool list alone (C2), last so nothing is added after it.
+      const missionMcp = withSystemResidentTools(
+        withOperatorInputTools(
+          kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
+          capabilitiesFor(task.agent).missionTools?.mechanism,
+        ),
+        task.kind === "resident" && isSystemResidentTask(task.id),
       );
       // Which runtime this launch takes, resolved ONCE and read twice: the guard below and
       // the fork further down. Resolved before provisioning so the guard can refuse before
       // any worktree exists. A toggle flipped mid-batch still reaches the next session.
       // A kind that fixes its runtime (a resident is always the Agent SDK) takes that answer;
       // every other kind asks the harness's configured runtime.
-      const runtime = taskKindForcedRuntime(task.kind)
+      // A voice practice agent is a scripted player on the Agent SDK runtime whatever Claude is
+      // configured to run on, and needs no `claude` binary at all (`voice-practice/launch.ts`).
+      const practice = isVoicePracticeTask(task);
+      const runtime = practice ? "sdk" : taskKindForcedRuntime(task.kind)
         ?? (this.deps.resolveRuntime ?? resolveDispatchRuntime)(task.agent);
       const missionTools = capabilitiesFor(task.agent).missionTools;
       // oxlint-disable-next-line repository/agent-comparison -- Managed Pi is the only runtime that uses this launch path.
       const piManagedRuntime = task.agent === "pi" && runtime === "sdk";
       const configured = resolveAgentBin(task.agent);
-      const agentBin = await resolveBinPath(configured);
+      const agentBin = practice ? voicePracticeAgentPath() : await resolveBinPath(configured);
       // Installed extensions supply the input tools on both runtimes.
       const toolsAvailability = missionMcp || missionTools?.mechanism === "installed-extension"
         ? await missionToolsAvailability(task.agent, this.deps.piExtensionInstalled)
@@ -731,10 +747,18 @@ export class Dispatcher {
       if (planSkills && !planSkills.ok) throw new Error(planSkills.message);
       // Grill me first's skill, resolved in the same place and for the same reason: a launch
       // that cannot invoke it cannot run the interview its contract opens with.
-      const grillFirst = taskGrillsFirst(task)
-        ? grillFirstForAgent(task.agent, grillAction((id) => this.registry.getSessionAction(id)))
+      const grillFirstAction = taskGrillsFirst(task)
+        ? grillAction((id) => this.registry.getSessionAction(id))
         : null;
+      const grillFirst = grillFirstAction ? grillFirstForAgent(task.agent, grillFirstAction) : null;
       if (grillFirst && !grillFirst.ok) throw new Error(grillFirst.message);
+      // The skills turn one will tell the agent to run. Under session-scoped skills the checks
+      // above could only ask the catalog; once the launch has prepared its skill folder,
+      // `undeliveredSkillProblem` asks whether each one actually reaches the session.
+      const requiredSkillIds = [
+        ...(planSkills ? [PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID] : []),
+        ...(grillFirstAction ? [grillSkillId(grillFirstAction)] : []),
+      ];
       // `multiRepoDispatch`, enforced ONCE here for BOTH runtimes rather than per launch
       // path. A task that attaches repositories and cannot be given write access to them
       // must not start at all: the worktrees would be provisioned and the intent manifest
@@ -929,6 +953,7 @@ export class Dispatcher {
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           workflowEvidence,
           planDiscovery,
+          editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
           stackInstruction: stackPrInstruction(provisioned, undefined),
@@ -1020,6 +1045,17 @@ export class Dispatcher {
               { executable: agentBin, read: this.deps.readCodexTerminalConfig ?? readCodexTerminalConfig },
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
+        // This session's private skill folder, owned by this launch's state home so it lives
+        // exactly as long as the agent (`skills/session-bundle.ts`). Nothing at all unless the
+        // `session-scoped-skills` preview is on and the harness declares `sessionSkills`.
+        // Prepared before the harness launches below, so one that carries it in a private home
+        // (`directory`, `home-overlay`) builds that home with it.
+        const sessionSkills = prepareSessionSkills(task.agent, "terminal", { kind: "launch-home", path: stateHome }, {
+          // The same forwarding decision `terminalLaunchEnvironment` makes for this launch.
+          trustTarget: await sessionSkillsTrustTarget(task.agent, "terminal", { forwardsAgentEnvironment: !resident }),
+        });
+        const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
+        if (undeliveredSkills) throw new Error(undeliveredSkills);
         // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Gemini launch hooks.
         const geminiLaunch = task.agent === "gemini"
           ? prepareGeminiLaunch(
@@ -1034,6 +1070,7 @@ export class Dispatcher {
                 // Out of band, beside every GEMINI.md it loads: the same channel the embedded
                 // runtime uses, so the block is not also in turn one (`standingPrefix`).
                 standingInstructions: standing.mechanism === "gemini-home-memory" ? standing.text : "",
+                sessionSkills: sessionSkills.directory,
               },
             )
           : { args: [] as string[], env: {} as Record<string, string>, instrumented: true, missionMcp: false };
@@ -1065,13 +1102,17 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
-        return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
+        const sessionSkillArgs = sessionSkills.args;
+        // A harness delivering through its own private home (Codex's `CODEX_HOME`) is handed it
+        // here, on the same channel as every other launch-scoped variable.
+        return { stateHome, advisorEnv: { ...launchEnv, ...sessionSkills.env }, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
           ...advisorArgs,
           ...modeArgs,
           ...askArgs,
           ...extraDirArgs,
+          ...sessionSkillArgs,
           ...codexLaunch.args,
           ...geminiLaunch.args,
           ...(terminalGuidance?.args ?? []),
@@ -1161,6 +1202,7 @@ export class Dispatcher {
             this.bindLaunch(taskId, attempt, shaping, session.id);
             confirmRequest(session.id, session.acceptedPromptFingerprint);
           },
+          requiredSkillIds,
         );
         // A later attempt took the task while this driver started: `dispatchEmbedded` stopped
         // the worker, and nothing of this attempt is recorded or reported as a launch.
@@ -2379,6 +2421,8 @@ export class Dispatcher {
      * in the same transaction (`bindLaunch`). The driver's receipt confirms prompt acceptance.
      */
     bind: (session: Session & SdkLaunchReceipt) => void = (session) => this.patch(taskId, { status: "running", sessionId: session.id }),
+    /** Skills turn one tells the agent to run; the supervisor refuses a launch that cannot carry them. */
+    requiredSkills: readonly string[] = [],
   ): Promise<string | null> {
     const supervisor = this.deps.supervisor;
     if (!supervisor) {
@@ -2469,8 +2513,13 @@ export class Dispatcher {
       advisorModel,
       permissionMode: dispatchPermissionMode(task.agent),
       mcp,
+      // The intent tools a judged task's launch pre-approves while the preview is on, as the
+      // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
+      // Decided with the requirement this launch already carries, so they cannot disagree.
+      preapprovedMissionTools: intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
       residentMcp,
       extraDirs,
+      requiredSkills,
       // The WHOLE delivery, because the supervisor is the only place that learns what the
       // driver actually did with it - Codex can find its channel unusable at launch and fall
       // back to turn one - and it therefore owns this runtime's launch snapshot. On the pairs
@@ -3555,7 +3604,8 @@ export async function teardownWorktree(
     // collection before closing their shared home, then check again at each provider.
     for (const tree of trees) {
       if (!tree.worktreePath) continue;
-      const blocked = await beforeReturn?.(tree.worktreePath);
+      const sweep = beforeReturn && tree.provider === "git" ? extensions.ignoredSweep?.(tree.worktreePath) : undefined;
+      const blocked = await (sweep ? sweep.guard() : beforeReturn?.(tree.worktreePath));
       if (blocked) throw new Error(blocked);
     }
     const killed = await killHome(task.homeName, undefined, task.homeBackend ?? null, task.terminalResourceId ?? null);
@@ -3606,6 +3656,8 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  /** Move the preflight's ignored entries to evidence before the strict removal guard. */
+  ignoredSweep?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
   /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /**
@@ -3726,10 +3778,16 @@ async function teardownOneWorktree(
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
-  const blocked = await beforeReturn?.(worktreePath);
+  const sweep = beforeReturn && task.provider === "git" ? extensions.ignoredSweep?.(worktreePath) : undefined;
+  const blocked = await (sweep ? sweep.guard() : beforeReturn?.(worktreePath));
   if (blocked) throw new Error(blocked);
   if (beforeReturn && extensions.unregistered && task.provider === "git" &&
       (await extensions.unregistered(worktreePath)) !== "registered") return;
+  if (sweep && beforeReturn) {
+    await sweep.preserve();
+    const remaining = await beforeReturn(worktreePath);
+    if (remaining) throw new Error(remaining);
+  }
 
   if (task.provider === "mission") {
     if (!manager) throw new Error("native worktree manager is unavailable");

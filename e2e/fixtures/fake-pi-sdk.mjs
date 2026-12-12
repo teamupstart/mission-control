@@ -58,6 +58,10 @@ function required(name) {
  * whole point of reading the last record is that it is the most recent one.
  */
 let sequence = 0;
+/** A prompt Pi never accepts until the driver aborts it. One-shot per record dir, so a restarted
+ * daemon's resend of the same prompt is accepted normally. */
+const HOLD_ACCEPTANCE = "E2E_HOLD_PI_ACCEPTANCE";
+const holdAcceptanceLatch = () => join(required("MC_E2E_RECORD_DIR"), "pi-acceptance-held");
 function record(name, body) {
   const dir = join(required("MC_E2E_RECORD_DIR"), "pi-sdk");
   mkdirSync(dir, { recursive: true });
@@ -140,6 +144,19 @@ class FakeSession {
    * reports it as `steered`.
    */
   prompt(text, options) {
+    if (text.includes(HOLD_ACCEPTANCE) && !existsSync(holdAcceptanceLatch())) {
+      writeFileSync(holdAcceptanceLatch(), "");
+      record("acceptance-held", { sessionId: this.sessionId });
+      // Busy while it decides, so an interrupt reaches `abort` the way it would mid-turn.
+      this.idle = false;
+      return new Promise((_resolve, reject) => {
+        this.heldAcceptance = () => {
+          this.idle = true;
+          reject(new Error("Pi was stopped before it accepted the prompt"));
+        };
+      });
+    }
+    if (text.includes(HOLD_ACCEPTANCE)) record("acceptance-granted", { sessionId: this.sessionId });
     const steering = this.streaming;
     if (steering && !options.streamingBehavior) {
       // Pi's own refusal when a message arrives into a running turn with no behaviour to
@@ -291,6 +308,9 @@ class FakeSession {
   }
 
   async abort() {
+    const held = this.heldAcceptance;
+    this.heldAcceptance = null;
+    held?.();
     if (!this.streaming) return;
     this.turns += 1;
     this.emit({
@@ -402,6 +422,14 @@ export async function createPiSdk() {
         // The isolation this driver has to apply itself, since Pi runs in-process: a
         // MISSION_HOME here that equals the daemon's own would be the leak.
         toolStateHome: options.toolEnv.MISSION_HOME ?? null,
+        // The extra skill folders Pi's resource loader would read, and the skills each holds.
+        additionalSkillPaths: options.additionalSkillPaths ?? null,
+        additionalSkills: (options.additionalSkillPaths ?? []).map((path) => ({
+          path,
+          skills: existsSync(path)
+            ? readdirSync(path).filter((entry) => existsSync(join(path, entry, "SKILL.md"))).sort()
+            : [],
+        })),
       });
       const id = options.model ? `${options.model.provider}/${options.model.id}` : null;
       if (id && !models.includes(id)) {

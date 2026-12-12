@@ -6,8 +6,6 @@ import { CompactionCompletion } from "../compaction.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type {
   PaneOption,
   PermissionMode,
@@ -31,7 +29,7 @@ import type {
   SessionRequest,
   SessionRequestAnswer,
 } from "../types.ts";
-import { isProviderCapacityMessage } from "../../llm/provider-failure.ts";
+import { claudeProviderFailure, isContextExhaustion, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { claudeEnvelopeModels, claudeEnvelopeTurnId } from "./envelope.ts";
 import type {
@@ -51,6 +49,7 @@ import { boundedAuthDetail, claudeAuthProblem, isClaudeAuthFailureText } from ".
 import { withAgentTraceContext } from "../../agent-trace-context.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { CLAUDE_PROJECTS_DIR } from "./project-dir.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import { sdkAskChannel } from "../../ask-channel-prompt.ts";
 import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
@@ -147,9 +146,6 @@ export function claudeSdkRateLimits(
   return { fiveHour, sevenDay, updatedAt: now };
 }
 
-/** Root of Claude's per-project transcript store, mirrored from `transcript.ts`. */
-const PROJECTS_DIR = join(homedir(), ".claude", "projects");
-
 /**
  * The permission modes this driver can ask the SDK for.
  *
@@ -187,7 +183,7 @@ export function sdkPermissionMode(mode: PermissionMode | null): ClaudeSdkPermiss
 export function claudeSdkTranscriptPath(
   cwd: string,
   agentSessionId: string,
-  projectsDir: string = PROJECTS_DIR,
+  projectsDir: string = CLAUDE_PROJECTS_DIR,
 ): string | null {
   return resolveTranscriptPath({ cwd, agentSessionId, transcriptPath: null }, projectsDir);
 }
@@ -1253,7 +1249,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return;
       }
       this.turnActive = false;
-      const failure = this.turnFailure ?? claudeResultCapacityFailure(message);
+      const failure = this.turnFailure ?? claudeResultCapacityFailure(message) ?? claudeResultExhaustion(message);
       this.turnFailure = null;
       const cumulative = claudeTurnUsage(message, this.modelId);
       const usage = cumulative ? claudeUsageDelta(cumulative, this.cumulativeUsage) : null;
@@ -1435,6 +1431,26 @@ function claudeResultCapacityFailure(message: ClaudeSdkMessage): SdkTurnFailure 
 }
 
 /**
+ * The usage exhaustion an error `result` reports, or null. `blocking_limit` is Claude Code's own
+ * close of a turn whose plan window is spent, so it is exhaustion whatever its words say (they
+ * vary: "You've hit your limit", "5-hour limit reached", "Weekly limit reached"). Any other
+ * provider close is exhaustion when its code or words say the account is out of usage
+ * (`budget_exhausted`, a spend limit). An overlong prompt (`prompt_too_long`) never is: the
+ * fallback's model would refuse the same prompt.
+ */
+export function claudeResultExhaustion(message: ClaudeSdkMessage): SdkTurnFailure | null {
+  const failure = claudeProviderFailure(message as Record<string, unknown>);
+  if (!failure) return null;
+  const reason = typeof message.terminal_reason === "string" ? message.terminal_reason : null;
+  // Checked before `blocking_limit`: Claude Code has ended an over-context turn with that reason
+  // and the text "Prompt is too long", which no other harness would answer either.
+  if (isContextExhaustion(failure.message, reason)) return null;
+  return reason === "blocking_limit" || isUsageExhaustion(failure.message, reason)
+    ? { kind: "exhausted", message: failure.message }
+    : null;
+}
+
+/**
  * Claude Code's words when a frame reports that it could not authenticate, or null: the
  * `authentication_failed` assistant frame, or an error `result` whose text says so (the
  * `api_error` "Failed to authenticate" close of a turn whose login expired).
@@ -1486,6 +1502,16 @@ const CLAUDE_ANSWERS_REQUESTS = true;
  */
 function withArtifactTool(env: Record<string, string | undefined>): Record<string, string | undefined> {
   return env.CLAUDE_CODE_ARTIFACT === undefined ? { ...env, CLAUDE_CODE_ARTIFACT: "1" } : env;
+}
+
+/**
+ * The unchecked action stays refused; this only stops 2.1.337 failing the turn, which ends the session.
+ * Set in every mode because a session can switch into `auto` after launch. An operator's value wins.
+ */
+function withUncheckedActionsKept(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  return env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR === undefined
+    ? { ...env, CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR: "1" }
+    : env;
 }
 
 /**
@@ -1744,6 +1770,38 @@ interface ClaudeStartObservation {
   outcome: Promise<void>;
 }
 
+/** The length of Claude's shorter plan window: a limit reached in it has reset this long after. */
+export const CLAUDE_FIVE_HOUR_WINDOW_MS = 5 * 3_600_000;
+
+/**
+ * Until when the stored Claude plan windows block the account, in epoch ms, or null.
+ *
+ * Only a window that is used up blocks: the seven-day window always resets days ahead, so waiting
+ * for every stored window would hold a resident on its fallback for most of a week after a
+ * five-hour limit. A used-up window whose reset has already passed no longer blocks.
+ *
+ * `exhaustedAt` is when a turn closed on the usage limit. The stored reading changes only when a
+ * window's values do, so one no newer than that cannot have seen the limit, and may be absent or
+ * read below 100%. Trusting it alone would send the resident straight back to a spent account. So
+ * until a newer reading decides, the account stays blocked until the stored five-hour window's
+ * reset when that falls after the limit (the window it was hit in), else for a whole five-hour
+ * window from it.
+ */
+export function claudeUsageBlockedUntil(reading: RateLimits | null, now: number, exhaustedAt: number | null = null): number | null {
+  let until: number | null = null;
+  for (const window of [reading?.fiveHour, reading?.sevenDay]) {
+    if (!window || window.usedPercentage < 100) continue;
+    const resetsAt = window.resetsAt * 1000;
+    if (resetsAt > now && (until === null || resetsAt > until)) until = resetsAt;
+  }
+  if (exhaustedAt !== null && !(reading && reading.updatedAt > exhaustedAt)) {
+    const windowReset = reading?.fiveHour ? reading.fiveHour.resetsAt * 1000 : null;
+    const held = windowReset !== null && windowReset > exhaustedAt ? windowReset : exhaustedAt + CLAUDE_FIVE_HOUR_WINDOW_MS;
+    if (held > now && (until === null || held > until)) until = held;
+  }
+  return until;
+}
+
 /**
  * Refuse a resident's start, before its Claude Code process exists, when `claude auth status`
  * under the run's own environment says the login cannot be used. Runs ahead of the MCP check on
@@ -1771,6 +1829,12 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
   return {
     clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
+    async accountProblem(): Promise<string | null> {
+      if (!deps.authProblem) return null;
+      let executable: string;
+      try { executable = await deps.executable(); } catch { return null; }
+      return deps.authProblem(executable, deps.env()).catch(() => null);
+    },
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Every decision a Claude SDK session asks goes through `request_input` - with its
       // context and per-option tradeoffs - never the built-in `AskUserQuestion`. That needs
@@ -1778,7 +1842,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // REFUSED rather than started: keeping the built-in would let the session ask a
       // decision with no room for its context, and removing it with no replacement would
       // leave the agent no way to ask at all. Checked before anything is started.
-      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null);
+      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null, opts.preapprovedMissionTools ?? []);
       if (!askChannel) {
         throw new Error(
           "Claude sessions on the Agent SDK runtime ask every decision through Mission Control's " +
@@ -1796,7 +1860,10 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
         .filter((part): part is string => !!part)
         .join("\n\n");
-      const executable = await deps.executable();
+      // A voice practice task runs the scripted player instead of `claude`; every other launch
+      // pins the operator's own binary.
+      const executable = opts.scriptedAgent?.script ?? await deps.executable();
+      const scriptedRuntime = opts.scriptedAgent?.runtime;
       // This session's trace context, which also clears any `TRACEPARENT` the daemon
       // inherited. Claude Code reads it at each interaction span in an SDK session; it
       // needs no `CLAUDE_CODE_PROPAGATE_TRACEPARENT`, which governs OUTBOUND headers.
@@ -1805,7 +1872,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // value and is not a new decision.
       const env = withWorkUnit(
         withAgentTraceContext(
-          withAdvisorEnv(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) }), opts.advisorModel),
+          withAdvisorEnv(withUncheckedActionsKept(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) })), opts.advisorModel),
           opts.traceContext,
         ),
         opts.workUnitId,
@@ -1838,6 +1905,10 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
           : {}),
         allowedTools: askChannel.allowedTools,
         disallowedTools: askChannel.disallowedTools,
+        // A system resident keeps only the built-ins it was launched with (`builtinTools`), so
+        // Bash, file edits, web fetches, subagents and skills are not offered to it at all.
+        // Spread conditionally so every other session's options object is what it always was.
+        ...(opts.builtinTools ? { tools: [...opts.builtinTools] } : {}),
         // The secondary worktrees of a multi-repo task. Spread conditionally so an
         // ordinary session's options object is exactly what it always was.
         //
@@ -1845,7 +1916,16 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // control request requires its argument to be a strict subdirectory of cwd or of
         // a directory named here, so a sibling checkout is unreachable to a session that
         // did not start with it.
-        ...((opts.extraDirs.length > 0 || opts.residentStateDir) ? { additionalDirectories: [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])] } : {}),
+        //
+        // This session's private skill folder rides the same option: Claude loads the
+        // `.claude/skills` of every additional directory (`sessionSkills` in the capability).
+        ...((opts.extraDirs.length > 0 || opts.residentStateDir || opts.sessionSkillsDir)
+          ? { additionalDirectories: [
+            ...opts.extraDirs,
+            ...(opts.residentStateDir ? [opts.residentStateDir] : []),
+            ...(opts.sessionSkillsDir ? [opts.sessionSkillsDir] : []),
+          ] }
+          : {}),
         // Makes `bypassPermissions` REACHABLE for this session. It does not enter it, and
         // reading it as "skip permissions" is the mistake to avoid: the CLI has two
         // separate flags, and this option compiles to the weaker one.
@@ -1891,7 +1971,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ childOwner: opts.childOwner, onFailedStartClosure, prompt, options: {
+        const fresh = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), onFailedStartClosure, prompt, options: {
           ...base,
           ...claudeFlagOptions(opts),
           // The original options predate any accepted live model change.
@@ -1905,7 +1985,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       if (opts.residentMcp) {
         session.configureStartCheck((query, observed) => verifyResidentMcp(query, opts, settleMs, outcomeMs, observed));
       }
-      const query = await deps.query({ childOwner: opts.childOwner, prompt: session.input(), options });
+      const query = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt: session.input(), options });
       session.attach(query);
       await session.checkStart(query);
       return session;

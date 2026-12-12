@@ -22,6 +22,8 @@ const { ACHIEVEMENT_SOURCES } = await import("../src/server/achievements/sources
 // This file tests the tracker through the outcome source alone; each later source list has its own
 // test file (`achievements-record-sources.test.ts`), and `harness` uses all of them only on request.
 const { OUTCOME_SOURCES } = await import("../src/server/achievements/sources/outcomes.ts");
+/** The outcome sources' ids, sorted as `backfilled_sources` stores them: `outcomes` and the Spoken messages ladder. */
+const OUTCOME_SOURCE_IDS = OUTCOME_SOURCES.map((source) => source.id).sort();
 const { ACHIEVEMENTS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 type Tracker = ReturnType<typeof startAchievementTracker>;
@@ -33,7 +35,7 @@ const FIXTURE_TABLES = [
   "achievement_unlocks", "achievement_batches", "achievement_progress", "achievement_meta",
   "tasks", "task_work_episode_bindings", "historical_task_work_episode_bindings", "work_episode_prs",
   "work_episode_sibling_prs", "session_work_episodes", "reviews", "managed_plan_reviews", "archive_capture_jobs",
-  "resident_runs", "ensemble_runs",
+  "resident_runs", "ensemble_attempts", "ensemble_members", "ensemble_runs", "operator_request_deliveries",
 ];
 
 const trackers: Tracker[] = [];
@@ -123,18 +125,36 @@ function seedHistory(): void {
   review({ id: "q-3", session_id: "s-q", kind: "input", status: "pending" });
   insert("ensemble_runs", { id: "ens-1", source_key: "k-1", status: "completed", created_at: 1_000, updated_at: 2_000 });
   insert("ensemble_runs", { id: "ens-2", source_key: "k-2", status: "failed", created_at: 1_000, updated_at: 2_000 });
+  // Twelve messages spoken to agents, and two typed: Spoken messages reaches its first tier.
+  for (let i = 0; i < 12; i++) delivery("voice", "s-voice");
+  delivery("typed", "s-voice");
+  delivery("typed", "s-voice");
 
   // A tour's own work: its merged pull request, its finished chat and the question it asked.
   const tourShip = task("ship", "done", { labels: ["tour-demo"], sessionId: "s-tour" });
   mergedBinding(tourShip, "https://github.com/acme/tour/pull/9");
   task("chat", "done", { labels: ["tour-demo", "tour-preview"] });
   review({ id: "q-tour", session_id: "s-tour", kind: "input", status: "answered", resolved_by: "human" });
+  // Two completed ensembles a tour ran: one whose member's task is the tour's, one whose attempt
+  // ran in the tour's session. Neither counts toward Ensembles run.
+  const tourMember = task("ship", "done", { labels: ["tour-demo"] });
+  insert("ensemble_runs", { id: "ens-tour-member", source_key: "k-3", status: "completed", created_at: 1_000, updated_at: 2_000 });
+  insert("ensemble_members", { id: "m-tour", run_id: "ens-tour-member", role_key: "a", role_label: "A", ordinal: 0, wave: 0, task_id: tourMember, status: "done", created_at: 1_000, updated_at: 1_000 });
+  insert("ensemble_runs", { id: "ens-tour-attempt", source_key: "k-4", status: "completed", created_at: 1_000, updated_at: 2_000 });
+  insert("ensemble_members", { id: "m-attempt", run_id: "ens-tour-attempt", role_key: "a", role_label: "A", ordinal: 0, wave: 0, task_id: "", status: "done", created_at: 1_000, updated_at: 1_000 });
+  insert("ensemble_attempts", { id: "a-tour", run_id: "ens-tour-attempt", member_id: "m-attempt", attempt: 1, session_id: "s-tour", status: "done", created_at: 1_000, updated_at: 1_000 });
+  // Messages spoken to a tour's session never count.
+  for (let i = 0; i < 5; i++) delivery("voice", "s-tour");
+}
+
+function delivery(channel: "voice" | "typed", sessionId: string): void {
+  insert("operator_request_deliveries", { request_id: `request-${++serial}`, session_id: sessionId, channel, delivered_at: 1_000 });
 }
 
 const HISTORY_KEYS = [
   "first-ship", "first-fix", "first-plan", "first-scout", "first-chat", "first-document", "first-resident", "first-pipeline",
   "prs-shipped:1", "tasks-completed:1", "plans-approved:1", "questions-answered:1", "ensembles-run:1",
-  "repositories-shipped:1", "repositories-shipped:3",
+  "repositories-shipped:1", "repositories-shipped:3", "spoken-messages:10",
 ];
 
 function harness(t: TestContext, options: { flag?: boolean; env?: NodeJS.ProcessEnv; sources?: typeof ACHIEVEMENT_SOURCES } = {}) {
@@ -168,7 +188,7 @@ test("an empty history backfills quietly: no batch, but the source is marked and
   assert.equal(tracker.active, true);
   tracker.flush();
   assert.deepEqual(batches(), []);
-  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), ["outcomes"]);
+  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), OUTCOME_SOURCE_IDS);
   assert.ok(Number(meta("first_enabled_at")) > 0);
   assert.deepEqual(events.map((event) => event.batch), [], "nothing changed, so nothing is announced");
 });
@@ -188,6 +208,7 @@ test("backfill unlocks every outcome from seeded records in one backfill batch, 
   const view = events.at(-1)!.view;
   assert.deepEqual(view.ladders, {
     "prs-shipped": 3, "tasks-completed": 6, "plans-approved": 1, "questions-answered": 2, "ensembles-run": 1, "repositories-shipped": 3,
+    "spoken-messages": 12,
   });
   assert.equal(view.level, 1);
   assert.deepEqual(view.batches.map((entry) => [entry.kind, entry.levelReached, sorted(entry.keys)]), [["backfill", 1, sorted(HISTORY_KEYS)]]);
@@ -221,7 +242,7 @@ test("a restart re-runs nothing, keeps undelivered batches whole, and a newly re
   assert.equal(after[1]!.kind, "backfill");
   assert.deepEqual(unlocks().filter((row) => row.batch_id === after[1]!.id).map((row) => row.key), ["tour-guide"],
     "only what was not already unlocked");
-  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), ["fixture-later-source", "outcomes"]);
+  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), ["fixture-later-source", ...OUTCOME_SOURCE_IDS]);
   assert.equal(events.length, 1, "the first start announced its backfill; the restart announced nothing");
   const latest = withExtra.events.at(-1)!.view;
   assert.deepEqual(latest.batches.map((entry) => entry.kind), ["backfill", "backfill"], "both undelivered, oldest first");
@@ -392,7 +413,7 @@ test("a source that fails is isolated: the others commit, it stays unmarked, and
   const tracker = first.start();
   tracker.flush();
   assert.deepEqual(sorted(unlocks().map((row) => row.key)), ["first-chat", "tasks-completed:1"], "the outcomes backfill still commits");
-  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), ["outcomes"], "the failing source is not marked done");
+  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), OUTCOME_SOURCE_IDS, "the failing source is not marked done");
   assert.equal(batches().length, 1);
 
   // Its live read throws on every pass; the outcome source's read in the same pass still commits.
@@ -414,7 +435,7 @@ test("a source that fails is isolated: the others commit, it stays unmarked, and
   const retried = batches().find((batch) => batch.id === guide!.batch_id)!;
   assert.equal(retried.kind, "backfill");
   assert.deepEqual(unlocks().filter((row) => row.batch_id === retried.id).map((row) => row.key), ["tour-guide"]);
-  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), ["fixture-flaky-source", "outcomes"]);
+  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), ["fixture-flaky-source", ...OUTCOME_SOURCE_IDS]);
 });
 
 test("near-miss records unlock nothing: unmerged pull requests, unpublished scouts, unlaunched residents, non-approvals", (t) => {
@@ -553,7 +574,7 @@ test("a failed activation leaves the tracker inactive, and the next flag change 
   announceFlag();
   assert.equal(tracker.active, true);
   tracker.flush();
-  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), ["outcomes"]);
+  assert.deepEqual(JSON.parse(meta("backfilled_sources")!), OUTCOME_SOURCE_IDS);
   assert.deepEqual(sorted(unlocks().map((row) => row.key)), ["first-chat", "tasks-completed:1"]);
   // It follows the records again: a pipeline task reaching done unlocks live.
   const pipeline = task("pipeline", "done");

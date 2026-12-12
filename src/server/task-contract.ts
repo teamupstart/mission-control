@@ -1,4 +1,8 @@
 import { taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { INTENT_PROPOSAL_GUIDANCE } from "@shared/intent.ts";
+import { featureEnabled } from "./feature-flags/index.ts";
+import { KIND_CAN_BE_JUDGED } from "./mission-mcp.ts";
 import type { Task, TaskKind } from "@shared/types.ts";
 import {
   deferredImperativeList,
@@ -74,6 +78,11 @@ export interface TaskContractInputs {
    * not cut on a parent.
    */
   stackInstruction?: string | null;
+  /**
+   * `editable-intent` as the launch read it, so its guidance matches its tool requirement. Absent:
+   * read now.
+   */
+  editableIntent?: boolean;
 }
 
 /**
@@ -184,6 +193,9 @@ export function withTaskKindContract(
     // order: handing over the report is what its kind means, and registering proof is what
     // the workflow waiting behind it needs.
     inputs.workflowEvidence ? workflowEvidenceContractAppendix() : null,
+    // A session something can judge is told when to propose an intent change itself, only while
+    // `editable-intent` is on at launch, so every prompt is unchanged with the preview off.
+    (inputs.editableIntent ?? featureEnabled(EDITABLE_INTENT_FLAG_ID)) && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_PROPOSAL_GUIDANCE : null,
   ].filter((value): value is string => value !== null);
   return `${composedIntent}\n\n${appendices.join("\n\n")}`;
 }

@@ -1,6 +1,6 @@
 import type { HeardEntry, VoiceCard } from "./voice-routing.ts";
 import { editDistance, type SpokenName } from "./voice-names.ts";
-import { heardForm, matchHeardName, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { heardForm, isPrefixFillerOrOpener, matchHeardName, preferRunningName, VOICE_PREFIX_FILLERS } from "./voice-heard-words.ts";
 
 // Resending a lost voice message (docs/voice.md#resending-a-lost-message). "Send that to Luna"
 // sends the words of the last voice message nobody received to Luna, through the ordinary spoken
@@ -107,7 +107,7 @@ export function recognizeResend(text: string, roster: readonly SpokenName[]): Re
   if (opening?.match === "exact") return null;
   let at = 0;
   while (at < words.length && at < VOICE_RESEND_OPENER_WORDS &&
-    (VOICE_PREFIX_OPENERS.has(words[at]!.form) || VOICE_PREFIX_FILLERS.has(words[at]!.form))) at++;
+    isPrefixFillerOrOpener(words[at]!.form)) at++;
   const verb = phraseAt(words, at, VOICE_RESEND_VERBS);
   if (!verb) return null;
   at = skipFillers(words, at + verb);
@@ -231,13 +231,20 @@ function undelivered(message: HeardMessage, part: HeardMessagePart): boolean {
  * entry without it is passed over, whatever its rule. That entry is then judged in a fixed order,
  * stopping at the first rule that applies, with age last: a delivered, in-flight, stopped or
  * already resent message is never reported as too old.
+ *
+ * `unreachable` names entries whose card is still counting down to recipients none of whom can
+ * receive it: every one is stopped, so the countdown can only end in "isn't running". Their
+ * pending parts already reached nobody, so they are judged as not running rather than in flight.
  */
-export function resendSource(entries: readonly HeardEntry[], command: Pick<HeardEntry, "id" | "time">, start: VoiceHistoryStart): ResendSource {
+export function resendSource(entries: readonly HeardEntry[], command: Pick<HeardEntry, "id" | "time">, start: VoiceHistoryStart,
+  unreachable?: ReadonlySet<string>): ResendSource {
   // Recently heard is newest first. Entries at the command's own time recorded before it follow it.
   const position = entries.findIndex(entry => entry.id === command.id);
   const earlier = position >= 0 ? entries.slice(position + 1) : entries.filter(entry => entry.time <= command.time && entry.id !== command.id);
   const source = earlier.find(entry => entry.time <= command.time && entry.message);
-  const message = source?.message;
+  const message = source?.message && unreachable?.has(source.id)
+    ? { ...source.message, parts: source.message.parts.map(part => part.outcome === "pending" ? { ...part, outcome: "not-running" as const } : part) }
+    : source?.message;
   if (!source || !message) return { ok: false, refusal: { rule: "resend-nothing", start } };
   if (message.stop) return { ok: false, refusal: { rule: "resend-stop", source, recipient: message.parts.find(part => part.recipient)?.recipient ?? null } };
   const moving = message.parts.find(part => ON_ITS_WAY.has(part.outcome) || (part.outcome === "unsure" && message.choosing === "split"));

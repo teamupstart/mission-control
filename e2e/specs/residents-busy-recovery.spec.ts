@@ -32,7 +32,7 @@ async function launch(daemon: DaemonHandle, name: string, loop: Record<string, u
     identity: { name }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" }, // The fake measures 18% context for this catalog model.
-    loop,
+    loop: { enabled: true, ...loop },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: `launch-${profile.id}` });
   return profile;

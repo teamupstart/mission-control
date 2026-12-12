@@ -5,8 +5,9 @@ import type { SpokenName } from "../src/shared/voice-names.ts";
 
 function agent(name: string): SpokenName {
   return { name, key: "resident:" + name, kind: "resident", taskId: null, sessionId: null,
-    role: "Review builds", colorId: null, agent: "claude", state: "not-running" };
+    role: "Review builds", colorId: null, agent: "claude", state: "running" };
 }
+const stopped = (name: string): SpokenName => ({ ...agent(name), state: "not-running" });
 const route = (text: string, names = ["Will", "Steve"], words: VoiceUtterance["words"] = [], unsureCards: VoiceCard[] = []) =>
   routeUtterance(VoiceUtteranceSchema.parse({ id: "one", capturedAt: 1, text, words, backend: "fluidaudio" }),
     { roster: names.map(agent), unsureCards });
@@ -21,9 +22,9 @@ test("the exact first word addresses Will with absent, adjacent, paused or overl
 });
 
 test("a shared name uses the only running entry for openings, later splits and recovered addresses", () => {
-  const steve = { ...agent("Steve"), state: "running" as const };
-  const alice = { ...agent("Alice"), state: "running" as const };
-  const roster = [agent("STEVE"), alice, { ...agent("ALICE"), state: "hibernated" as const }, steve];
+  const steve = agent("Steve");
+  const alice = agent("Alice");
+  const roster = [stopped("STEVE"), alice, { ...agent("ALICE"), state: "hibernated" as const }, steve];
   const decide = (text: string) => routeUtterance(
     VoiceUtteranceSchema.parse({ id: "shared", capturedAt: 1, text, backend: "fluidaudio" }), { roster, prefixRecovery: true });
   for (const text of ["Steve, review", "Um, Steve, review"]) {
@@ -48,8 +49,54 @@ test("a shared name uses the only running entry for openings, later splits and r
   assert.equal(recovered.text, decide("Steve and Alice, review").kind === "addressed" ? "and Alice, review" : null);
 });
 
+test("an agent that cannot take a message is never a choice or a second target beside one that can", () => {
+  const steve = agent("Steve");
+  const homer = stopped("Homer");
+  const decide = (text: string, roster: SpokenName[], prefixRecovery = false) => routeUtterance(
+    VoiceUtteranceSchema.parse({ id: "routable", capturedAt: 1, text, backend: "fluidaudio" }), { roster, prefixRecovery });
+  // A later name only a stopped agent answers to stays in the message, as if it were not a roster name.
+  for (const text of ["Steve, check the build, and Homer, review the PR", "Steve, ask Homer about the build"]) {
+    assert.deepEqual(decide(text, [steve, homer]), { kind: "addressed", target: steve, match: "exact", text: text.slice(7), pauseMs: null });
+  }
+  // A stopped longest name keeps its words, so a running name that prefixes it is not split out of it.
+  const prefixed = "Steve, check the build, and Release Captain, tag it";
+  assert.deepEqual(decide(prefixed, [steve, agent("Release"), stopped("Release Captain")]),
+    { kind: "addressed", target: steve, match: "exact", text: prefixed.slice(7), pauseMs: null });
+  for (const text of ["Steve, check the build, and Release Captain", "Steve, check the build, Release Captain."]) {
+    const whole = decide(text, [steve, agent("Release"), stopped("Release Captain")]);
+    assert.ok(whole.kind === "addressed" && whole.target === steve && whole.text === text.slice(7), text);
+  }
+  const shorterStopped = decide(prefixed, [steve, stopped("Release"), agent("Release Captain")]);
+  assert.ok(shorterStopped.kind === "needs-model" && shorterStopped.reason === "second-name");
+  assert.deepEqual(shorterStopped.splits.map(split => [split.target.name, split.tail, split.ambiguousTarget]), [["Release Captain", "tag it", undefined]]);
+  const recovered = decide("Um, Steve, check the build, and Homer, review the PR", [steve, homer], true);
+  assert.ok(recovered.kind === "addressed" && recovered.target === steve && recovered.prefix === "Um, ");
+  // Two agents that can take it still ask, a hibernated one included, and a stopped first name stays fixed.
+  for (const other of [agent("Homer"), { ...homer, state: "hibernated" as const }]) {
+    const split = decide("Steve, check the build, and Homer, review the PR", [steve, other]);
+    assert.ok(split.kind === "needs-model" && split.reason === "second-name");
+    assert.deepEqual(split.candidates, [steve, other]);
+  }
+  const first = decide("Homer, check the build, and Steve, review the PR", [steve, homer]);
+  assert.ok(first.kind === "needs-model" && first.reason === "second-name" && first.target === homer);
+  assert.equal(decide("Homer, review the PR", [steve, homer]).kind, "addressed");
+  // A shared name: the sole running owner, else the owners that can take it, else every owner.
+  const sleeping = { ...agent("Sidekick"), key: "task:sleeping", state: "hibernated" as const };
+  const resident = stopped("Sidekick");
+  const addressed = decide("Sidekick, check the build", [resident, sleeping]);
+  assert.ok(addressed.kind === "addressed" && addressed.target === sleeping);
+  const twoRunning = [resident, { ...agent("Sidekick"), key: "task:a" }, { ...agent("Sidekick"), key: "task:b" }];
+  const asked = decide("Sidekick, check the build", twoRunning);
+  assert.ok(asked.kind === "needs-model" && asked.reason === "ambiguous-name");
+  assert.deepEqual(asked.candidates, twoRunning.slice(1));
+  const allStopped = [resident, { ...resident, key: "task:old" }];
+  const none = decide("Sidekick, check the build", allStopped);
+  assert.ok(none.kind === "needs-model" && none.reason === "ambiguous-name");
+  assert.deepEqual(none.candidates, allStopped);
+});
+
 test("Will and Willow stay ambiguous for a phonetic match when only Will is running", () => {
-  const roster = [{ ...agent("Will"), state: "running" as const }, agent("Willow")];
+  const roster = [agent("Will"), stopped("Willow")];
   const decision = routeUtterance(VoiceUtteranceSchema.parse({
     id: "sound", capturedAt: 1, text: "Well, review", backend: "fluidaudio",
   }), { roster });
@@ -311,4 +358,83 @@ test("the resend command is read after a bare cancel and before every name rule,
   assert.deepEqual(route("Luna, resend the report", roster), { kind: "addressed", target: agent("Luna"), match: "exact", text: "resend the report", pauseMs: null });
   // A quoted command is text, as a quoted "cancel" is.
   assert.notEqual(route("“Send that to Luna”", roster).kind, "resend");
+});
+
+test("a call sign the recognizer splits into two words routes to it, never to a sound-alike or a later name", () => {
+  const decide = (text: string, names: string[], context: { prefixRecovery?: boolean; localHold?: boolean } = { prefixRecovery: true, localHold: true }) =>
+    routeUtterance(VoiceUtteranceSchema.parse({ id: "split-name", capturedAt: 1, text, backend: "fluidaudio" }), { roster: names.map(agent), ...context });
+  const bugfix = agent("Bugfix");
+  // The incident rosters: ignored as no-name, offered to Buck (a sound-alike of "Bug"), offered to Fig after dropping "Bug".
+  for (const roster of [["Bugfix", "Steve"], ["Bugfix", "Steve", "Sidekick", "Buck"], ["Bugfix", "Steve", "Bob", "Fig"]]) {
+    for (const context of [{ prefixRecovery: true, localHold: true }, { prefixRecovery: true }, {}]) {
+      assert.deepEqual(decide("Bug fix, check the failing test.", roster, context),
+        { kind: "addressed", target: bugfix, match: "exact", text: "check the failing test.", pauseMs: null }, roster.join() + JSON.stringify(context));
+    }
+  }
+  // Case and spaces are ignored, with or without the comma, and the window drops a filler before the name.
+  assert.deepEqual(decide("BUG FIX check the failing test", ["Bugfix", "Buck"]),
+    { kind: "addressed", target: bugfix, match: "exact", text: "check the failing test", pauseMs: null });
+  assert.deepEqual(decide("Um, bug fix, check the failing test.", ["Bugfix", "Fig"]),
+    { kind: "addressed", target: bugfix, match: "exact", text: "check the failing test.", pauseMs: null, prefix: "Um, " });
+  // A two-word roster name the recognizer writes as one word is the same call sign.
+  assert.deepEqual(decide("Releasecaptain, cut the build", ["Release Captain"]),
+    { kind: "addressed", target: agent("Release Captain"), match: "exact", text: "cut the build", pauseMs: null });
+  // The split name alone is still only the name, with nothing to send.
+  assert.deepEqual(decide("Bug fix.", ["Bugfix"], {}), { kind: "ignored", reason: "no-message" });
+  // A shorter exact name still wins first, as for any two-word reading: "Bug, fix the test".
+  assert.deepEqual(decide("Bug fix the test", ["Bug", "Bugfix"]),
+    { kind: "addressed", target: agent("Bug"), match: "exact", text: "fix the test", pauseMs: null });
+  // A relay word before the split name still only talks about it.
+  assert.equal(decide("Tell bug fix, check the test", ["Bugfix"]).kind, "ignored");
+  // Two call signs that differ only by spacing are both the name said: neither is guessed. An exact
+  // ambiguous name asks the model nothing and leaves the card unsure; after a prefix it is offered.
+  for (const text of ["Bugfix, check the build", "Bug fix, check the build"]) {
+    for (const context of [{ prefixRecovery: true, localHold: true }, {}]) {
+      assert.deepEqual(decide(text, ["Bugfix", "Bug Fix"], context), { kind: "needs-model", reason: "ambiguous-name", match: "exact", splits: [],
+        candidates: [bugfix, agent("Bug Fix")], text: "check the build", pauseMs: null }, text + JSON.stringify(context));
+    }
+  }
+  assert.deepEqual(decide("Um, bug fix, check the build", ["Bugfix", "Bug Fix"]),
+    { kind: "suggest", candidates: [bugfix, agent("Bug Fix")], text: "check the build", prefix: "Um, ", pauseMs: null });
+  // Such names are one spoken name, as identical ones are: in either roster order both stay candidates
+  // while both run, and the sole running one takes the message when the other cannot.
+  const anna = agent("Anna");
+  const annA = agent("Ann A");
+  const collide = (text: string, roster: SpokenName[]) => routeUtterance(
+    VoiceUtteranceSchema.parse({ id: "collide", capturedAt: 1, text, backend: "fluidaudio" }), { roster });
+  for (const roster of [[anna, annA], [annA, anna]]) {
+    for (const text of ["Anna, check the build", "Ann a, check the build"]) {
+      const decision = collide(text, roster);
+      assert.ok(decision.kind === "needs-model" && decision.reason === "ambiguous-name" && decision.match === "exact", text);
+      assert.deepEqual(decision.candidates, roster, text);
+    }
+  }
+  for (const [roster, runner] of [[[stopped("Anna"), annA], annA], [[anna, stopped("Ann A")], anna]] as const) {
+    assert.deepEqual(collide("Ann a, check the build", [...roster]), { kind: "addressed", target: runner, match: "exact", text: "check the build", pauseMs: null });
+  }
+  // A bare split name is still no message, but a shorter exact name it starts with still takes the rest.
+  assert.deepEqual(decide("Bug fix", ["Bug", "Bugfix"], {}), { kind: "addressed", target: agent("Bug"), match: "exact", text: "fix", pauseMs: null });
+  // The possessive guard reads the split name as it reads the spelled one: with the window it only talks
+  // about Bugfix, and without it reaches Bugfix by sound. It is never for a sound-alike of "Bug" such as Buck.
+  for (const text of ["Bug fix's build broke", "Bugfix's build broke"]) {
+    assert.deepEqual(decide(text, ["Bugfix", "Buck"]), { kind: "ignored", reason: "no-name" }, text);
+    assert.deepEqual(decide(text, ["Bugfix", "Buck"], { prefixRecovery: true }), { kind: "ignored", reason: "no-name" }, text);
+    assert.deepEqual(decide(text, ["Bugfix", "Buck"], {}), { kind: "addressed", target: bugfix, match: "phonetic", text: "build broke", pauseMs: null }, text);
+  }
+  // A later split name can start a message of its own, as the spelled name does.
+  const later = decide("Steve, check the build, and bug fix, review the test", ["Steve", "Bugfix"], {});
+  assert.ok(later.kind === "needs-model" && later.reason === "second-name");
+  assert.deepEqual(later.splits.map(split => [split.target.name, split.head, split.tail]), [["Bugfix", "check the build", "review the test"]]);
+  // The resend grammar reads the recipient the same way.
+  assert.deepEqual(decide("resend that to bug fix", ["Bugfix", "Buck"]), { kind: "resend", recipient: { kind: "one", target: bugfix, match: "exact" } });
+});
+
+test("a repeated call sign stays in the message, so a verb-like name keeps its verb", () => {
+  for (const [text, names, body] of [
+    ["Deploy, deploy to staging", ["Deploy"], "deploy to staging"],
+    ["Test test the build", ["Test"], "test the build"],
+    ["Steve Steve first one A", ["Steve"], "Steve first one A"],
+  ] as const) {
+    assert.deepEqual(route(text, [...names]), { kind: "addressed", target: agent(names[0]), match: "exact", text: body, pauseMs: null }, text);
+  }
 });

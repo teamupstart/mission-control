@@ -30,6 +30,7 @@ import { findDisallowedModCalls } from "./mod-calls.mjs";
 // daemon. This runs after `npm run build`, where the artifact is guaranteed to exist.
 
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, copyFile, readFile, rm } from "node:fs/promises";
@@ -170,6 +171,17 @@ async function smokeDaemon() {
           await new Promise((r) => setTimeout(r, POLL_MS));
         }
         console.log("[smoke] event-loop watchdog worker loads from the build");
+        // Same for the WAL checkpoint worker: a missing bundle only moves checkpoints back onto
+        // the event loop, so the daemon keeps serving and only this line can notice.
+        while (!/\[sqlite\] checkpoint worker ready/.test(output)) {
+          if (/\[sqlite\] checkpoint worker failed/.test(output) || Date.now() > readyBy || exited) {
+            fail("the daemon's WAL checkpoint worker did not report ready from the build");
+            console.error(output.trimEnd());
+            return;
+          }
+          await new Promise((r) => setTimeout(r, POLL_MS));
+        }
+        console.log("[smoke] WAL checkpoint worker loads from the build");
         await smokeForeman(home);
         return;
       }
@@ -491,7 +503,7 @@ async function declaredMcpTools() {
       continue;
     }
     // Some names arrive as imported constants, each spelled in exactly one module: the two
-    // submission tools, workflow evidence, retro no-change completion, and the two a plan
+    // submission tools, workflow evidence, the two retro tools, and the two a plan
     // task's prompt names and its launch pre-approves.
     const ref = /^\s*([A-Z_]+),/.exec(line);
     if (!ref) continue;
@@ -500,6 +512,7 @@ async function declaredMcpTools() {
       SUBMIT_SCOUT_ARTIFACTS_TOOL: "src/server/scouts/submission-tool.ts",
       SUBMIT_WORKFLOW_EVIDENCE_TOOL: "src/server/workflows/evidence-tool.ts",
       COMPLETE_RETRO_NO_CHANGE_TOOL: "src/server/retro-tool.ts",
+      REPORT_RETRO_OUTCOME_TOOL: "src/server/retro-tool.ts",
       PLAN_DECISIONS_TOOL: "src/server/plans/tools.ts",
       PLAN_SCHEDULING_TOOL: "src/server/plans/tools.ts",
       PLAN_PUBLICATION_TOOL: "src/server/plans/tools.ts",
@@ -592,13 +605,27 @@ function smokeModCalls() {
  * engine would refuse shows up here rather than on a person's machine.
  */
 async function smokeModBuild() {
+  // The app ships the v2 mod only. The retired v1 mod must be neither built into nor listed by the
+  // marketplace, or Claude Code's plugin browser could install it beside v2.
+  await smokeModPlugin("mission-controller");
   const modRoot = resolve("dist/mod");
-  const pluginDir = join(modRoot, "mission-control");
+  const market = JSON.parse(await readFile(join(modRoot, ".claude-plugin", "marketplace.json"), "utf8"));
+  const names = (market.plugins ?? []).map((p) => p.name);
+  if (names.length !== 1 || names[0] !== "mission-controller" || existsSync(join(modRoot, "mission-control"))) {
+    fail(`the built marketplace must carry the v2 mod only, but it lists ${JSON.stringify(names)}${existsSync(join(modRoot, "mission-control")) ? " and dist/mod/mission-control exists" : ""}`);
+    return;
+  }
+  console.log("[smoke] the built marketplace carries the v2 mod only");
+}
+
+async function smokeModPlugin(name) {
+  const modRoot = resolve("dist/mod");
+  const pluginDir = join(modRoot, name);
   const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
   try {
     const pkg = await readJson(resolve("package.json"));
     const plugin = await readJson(join(pluginDir, ".claude-plugin", "plugin.json"));
-    if (plugin.name !== "mission-control") throw new Error(`plugin.json names ${plugin.name}`);
+    if (plugin.name !== name) throw new Error(`plugin.json names ${plugin.name}, not ${name}`);
     if (plugin.version !== pkg.version) throw new Error(`plugin.json version ${plugin.version} is not the app's ${pkg.version}`);
     if (!Number.isInteger(plugin.modApi)) throw new Error("plugin.json has no integer modApi");
     if (!existsSync(join(pluginDir, plugin.types))) throw new Error(`plugin.json names types ${plugin.types}, which does not exist`);
@@ -606,23 +633,43 @@ async function smokeModBuild() {
     if (!Array.isArray(hooks.modules) || hooks.modules.length !== 1) throw new Error("hooks.json must name exactly one module");
     if (!existsSync(join(pluginDir, "hooks", hooks.modules[0]))) throw new Error(`hooks.json names ${hooks.modules[0]}, which does not exist`);
     const market = await readJson(join(modRoot, ".claude-plugin", "marketplace.json"));
-    const entry = market.plugins?.find((p) => p.name === "mission-control");
+    const entry = market.plugins?.find((p) => p.name === name);
     if (!entry || typeof entry.source !== "string" || !entry.source.startsWith("./")) {
-      throw new Error("marketplace.json must list mission-control with a relative source");
+      throw new Error(`marketplace.json must list ${name} with a relative source`);
     }
     if (!existsSync(join(modRoot, entry.source, ".claude-plugin", "plugin.json"))) throw new Error(`marketplace source ${entry.source} does not reach the plugin`);
   } catch (error) {
-    fail(`the built mod is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
+    fail(`the built mod ${name} is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
     return;
   }
-  console.log("[smoke] the mod and its folder marketplace are in the expected shape");
+  console.log(`[smoke] the mod ${name} and its folder marketplace are in the expected shape`);
   if (spawnSync("claude", ["--version"], { stdio: "ignore" }).status !== 0) {
     console.log("[smoke] claude is not installed; skipping claude plugin validate");
     return;
   }
   const validated = spawnSync("claude", ["plugin", "validate", pluginDir], { encoding: "utf8" });
-  if (validated.status !== 0) fail(`claude plugin validate rejected the built mod:\n${validated.stdout}${validated.stderr}`);
-  else console.log("[smoke] claude plugin validate accepts the built mod");
+  if (validated.status !== 0) fail(`claude plugin validate rejected the built mod ${name}:\n${validated.stdout}${validated.stderr}`);
+  else console.log(`[smoke] claude plugin validate accepts the built mod ${name}`);
+}
+
+/**
+ * Copilot's docs index (`dist/copilot/docs-index.json`): the packaged app has no `docs/`, so the
+ * lookup tools answer only from this file. A build that skipped it ships a Copilot that can search
+ * nothing.
+ */
+async function smokeCopilotDocsIndex() {
+  const path = resolve("dist/copilot/docs-index.json");
+  if (!existsSync(path)) {
+    fail(`the build is missing ${path}; run npm run build:copilot-knowledge`);
+    return;
+  }
+  const index = JSON.parse(await readFile(path, "utf8"));
+  const keys = new Set((index.sections ?? []).map((section) => section.key));
+  if (index.version !== 1 || !keys.has("docs/copilot.md#copilot") || !keys.has("docs/voice.md#turning-voice-on")) {
+    fail("the Copilot docs index is not a version 1 index of this checkout's docs");
+    return;
+  }
+  console.log(`[smoke] Copilot docs index carries ${keys.size} doc sections`);
 }
 
 /**
@@ -906,6 +953,43 @@ async function smokeDetachedUpdateHelper() {
   finally { await rm(root, {recursive: true, force: true}); }
 }
 
+/**
+ * Prove `npm run build:modv2` left the standalone v2 copy in the shape Claude Code loads with
+ * `--plugin-dir`. The marketplace setup stages, which carries v2 alone, is checked with the mod build above.
+ */
+async function smokeModV2Build() {
+  const pluginDir = resolve("dist/modv2/mission-controller");
+  const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
+  try {
+    const pkg = await readJson(resolve("package.json"));
+    const plugin = await readJson(join(pluginDir, ".claude-plugin", "plugin.json"));
+    if (plugin.name !== "mission-controller") throw new Error(`plugin.json names ${plugin.name}`);
+    if (plugin.version !== pkg.version) throw new Error(`plugin.json version ${plugin.version} is not the app's ${pkg.version}`);
+    if (!Number.isInteger(plugin.modApi)) throw new Error("plugin.json has no integer modApi");
+    if (!existsSync(join(pluginDir, plugin.types))) throw new Error(`plugin.json names types ${plugin.types}, which does not exist`);
+    const hooks = await readJson(join(pluginDir, "hooks", "hooks.json"));
+    if (!Array.isArray(hooks.modules) || hooks.modules.length !== 1) throw new Error("hooks.json must name exactly one module");
+    if (!existsSync(join(pluginDir, "hooks", hooks.modules[0]))) throw new Error(`hooks.json names ${hooks.modules[0]}, which does not exist`);
+    for (const surface of ["pulse-dot.js", "working-glyph.js"]) {
+      if (!existsSync(join(pluginDir, "hooks", surface))) throw new Error(`hooks/${surface} is missing`);
+    }
+    const checked = await readJson(join(pluginDir, "hooks", "mod-calls.json"));
+    const bundleSha256 = createHash("sha256").update(await readFile(join(pluginDir, "hooks", "register.js"))).digest("hex");
+    if (checked.checked !== true || checked.bundleSha256 !== bundleSha256) throw new Error("hooks/mod-calls.json does not vouch for this register.js");
+  } catch (error) {
+    fail(`the built mod v2 is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  console.log("[smoke] the standalone mod v2 is in the expected shape");
+  if (spawnSync("claude", ["--version"], { stdio: "ignore" }).status !== 0) {
+    console.log("[smoke] claude is not installed; skipping claude plugin validate for v2");
+    return;
+  }
+  const validated = spawnSync("claude", ["plugin", "validate", pluginDir], { encoding: "utf8" });
+  if (validated.status !== 0) fail(`claude plugin validate rejected the built mod v2:\n${validated.stdout}${validated.stderr}`);
+  else console.log("[smoke] claude plugin validate accepts the built mod v2");
+}
+
 await smokeDetachedUpdateHelper();
 await smokeNativeKeepAwake();
 await smokeNativeKeychain();
@@ -915,6 +999,7 @@ await smokeMcp();
 await smokeSatellitePaths();
 smokeModCalls();
 await smokeModBuild();
+await smokeModV2Build();
 // The optional wrapper ships under dist/**/*, alongside the other satellites.
 if (!existsSync(resolve("dist/satellites/harness-statusline.mjs"))) fail("the shipped statusline wrapper is missing");
 else {
@@ -938,6 +1023,7 @@ try {
   fail(`Factory Droid probe: ${error instanceof Error ? error.message : String(error)}`);
 }
 await smokeMermaidRenderer();
+await smokeCopilotDocsIndex();
 // This server is a separate capability boundary from the Mission MCP smoke above.
 try {
   await (await import("./smoke-repository-mcp.mjs")).smokeRepositoryMcp();

@@ -78,7 +78,7 @@ export interface ReviewRuntime {
   /** The daemon-owned ceiling shared with Workflow review and compaction. */
   scheduler: ReviewScheduler;
   /** Resolve runner+model at attempt time from the explicit pins / guidance overrides / app ladder. */
-  resolveExecution(guidance: EnsembleEvaluatorGuidance, pins: ReviewExecutionPins): ReviewExecution;
+  resolveExecution(guidance: EnsembleEvaluatorGuidance, pins: ReviewExecutionPins): ReviewExecution | Promise<ReviewExecution>;
   /** The bound provider call. Tool-less by construction: no grant, cwd, shell, web, or terminal. */
   runModel(
     runnerId: LlmRunnerId,

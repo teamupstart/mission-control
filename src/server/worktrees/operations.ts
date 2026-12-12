@@ -1,4 +1,6 @@
 import { getTask, getTaskWorktreeRetention } from "../db.ts";
+import { LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { isRetentionCandidate, taskResourceGeneration } from "../task-resource-generation.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -14,6 +16,7 @@ import {
   type WorktreeActionSubmitResult,
   type WorktreeClaimVariableView,
   type WorktreeInventory,
+  type WorktreeLeftoversView,
   type WorktreeOperationView,
   type WorktreeOwnerView,
   type WorktreeRepositoryView,
@@ -52,7 +55,24 @@ import {
   type NativePoolStatus,
   type NativeSlotStatus,
 } from "./manager.ts";
-import { depsCutOff, quarantineAutoRecoverable, type WorktreeSlotRow } from "./store.ts";
+import { ignoredSweepMode, leaseOwnedSlotState } from "./native-lease-return.ts";
+import {
+  countsTowardCapacity,
+  depsCutOff,
+  quarantineAutoRecoverable,
+  rebuildOutlook,
+  REBUILD_HISTORY_MS,
+  REBUILD_NOTICE_THRESHOLD,
+  type WorktreePoolRow,
+  type WorktreeSlotRow,
+} from "./store.ts";
+import {
+  isLeftoverRequest,
+  LeftoverRefusal,
+  type LeftoverPlannedEntry,
+  type LeftoverRequest,
+  type WorktreeLeftovers,
+} from "./leftovers.ts";
 import {
   inspectWorktreeOccupancy,
   describeWorktreeOccupants,
@@ -124,6 +144,11 @@ export interface WorktreeOperationsDeps {
    * there, on the daemon, whatever the browser has heard.
    */
   trimIdleSelection: ((status: NativePoolStatus[]) => ReadonlySet<string>) | null;
+  /**
+   * Settings > Worktrees > Leftover checkouts: directories, registrations and pool folders no
+   * owner holds. Null where nothing supplies it; its actions then answer not-found.
+   */
+  leftovers: WorktreeLeftovers | null;
 }
 
 interface Observation {
@@ -146,6 +171,20 @@ interface HeldPreview {
   unverifiable: ReadonlySet<string>;
 }
 
+type BuiltPreview = Omit<WorktreeActionPreview, "token" | "expiresAt">;
+
+/**
+ * One request's preview, built from what is on disk now, and how to carry it out. `prepare`
+ * is the one place that chooses an action family; preview and execute both go through it, so a
+ * family is added there and nowhere else.
+ */
+interface PreparedAction {
+  built: BuiltPreview;
+  /** Slots Git did not recognize while this was built; only the native family reports any. */
+  unregistered: ReadonlySet<string>;
+  run(held: HeldPreview, acknowledgements: Set<WorktreeRiskKey>, removed: (target: WorktreeActionAffected) => void): Promise<void>;
+}
+
 interface HeldOperation {
   view: WorktreeOperationView;
   held: HeldPreview;
@@ -161,6 +200,16 @@ function compact(value: string | null, max = WORKTREE_INVENTORY_LIMITS.textBytes
   if (value === null) return null;
   const normalized = value.trim().replace(/\s+/g, " ");
   return normalized.length <= max ? normalized : `${normalized.slice(0, max - 1)}…`;
+}
+
+/**
+ * The pool rebuild notice: three or more automatic rebuilds in the last day, counted from the
+ * pool's own record of them because the rebuilt slots' rows are gone. Null below the threshold.
+ */
+export function poolRebuildNotice(pool: Pick<WorktreePoolRow, "recentRebuilds">, now: number): { count: number; since: number } | null {
+  const recent = pool.recentRebuilds.filter((rebuild) => rebuild.at > now - REBUILD_HISTORY_MS);
+  if (recent.length < REBUILD_NOTICE_THRESHOLD) return null;
+  return { count: recent.length, since: Math.min(...recent.map((rebuild) => rebuild.at)) };
 }
 
 function digest(value: unknown): string {
@@ -185,6 +234,20 @@ function taskIdentity(key: string): { id: string; position: number } | null {
   const position = Number(key.slice(split + 1));
   if (!Number.isSafeInteger(position) || position < 0) return null;
   return { id: key.slice(0, split), position };
+}
+
+/**
+ * Whether a slot's task, the owner of its active lease or else its last one, no longer exists.
+ * The same durable lookup `TaskManager` makes before it rebuilds a deleted task's slot, so the
+ * card never says a slot waits for an archive nobody will capture.
+ */
+function taskOwnerGone(slot: WorktreeSlotRow): boolean {
+  const active = slot.activeLeaseId !== null;
+  const kind = active ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
+  const key = active ? slot.activeOwnerKey : slot.lastReleasedOwnerKey;
+  if (kind !== "task" || !key) return false;
+  const parsed = taskIdentity(key);
+  return parsed !== null && !getTask(parsed.id);
 }
 
 /** Only the pool's own proven path can be orphaned: anything else stays exactly as blocked. */
@@ -370,6 +433,7 @@ export class WorktreeOperationsService {
       maxOperations: WORKTREE_INVENTORY_LIMITS.operations,
       claimVariablePresence,
       trimIdleSelection: null,
+      leftovers: null,
       ...deps,
     };
   }
@@ -402,6 +466,12 @@ export class WorktreeOperationsService {
   async inventory(): Promise<WorktreeInventory> {
     const { inventory } = await this.sharedObservation();
     return { ...inventory, operations: this.operationViews() };
+  }
+
+  /** Leftover checkouts, or null while the preview is off or nothing supplies them. */
+  async leftoverInventory(): Promise<WorktreeLeftoversView | null> {
+    if (!this.deps.leftovers || !featureEnabled(LEFTOVER_CHECKOUTS_FLAG_ID)) return null;
+    return this.deps.leftovers.inventory();
   }
 
   /**
@@ -460,6 +530,15 @@ export class WorktreeOperationsService {
       }
     }
     const running = new Map(this.manager.claims.list().map((claim) => [claim.slotId, claim]));
+    const leaseOwned = leaseOwnedSlotState();
+    // A slot the rebuild would refuse for a mounted volume needs its operator, not a promise:
+    // a maintenance rebuild, or a task slot's once its archive is captured, which refuses too.
+    const mountBlocked = leaseOwned
+      ? await this.manager.rebuildsBlockedByMounts(shown
+        .flatMap((pool) => pool.slots.slice(0, WORKTREE_INVENTORY_LIMITS.slotsPerRepository))
+        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)) !== "operator")
+        .map((entry) => entry.slot.path))
+      : new Set<string>();
     const repositories: WorktreeRepositoryView[] = [];
     for (const pool of shown) {
       const slots = pool.slots
@@ -474,7 +553,7 @@ export class WorktreeOperationsService {
           // Git cannot speak for an orphaned slot, so `exact` never holds for one. Destroy is
           // the one way out, and the preview names exactly what it cannot verify.
           const orphaned = provenOrphan(pool, entry);
-          const actions: Array<"return" | "destroy" | "recover"> = [];
+          const actions: Array<"return" | "destroy" | "recover" | "rebuildLayer"> = [];
           // A `warm` lease belongs to a maintenance operation, which returns it the moment it
           // ends. Nothing an operator could do to it here would be safer than that.
           if (entry.slot.state === "leased") {
@@ -487,6 +566,10 @@ export class WorktreeOperationsService {
           // Recovery re-proves the slot through Git, which an orphaned slot can never pass.
           if (entry.slot.state === "quarantined" && !orphaned && entry.slot.activeLeaseId === null &&
             entry.slot.activeOwnerKind === null && entry.slot.activeOwnerKey === null) actions.push("recover");
+          const preparedLayer = leaseOwned ? entry.slot.preparedLayer : null;
+          if (preparedLayer?.length && entry.slot.state === "available" && entry.slot.activeLeaseId === null && exact) {
+            actions.push("rebuildLayer");
+          }
           return {
             id: entry.slot.id,
             poolId: pool.pool.id,
@@ -514,11 +597,18 @@ export class WorktreeOperationsService {
             ...(entry.slot.state === "returning" && entry.slot.returnCleanupIgnored !== null && { returnCleanupPending: true as const }),
             quarantinedAt: entry.slot.quarantinedAt,
             quarantineRecoverable: entry.slot.state === "quarantined"
-              ? !orphaned && quarantineAutoRecoverable(entry.slot)
+              ? !orphaned && quarantineAutoRecoverable(entry.slot, ignoredSweepMode() === "enforce")
               : null,
             diagnostic: compact(entry.slot.lastError),
             orphaned,
             actions,
+            ...(preparedLayer && { preparedLayer }),
+            // A deleted task has no archive left to wait for: its slot is rebuilt, never held.
+            ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null && !taskOwnerGone(entry.slot) &&
+              { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
+            ...(leaseOwned && entry.slot.state === "quarantined" && {
+              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)),
+            }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),
               slot: entry.slot,
@@ -533,8 +623,10 @@ export class WorktreeOperationsService {
         leased: pool.slots.filter((entry) => entry.slot.state === "leased").length,
         available: pool.slots.filter((entry) => entry.slot.state === "available").length,
         quarantined: pool.slots.filter((entry) => entry.slot.state === "quarantined").length,
-        overCapacity: Math.max(0, pool.slots.length - pool.policy.maxSlots),
+        overCapacity: Math.max(0,
+          pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwned)).length - pool.policy.maxSlots),
       };
+      const rebuildNotice = leaseOwned ? poolRebuildNotice(pool.pool, this.deps.now()) : null;
       repositories.push({
         id: pool.pool.id,
         name: basename(pool.pool.mainCheckoutRoot),
@@ -554,6 +646,7 @@ export class WorktreeOperationsService {
         diskBytes: null,
         lastReconciledAt: pool.pool.lastReconciledAt,
         reconciliationError: compact(pool.pool.reconciliationError),
+        ...(rebuildNotice && { rebuildNotice }),
         status: !pool.identityValid || !pool.markerValid
           ? "unavailable"
           : counts.quarantined > 0 || counts.overCapacity > 0
@@ -624,18 +717,45 @@ export class WorktreeOperationsService {
 
   async preview(request: WorktreeActionRequest): Promise<WorktreeActionPreview> {
     this.pruneTokens();
-    const observed = await this.observe();
-    const built = await this.buildPreview(request, observed);
-    // Sizes are measured only here, for the fixed paths this dialog shows, within one bounded
-    // budget. Execute's safety rebuild never walks the disk: the fingerprint excludes size.
+    const { built, unregistered } = await this.prepare(request, null);
+    // Sizes are measured only here, for every action family, for the fixed paths this dialog
+    // shows, within one bounded budget. Execute's safety rebuild never walks the disk: the
+    // fingerprint excludes size.
     const sizes = await this.measureSizes(built.affected.map((target) => target.path));
     built.affected = built.affected.map((target, index) => ({ ...target, diskBytes: sizes[index] ?? null }));
-    const token = this.deps.randomId();
-    const preview = { ...built, token, expiresAt: this.deps.now() + TOKEN_TTL_MS };
-    const fingerprint = previewFingerprint(built);
+    return this.hold(built, unregistered);
+  }
+
+  /**
+   * Build `request`'s preview from current state and pair it with the family's executor.
+   * `excludeOperation` is the queued operation whose own recheck this is.
+   */
+  private async prepare(request: WorktreeActionRequest, excludeOperation: string | null): Promise<PreparedAction> {
+    if (isLeftoverRequest(request)) {
+      const { built, plan } = await this.buildLeftoverPreview(request, excludeOperation);
+      return {
+        built,
+        unregistered: new Set(),
+        run: (_held, _acknowledgements, removed) => this.executeLeftovers(request, built.affected, plan, removed),
+      };
+    }
+    const observed = await this.observe();
+    const built = await this.buildPreview(request, observed, excludeOperation);
     const unregistered = new Set(this.nativeTargets(observed)
       .filter((target) => this.orphanedTarget(target) && target.slot.orphaned === "unregistered")
       .map((target) => target.slot.slot.id));
+    return {
+      built,
+      unregistered,
+      run: (held, acknowledgements, removed) => this.dispatch(held.preview, acknowledgements, held.unverifiable, removed),
+    };
+  }
+
+  /** Mint a token for, and keep, one built and measured preview. */
+  private async hold(built: BuiltPreview, unregistered: ReadonlySet<string>): Promise<WorktreeActionPreview> {
+    const token = this.deps.randomId();
+    const preview = { ...built, token, expiresAt: this.deps.now() + TOKEN_TTL_MS };
+    const fingerprint = previewFingerprint(built);
     const unverifiable = new Set(this.removalTargets(preview)
       .map((target) => target.id)
       .filter((id) => unregistered.has(id)));
@@ -644,6 +764,37 @@ export class WorktreeOperationsService {
       this.tokens.delete(this.tokens.keys().next().value!);
     }
     return preview;
+  }
+
+  /**
+   * A leftover preview never needs the native observation: its targets are named by no slot,
+   * task or check. The plan it returns stays on the daemon; only the preview leaves it.
+   */
+  private async buildLeftoverPreview(
+    request: LeftoverRequest,
+    excludeOperation: string | null,
+  ): Promise<{ built: BuiltPreview; plan: LeftoverPlannedEntry[] }> {
+    const leftovers = this.deps.leftovers;
+    if (!leftovers || !featureEnabled(LEFTOVER_CHECKOUTS_FLAG_ID)) {
+      throw new WorktreeOperationError(404, "leftover checkout cleanup is not enabled", "not-found");
+    }
+    const part = await leftovers.preview(request, this.pendingPaths(excludeOperation));
+    const built = this.finish(request, "leftovers", part.affected, part.risks, part.blockers, part.consequences);
+    return { built, plan: part.plan };
+  }
+
+  private async executeLeftovers(
+    request: LeftoverRequest,
+    affected: readonly WorktreeActionAffected[],
+    plan: readonly LeftoverPlannedEntry[],
+    removed: (target: WorktreeActionAffected) => void,
+  ): Promise<void> {
+    try {
+      await this.deps.leftovers!.execute(request, affected, plan, removed);
+    } catch (error) {
+      if (error instanceof LeftoverRefusal) throw new WorktreeOperationError(409, error.message, "changed");
+      throw error;
+    }
   }
 
   /**
@@ -972,10 +1123,10 @@ export class WorktreeOperationsService {
    * pending precisely because it is the one running, and must not block itself.
    */
   private async buildPreview(
-    request: WorktreeActionRequest,
+    request: Exclude<WorktreeActionRequest, LeftoverRequest>,
     observation: Observation,
     excludeOperation: string | null = null,
-  ): Promise<Omit<WorktreeActionPreview, "token" | "expiresAt">> {
+  ): Promise<BuiltPreview> {
     const observed: Observation = { ...observation, pending: this.pendingPaths(excludeOperation) };
     const affected: WorktreeActionAffected[] = [];
     const risks: WorktreeActionRisk[] = [];
@@ -996,6 +1147,24 @@ export class WorktreeOperationsService {
       return { ...this.finish(request, observed.inventory.revision, affected, risks, blockers, consequences),
         recovery: { reason: slot.quarantineReason, category: slot.quarantineCategory,
           quarantinedAt: slot.quarantinedAt, checks } };
+    }
+
+    if (request.action === "rebuildLayer") {
+      const target = this.nativeTargets(observed).find(({ slot }) => slot.slot.id === request.slotId);
+      if (!target) throw new WorktreeOperationError(404, "native worktree target was not found", "not-found");
+      const { slot, occupancy } = target.slot;
+      const layer = slot.preparedLayer ?? [];
+      if (!leaseOwnedSlotState()) blockers.push("Lease-owned slot state is off.");
+      if (slot.state !== "available" || slot.activeLeaseId !== null) blockers.push("Only an available slot holding no lease can rebuild its layer.");
+      if (occupancy.status !== "known") blockers.push(`Slot processes are unknown: ${occupancy.reason}`);
+      else if (occupancy.occupants.length > 0) blockers.push(`One or more processes occupy the slot: ${describeWorktreeOccupants(occupancy.occupants)}`);
+      if (observed.pending.has(slot.path)) blockers.push("A cleanup for this slot is already queued.");
+      if (layer.length === 0) blockers.push("This slot has no recorded prepared layer to rebuild.");
+      affected.push({ provider: "mission", id: slot.id, path: slot.path, owner: null, version: slot.version,
+        safetyRevision: digest({ id: slot.id, version: slot.version, state: slot.state, lease: slot.activeLeaseId, layer }),
+        diskBytes: null });
+      consequences.push(`Removes the prepared layer (${layer.join(", ") || "none"}). The slot's next lease runs its setup and dependency claim again and records a new layer.`);
+      return this.finish(request, observed.inventory.revision, affected, risks, blockers, consequences);
     }
 
     if (request.action === "legacyReturn") {
@@ -1107,7 +1276,7 @@ export class WorktreeOperationsService {
         });
       }
       if (candidates.length === 0) blockers.push("No clean, merged, process-free, unreferenced slots are safe to prune.");
-      if (pool.slots.length > pool.policy.maxSlots) {
+      if (pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwnedSlotState())).length > pool.policy.maxSlots) {
         risks.push(risk("over-capacity", "Pool is above its configured capacity", false));
       }
       consequences.push("Removes only the fixed safe candidate set shown here; leased or uncertain slots are preserved.");
@@ -1416,17 +1585,15 @@ export class WorktreeOperationsService {
     operationId: string | null = null,
     removed: (target: WorktreeActionAffected) => void = () => {},
   ): Promise<WorktreeActionExecuteResult> {
-    const observed = await this.observe();
-    const rebuilt = await this.buildPreview(held.preview.request, observed, operationId);
-    const currentFingerprint = previewFingerprint(rebuilt);
-    if (currentFingerprint !== held.fingerprint) {
+    const prepared = await this.prepare(held.preview.request, operationId);
+    if (previewFingerprint(prepared.built) !== held.fingerprint) {
       throw new WorktreeOperationError(409, "worktree state changed after preview; refresh before executing", "changed");
     }
     // publishOnSuccess covers legacy-only actions where no native manager method calls
     // publish(). Supplying the service publisher also coalesces native mutations through the
     // same content-free invalidation path instead of emitting once from each dependency.
     await this.manager.runChangeBatch(
-      () => this.dispatch(held.preview, acknowledgementSet, held.unverifiable, removed),
+      () => prepared.run(held, acknowledgementSet, removed),
       true,
       this.deps.notifyChanged,
     );
@@ -1446,6 +1613,15 @@ export class WorktreeOperationsService {
       const target = preview.affected[0]!;
       try {
         await this.manager.recoverQuarantineForOperator(target.id, target.version!);
+      } catch (error) {
+        throw new WorktreeOperationError(409, error instanceof Error ? error.message : String(error), "changed");
+      }
+      return;
+    }
+    if (request.action === "rebuildLayer") {
+      const target = preview.affected[0]!;
+      try {
+        await this.manager.rebuildLayer(target.id, target.version!);
       } catch (error) {
         throw new WorktreeOperationError(409, error instanceof Error ? error.message : String(error), "changed");
       }
@@ -1534,7 +1710,7 @@ export class WorktreeOperationsService {
    */
   private removalTargets(preview: WorktreeActionPreview): WorktreeActionAffected[] {
     const request = preview.request;
-    if (request.action === "prune" || request.action === "trimIdle") return preview.affected;
+    if (request.action === "prune" || request.action === "trimIdle" || isLeftoverRequest(request)) return preview.affected;
     if (request.action !== "destroy") return [];
     return preview.affected.filter((target) => {
       if (target.provider !== "mission") return false;
@@ -1585,11 +1761,15 @@ export class WorktreeOperationsService {
     switch (action) {
       case "recover": return "Quarantined worktree recovered to warm capacity.";
       case "return": return "Worktree returned to warm capacity.";
+      case "rebuildLayer": return "Prepared layer removed; the slot's next lease reinstalls it.";
       case "prune": return "Safe candidate set pruned.";
       case "reconcile": return "Pool re-observed; uncertainty remains quarantined.";
       case "destroy": return "Fixed worktree target destroyed.";
       case "legacyReturn": return "Exact legacy lease returned through its domain owner.";
       case "trimIdle": return "Idle slots over the cache budget removed.";
+      case "removeLeftovers": return "Leftover checkouts removed.";
+      case "pruneRegistrations": return "Dead worktree registrations pruned.";
+      case "removeEmptyOrdinals": return "Empty slot folders removed.";
     }
   }
 }

@@ -147,6 +147,8 @@ const REPORTABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   "ENOMEM",
   "EBUSY",
   "EIO",
+  "EXDEV",
+  "ENOSPC",
   "ETIMEDOUT",
 ]);
 

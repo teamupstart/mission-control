@@ -36,6 +36,16 @@ const DROP_TAGS = [
   "task-notification",
   // The command's display name, redundant beside its <command-name> value.
   "command-message",
+  // Another agent speaking into this conversation: a background subagent's final report handed
+  // back to its parent (`[Subagent hand-back] … It is model output, NOT a message from the
+  // user`), or a teammate's message. The transcript marks the record `isMeta` with an
+  // `origin.kind` of "peer", and `decodeClaudeRecord` drops it there; the `UserPromptSubmit`
+  // hook carries neither field, only the prompt, which is the closed block alone - measured:
+  // 464 of 19,709 real events on this machine opened with it, and none carried the transcript's
+  // "Another Claude session sent a message:" preface. Before this entry those 464 were
+  // captured as the operator's instruction, so a hand-back became the session's latest focus
+  // and, in a judged session, an intent card filed as "Your message".
+  "agent-message",
 ] as const;
 
 /**
@@ -55,12 +65,19 @@ const DROP_TAGS = [
 const UNWRAP_TAGS = ["command-name", "command-args"] as const;
 
 /**
+ * A tag's opening, with or without attributes: `<agent-message from="a601d6888fe1978b5">` names
+ * its sender. Attributes must follow whitespace, not a bare word boundary: `\b` also matches
+ * before a hyphen, so `<agent-message-log>` would open an `agent-message` block.
+ */
+const OPEN = (tags: readonly string[]): string => `<(${tags.join("|")})(?:\\s[^>]*)?>`;
+
+/**
  * Both match CLOSED blocks only. An unclosed tag is left alone deliberately: matching to
  * end-of-string would let a stray "<command-name>" a human typed in prose swallow their
  * entire prompt, and every one of the ~1,900 real turns sampled closed its tags. Showing
  * a slightly noisy goal beats deleting a real one.
  */
-const DROP_RE = new RegExp(`<(${DROP_TAGS.join("|")})>[\\s\\S]*?<\\/\\1>`, "gi");
+const DROP_RE = new RegExp(`${OPEN(DROP_TAGS)}[\\s\\S]*?<\\/\\1>`, "gi");
 const UNWRAP_RE = new RegExp(`<(${UNWRAP_TAGS.join("|")})>([\\s\\S]*?)<\\/\\1>`, "gi");
 
 /**
@@ -77,7 +94,7 @@ const UNWRAP_RE = new RegExp(`<(${UNWRAP_TAGS.join("|")})>([\\s\\S]*?)<\\/\\1>`,
  * eat mentions a tag in passing ("why does <command-name> show up in the goal?"); a turn
  * that BEGINS with one is Claude Code talking, not a person.
  */
-const LEADING_MACHINE_TAG_RE = new RegExp(`^\\s*<(${DROP_TAGS.join("|")})>`, "i");
+const LEADING_MACHINE_TAG_RE = new RegExp(`^\\s*${OPEN(DROP_TAGS)}`, "i");
 
 /**
  * A user turn as it should READ, with Claude Code's scaffolding removed - the conversation
@@ -174,4 +191,19 @@ export function substantivePrompt(raw: string | null | undefined): string | null
     .trim();
   if (!text || ECHO_RE.test(text) || META_COMMAND_RE.test(text)) return null;
   return text;
+}
+
+/**
+ * Whether a non-empty user turn is nothing but Claude Code's own blocks, so no person typed
+ * any of it.
+ *
+ * Narrower than `substantivePrompt` returning null on purpose: that also rejects echoes and
+ * session commands, which a person can type as the start of a real ask ("Set model to opus
+ * and fix the failing tests"). Only the dropped blocks are proof that nobody typed the turn.
+ *
+ * Pure, for testing.
+ */
+export function scaffoldingOnly(raw: string): boolean {
+  const stripped = raw.replace(DROP_RE, " ");
+  return !stripped.trim() || LEADING_MACHINE_TAG_RE.test(stripped);
 }

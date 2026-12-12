@@ -7,14 +7,37 @@ import type { TourTargetId, TourTargetRegistry } from "./target-registry.ts";
  * and a server recipe are all forced to name the same tour. Adding a tour is one member here
  * plus one entry in each registry that keys off it - never a parallel list.
  */
-export type TourId = "see-work" | "library" | "workflows" | "setup" | "residents";
+export type TourId = "see-work" | "library" | "workflows" | "setup" | "residents" | "voice-practice";
+
+/**
+ * Tours that run on a page of their own instead of as spotlight stops.
+ *
+ * Starting one only navigates to its entry route: the page owns its progress, its cleanup and
+ * its achievements window, so the guided engine never holds a run for it.
+ */
+export const PAGE_TOURS = ["voice-practice"] as const satisfies readonly TourId[];
+export type PageTourId = (typeof PAGE_TOURS)[number];
+
+/** Tours the guided engine drives, one spotlight stop at a time. */
+export type GuidedTourId = Exclude<TourId, PageTourId>;
+
+export function isPageTour(id: TourId): id is PageTourId {
+  return (PAGE_TOURS as readonly TourId[]).includes(id);
+}
 
 export type TourSide = "top" | "bottom" | "left" | "right";
+
+/** What a definition entry's description is, when its tour draws the two kinds differently. */
+export type TourStopDetailKind = "speech" | "action";
 
 /** A term/definition pair rendered under a stop's copy, such as Dispatch's Kind list. */
 export interface TourStopDetail {
   label: string;
   description: string;
+  /** From a trailing `<!-- kind: … -->`: words to say aloud, or something to do. */
+  kind?: TourStopDetailKind;
+  /** From a trailing `<!-- mode: … -->`: the entry is shown only in this mode of its page. */
+  mode?: string;
 }
 
 /**

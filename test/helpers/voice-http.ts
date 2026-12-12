@@ -50,8 +50,12 @@ const forwardingAnnouncer = {
 const reviews = new ReviewManager(registry, { announcements: forwardingAnnouncer });
 export const model = { decide: (questions: readonly VoiceQuestion[]): VoiceDecisionResult =>
   ({ rung: "none", answers: questions.map(() => ({ choice: null, confidence: 0 })), detail: "scripted" }) };
-export const reports = new ReportManager(registry, { announcements: forwardingAnnouncer });
-const app = buildApp({ registry, reports, pendingTurns: pending, sdkSessions: sdk, reviews,
+const { ReplyManager } = await import("../../src/server/voice-replies.ts");
+/** The Replies owner (`voice-inbox-replies`), inert until a test turns that flag on. */
+export const replies = new ReplyManager(registry, { speech: () => voiceStateStore.speech,
+  speakerUnavailable: voiceId => voiceStateStore.speakerUnavailable(voiceId, undefined, true) });
+export const reports = new ReportManager(registry, { announcements: forwardingAnnouncer, replies });
+const app = buildApp({ registry, reports, replies, pendingTurns: pending, sdkSessions: sdk, reviews,
   tasks: new TaskManager(registry), queues: new QueueManager(registry), voiceDecider: { ask: async questions => model.decide(questions) } });
 // Stand in for the live DOM response from browser streams used by the routing tests.
 registry.subscribe(event => {
@@ -97,7 +101,7 @@ afterEach(() => {
     for (const turn of session.pendingTurns.toReversed()) pending.recall(session.id, turn.id, turn.revision);
   }
 });
-after(() => { stop(); pending.stop(); reports.stop(); closeDb(); rmSync(home, { recursive: true, force: true }); });
+after(() => { stop(); pending.stop(); reports.stop(); replies.stop(); closeDb(); rmSync(home, { recursive: true, force: true }); });
 
 export { inboxAnnouncer };
 export { act, app, applyFeatureFlagIntent, capture, cards, home, interrupts, name, pending, post, queued, readHeard, registry, reviews, roster, say, sdk, token, voiceStateStore };

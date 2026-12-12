@@ -19,6 +19,8 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { HOME_DISPATCH_ROUTES } = await import("../src/shared/home-dispatch.ts");
 const { DAEMON_PROTOCOL_CAPABILITIES } = await import("../src/shared/daemon-protocol.ts");
+const { HomeDispatchInboxSchema } = await import("../src/shared/home-dispatch.ts");
+const { claimForemanLease, releaseForemanLease, setForemanConfig } = await import("../src/server/foreman/config.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 beforeEach(() => setFlag(false));
@@ -40,6 +42,7 @@ const EXTRAS_PATHS = [
   "/dispatch/residents/:runId/:action",
   "/dispatch/tasks/:taskId/transcript",
   "/dispatch/tasks/:taskId/transcript/stream",
+  "/dispatch/tasks/:taskId/launch-context",
   "/dispatch/tasks/:taskId/send",
 ];
 const EXTRAS_ROUTES = new Set(EXTRAS_PATHS);
@@ -53,7 +56,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 14);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 19);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -78,6 +81,10 @@ const FILLED = new Set([
   "/dispatch/drafts",
   "/dispatch/drafts/:id",
   "/dispatch/drafts/:id/confirm",
+  // The editable intent's door: 404 while `editable-intent` is off, never 501.
+  "/dispatch/tasks/:taskId/intent",
+  "/dispatch/tasks/:taskId/intent-stop-asking",
+  "/dispatch/tasks/:taskId/adopt-intent",
 ]);
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {
@@ -144,4 +151,43 @@ test("nothing headless is reachable with the flag off, and headless-mode is the 
   const unregistered = await app.request("/dispatch/never-added", { headers: authed });
   assert.equal(unregistered.status, 404);
   assert.deepEqual(await unregistered.json(), { error: "This feature is disabled.", feature: "headless-mode" });
+});
+
+test("the inbox says whether Foreman is switched on and whether a worker leads it now", async () => {
+  setFlag(true);
+  const cli = { ...authed, "x-harness-surface": "cli" };
+  const foreman = async () => {
+    const res = await app.request("/dispatch/inbox?repo=*", { headers: cli });
+    assert.equal(res.status, 200);
+    return HomeDispatchInboxSchema.parse(await res.json()).foreman;
+  };
+
+  setForemanConfig({ enabled: true });
+  assert.deepEqual(await foreman(), { enabled: true, running: false }, "on, but no worker leads it");
+
+  claimForemanLease("inbox-leader");
+  assert.deepEqual(await foreman(), { enabled: true, running: true });
+
+  releaseForemanLease("inbox-leader");
+  setForemanConfig({ enabled: false });
+  assert.deepEqual(await foreman(), { enabled: false, running: false });
+});
+
+test("the inbox reports whether the keyboard shortcuts flag is on, and follows a toggle on the next read", async () => {
+  setFlag(true);
+  const cli = { ...authed, "x-harness-surface": "cli" };
+  const shortcuts = async () => {
+    const res = await app.request("/dispatch/inbox?repo=*", { headers: cli });
+    assert.equal(res.status, 200);
+    return HomeDispatchInboxSchema.parse(await res.json()).keyboardShortcuts;
+  };
+  const set = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "modv2-keys", enabled }).ok, true);
+  try {
+    set(false);
+    assert.equal(await shortcuts(), false);
+    set(true);
+    assert.equal(await shortcuts(), true);
+  } finally {
+    set(false);
+  }
 });

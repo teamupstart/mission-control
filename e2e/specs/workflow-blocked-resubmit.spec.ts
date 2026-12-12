@@ -179,8 +179,10 @@ test("a run whose session disappeared explains itself in prose, with no dead con
   const why = header.locator("p.wf-run-why");
   await expect(why).toBeVisible({ timeout: 40_000 });
   await expect(why).toContainText("The session this run was reviewing is gone,");
-  await expect(why).toContainText("so it cannot take another round.");
-  // And it names the move that IS available, which the old tooltip never did.
+  await expect(why).toContainText("so it cannot take another round here.");
+  // And it names both ways out: reattaching resumes the run, cancelling clears it.
+  await expect(why).toContainText("To resume it, open Bind workflow on a live session in the same checkout"
+    + " and choose Reattach only; the run then offers its next round.");
   await expect(why).toContainText("Cancelling clears it from your queue");
 
   // No primary, and no disabled stand-in for one. Absence is the claim, so it is asserted as a

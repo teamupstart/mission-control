@@ -63,15 +63,37 @@ test("Agent Shepherd ships with Shepherd as its reference name", async ({ dashbo
   await expect(referenceNameOf(identity)).toHaveValue("Shepherd");
 });
 
+test("a voice practice call sign is refused as a reference name, with the reason, and the profile keeps its revision", async ({ dashboard: page, daemon }) => {
+  await page.setViewportSize({ width: 1500, height: 1100 });
+  await setFlag(daemon, "voice", true);
+  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+    identity: { name: "Release Captain", description: "Cuts the weekly release" },
+    persona: { personaId: PERSONA_ID },
+  } });
+  await page.goto(`${daemon.baseURL}/#/residents`);
+  const editor = page.getByRole("region", { name: "Resident profile Release Captain" });
+  await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button", { name: /Release Captain/ }).first().click();
+  const identity = editor.getByRole("region", { name: "Identity", exact: true });
+  await referenceNameOf(identity).fill("Echo");
+  const saved = page.waitForResponse((r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === `/api/residents/profiles/${captain.id}`);
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await saved).status()).toBe(400);
+  await expect(editor.getByText("Echo is reserved for the voice practice agents, so no other agent can take it. Choose another reference name.")).toBeVisible();
+  await shoot(editor, "06-echo-refused");
+  const stored = (await api<ResidentProfile[]>(daemon, "/api/residents/profiles")).find((profile) => profile.id === captain.id);
+  expect(stored?.revision).toBe(1);
+  expect(stored?.settings.identity.referenceName ?? null).toBeNull();
+});
+
 test("a reference name set on a resident's profile is checked as it is typed, survives a restart, and the roster says it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });
-  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "violet" },
   } });
-  await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Steve", description: "Watches lint" },
     persona: { personaId: PERSONA_ID },
   } });
@@ -155,11 +177,11 @@ test("a warned reference name is saved as typed, and the roster lists it with it
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });
   await setFlag(daemon, "voice", true);
-  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: PERSONA_ID },
   } });
-  await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Steve", description: "Watches lint" },
     persona: { personaId: PERSONA_ID },
   } });
@@ -193,7 +215,7 @@ test("a warned reference name is saved as typed, and the roster lists it with it
 
 test("saving with voice off preserves the stored reference name after a hidden edit", async ({ dashboard: page, daemon }) => {
   await setFlag(daemon, "voice", true);
-  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", referenceName: "Marlowe" },
     persona: { personaId: PERSONA_ID },
   } });
@@ -214,7 +236,7 @@ test("saving with voice off preserves the stored reference name after a hidden e
 
 test("the listening composer quotes a resident reference name and an ordinary name in different places", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Sage" }, persona: { personaId: PERSONA_ID },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: profile.id });
@@ -247,7 +269,7 @@ test("the listening composer quotes a resident reference name and an ordinary na
 
 test("Recently Heard quotes the resident reference name after a near miss", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
-  await api(daemon, "/api/residents/profiles", { settings: {
+  await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release reviewer", referenceName: "Cat" }, persona: { personaId: PERSONA_ID },
   } });
   expect(await (await say(daemon, "Pat help")).json()).toEqual({ accepted: true });
@@ -268,7 +290,7 @@ test("Recently Heard quotes only the reference name after exact resident matches
   ];
   for (const { identity } of residents) {
     const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", {
-      settings: { identity, persona: { personaId: PERSONA_ID } },
+      settings: { loop: { enabled: true }, identity, persona: { personaId: PERSONA_ID } },
     });
     await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: profile.id });
   }
@@ -297,7 +319,7 @@ test("Reports settings quotes a migrated muted resident reference name", async (
   const profiles: ResidentProfile[] = [];
   for (const identity of [{ name: "Release reviewer", referenceName: "Sage" }, { name: "Lint watcher" }]) {
     profiles.push(await api<ResidentProfile>(daemon, "/api/residents/profiles", {
-      settings: { identity, persona: { personaId: PERSONA_ID } },
+      settings: { loop: { enabled: true }, identity, persona: { personaId: PERSONA_ID } },
     }));
   }
   await daemon.shutdown();
@@ -337,7 +359,7 @@ test("Reports settings quotes a migrated muted resident reference name", async (
   const card = inbox.getByRole("article", { name: "Report: Reviewed" });
   // The only row is selected, and the pane opens a selected report on its own.
   await expect(card.getByRole("button", { name: "Reviewed", exact: true })).toHaveAttribute("aria-expanded", "true");
-  await expect(card.locator(".agent-report-meta strong")).toHaveText('"Sage"');
+  await expect(card.locator(".inbox-head-facts .cs-mark")).toHaveText('Call sign "Sage"');
   await expect(card.locator(".vh-foot")).toHaveText('Say "Sage", mark read or "Sage", mute reports.');
   await expect(card.locator(".vh-foot q")).toHaveCount(0);
   await shoot(card, "quoted-report-author");

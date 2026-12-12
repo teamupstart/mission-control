@@ -2,7 +2,7 @@
 
 Achievements give Mission Control users goals to reach by using the app. Each one either teaches a
 feature (a locked achievement always says how to unlock it) or rewards a real outcome, such as a
-merged pull request. Together they raise the user's Mission Control level from 0 to 4.
+merged pull request. Together they raise the user's Mission Control level from 0 to 5.
 
 Achievements are behind the `achievements` preview flag in Settings > Feature flags. This release
 ships the tracker, the catalogue, storage and a read API, the dashboard's achievements page,
@@ -18,24 +18,48 @@ are no user-made, plugin or secret achievements, and no streaks or other time-ba
 | Group | What it holds |
 | --- | --- |
 | First time per task kind | 8 one-offs, one per task kind: First ship, First fix, First plan, First scout, First chat, First document, First resident and First pipeline. |
-| Discovery | 23 one-offs, each teaching one feature, such as Line by line (send a line comment from the files viewer). |
-| Ladders | 6 counts of real outcomes, each with tiers that are unlocks of their own: PRs shipped, Tasks completed, Plans approved, Questions answered, Ensembles run and Repositories shipped to. |
-| Craft | 8 one-offs that reward good practice. None penalises an agent for asking a question. |
+| Discovery | 24 one-offs, each teaching one feature, such as Line by line (send a line comment from the files viewer). |
+| Ladders | 7 counts of real outcomes, each with tiers that are unlocks of their own: PRs shipped, Tasks completed, Plans approved, Questions answered, Ensembles run, Repositories shipped to and Spoken messages. |
+| Craft | 9 one-offs that reward good practice. None penalises an agent for asking a question. |
 
-That is 39 one-offs and 36 ladder tiers, 75 unlocks in all. Achievement ids, ladder ids and the
+That is 41 one-offs and 42 ladder tiers, 83 unlocks in all. Achievement ids, ladder ids and the
 unlock keys built from them (`line-by-line`, `prs-shipped:250`) are stored on the user's machine,
 so they are never renamed or reused.
 
-An achievement whose feature is not offered is hidden while it is unavailable, and no level
-depends on it: First pipeline appears only while the pipeline integration is offered. Progress
-made meanwhile still counts when it appears. The voice achievements (Call sign and Speak up) are
-always shown; while Voice addressing is off, their how-to says to turn it on first.
+An achievement whose feature is not offered is hidden while it is unavailable: First pipeline
+appears only while the pipeline integration is offered. Progress made meanwhile still counts when
+it appears. **No level gate may be hidden**, so no gate carries an availability rule. A gate whose
+feature is a preview stays shown while the preview is off, with a how-to that says to turn it on
+first. The voice achievements (Call sign, Speak up and All stations) are always shown; while Voice
+addressing is off, their how-to says to turn it on first. Level 5 has two voice gates, All stations
+and Spoken messages tier 500: both stay shown while Voice addressing is off, and All stations'
+how-to says to turn it on.
+
+### Ladders
+
+Each ladder counts real outcomes, and each tier is an unlock of its own. A tier marked ◆ on the
+page gates a level.
+
+| Ladder | Counts | Tiers |
+| --- | --- | --- |
+| PRs shipped | Merged pull requests opened from Mission Control sessions | 1, 10, 50◆, 100, 250◆, 500, 1,000, 2,500, 5,000 |
+| Tasks completed | Tasks of any kind that reach done | 1, 10, 50, 100, 500, 1,000 |
+| Plans approved | Plans you approved | 1, 10, 50, 100, 500 |
+| Questions answered | Question cards answered, by hand, voice or Foreman | 1, 10, 50, 100, 500, 1,000 |
+| Ensembles run | Ensemble runs that complete, outside a tour | 1, 5◆, 10, 25, 50 |
+| Repositories shipped to | Different repositories with at least one shipped pull request | 1, 3, 5, 10, 25 |
+| Spoken messages | Messages you spoke that were delivered to an agent (`operator_request_deliveries.channel = 'voice'`), outside a tour's sessions | 10, 50, 100, 250, 500◆, 1,000 |
+
+Spoken messages counts deliveries, never time: like every achievement, it has no hour-of-day or
+run-of-days rule. Its first tier is 10, because Speak up already marks the first spoken message.
+It is its own source (`outcomes:spoken-messages` in `src/server/achievements/sources/outcomes.ts`),
+so a database whose outcome source backfilled before it shipped still backfills it.
 
 ## Levels
 
 Level 0 is everyone's start. Levels 1 to 4 line up with Steve Yegge's levels 5 to 8, the four about
-coding agents. A level is earned when every one of its gating achievements is unlocked, and levels
-are earned in order.
+coding agents, and level 5 goes beyond his level 8. A level is earned when every one of its gating
+achievements is unlocked, and levels are earned in order.
 
 | Level | Name | Yegge | Gating achievements |
 | --- | --- | --- | --- |
@@ -44,6 +68,18 @@ are earned in order.
 | 2 | Squad | 6: about 3 to 5 agents in parallel | Three at once, PRs shipped tier 50, On the calendar |
 | 3 | Fleet | 7: 10 or more agents, managed by hand | Ten at once, PRs shipped tier 250, Standing orders |
 | 4 | Orchestrator | 8: building your own orchestrator | Command deck, Your own resident, Workflow author |
+| 5 | Maestro | None, shown as "Beyond Yegge 8": conducting ensembles and residents by voice, across repositories | Ensembles run tier 5, All stations, Spoken messages tier 500, Cross-repository ship |
+
+Each level records where it stands against Yegge's levels (`LevelDef.yegge`): `below` his level 5,
+`at` one of his levels, or `beyond` his level 8. The track, the next stop and the level-up dialog
+read their label from it ("Below Yegge 5", "Yegge 6", "Beyond Yegge 8"), never from the level
+number.
+
+The level is computed from what is unlocked, so a level 4 user keeps level 4 until every level 5
+gate is in. Three of Maestro's gates are new in the release that added it, so reaching level 5
+always creates a batch of its own and so a celebration: a level-up dialog when the last gate
+unlocks live, or the summary dialog, naming level 5, when the new sources' first backfill finds a
+history that already meets every gate.
 
 ## What counts
 
@@ -86,22 +122,31 @@ reads nothing more.
 | Read the report | A report read by Mark read or by a reply (`reports.read_by` of `mark-read` or `reply`). |
 | Archivist | A report published to the archive as a scout (`reports.published_archive_key`). |
 | Speak up | A spoken message delivered to an agent (`operator_request_deliveries.channel = 'voice'`). |
+| All stations | Three spoken messages, each delivered to a resident run (`resident_run_id`) of a different profile (built-in profiles count), each answered (`final_record_id`, stamped when the resident's written reply is bound to the request), all delivered within 15 minutes, with all three runs open at the latest delivery (`created_at` at or before it, `ended_at` unset or after it). |
 | Workflow author | A workflow that is not built in, with a published version, and a completed run of that version. |
-| Ensemble conductor | A completed ensemble run. |
+| Ensemble conductor | A completed ensemble run, outside a tour. |
 | On the calendar | A recurring mission, archived ones included. |
 | Standing orders | A task a recurring mission filed whose pull request merged. The backlog autopilot path counts only live. |
 | Your own resident | A resident profile that is not a built-in one. |
 | Trusted hands | A pull request YOLO mode merged (`inspector_prs.merged_at`, stamped only by a YOLO merge). |
 | Right first time | A managed plan approved at revision 1, by any actor whose approval publishes it. |
 | Stack landed | A stacked chain of two or more pull requests, all merged: a stacked task whose pull request merged on a chain of stacked tasks that all merged, or two or more pull requests one session created in one repository in one work episode, all merged. |
+| Cross-repository ship | One task with two or more repositories (its primary and at least one in `task_repos`, which holds only the secondary ones) whose pull request merged in every one, read as the other merged-task outcomes read a merge: each secondary's on its `work_episode_prs` row, and the primary's on its work-episode binding or on a pull request the task's agent created (`work_episode_sibling_prs`) that is not outside the primary checkout (`in_checkout_repo = 0`) and not in one of its secondary repositories. A secondary repository with no merged pull request holds it back. |
 | Plan to production | A plan task's work unit whose phase tasks (the ship, bugfix and document tasks in it, other than cancelled ones) all have a merged pull request. |
 
 **Pruned history.** Completed workflow runs are deleted after 30 days, so Workflow author backfills
 only from a run in that window; an older one counts only if a later run of the same workflow
 completes. Every other record above is kept, so its achievement backfills from all of history.
 
-A tour's own work counts for none of them: its `tour-demo` tasks, and every review, report, voice
-delivery, workflow run and YOLO merge of a session that ran one.
+A tour's own work counts for none of them: its `tour-demo` tasks, every review, report, voice
+delivery, workflow run and YOLO merge of a session that ran one, and every ensemble run whose
+member or attempt ran a tour's task or session (`notTourDemoEnsembleSql`). The Ensembles run
+ladder applies the same ensemble rule.
+
+All stations re-reads after a spoken delivery and after its answer is stamped: neither raises a
+registry event, so `settleDeliveredPendingTurn` in `src/server/db.ts` and `settleFinal` in
+`src/server/voice/direct-answer-records.ts` note achievement activity. `delivered_at`,
+`created_at` and `ended_at` are all milliseconds since the epoch.
 
 ## Turning it on
 
@@ -165,6 +210,10 @@ guide, and no celebration plays in any window. Ladders and outcomes of your real
 meanwhile, including a real question you answer, because that work was not done inside the tour;
 the tour's own work, labelled `tour-demo`, never counts at all.
 
+[Voice practice](voice.md#voice-practice) is a tour on a page of its own: the window opens once its
+practice agents have started, Finish on the last step closes it as `finished`, which counts toward
+Tour guide, and leaving the page any other way closes it as `exited`.
+
 Whether a tour is running is known only to the dashboard running it, so each tour tells the daemon
 (`POST /api/achievements/tour`, `{ tourId, runId, state }`). Each opening has a random `runId`, so
 two dashboards, even running the same tour, are told apart. The daemon keeps the active runs in
@@ -210,8 +259,9 @@ route (`#/achievements` lands on the fleet), no Settings category and no palette
   for one the backfill found, "Just now" or the day for a live one). It reads the achievements store,
   so it updates live. `#/achievements?item=<key>` scrolls to an achievement (or a tier's ladder),
   which glows once and settles; under reduced motion it keeps a static highlight. First pipeline is
-  hidden while the pipeline integration is not offered, and Call sign and Speak up say to turn on
-  Voice while it is off. With the off switch off the page shows an off state linking to Settings.
+  hidden while the pipeline integration is not offered, and Call sign, Speak up and All stations
+  (in its group and on a next stop card) say to turn on Voice while it is off. With the off switch
+  off the page shows an off state linking to Settings.
 - **Settings > Achievements** (✦, Sessions) holds the chime row, "Play a chime when you unlock
   something", with ♪ Hear it, and a note on where to find the page. During the preview a note
   points to the flag in Settings > Feature flags in place of the "Show achievements" switch, which
@@ -250,16 +300,17 @@ notification, ever.
 
 - **An ordinary unlock is a ribbon** directly under the title bar, across the content and below
   any dialog. It shows the emblem, an eyebrow ("Achievement unlocked · Discovery", or "Ladder tier ·
-  gates level 3"), the name, what you did and "Nicely done.", a mini 0 to 4 track and "+n more"
+  gates level 3"), the name, what you did and "Nicely done.", a mini 0 to 5 track and "+n more"
   when several arrived together. For an unlock a level needs it says how far that level is now:
   "That's 1 of 3 for Fleet; Ten at once and Standing orders are still needed." **View on your
   track** opens `#/achievements?item=<key>`, where the item glows once. The ribbon is a status
   region and never takes focus; it goes after 7 seconds with a draining bar, waits while a pointer
   or keyboard focus rests on it, and under reduced motion keeps its timer but drops the animation.
-- **A level reached is a centred dialog**: "Level n · Yegge level m", the level's name, what earned
-  it, the compact level track with its marker sliding to the new station, the next stop with its
-  gates and how to meet them (at level 4, the note that it is the highest level for now), and what
-  else unlocked with it. **View your track** opens the page; Close or Escape dismisses it.
+- **A level reached is a centred dialog**: "Level n · Yegge level m" ("Level 5 · Beyond Yegge 8"
+  for Maestro), the level's name, what earned it, the compact level track with its marker sliding
+  to the new station, the next stop with its gates and how to meet them (at level 5, the note that
+  it is the highest level for now), and what else unlocked with it. **View your track** opens the
+  page; Close or Escape dismisses it.
 - **The first enable and a return from the off switch each show one summary dialog.** The backfill
   says "You've already earned n achievements and reached level m, Name.", fills the track from 0,
   breaks the count down by group, and names what counts only from today. It says nothing about the
@@ -315,7 +366,8 @@ has a stable id (stored once it has backfilled), the keys and ladders it can rep
 `backfill(db)` and an optional live half. The outcome source re-reads its records after a task
 reaches done, a review settles, an ensemble or resident run moves, the archive library changes, or
 a merge is stamped (`noteAchievementActivity` in `src/server/achievements/activity.ts`, called from
-the merge stamps in `src/server/db.ts`, a spoken delivery in `src/server/db.ts` and a YOLO merge in
+the merge stamps in `src/server/db.ts`, a spoken delivery in `src/server/db.ts`, the answer to a
+spoken message to a resident in `src/server/voice/direct-answer-records.ts` and a YOLO merge in
 `src/server/shipping/merge.ts`). Reads arriving together are coalesced into one pass.
 
 ## API and event

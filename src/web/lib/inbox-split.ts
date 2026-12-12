@@ -1,5 +1,6 @@
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import type { ReportItem } from "@shared/reports.ts";
+import { replyTitle } from "@shared/voice-replies.ts";
 import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
@@ -53,6 +54,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalization",
   launch_failure: "Did not start",
+  voice_replies: "Reply",
   agent_reports: "Report",
   snoozed: "Snoozed",
   snoozedStuck: "Snoozed",
@@ -89,6 +91,40 @@ export type InboxSplitEntry =
   | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
+/**
+ * The session a row is about, for the list's follow-on rule: a row from the same session as the
+ * row above it in its group draws the session name muted. Null for a row about no session.
+ */
+export function entrySubjectKey(entry: InboxSplitEntry): string | null {
+  switch (entry.type) {
+    case "pinned":
+      return entry.report.sessionId;
+    case "snoozed":
+      return entry.snoozed.session.id;
+    case "snoozedStuck":
+      return entry.stuck.session.id;
+    case "item": {
+      const { item } = entry;
+      if ("session" in item) return item.session.id;
+      if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
+      if (item.kind === "voice_replies") return item.replies[0]?.sessionId ?? null;
+      return null;
+    }
+  }
+}
+
+/** Whether each entry repeats the session of the entry above it, as the list groups them. */
+export function followOnEntries(entries: readonly InboxSplitEntry[], headingFor: (entry: InboxSplitEntry) => string): ReadonlySet<string> {
+  const keys = new Set<string>();
+  entries.forEach((entry, index) => {
+    const above = entries[index - 1];
+    if (!above || headingFor(above) !== headingFor(entry)) return;
+    const subject = entrySubjectKey(entry);
+    if (subject !== null && subject === entrySubjectKey(above)) keys.add(entry.key);
+  });
+  return keys;
+}
+
 function itemTitle(item: AttentionItem): string {
   switch (item.kind) {
     case "ensemble_decision":
@@ -111,6 +147,8 @@ function itemTitle(item: AttentionItem): string {
       return item.error;
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
+    case "voice_replies":
+      return item.replies[0] ? replyTitle(item.replies[0].text) : "Reply";
     case "agent_reports":
       return item.reports[0]?.title ?? "Report";
   }
@@ -151,6 +189,23 @@ export function inboxSplitEntries(
           aliases: [],
         });
       });
+      continue;
+    }
+    if (item.kind === "voice_replies") {
+      // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
+      for (const reply of item.replies) {
+        read.push({
+          type: "item",
+          key: "voice-reply:" + reply.id,
+          group: "read",
+          item: { ...item, replies: [reply] },
+          title: replyTitle(reply.text),
+          at: reply.filedAt,
+          position: null,
+          unread: true,
+          aliases: [],
+        });
+      }
       continue;
     }
     if (item.kind === "agent_reports") {
@@ -243,17 +298,16 @@ export function inboxSplitTabCounts(entries: readonly InboxSplitEntry[]): Record
 }
 
 /**
- * The entry to select once `gone` has left the list: the one that followed it, or failing that
- * the one before it, or null when nothing is left. `previous` is the list as it was before `gone`
- * left, and `present` the list now. Followers are tried in their old order, so answering several
- * things that leave together still lands on the first one still there.
+ * The entry to select once `gone` has left the list: the one that followed it, or, when it was
+ * the last, the top of the list, or null when nothing is left. `previous` is the list as it was
+ * before `gone` left, and `present` the list now, both in the order the operator sees. Followers
+ * are tried in their old order, so answering several things that leave together still lands on
+ * the first one still there.
  */
 export function successorKey(previous: readonly string[], gone: string, present: readonly string[]): string | null {
   const still = new Set(present);
   const at = previous.indexOf(gone);
-  if (at < 0) return present[0] ?? null;
-  for (let i = at + 1; i < previous.length; i += 1) if (still.has(previous[i]!)) return previous[i]!;
-  for (let i = at - 1; i >= 0; i -= 1) if (still.has(previous[i]!)) return previous[i]!;
+  if (at >= 0) for (let i = at + 1; i < previous.length; i += 1) if (still.has(previous[i]!)) return previous[i]!;
   return present[0] ?? null;
 }
 
@@ -263,6 +317,54 @@ export function stepKey(order: readonly string[], current: string | null, delta:
   const at = current === null ? -1 : order.indexOf(current);
   if (at < 0) return order[0]!;
   return order[Math.min(order.length - 1, Math.max(0, at + delta))]!;
+}
+
+/** The slice of a `KeyboardEvent` that decides whether it steps the inbox list. */
+export interface InboxStepKeyEvent {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  defaultPrevented: boolean;
+  target: { closest(selector: string): unknown } | null;
+}
+
+/** Fields that take typed text, so no navigation key may be read as a command there. */
+const TEXT_ENTRY = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+/** Composite widgets that own the arrow keys themselves (a nested listbox, a menu, a radio group). */
+const ARROW_WIDGETS = [
+  "[role='listbox']", "[role='menu']", "[role='menubar']", "[role='radiogroup']", "[role='combobox']",
+  "[role='slider']", "[role='spinbutton']", "[role='tree']", "[role='treegrid']", "[role='grid']",
+  "[role='textbox']", "[role='searchbox']",
+].join(", ");
+
+/**
+ * Which way a key steps the inbox list: `1` down, `-1` up, `0` when it is not a step.
+ *
+ * J and K step from anywhere in the split view but a text field. ArrowDown and ArrowUp step the
+ * same way, so the list answers to the arrows wherever focus is (a tab, a row, the pane), with
+ * four exceptions that keep a control's own keys working: a modifier held (Shift too, which
+ * extends a selection), a key a control already handled (`defaultPrevented`), a widget that uses
+ * the arrows itself (`ownList` is the one inbox listbox, which does not count), and a keyboard
+ * focused scroll region such as a code block (`inScrollRegion`), which the arrows scroll. Left and
+ * Right are never read, so the tablist keeps them.
+ */
+export function inboxStepDelta(
+  event: InboxStepKeyEvent,
+  scope: { ownList: unknown; inScrollRegion: (target: InboxStepKeyEvent["target"]) => boolean },
+): -1 | 0 | 1 {
+  if (event.metaKey || event.ctrlKey || event.altKey) return 0;
+  const target = event.target;
+  if (target?.closest(TEXT_ENTRY)) return 0;
+  if (event.key === "j" || event.key === "J") return 1;
+  if (event.key === "k" || event.key === "K") return -1;
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return 0;
+  if (event.shiftKey || event.defaultPrevented) return 0;
+  const widget = target?.closest(ARROW_WIDGETS) ?? null;
+  if (widget !== null && widget !== scope.ownList) return 0;
+  if (scope.inScrollRegion(target)) return 0;
+  return event.key === "ArrowDown" ? 1 : -1;
 }
 
 /**
@@ -392,6 +494,8 @@ export interface SplitSelectionChange {
   movedOn: boolean;
   /** The row now selected is not on the current tab, so the view should show All. */
   showAll: boolean;
+  /** The selected row left and nothing at all is left in the inbox, on any tab. */
+  emptied: boolean;
 }
 
 /**
@@ -400,7 +504,9 @@ export interface SplitSelectionChange {
  * The dashboard opening a report the list holds, by a notification click or because a
  * notification's report has just loaded, selects that report's row, so the pane shows what was
  * asked for. Then a selected row that has left (settled) hands over to its successor in `drawn`,
- * the list as last drawn; and an empty selection takes the first row.
+ * the list as last drawn (`successorKey`); when it was the last row its tab listed and other rows
+ * remain, the top row of All, so the inbox moves on rather than showing an empty tab; and an empty
+ * selection takes the first row.
  */
 export function nextSplitSelection(
   current: SplitSelection,
@@ -431,15 +537,21 @@ export function nextSplitSelection(
     }
   }
   const keys = listed.map((entry) => entry.key);
+  let emptied = false;
   if (selected !== null && !keys.includes(selected)) {
     selected = successorKey(drawn, selected, keys);
+    if (selected === null && all.length > 0) {
+      selected = all[0]!.key;
+      showAll = true;
+    }
     movedOn = selected !== null;
+    emptied = all.length === 0;
     changed = true;
   } else if (selected === null && keys.length > 0) {
     selected = keys[0]!;
     changed = true;
   }
-  return changed ? { selection: { selected, seenOpenReportId: openReportId }, movedOn, showAll } : null;
+  return changed ? { selection: { selected, seenOpenReportId: openReportId }, movedOn, showAll, emptied } : null;
 }
 
 /**

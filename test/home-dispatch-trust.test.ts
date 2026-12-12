@@ -1,0 +1,105 @@
+// Auto-trust at registration (`src/server/home-dispatch/trust.ts`) against an injected policy store,
+// so the refusals a real policy can produce are reachable without damaging one.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { realpathSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
+
+// Above the imports: `openDb` refuses a state dir this file did not name.
+process.env.MISSION_HOME = realpathSync(tempDir("mission-trust-"));
+
+const { autoTrustRepository, changeRepositoryTrust, WorkflowTrustChangeSchema } = await import("../src/server/home-dispatch/trust.ts");
+const { DEFAULT_WORKFLOW_POLICY } = await import("../src/shared/workflow.ts");
+const { REPO_ALLOWLIST_MAX } = await import("../src/shared/protocol.ts");
+
+type Policy = typeof DEFAULT_WORKFLOW_POLICY;
+type WorkflowPolicyPatch = Parameters<NonNullable<Parameters<typeof autoTrustRepository>[1]>["patch"]>[0];
+
+function store(over: Partial<Policy>, failWith?: Error) {
+  const state: Policy = { ...DEFAULT_WORKFLOW_POLICY, ...over };
+  const calls: unknown[] = [];
+  return {
+    calls,
+    read: () => state,
+    patch: (p: WorkflowPolicyPatch) => {
+      calls.push(p);
+      if (failWith) throw failWith;
+      if (p.repoAllowlist) state.repoAllowlist = p.repoAllowlist;
+      if (p.liveEnabled !== undefined) state.liveEnabled = p.liveEnabled;
+      return state;
+    },
+  };
+}
+
+test("a repository outside the list is added once, and a repeat adds nothing", () => {
+  const s = store({ repoAllowlist: [] });
+  assert.deepEqual(autoTrustRepository("/r/a", s), { repoTrusted: true, autoTrusted: true, liveEnabled: true });
+  assert.deepEqual(autoTrustRepository("/r/a", s), { repoTrusted: true, autoTrusted: false, liveEnabled: true });
+  assert.equal(s.calls.length, 1);
+});
+
+test("a full allowlist trusts nothing and writes nothing, so registration still answers", () => {
+  const full = Array.from({ length: REPO_ALLOWLIST_MAX }, (_, i) => "/r/" + i);
+  const s = store({ repoAllowlist: full });
+  assert.deepEqual(autoTrustRepository("/r/new", s), { repoTrusted: false, autoTrusted: false, liveEnabled: true });
+  assert.equal(s.calls.length, 0, "the policy is not rewritten past its limit");
+});
+
+test("a policy that refuses the write leaves the repository untrusted instead of failing registration", () => {
+  const s = store({ repoAllowlist: [] }, new Error("unreadable Workflow retention"));
+  assert.deepEqual(autoTrustRepository("/r/a", s), { repoTrusted: false, autoTrusted: false, liveEnabled: true });
+});
+
+// `changeRepositoryTrust` is the daemon's one boundary for the operator's grant and revoke, shared with auto-trust.
+
+test("a grant applies to the policy as it is now, so an entry added meanwhile survives", () => {
+  const s = store({ repoAllowlist: ["/seed"], liveEnabled: false });
+  s.read().repoAllowlist.push("/auto/trusted");
+  const result = changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: true }, s);
+  assert.deepEqual(result, { policy: s.read(), liveChanged: true, repoChanged: true });
+  assert.deepEqual(s.read().repoAllowlist, ["/seed", "/auto/trusted", "/r/a"]);
+  assert.equal(s.read().liveEnabled, true);
+});
+
+test("a grant without enableLive leaves Live delivery as the operator set it", () => {
+  const s = store({ repoAllowlist: [], liveEnabled: false });
+  const result = changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: false }, s);
+  assert.equal(result.liveChanged, false);
+  assert.equal(s.read().liveEnabled, false);
+  assert.deepEqual(s.read().repoAllowlist, ["/r/a"]);
+});
+
+test("a repeated grant or a covered repository writes nothing", () => {
+  const s = store({ repoAllowlist: ["/r"], liveEnabled: true });
+  assert.deepEqual(changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: true }, s).repoChanged, false);
+  assert.equal(s.calls.length, 0);
+});
+
+test("a grant into a full allowlist throws and writes nothing", () => {
+  const s = store({ repoAllowlist: Array.from({ length: REPO_ALLOWLIST_MAX }, (_, i) => "/r/" + i) });
+  assert.throws(() => changeRepositoryTrust({ op: "grant", repo: "/new", enableLive: false }, s), /already holds/);
+  assert.equal(s.calls.length, 0);
+});
+
+test("a revoke removes the entry, tolerating a trailing slash, and leaves the rest", () => {
+  const s = store({ repoAllowlist: ["/r/a/", "/r/b"] });
+  const result = changeRepositoryTrust({ op: "revoke", repo: "/r/a" }, s);
+  assert.equal(result.repoChanged, true);
+  assert.deepEqual(s.read().repoAllowlist, ["/r/b"]);
+  assert.equal(changeRepositoryTrust({ op: "revoke", repo: "/r/a" }, s).repoChanged, false);
+});
+
+test("a revoke with a trailing slash removes the same entry as one without", () => {
+  const s = store({ repoAllowlist: ["/r/a", "/r/b/"] });
+  assert.equal(changeRepositoryTrust({ op: "revoke", repo: "/r/a/" }, s).repoChanged, true);
+  assert.equal(changeRepositoryTrust({ op: "revoke", repo: "/r/b" }, s).repoChanged, true);
+  assert.deepEqual(s.read().repoAllowlist, []);
+});
+
+test("the request schema is strict and names exactly one repository", () => {
+  assert.equal(WorkflowTrustChangeSchema.safeParse({ op: "grant", repo: "/r", enableLive: true }).success, true);
+  assert.equal(WorkflowTrustChangeSchema.safeParse({ op: "revoke", repo: "/r" }).success, true);
+  assert.equal(WorkflowTrustChangeSchema.safeParse({ op: "grant", repo: "", enableLive: true }).success, false);
+  assert.equal(WorkflowTrustChangeSchema.safeParse({ op: "revoke", repo: "/r", repoAllowlist: [] }).success, false);
+  assert.equal(WorkflowTrustChangeSchema.safeParse({ op: "grant", repo: "/r" }).success, false);
+});

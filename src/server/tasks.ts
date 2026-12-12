@@ -1,4 +1,4 @@
-import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
+import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, settleAbandonedManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
@@ -79,9 +79,19 @@ import {
   type PipelineRunLink,
 } from "@shared/pipeline.ts";
 import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol.ts";
+import {
+  callSignReservationRefusal,
+  heldPracticeCallSign,
+  isReservedCallSign,
+  isVoicePracticeTask,
+  reservedCallSignRefusal,
+  VOICE_PRACTICE_IDENTITY_REFUSAL,
+} from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
 import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
 import { declaredBlockers, type BacklogBlocker } from "@shared/backlog.ts";
@@ -141,6 +151,7 @@ import {
 import type { CheckoutPreservation } from "./archives/manager.ts";
 import { exactTaskSlots, killedTaskAttempt, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
+import type { WorktreeSlotRow } from "./worktrees/store.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 import {
   branchReleasedByReset,
@@ -197,10 +208,12 @@ import { checkoutSetDigest, defaultWorktreeActivityDeps, readFailureClass, taskA
 import {
   worktreeRegistrationBlocker,
   worktreeReturnBlocker,
+  type IgnoredReturnInventory,
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, ignoredSweepMode, leaseOwnedSlotState, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { preserveDisposableIgnored } from "./worktrees/ignored-sweep.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -294,7 +307,7 @@ import { getShippingConfig } from "./shipping/config.ts";
 import { StackReadiness, UNSTACKED } from "./stacking/readiness.ts";
 import { defaultStackGitHub, type StackGitHub } from "./stacking/github.ts";
 import { stackStartEdge, withoutStackStamp } from "@shared/stacking.ts";
-import { RESIDENT_CALL_SIGN_REFUSAL, taskKindTakesCallSign } from "@shared/voice-names.ts";
+import { normalizeSpokenName, RESIDENT_CALL_SIGN_REFUSAL, taskKindTakesCallSign } from "@shared/voice-names.ts";
 import { unref } from "./util/timers.ts";
 import { homeAbsenceEstablished, homeAlive, killHome } from "./terminal/home.ts";
 import { configuredTerminalDeps } from "./terminals-config.ts";
@@ -420,7 +433,7 @@ export interface CreateRetroFollowupInput {
   agent: AgentType;
 }
 
-export const RETRO_NO_CHANGE_OUTCOME = "Retro complete: no memory changes approved";
+export { RETRO_NO_CHANGE_OUTCOME };
 
 export type CompleteRetroNoChangeOutcome =
   | { ok: true; task: Task; sourceTaskId: string; replayed: boolean }
@@ -538,6 +551,12 @@ function newTaskEdgeRefusal(target: Task, activeSession: Session | undefined): s
 
 /** A chat task was sent through a surface without the manual Dispatch capability. */
 export class TaskKindBacklogError extends Error {}
+
+/** A call sign kept for the voice practice agents, asked for by a task that is not one. */
+/** `update`'s refusal when its `commitIf` no longer holds at the write. */
+const COMMIT_PRECONDITION_FAILED = "the task changed while the update was prepared";
+
+export class TaskCallSignReservedError extends Error {}
 
 /**
  * `stale` with the annotation `current` holds now (`TASK_ANNOTATION_FIELDS`), for a write built
@@ -856,6 +875,25 @@ interface CompletionInput {
   joinCompletion?: { persist: () => void; publish: () => void };
   /** Auto-settlement must revalidate publication after archive I/O and state at the write. */
   finishGuard?: { verify: () => Promise<boolean>; current: () => boolean };
+}
+
+/**
+ * Compose the outcome ledger's completion write into a completion's join: it persists after the
+ * join's own state, inside the same transaction. The ledger write keeps its own SAVEPOINT, so it
+ * never fails the completion, and it leaves nothing to publish.
+ */
+function withOutcomeLedger(
+  join: CompletionInput["joinCompletion"],
+  updated: Task,
+  previous: Task,
+): NonNullable<CompletionInput["joinCompletion"]> {
+  return {
+    persist: () => {
+      join?.persist();
+      recordCompletionOutcome(updated, previous);
+    },
+    publish: () => join?.publish(),
+  };
 }
 
 /**
@@ -1592,7 +1630,7 @@ export class TaskManager {
       cancelAbandonedPreparations();
       for (const episode of activeManagedEpisodes()) {
         if (episode.state === "live" && !this.registry.getSession(episode.sessionId) &&
-            !this.supervisor?.handleFor(episode.sessionId)) managedDeparture(episode.sessionId);
+            !this.supervisor?.handleFor(episode.sessionId) && !this.supervisor?.reopening(episode.sessionId)) managedDeparture(episode.sessionId);
       }
       for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
       this.reconcileMergedTasks();
@@ -2489,9 +2527,13 @@ export class TaskManager {
       return;
     }
     if (!this.completedInitialSessionSweep) return;
-    if (managedEpisode(e.id)?.receipt) {
-      holdManagedShutdown(e.id, "Waiting for the resume launcher and terminal guard to finish");
-      return;
+    const held = managedEpisode(e.id);
+    if (held?.receipt) {
+      const waiting = await settleAbandonedManagedReceipt(held, this.startupDeps.processSnapshot);
+      if (waiting) {
+        holdManagedShutdown(e.id, waiting);
+        return;
+      }
     }
     const reason = "Runtime departure has not been verified";
     const blocker = this.supervisor?.handleFor(e.sessionId) ? reason : await this.managedRuntimeDepartureBlocker(e, reason);
@@ -3338,6 +3380,62 @@ export class TaskManager {
     return this.registry.getTask(id);
   }
 
+  /** Set only while `createVoicePracticeAgent` runs `create`, which is synchronous. */
+  private creatingVoicePracticeAgent = false;
+
+  /**
+   * Create a voice practice agent: the one creator that may write the practice identity
+   * (`isVoicePracticeTask`) and so a practice call sign. Called only by the practice start route;
+   * `create` refuses both to every other creator, so a task that reads as a practice agent, and
+   * answers to Echo or Nova, is one this made.
+   */
+  createVoicePracticeAgent(input: CreateTaskInput, manualDispatch?: symbol): Task {
+    if (!isVoicePracticeTask({ labels: input.labels ?? [], title: input.title ?? "", intent: input.intent })) {
+      throw new Error("createVoicePracticeAgent: the input does not carry the voice practice identity");
+    }
+    this.creatingVoicePracticeAgent = true;
+    try {
+      return this.create(input, undefined, manualDispatch);
+    } finally {
+      this.creatingVoicePracticeAgent = false;
+    }
+  }
+
+  /**
+   * Give an ordinary task that still holds a voice practice call sign from before the names were
+   * reserved (`heldPracticeCallSign`) a fresh automatic one, chosen as a launch would choose it,
+   * or none when no distinctive name is free. Never run on its own: the task keeps working under
+   * the stored name, which it no longer answers to, until the operator asks for this from
+   * Settings > Voice or the practice page, so no agent is renamed mid-work without them.
+   */
+  async replacePracticeCallSign(id: string): Promise<Ok & { task?: Task; from?: string; callSign?: string | null }> {
+    const task = this.registry.getTask(id);
+    if (!task) return { ok: false, error: "no such task" };
+    const from = heldPracticeCallSign(task);
+    if (!from) return { ok: false, error: `${task.title} does not hold a voice practice call sign.` };
+    // The name is chosen before `update` waits out its preparation, and a launch or another
+    // replacement can claim it meanwhile. So the choice is made again in the synchronous step
+    // that writes it, and a name that is no longer the one the catalog gives starts over.
+    const allocate = (row: Task) => this.callSignAllocation?.({ ...row, callSign: null }) ?? null;
+    let callSign: string | null = null;
+    let result: Ok & { task?: Task } = { ok: false, error: COMMIT_PRECONDITION_FAILED };
+    for (let attempt = 0; attempt < 3 && !result.ok && result.error === COMMIT_PRECONDITION_FAILED; attempt++) {
+      const current = this.registry.getTask(id);
+      if (!current) return { ok: false, error: "no such task" };
+      if (!heldPracticeCallSign(current)) return { ok: false, error: `${current.title} does not hold a voice practice call sign.` };
+      const chosen = allocate(current);
+      callSign = chosen;
+      result = await this.update(id, { callSign: chosen }, { commitIf: (row) => allocate(row) === chosen });
+    }
+    if (!result.ok) {
+      return result.error === COMMIT_PRECONDITION_FAILED
+        ? { ok: false, error: "Other agents kept taking the name chosen for it. Try again." }
+        : result;
+    }
+    console.info(`[voice] "${task.title}" gave up ${from}, which is kept for voice practice; ${callSign ? `it now answers to ${callSign}` : "no distinctive name was free, so it has none"}`);
+    return { ok: true, ...(result.task ? { task: result.task } : {}), from, callSign };
+  }
+
   /** A durable lookup for provenance workflows whose completed source may be off the board. */
   getDurable(id: string): Task | undefined {
     return getDurableTask(id);
@@ -3753,6 +3851,18 @@ export class TaskManager {
     if (input.callSign && !taskKindTakesCallSign(input.kind)) {
       throw new TaskKindBacklogError(RESIDENT_CALL_SIGN_REFUSAL);
     }
+    // Every creator arrives here: the dispatch form, MCP `create_task`, a schedule, a source sweep,
+    // a retry. The practice identity is plain data any of them could copy, so only the practice
+    // start (`createVoicePracticeAgent`) may write it, and with it a practice call sign; any other
+    // creator is refused either one, whatever labels, title or intent it sends. Judged on the
+    // values the row will store (the trimmed title, or the one derived from the intent), so a
+    // padded or omitted title cannot slip past and be normalized into the identity afterwards.
+    const identity = { labels: input.labels ?? [], title: input.title?.trim() || deriveTitle(input.intent), intent: input.intent };
+    if (!this.creatingVoicePracticeAgent && isVoicePracticeTask(identity)) {
+      throw new TaskCallSignReservedError(VOICE_PRACTICE_IDENTITY_REFUSAL);
+    }
+    const reserved = callSignReservationRefusal(identity, input.callSign);
+    if (reserved) throw new TaskCallSignReservedError(reserved);
     const now = Date.now();
     const explicitTitle = input.title?.trim();
     // The ONE place an omitted agent becomes a real one, so every creator - the dispatch
@@ -4168,6 +4278,8 @@ export class TaskManager {
     const cur = this.registry.getTask(id);
     if (!cur) return;
     if (!title || title === cur.title) return;
+    // A model title is a write like any other: it never turns a task into a practice agent.
+    if (isVoicePracticeTask({ ...cur, title }) && !isVoicePracticeTask(cur)) return;
     try {
       this.registry.upsertTask({ ...cur, title, updatedAt: Date.now() });
     } catch (err) {
@@ -4832,7 +4944,7 @@ export class TaskManager {
   async update(
     id: string,
     patch: UpdateTask,
-    options: { backlogOnly?: boolean } = {},
+    options: { backlogOnly?: boolean; commitIf?: (current: Task) => boolean } = {},
   ): Promise<Ok & { task?: Task; before?: Task }> {
     // Preparation can await tool availability or the plan-storage lock after reading its base
     // row, and writing the prepared row would undo anything written meanwhile, a dispatch
@@ -4847,6 +4959,8 @@ export class TaskManager {
         return { ok: false, error: `task is ${current.status}, not in the backlog` };
       }
       if (current === prepared.base) {
+        // Checked in the same synchronous step as the write, so nothing can land in between.
+        if (options.commitIf && !options.commitIf(current)) return { ok: false, error: COMMIT_PRECONDITION_FAILED };
         if (!patch.previewOnly) this.registry.upsertTask(prepared.task);
         return { ok: true, task: prepared.task, ...(patch.previewOnly ? { before: prepared.base } : {}) };
       }
@@ -4871,6 +4985,12 @@ export class TaskManager {
     await this.titling.get(id);
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    // A voice practice agent is one because of its labels, title and intent: its launch reads
+    // them to run the scripted player instead of `claude` (`voice-practice/launch.ts`), and its
+    // cleanup reads them to find it. Voice practice owns these tasks, so no edit may change that.
+    if (isVoicePracticeTask(t)) {
+      return { ok: false, error: "Voice practice manages this task, so it cannot be edited. Close it from voice practice." };
+    }
     let planChangeDependencies: TaskDependency[] | undefined;
     if (patch.planInputChange || patch.previewOnly) {
       if (t.status !== "backlog") return { ok: false, error: "task is not in the backlog" };
@@ -4945,6 +5065,18 @@ export class TaskManager {
     }
     const intent = patch.intent?.trim() ?? t.intent;
     const title = patch.title?.trim();
+    // No edit makes a task a practice agent: the identity is the practice start's to write
+    // (`createVoicePracticeAgent`), and a practice agent itself is refused any edit above.
+    // Judged on the values the row will store, as `create` judges them, so padding cannot hide it.
+    const storedTitle = title === undefined ? t.title : title || deriveTitle(intent);
+    if (isVoicePracticeTask({ labels: patch.labels ?? t.labels, title: storedTitle, intent })) {
+      return { ok: false, error: VOICE_PRACTICE_IDENTITY_REFUSAL };
+    }
+    // So giving any task a practice call sign is refused; a task that already held one from before
+    // the names were kept may still be saved with it, so an unrelated edit never forces a rename.
+    if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "") && isReservedCallSign(patch.callSign)) {
+      return { ok: false, error: reservedCallSignRefusal(patch.callSign) };
+    }
     const agent = patch.agent ?? t.agent;
     const agentChanged = agent !== t.agent;
     const model = patch.model === undefined ? (agentChanged ? null : t.model) : patch.model;
@@ -5122,7 +5254,7 @@ export class TaskManager {
       // re-run through the model: an edit is a synchronous answer to a click, and the
       // titling wait it would cost buys a nicety on a name the operator is looking at and
       // can simply type.
-      title: title === undefined ? t.title : title || deriveTitle(intent),
+      title: storedTitle,
       kind: patch.kind ?? t.kind,
       agent,
       // Read by `in`, not by truthiness: `priority: null` is a caller deliberately
@@ -5156,6 +5288,9 @@ export class TaskManager {
       workflowId,
       updatedAt: Date.now(),
     };
+    // When the saved prompt's text changed, and only then: the editable intent's carry-over
+    // (phase 5) weighs this against the newest intent change from an earlier conversation.
+    if (intent !== t.intent) next.intentEditedAt = next.updatedAt;
     return { ok: true, task: next, base: t };
   }
 
@@ -6788,7 +6923,7 @@ export class TaskManager {
     // session left open. It joins the completion's own transaction, so the task never reads done
     // while the resolution it carries is unrecorded, and a refused or failed write leaves both
     // the task and its open pull requests holding exactly as before.
-    const join = input.resolvesStackedPrs
+    const stated = input.resolvesStackedPrs
       ? {
           persist: () => {
             input.joinCompletion?.persist();
@@ -6806,6 +6941,10 @@ export class TaskManager {
       completedAt: now,
       updatedAt: now,
     };
+    // The outcome ledger joins the completion's transaction while its flag is on, so a
+    // completion that would otherwise take the plain `upsertTask` branch takes the joined one.
+    // Flag off adds no join, and every branch below is exactly as before.
+    const join = featureEnabled(OUTCOME_LEDGER_FLAG_ID) ? withOutcomeLedger(stated, updated, t) : stated;
     // One transaction records any return obligation and session closure with completion, so
     // an interruption cannot lose either. Historical done rows have no return obligation.
     // `publishPersistedTask` broadcasts what that transaction already wrote.
@@ -7396,9 +7535,38 @@ export class TaskManager {
 
   readonly taskKills = new TaskKillReceipts(() => this.registry.emitWorktreesChanged());
 
-  /** Scan slot history too: a released task can already have left the board. */
+  /**
+   * A quarantined slot whose task was deleted has no archive left to capture and no task that
+   * will ever settle, so under Lease-owned slot state it is rebuilt like any lease-free slot.
+   * The rebuild's own checks still refuse while a process occupies it or a row references it.
+   */
+  private async rebuildDeletedTaskSlot(slot: WorktreeSlotRow, taskId: string): Promise<void> {
+    await this.withCleanupReservation(taskId, undefined, async () => {
+      using reservation = reserveWorktreeCleanup([slot.path]);
+      if (!reservation || getDurableTask(taskId)) return;
+      const result = await this.worktrees.rebuildSlot(
+        slot.id,
+        `a task slot quarantine, after its task was deleted: ${slot.quarantineReason ?? "no reason was recorded"}`,
+        slot.version,
+        { taskOwnerGone: true },
+      );
+      if (result.outcome !== "removed" && result.outcome !== "alreadyRemoved") {
+        console.info(`[worktrees] ${JSON.stringify({ event: "rebuild_deferred", slotId: slot.id, reason: result.reason })}`);
+      }
+    });
+  }
+
+  /**
+   * Scan slot history too: a released task can already have left the board.
+   *
+   * Under Lease-owned slot state this is how a task's quarantined slot is rebuilt, whatever
+   * ended the task: its completion archive is captured first, and a slot whose archive cannot
+   * be captured is held, with `held_reason` saying why, and tried again on the next pass. That
+   * is the pool's only hold, and a held slot uses none of the pool's capacity.
+   */
   async destroyTerminalQuarantines(): Promise<void> {
     if (worktreeCleanupReportOnly()) return;
+    const leaseOwned = leaseOwnedSlotState();
     for (const slot of this.worktrees.store.slots()) {
       if (slot.state !== "quarantined") continue;
       const active = slot.activeLeaseId !== null;
@@ -7408,11 +7576,14 @@ export class TaskManager {
       const owner = key && taskOwner(key);
       if (kind !== "task" || !leaseId || !key || !owner || key !== taskOwnerKey(owner.taskId, owner.position)) continue;
       const original = getDurableTask(owner.taskId);
-      if (!original) continue;
+      if (!original) {
+        if (leaseOwned) await this.rebuildDeletedTaskSlot(slot, owner.taskId);
+        continue;
+      }
       const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
         ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null &&
-          this.worktrees.store.slot(slot.id)?.killedTaskAttempt ===
-          killedTaskAttempt(task.id, task.dispatchedAt, leaseId));
+          (leaseOwned || this.worktrees.store.slot(slot.id)?.killedTaskAttempt ===
+          killedTaskAttempt(task.id, task.dispatchedAt, leaseId)));
       if (!settled(original)) continue;
       const generation = taskResourceGeneration(original);
       const current = () => {
@@ -7435,7 +7606,13 @@ export class TaskManager {
       await this.withCleanupReservation(owner.taskId, undefined, async () => {
         using reservation = reserveWorktreeCleanup([slot.path]);
         if (!reservation || !current() || await this.backgroundWorktreeOccupancyBlocker(original, slot.path)) return;
-        if (!(await this.settleArchivesBeforeTeardown(owner.taskId)).ok || !current()) return;
+        const archived = await this.settleArchivesBeforeTeardown(owner.taskId);
+        if (!archived.ok) {
+          if (leaseOwned) this.worktrees.store.markArchiveHeld(slot.id, slot.version, archived.error ?? "the task's archive could not be captured");
+          return;
+        }
+        if (slot.heldReason !== null) this.worktrees.store.clearArchiveHeld(slot.id);
+        if (!current()) return;
         const remainingRefs = taskRepoRefs(original).filter(ref => ref.worktreePath && ref.worktreePath !== slot.path);
         const partial = remainingRefs.length > 0 && taskRepoRefs(original).some(ref => ref.worktreePath === slot.path);
         let projection: { before: string; after: string } | undefined;
@@ -7719,11 +7896,16 @@ export class TaskManager {
     task: Task,
     path: string,
     fetch: boolean,
-    readActivity?: ReadReturnActivity,
-    /** The provider boundary, after the archive step. See `orphanedCheckoutSafety`. */
-    final = false,
-    /** Uncommitted and untracked files of a native slot are held by a verified archive. */
-    preservedLocalWork = false,
+    {
+      readActivity, final = false, preservedLocalWork = false, captureIgnored,
+    }: {
+      readActivity?: ReadReturnActivity;
+      /** The provider boundary, after the archive step. See `orphanedCheckoutSafety`. */
+      final?: boolean;
+      /** Uncommitted and untracked files of a native slot are held by a verified archive. */
+      preservedLocalWork?: boolean;
+      captureIgnored?: ReturnBlockerOptions["captureIgnored"];
+    } = {},
   ): Promise<string | null> {
     const ref = taskRepoRefs(task).find((entry) => entry.worktreePath === path);
     if (!ref) return "task checkout ownership changed";
@@ -7751,6 +7933,7 @@ export class TaskManager {
     return (this.startupDeps.returnBlocker ?? worktreeReturnBlocker)(path, {
       fetch, strictIndex: true, readActivity, expectedBranch: ref.provider === "git" ? ref.branch : undefined,
       ...this.nativeReturnOptions(task, ref, preservedLocalWork),
+      captureIgnored: ref.provider === "git" ? captureIgnored : undefined,
     });
   }
 
@@ -7971,13 +8154,20 @@ export class TaskManager {
         // neither does any other provider.
         const backstop = Boolean(request.claimIsCurrent) && !request.early &&
           nativeLeaseAutoReturnEnabled() && holdsOnlyNativeLeases(before);
+        const ignoredByPath = new Map<string, IgnoredReturnInventory>();
         const preflight = await activityUnchanged(before);
         if (preflight) return preflight;
         if (request.claimIsCurrent) {
           blocked = await this.backgroundWorktreeOccupancyBlocker(before) ?? checkOwner();
           if (blocked) return { kind: "validation-unknown", detail: blocked };
           for (const path of paths) {
-            blocked = await this.backgroundWorktreeSafety(before, path, true, undefined, false, backstop) ?? checkOwner();
+            const captureIgnored = !request.early && ignoredSweepMode() === "enforce"
+              ? (inventory: IgnoredReturnInventory) => {
+                if (inventory.roots.length) ignoredByPath.set(path, inventory);
+                return null;
+              }
+              : undefined;
+            blocked = await this.backgroundWorktreeSafety(before, path, true, { preservedLocalWork: backstop, captureIgnored }) ?? checkOwner();
             if (blocked) return { kind: "validation-unknown", detail: blocked };
           }
         }
@@ -8024,10 +8214,14 @@ export class TaskManager {
 
         // The aggregate probe covers the whole task before any provider runs. Per-checkout
         // probes let the provider recheck activity even after a sibling has already returned.
-        const beforeReturn = request.claimIsCurrent ? async (path: string): Promise<string | null> => {
+        const guardReturn = async (path: string, expected?: IgnoredReturnInventory): Promise<string | null> => {
           const refusal = checkOwner();
           if (refusal) return (blocked = refusal);
-          const safety = await this.backgroundWorktreeSafety(current, path, true, undefined, true, backstop);
+          const captureIgnored = expected && ignoredSweepMode() === "enforce" ? (inventory: IgnoredReturnInventory) =>
+            inventory.fileListDigest === expected.fileListDigest && inventory.roots.length === expected.roots.length &&
+              inventory.roots.every((entry, i) => entry === expected.roots[i])
+              ? null : "checkout ignored work changed during cleanup" : undefined;
+          const safety = await this.backgroundWorktreeSafety(current, path, true, { final: true, preservedLocalWork: backstop, captureIgnored });
           if (safety) return (blocked = safety);
           const occupied = await this.backgroundWorktreeOccupancyBlocker(current, path);
           if (occupied) return (blocked = occupied);
@@ -8042,7 +8236,7 @@ export class TaskManager {
           };
           const nativeRef = taskRepoRefs(current).find((ref) => ref.worktreePath === path);
           const finalSafety = await (gitRef
-            ? this.backgroundWorktreeSafety(current, path, false, readActivity, true)
+            ? this.backgroundWorktreeSafety(current, path, false, { final: true, readActivity, captureIgnored })
             : worktreeReturnBlocker(path, {
               strictIndex: true, readActivity, ...(nativeRef ? this.nativeReturnOptions(current, nativeRef, backstop) : {}),
             }));
@@ -8050,7 +8244,22 @@ export class TaskManager {
           const finalBlocker = checkOwner();
           if (finalBlocker) blocked = finalBlocker;
           return finalBlocker;
-        } : undefined;
+        };
+        const ignoredSweep: TeardownExtensions["ignoredSweep"] = (path) => {
+          const inventory = ignoredByPath.get(path);
+          if (!inventory) return undefined;
+          return {
+            guard: () => guardReturn(path, inventory),
+            preserve: async () => {
+              const refusal = await preserveDisposableIgnored(path, inventory.roots, () => checkOwner() ??
+                (ignoredSweepMode() === "enforce" ? null : "ignored file sweep is off"));
+              if (refusal) {
+                blocked = refusal;
+                throw new Error(refusal);
+              }
+            },
+          };
+        };
 
         // Past the last guard, and only now. `autoCompleted` is a one-way in-memory drop that
         // makes an inferred completion irreversible, and doing it above would mean an attempt
@@ -8061,9 +8270,9 @@ export class TaskManager {
           // that to let an operator's dispatch acquire ahead of maintenance, which is the
           // ordering that keeps a large stale fleet from standing in front of live work.
           const teardown = this.startupDeps.teardown ?? this.teardownWorktree;
-          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
+          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, request.claimIsCurrent ? (path) => guardReturn(path) : undefined,
             request.claimIsCurrent
-              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder }
+              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder, ignoredSweep }
               : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);

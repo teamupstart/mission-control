@@ -1,13 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { relativeTime } from "../lib/format.ts";
+import { dialogSubmitButton } from "../lib/dialog-default.ts";
 import {
   INBOX_SPLIT_KIND_LABELS,
   INBOX_SPLIT_TAB_LABELS,
   INBOX_SPLIT_TABS,
   entriesForTab,
   entryReport,
+  followOnEntries,
   inboxSplitTabCounts,
+  inboxStepDelta,
   nextSplitSelection,
   reportSyncKey,
   reportToToggle,
@@ -23,7 +26,7 @@ import { Tooltip } from "./Tooltip.tsx";
  *
  * Every row the inbox holds is an entry here, grouped the same way, and the selected one
  * is drawn in the pane by the same card the stacked inbox uses (`renderEntry`), so this view adds
- * no second answer surface for any kind. What it adds is selection: J and K step through the list,
+ * no second answer surface for any kind. What it adds is selection: J and K, and the Up and Down arrows, step through the list,
  * the tabs filter it, and when the selected entry leaves because it was settled (answered,
  * accepted, marked read, dismissed), the one after it opens on its own.
  *
@@ -33,6 +36,10 @@ import { Tooltip } from "./Tooltip.tsx";
  * or a notification's report that has just loaded), that report's row is selected; and when the
  * selected report is replaced, the replacement is the one opened.
  * Below about 800 px the list and the pane stack, and the pane gains a back button.
+ *
+ * Submitting the selected entry (its dialog default, by Cmd+Enter or by the button itself, such as
+ * Send answer or Send reply) never closes the inbox while anything is left in it: the selection
+ * moves on (`nextSplitSelection`). Only a submit that leaves nothing at all closes it (`onEmptied`).
  */
 export function InboxSplitView({
   entries,
@@ -46,6 +53,7 @@ export function InboxSplitView({
   emptyText,
   focusOnOpen = false,
   held = false,
+  onEmptied,
 }: {
   entries: readonly InboxSplitEntry[];
   /** The entry the open asked for, from `initialSplitKey` over the entries as they are now. */
@@ -70,6 +78,8 @@ export function InboxSplitView({
   /** Drawn beside the Reports heading: Mark all read and its refusal. */
   reportsHeadAction: ReactNode;
   emptyText: string;
+  /** A submit from the pane settled the last entry: nothing at all is left, so the inbox closes. */
+  onEmptied?: () => void;
 }): React.JSX.Element {
   const [tab, setTab] = useState<InboxSplitTab>("all");
   const [selection, setSelection] = useState<SplitSelection>({ selected: initialKey, seenOpenReportId: openReportId });
@@ -87,6 +97,10 @@ export function InboxSplitView({
   const keys = visible.map((entry) => entry.key);
   // The list as it was last drawn, so a settled entry's successor is the one that followed it.
   const drawn = useRef<readonly string[]>(keys);
+  // The entry whose dialog default the operator last pressed in the pane, by click or Cmd+Enter
+  // (the overlay activates the default with a click), and whether that submit emptied the inbox.
+  const submitted = useRef<string | null>(null);
+  const [emptied, setEmptied] = useState(false);
 
   // Adjusted while rendering rather than in an effect, so the pane never draws a frame holding
   // nothing between an entry leaving and its successor opening, or the wrong report after the
@@ -110,6 +124,7 @@ export function InboxSplitView({
   }
   const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {
+    if (change.emptied && !held && submitted.current !== null && submitted.current === selected) setEmptied(true);
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
       setMovedOn(change.movedOn);
@@ -136,21 +151,43 @@ export function InboxSplitView({
     if (toggle) onToggleReport(toggle);
   }, [selected, currentReport, openReportId, entries, onToggleReport]);
 
+  const emptiedRef = useRef(onEmptied);
+  emptiedRef.current = onEmptied;
+  useEffect(() => {
+    if (emptied) emptiedRef.current?.();
+  }, [emptied]);
+
   // A settled entry's button is gone, so focus would fall to the page: hand it to the pane.
   const pane = useRef<HTMLElement>(null);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  useEffect(() => {
+    const element = pane.current;
+    if (!element) return;
+    const onClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (dialogSubmitButton(target)) submitted.current = selectedRef.current;
+    };
+    element.addEventListener("click", onClick, true);
+    return () => element.removeEventListener("click", onClick, true);
+  }, []);
   useEffect(() => {
     if (movedOn) pane.current?.focus({ preventScroll: true });
   }, [movedOn, selected]);
 
   const select = (key: string) => {
     operatorChose.current = true;
+    submitted.current = null;
     setSelected(key);
     setMovedOn(false);
     setDetail(true);
   };
-  const step = (delta: number) => {
+  /** Selects the entry `delta` places away, and returns its key when that is a different entry. */
+  const step = (delta: number): string | null => {
     const next = stepKey(keys, selected, delta);
-    if (next !== null) select(next);
+    if (next === null) return null;
+    select(next);
+    return next === selected ? null : next;
   };
   const chooseTab = (next: InboxSplitTab) => {
     const listed = entriesForTab(entries, next);
@@ -159,25 +196,42 @@ export function InboxSplitView({
     setSelected(listed.some((entry) => entry.key === selected) ? selected : listed[0]?.key ?? null);
     setMovedOn(false);
   };
-  // J and K step through the list from anywhere in the split view (the tabs, the list, the pane)
-  // but a text field. Bound on the element rather than as a JSX handler: the wrapper is a layout
-  // box, not a control of its own.
+  // J, K, ArrowDown and ArrowUp step through the list from anywhere in the split view (the tabs,
+  // the list, the pane, the dialog's own buttons) but a text field or a widget that owns the arrows
+  // (`inboxStepDelta`). Bound on the element rather than as a JSX handler: the wrapper is a layout
+  // box, not a control of its own. A step replaces the pane's body, so the
+  // row takes focus (below) rather than leaving it on a removed control, where the next key would
+  // go unheard.
   const root = useRef<HTMLDivElement>(null);
   const stepRef = useRef(step);
   stepRef.current = step;
+  // The entry a key press stepped to, whose row takes keyboard focus once it is selected.
+  const focusRowFor = useRef<string | null>(null);
   useEffect(() => {
-    const element = root.current;
-    if (!element) return;
-    const onKey = (event: KeyboardEvent) => onKeyDown(event, (delta) => stepRef.current(delta));
+    if (!root.current) return;
+    // The dialog around the split view, so the keys also work with focus on its heading's Close
+    // button, which is where a plain open leaves it.
+    const element = root.current.closest<HTMLElement>("[role='dialog']") ?? root.current;
+    const onKey = (event: KeyboardEvent) => {
+      const delta = inboxStepDelta({
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        defaultPrevented: event.defaultPrevented,
+        target: event.target instanceof Element ? event.target : null,
+      }, {
+        ownList: list.current,
+        inScrollRegion: (target) => inFocusableScroller(target, [pane.current, list.current, root.current, element]),
+      });
+      if (delta === 0) return;
+      event.preventDefault();
+      focusRowFor.current = stepRef.current(delta);
+    };
     element.addEventListener("keydown", onKey);
     return () => element.removeEventListener("keydown", onKey);
   }, []);
-  const onListKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      step(event.key === "ArrowDown" ? 1 : -1);
-    }
-  };
   // Keyboard focus follows the selection inside the list.
   const list = useRef<HTMLDivElement>(null);
   // Where focus lands on open, once. A layout effect, so it lands before `Overlay` looks for a
@@ -199,10 +253,21 @@ export function InboxSplitView({
   }, []);
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
-    if (row && list.current?.contains(document.activeElement)) row.focus({ preventScroll: true });
+    // Keyboard focus follows a keyboard step to the selected row from wherever it was (a tab, the
+    // pane, a control the step replaced), and follows any selection from inside the list. When the
+    // narrow layout hides the list behind the pane, the pane takes it instead, so it is never left
+    // on a control that is gone.
+    const stepped = focusRowFor.current === selected;
+    focusRowFor.current = null;
+    if (row && (stepped || list.current?.contains(document.activeElement))) {
+      if (stepped && row.getClientRects().length === 0) pane.current?.focus({ preventScroll: true });
+      else row.focus({ preventScroll: true });
+    }
     row?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
+  // Replies exist only under their preview, so with it off the tooltip reads as it always has.
+  const listsReplies = entries.some(entry => entry.type === "item" && entry.item.kind === "voice_replies");
   const groups: { heading: string; entries: InboxSplitEntry[] }[] = [];
   for (const entry of visible) {
     const heading = headingFor(entry);
@@ -210,6 +275,7 @@ export function InboxSplitView({
     if (last?.heading === heading) last.entries.push(entry);
     else groups.push({ heading, entries: [entry] });
   }
+  const followOn = followOnEntries(visible, headingFor);
   const at = current ? keys.indexOf(current.key) : -1;
   const upNext = at < 0 ? [] : visible.slice(at + 1, at + 3);
 
@@ -219,7 +285,7 @@ export function InboxSplitView({
     <div ref={root} className="inbox-split-root">
       <div className="modal-bleed inbox-split-tabs" role="tablist" aria-label="Inbox filter">
         {INBOX_SPLIT_TABS.map((id) => (
-          <Tooltip key={id} label={TAB_TIPS[id]}>
+          <Tooltip key={id} label={id === "read" && listsReplies ? "List the replies and reports to read" : TAB_TIPS[id]}>
             <button
               type="button"
               role="tab"
@@ -234,13 +300,13 @@ export function InboxSplitView({
         ))}
       </div>
       <div className={`modal-bleed inbox-split${detail && current ? " is-detail" : ""}`}>
-        <div ref={list} className="inbox-split-list" role="listbox" aria-label="Inbox items" tabIndex={-1} onKeyDown={onListKeyDown}>
+        <div ref={list} className="inbox-split-list" role="listbox" aria-label="Inbox items" tabIndex={-1}>
           {groups.length === 0 && <p className="inbox-empty">{emptyText}</p>}
           {groups.map((group) => (
             <div key={group.heading} role="group" aria-label={group.heading}>
               <div className="inbox-split-heading">
                 <span aria-hidden>{group.heading}</span>
-                {group.entries[0]?.group === "read"
+                {group.entries[0]?.group === "read" && entryReport(group.entries[0]) !== null
                   ? reportsHeadAction
                   : <span className="inbox-split-count" aria-hidden>{group.entries.length}</span>}
               </div>
@@ -249,6 +315,7 @@ export function InboxSplitView({
                   key={entry.key}
                   entry={entry}
                   selected={entry.key === selected}
+                  followOn={followOn.has(entry.key)}
                   subject={renderSubject(entry)}
                   onSelect={() => select(entry.key)}
                 />
@@ -270,12 +337,12 @@ export function InboxSplitView({
               </span>
             )}
             <span className="inbox-spacer" />
-            <Tooltip label="Open the item above this one (K)">
+            <Tooltip label="Open the item above this one (K or Up)">
               <button type="button" className="btn btn-ghost" disabled={at <= 0} onClick={() => step(-1)}>
                 ‹ Previous
               </button>
             </Tooltip>
-            <Tooltip label="Open the item below this one (J)">
+            <Tooltip label="Open the item below this one (J or Down)">
               <button type="button" className="btn btn-ghost" disabled={at < 0 || at >= keys.length - 1} onClick={() => step(1)}>
                 Next ›
               </button>
@@ -315,28 +382,33 @@ const TAB_TIPS: Record<InboxSplitTab, string> = {
   snoozed: "List what you chose Remind me later on",
 };
 
-/** J steps down the list and K up, unless the key is typed into a field or carries a modifier. */
-function onKeyDown(event: KeyboardEvent, step: (delta: number) => void): void {
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-  if (event.key === "j" || event.key === "J") {
-    event.preventDefault();
-    step(1);
-  } else if (event.key === "k" || event.key === "K") {
-    event.preventDefault();
-    step(-1);
+/**
+ * Whether the focused element sits in a keyboard focusable region that scrolls vertically (a code
+ * block with `tabindex`), which keeps the arrows to scroll it. The `stops` (the pane, the list, the
+ * split view's root and its dialog) are the inbox's own and never count: the pane scrolls, but the
+ * arrows step the list from it, and PageUp, PageDown and Space scroll it.
+ */
+function inFocusableScroller(target: unknown, stops: (Element | null)[]): boolean {
+  let el: Element | null = target instanceof Element ? target : null;
+  for (; el && !stops.includes(el); el = el.parentElement) {
+    if (!el.hasAttribute("tabindex") || el.scrollHeight <= el.clientHeight) continue;
+    const overflow = getComputedStyle(el).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return true;
   }
+  return false;
 }
 
 function SplitRow({
   entry,
   selected,
+  followOn,
   subject,
   onSelect,
 }: {
   entry: InboxSplitEntry;
   selected: boolean;
+  /** The row above it in its group is about the same session: its session name is drawn muted. */
+  followOn: boolean;
   subject: ReactNode;
   onSelect: () => void;
 }): React.JSX.Element {
@@ -348,26 +420,34 @@ function SplitRow({
       role="option"
       aria-selected={selected}
       tabIndex={selected ? 0 : -1}
-      className={`inbox-split-row${selected ? " is-selected" : ""}${quiet ? " is-quiet" : ""}${unread ? " is-unread" : ""}`}
+      className={`inbox-split-row${selected ? " is-selected" : ""}${quiet ? " is-quiet" : ""}${unread ? " is-unread" : ""}${followOn ? " is-follow-on" : ""}`}
       data-entry-key={entry.key}
       onClick={onSelect}
       onKeyDown={(event) => {
+        // Cmd+Enter (or Ctrl+Enter) is the selected entry's dialog default, which the overlay
+        // performs: a row that claimed it as a plain Enter would swallow the shortcut.
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onSelect();
         }
       }}
     >
-      <span className="inbox-split-row-title">
+      {/* Line one names who it is about (the call sign chip, then the session name); line two is
+          the item itself and its kind. */}
+      <span className="inbox-split-row-subject">
         {unread && <span className="inbox-split-unread" role="img" aria-label="Unread" />}
-        {entry.title}
+        {subject}
       </span>
       <span className="inbox-split-row-age">{relativeTime(entry.at)}</span>
-      <span className="inbox-split-row-meta">
-        {subject}
-        <span className="dim"> · {INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}</span>
-        {entry.type === "item" && entry.position && <span className="dim"> · {entry.position}</span>}
-        {entry.group === "elsewhere" && <span className="dim"> ↗</span>}
+      {/* Only the item is cut short: its kind, position and ↗ always stay whole after it. */}
+      <span className="inbox-split-row-title">
+        <span className="inbox-split-row-item">{entry.title}</span>
+        <span className="inbox-split-row-kind dim">
+          {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
+          {entry.type === "item" && entry.position && ` · ${entry.position}`}
+          {entry.group === "elsewhere" && " ↗"}
+        </span>
       </span>
     </div>
     </Tooltip>

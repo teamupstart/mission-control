@@ -6,7 +6,7 @@ import type { PendingTurn, ReviewItem, TranscriptMessage } from "../src/shared/t
 import { wrapReviewEnvelope } from "../src/shared/review-message-envelope.ts";
 import { mergeConversation, type ConversationRow, type ReviewHistory } from "../src/web/lib/episodes.ts";
 import { projectLaunchPresentation } from "../src/web/lib/launch-presentation.ts";
-import { transcriptRows } from "../src/web/lib/tools.ts";
+import { transcriptRows } from "../src/shared/transcript-tools.ts";
 import { collectHits } from "../src/web/lib/find.ts";
 import { ReviewAnswerCard, UnavailableReviewCard } from "../src/web/components/ReviewAnswer.tsx";
 import { SnoozedReviewCard } from "../src/web/components/ReviewSnooze.tsx";

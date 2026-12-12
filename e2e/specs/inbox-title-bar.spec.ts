@@ -181,7 +181,7 @@ async function launchResident(daemon: DaemonHandle, name: string): Promise<{ pro
     identity: { name }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: `launch-${name.toLowerCase().replace(/\W+/g, "-")}` });
   await expect.poll(() => liveResident(daemon)?.loop_state, { timeout: 60_000 }).toBe("waiting");
@@ -254,6 +254,8 @@ test("Alpha updates turns the Inbox on through Enable all with no choice of its 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await row.click();
   await expect(row).toHaveAccessibleName("Inbox in the title bar: off");
+  // The row shows the choice before the daemon has stored it, so wait for the write to land.
+  await expect.poll(async () => (await api<Flags>(daemon, "/api/feature-flags")).config.overrides["inbox-title-bar"]).toBe(false);
   const stored = (await api<Flags>(daemon, "/api/feature-flags")).config;
   expect(stored.enableAll).toBe(true);
   expect(stored.overrides["inbox-title-bar"]).toBe(false);

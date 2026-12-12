@@ -1,5 +1,5 @@
-import { spokenNameLabel } from "@shared/voice-names.ts";
-import { useReportAuthorIdentity } from "../lib/sessionReports.ts";
+import { useAuthorSubject } from "../lib/inbox-subject.ts";
+import { InboxSubjectName } from "./InboxHead.tsx";
 import { useEffect, useRef, useState } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { api } from "../lib/api.ts";
@@ -28,7 +28,8 @@ export function ReportDocumentReader({
   report: ReportItem;
   onClose: () => void;
 }): React.JSX.Element {
-  const authorName = spokenNameLabel(useReportAuthorIdentity(report.author));
+  // Named as the inbox names the report it opened from: the call sign chip, then the session name.
+  const subject = useAuthorSubject(report);
   const document = report.document;
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const frame = useRef<HTMLIFrameElement>(null);
@@ -77,7 +78,10 @@ export function ReportDocumentReader({
       <header className="modal-head">
         <div className="report-document-title">
           <strong>{report.title}</strong>
-          <span className="dim"> · {authorName} · {name}</span>
+          <span className="report-document-from">
+            <InboxSubjectName subject={subject} />
+          </span>
+          <span className="dim"> · {name}</span>
         </div>
         <Tooltip label="Close the document. The report stays where it is">
           <button type="button" className="btn btn-ghost" onClick={onClose}>Close</button>

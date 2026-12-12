@@ -14,6 +14,8 @@ import {
   inboxSplitTabCounts,
   initialQuestionFocusId,
   initialSplitKey,
+  inboxStepDelta,
+  type InboxStepKeyEvent,
   entryHoldsReport,
   nextSplitSelection,
   reportSyncKey,
@@ -95,13 +97,46 @@ test("tabs filter by what is owed, what is to read and what is snoozed, and coun
   assert.equal(entriesForTab(entries, "answer").some((entry) => entry.group === "read"), false);
 });
 
-test("a settled entry hands the selection to the one after it, else the one before, else nothing", () => {
+test("a settled entry hands the selection to the one after it, wraps to the top after the last, else nothing", () => {
   const before = ["a", "b", "c", "d"];
   assert.equal(successorKey(before, "b", ["a", "c", "d"]), "c");
   assert.equal(successorKey(before, "b", ["a", "d"]), "d");
-  assert.equal(successorKey(before, "d", ["a", "b", "c"]), "c");
+  // The last row wraps to the top of the list, not to the row before it.
+  assert.equal(successorKey(before, "d", ["a", "b", "c"]), "a");
+  assert.equal(successorKey(before, "c", ["a", "b"]), "a");
+  // A row that arrived above while the last one was open is the top now.
+  assert.equal(successorKey(before, "d", ["z", "a", "b", "c"]), "z");
   assert.equal(successorKey(before, "a", []), null);
   assert.equal(successorKey(before, "x", ["c"]), "c");
+});
+
+test("a settled row moves on within the tab, wraps to its top, moves to All when the tab empties, and is emptied only with nothing left", () => {
+  const all = inboxSplitEntries(busyFold(), [], null);
+  const keys = (list: readonly { key: string }[]) => list.map((entry) => entry.key);
+  const without = (...gone: string[]) => all.filter((entry) => !gone.includes(entry.key));
+  const state = (selected: string): SplitSelection => ({ selected, seenOpenReportId: null });
+
+  // The next row below, on All.
+  const next = nextSplitSelection(state("review:q-2"), without("review:q-2"), without("review:q-2"), keys(all), null);
+  assert.deepEqual([next?.selection.selected, next?.movedOn, next?.showAll, next?.emptied], ["ensemble-decision:run-decide", true, false, false]);
+  // The last row on All wraps to the top, reports included in what is left.
+  const wrapped = nextSplitSelection(state("report:r-2"), without("report:r-2"), without("report:r-2"), keys(all), null);
+  assert.deepEqual([wrapped?.selection.selected, wrapped?.movedOn, wrapped?.emptied], ["review:q-1", true, false]);
+
+  // On To answer, the last row the tab lists wraps to that tab's top, not to a report.
+  const answer = entriesForTab(all, "answer");
+  const left = without("finalization:run-stuck");
+  const tabWrap = nextSplitSelection(state("finalization:run-stuck"), entriesForTab(left, "answer"), left, keys(answer), null);
+  assert.deepEqual([tabWrap?.selection.selected, tabWrap?.showAll], ["review:q-1", false]);
+
+  // The last thing to answer, with reports left: the inbox moves on to a report on All.
+  const reportsOnly = without("review:q-1", "review:q-2", "ensemble-decision:run-decide", "finalization:run-stuck");
+  const toReport = nextSplitSelection(state("review:q-1"), entriesForTab(reportsOnly, "answer"), reportsOnly, ["review:q-1"], null);
+  assert.deepEqual([toReport?.selection.selected, toReport?.movedOn, toReport?.showAll, toReport?.emptied], ["report:r-1", true, true, false]);
+
+  // Nothing at all left: no selection, and the view may close.
+  const none = nextSplitSelection(state("report:r-2"), [], [], ["report:r-2"], null);
+  assert.deepEqual([none?.selection.selected, none?.movedOn, none?.emptied], [null, false, true]);
 });
 
 test("stepping holds at either end, and the first entry opens when nothing is selected", () => {
@@ -497,4 +532,54 @@ test("a Did not start row is listed under All only, titled by its reason, and an
   assert.equal(initialSplitKey(entries, null, null), "review:q-1", "untargeted, the top row");
   assert.equal(initialSplitKey(entries, null, null, { focusEntryKey: row.key }), row.key);
   assert.equal(initialSplitKey(entries, null, null, { focusEntryKey: "launch-failure:gone" }), "review:q-1", "a key no longer listed falls back");
+});
+
+/** A target that answers `closest` from a list of selector fragments it sits inside. */
+function within(...inside: string[]): InboxStepKeyEvent["target"] {
+  return { closest: (selector) => (inside.find((part) => selector.includes(part)) ? { part: inside } : null) };
+}
+const OWN = { own: true };
+function press(key: string, over: Partial<InboxStepKeyEvent> = {}, scrolls = false): number {
+  return inboxStepDelta(
+    { key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, defaultPrevented: false, target: within(), ...over },
+    { ownList: OWN, inScrollRegion: () => scrolls },
+  );
+}
+
+test("the arrows step the list like J and K, from the tabs, the list and the pane alike", () => {
+  assert.equal(press("ArrowDown"), 1);
+  assert.equal(press("ArrowUp"), -1);
+  assert.equal(press("j"), 1);
+  assert.equal(press("K"), -1);
+  const ownRow: InboxStepKeyEvent["target"] = { closest: (selector) => (selector.includes("[role='listbox']") ? OWN : null) };
+  assert.equal(press("ArrowDown", { target: ownRow }), 1, "a row inside the inbox's own listbox still steps");
+  assert.equal(press("ArrowDown", { target: null }), 1);
+});
+
+test("other keys, and Left and Right, are not steps, so the tablist keeps its own arrows", () => {
+  for (const key of ["ArrowLeft", "ArrowRight", "Enter", "Home", "End", "PageDown", " ", "x"]) {
+    assert.equal(press(key), 0, key);
+  }
+});
+
+test("no step is taken while typing, or with a modifier held", () => {
+  assert.equal(press("ArrowDown", { target: within("textarea") }), 0, "a text field");
+  assert.equal(press("ArrowUp", { target: within("contenteditable") }), 0, "a contenteditable");
+  assert.equal(press("j", { target: within("input") }), 0);
+  for (const modifier of ["metaKey", "ctrlKey", "altKey"] as const) {
+    assert.equal(press("ArrowDown", { [modifier]: true }), 0, modifier);
+    assert.equal(press("j", { [modifier]: true }), 0, modifier);
+  }
+  assert.equal(press("ArrowDown", { shiftKey: true }), 0, "Shift extends a selection");
+  assert.equal(press("J", { shiftKey: true }), 1, "J is typed with Shift");
+});
+
+test("the arrows leave a control that handled them, a widget that owns them and a scrolling code block", () => {
+  assert.equal(press("ArrowDown", { defaultPrevented: true }), 0);
+  for (const role of ["[role='listbox']", "[role='menu']", "[role='radiogroup']", "[role='combobox']", "[role='slider']"]) {
+    const other: InboxStepKeyEvent["target"] = { closest: (selector) => (selector.includes(role) ? { other: true } : null) };
+    assert.equal(press("ArrowDown", { target: other }), 0, role);
+  }
+  assert.equal(press("ArrowUp", {}, true), 0, "a focused region that scrolls");
+  assert.equal(press("k", {}, true), -1, "K is not an arrow, so a scrolling region does not stop it");
 });

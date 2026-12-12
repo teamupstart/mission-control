@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { MissionSchedule } from "@shared/schedules.ts";
 import { scheduleIsRunnable } from "@shared/schedules.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
-import { archiveSchedule, runScheduleNow, setScheduleEnabled } from "../../lib/api.ts";
+import { runScheduleNow, setScheduleEnabled } from "../../lib/api.ts";
 import {
   SCHEDULE_HEALTH_REASON_LABELS,
   afterWorkLabel,
@@ -32,9 +32,12 @@ import { ScheduleSpine } from "./ScheduleSpine.tsx";
  * emphasis as a UTC restatement of a value printed 200px above them.
  *
  * The daemon still owns every judgement shown here - health, the next instant, the policy
- * outcomes - and this reads them. What it adds is the action surface: Pause/Resume, Run now,
- * Archive and the route into Edit. Each mutation disables its control while it is in flight
- * and surfaces a structured error rather than a blank failure. Run now is explicit that it
+ * outcomes - and this reads them. What it adds is the action surface: Pause/Resume, Edit,
+ * Archive and Delete in the header, where they are visible without scrolling past the spine,
+ * and Run now in the foot. Archive and Delete only REQUEST the action: the panel owns their
+ * confirmation, so the rail and this header ask the same question in the same words. Each
+ * mutation here disables its control while it is in flight and surfaces a structured error
+ * rather than a blank failure. Run now is explicit that it
  * FILES A BACKLOG TASK - it never dispatches or types into a pane; Foreman remains the only
  * autonomous path to execution.
  */
@@ -44,7 +47,8 @@ export function ScheduleDetail({
   initialOccurrenceId,
   initialScheduledFor,
   onEdit,
-  onArchived,
+  onRequestArchive,
+  onRequestDelete,
   onOpenTask,
   resolveTaskLink,
 }: {
@@ -60,15 +64,16 @@ export function ScheduleDetail({
   initialOccurrenceId?: string | null;
   initialScheduledFor?: number | null;
   onEdit: () => void;
-  /** Archive committed; the catalog should select a neighbour. */
-  onArchived: () => void;
+  /** Ask the panel to confirm and archive this mission. */
+  onRequestArchive: () => void;
+  /** Ask the panel to confirm and permanently delete this mission. */
+  onRequestDelete: () => void;
   /** Open a generated task from the spine's history half. */
   onOpenTask?: (taskId: string) => void;
   resolveTaskLink?: (taskId: string) => { openable: boolean; blockedReason: string | null };
 }): React.JSX.Element {
-  const [busy, setBusy] = useState<null | "enable" | "run" | "archive">(null);
+  const [busy, setBusy] = useState<null | "enable" | "run">(null);
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
-  const [confirmArchive, setConfirmArchive] = useState(false);
 
   const runnable = scheduleIsRunnable(schedule);
   const template = schedule.template;
@@ -99,19 +104,6 @@ export function ScheduleDetail({
           ? "Filed a backlog task. Foreman may dispatch it once its gates pass."
           : `Recorded a manual occurrence: ${view.label.toLowerCase()}.`,
     });
-  }
-
-  async function archive(): Promise<void> {
-    setBusy("archive");
-    setMessage(null);
-    const result = await archiveSchedule(schedule.id);
-    setBusy(null);
-    setConfirmArchive(false);
-    if (!result.ok) {
-      setMessage({ tone: "error", text: result.error ?? "The request failed." });
-      return;
-    }
-    onArchived();
   }
 
   return (
@@ -169,6 +161,24 @@ export function ScheduleDetail({
           >
             <button className="btn" onClick={onEdit} disabled={busy !== null || !runnable}>
               Edit
+            </button>
+          </Tooltip>
+          {/* Archive and Delete live HERE, beside Pause and Edit, and are offered in every
+              state - paused, needing attention, or unreadable. Archive used to sit in the
+              foot, below the whole spine, where a mission with any history pushed it out of
+              sight; an operator looking for a way to retire a mission did not find one. */}
+          <Tooltip label="Archive this mission: its clock stops and it moves to Archived, with its history kept">
+            <button className="btn" onClick={onRequestArchive} disabled={busy !== null}>
+              Archive
+            </button>
+          </Tooltip>
+          <Tooltip label="Permanently delete this mission and its run history">
+            <button
+              className="btn btn-danger-ghost"
+              onClick={onRequestDelete}
+              disabled={busy !== null}
+            >
+              Delete
             </button>
           </Tooltip>
         </div>
@@ -291,39 +301,6 @@ export function ScheduleDetail({
         )}
 
         <div className="rm-detail-foot">
-          {confirmArchive ? (
-            <>
-              <span className="rm-dim rm-small">Archive keeps history. Sure?</span>
-              <Tooltip label="Keep this mission in the catalog - do not archive">
-                <button
-                  className="btn"
-                  onClick={() => setConfirmArchive(false)}
-                  disabled={busy !== null}
-                >
-                  Cancel
-                </button>
-              </Tooltip>
-              <Tooltip label="Retire this mission; its generated tasks and history are preserved">
-                <button
-                  className="btn btn-danger"
-                  onClick={() => void archive()}
-                  disabled={busy !== null}
-                >
-                  {busy === "archive" ? "Archiving…" : "Archive"}
-                </button>
-              </Tooltip>
-            </>
-          ) : (
-            <Tooltip label="Retire this mission from the catalog; history is kept">
-              <button
-                className="btn"
-                onClick={() => setConfirmArchive(true)}
-                disabled={busy !== null}
-              >
-                Archive
-              </button>
-            </Tooltip>
-          )}
           <span className="rm-spacer" />
           <Tooltip label="Files this mission's work now as a backlog task - it does not run an agent. Works while paused.">
             <button

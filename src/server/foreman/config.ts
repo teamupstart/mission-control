@@ -24,6 +24,7 @@ import type { ForemanModelRole } from "@shared/foreman-models.ts";
 import { honourStoredLlmRunner } from "@shared/llm.ts";
 import { providerOwningModel } from "@shared/model.ts";
 import type { LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
+import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
 import { getBacklogPlan } from "../backlog.ts";
@@ -315,6 +316,15 @@ function leaderAlive(now: number): boolean {
 }
 
 /**
+ * Whether Foreman is switched on and whether a worker leads it now: the two facts a glance needs,
+ * without the notes, planner and model resolution the rest of `foremanStatus` reads. The home
+ * dispatch inbox carries it, and every Claude Code session polls that every few seconds.
+ */
+export function foremanPresence(now = Date.now()): { enabled: boolean; running: boolean } {
+  return { enabled: getForemanConfig().enabled, running: leaderAlive(now) };
+}
+
+/**
  * Accept a health projection only from the live leader. A standby may run the same code,
  * but it owns no scheduler state and must never overwrite what the active worker reports.
  */
@@ -444,7 +454,7 @@ export function foremanStatus(registry: Registry, now = Date.now()): ForemanStat
   // beside it, exactly as `LlmStatus` carries `jobRunners` beside `runner`.
   const groupRunner = foremanGroupRunnerResolved(cfg);
   const roleRunners = resolveForemanRunners(cfg, llmRunnerChoice(), liveLlmRunnerAvailable);
-  const models = resolveForemanModels(cfg, process.env, (role) => roleRunners[role].id);
+  const models = resolveForemanModels(cfg, process.env, (role) => roleRunners[role].id, codexProviderModelIds());
   const leader = liveLease(now);
   const reported = leader && plannerHealthReport?.workerId === leader.workerId
     ? plannerHealthReport

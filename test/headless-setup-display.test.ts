@@ -73,3 +73,19 @@ test("an out-of-date mod offers Update mod, a foreign mctl is muted, and an empt
   assert.deepEqual([by.mctl!.tone, by.mctl!.pill, by.mctl!.action], ["unknown", "Check", null]);
   assert.deepEqual(display([]), { rows: [], toFix: 0, ready: false });
 });
+
+test("with the mod loaded by --plugin-dir, a missing build shows on the mod row and does not read as Ready", () => {
+  const dev = green().filter((row) => !["mod-enabled", "mod-current", "mod-calls"].includes(row.id));
+  const mod = (state: HeadlessReadinessRow["state"]): HeadlessReadinessRow[] => [...dev, { id: "mod-dev", label: "mod-dev", state, detail: "no built mod", fix: { kind: "none" } }];
+  const missing = display(mod("missing"));
+  assert.equal(missing.rows.find((r) => r.id === "mod")!.tone, "missing");
+  assert.equal(missing.ready, false);
+  assert.equal(display(mod("ok")).rows.find((r) => r.id === "mod")!.tone, "ready");
+});
+
+test("the keys check is a doctor row but draws no Settings line, even when it warns", () => {
+  const warn: HeadlessReadinessRow = { id: "keys", label: "keys", state: "unknown", detail: "3 of 23 keyboard shortcuts are not bound", fix: { kind: "manual", text: "Run `mctl setup`." } };
+  const view = display([...green(), warn]);
+  assert.deepEqual(view.rows.map((r) => r.id), ["mctl", "claude", "mods", "mod", "current", "foreman"]);
+  assert.deepEqual([view.toFix, view.ready], [0, true]);
+});

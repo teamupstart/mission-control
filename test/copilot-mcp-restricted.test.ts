@@ -25,6 +25,8 @@ const home = tempDir("copilot-mcp-restricted-");
 const childTmp = tempDir("copilot-mcp-restricted-tmp-");
 const locator = randomBytes(32).toString("hex");
 const requests: { url: string; tool: string | undefined; caller: string | undefined }[] = [];
+/** A scripted answer for the next request to one path, instead of `200 []`. */
+const scripted = new Map<string, { status: number; body: unknown }>();
 const daemon = createServer((req: IncomingMessage, res) => {
   req.resume();
   req.on("end", () => {
@@ -33,7 +35,9 @@ const daemon = createServer((req: IncomingMessage, res) => {
       tool: req.headers[MISSION_MCP_TOOL_HEADER] as string | undefined,
       caller: req.headers[MISSION_MCP_CALLER_HEADER] as string | undefined,
     });
-    res.writeHead(200, { "content-type": "application/json" }).end("[]");
+    const reply = scripted.get(req.url ?? "");
+    scripted.delete(req.url ?? "");
+    res.writeHead(reply?.status ?? 200, { "content-type": "application/json" }).end(reply ? JSON.stringify(reply.body) : "[]");
   });
 });
 const client = new Client({ name: "copilot-mcp-restricted", version: "1" });
@@ -152,4 +156,15 @@ test("update_copilot_settings validates with the route's own schema, so a value 
   assert.deepEqual(requests.map(({ url, tool }) => ({ url, tool })), [
     { url: "/mcp/copilot/settings", tool: "update_copilot_settings" },
   ]);
+});
+
+test("update_copilot_settings reports a save whose restart failed as saved, not as unchanged", async () => {
+  writeFileSync(credentialPath, "signed-credential\n");
+  scripted.set("/mcp/copilot/settings", { status: 409, body: { error: "Saved, but Copilot could not arrange its restart: busy", saved: true } });
+  const partial = await call("update_copilot_settings", { tips: { enabled: false } });
+  assert.equal(partial.isError, true);
+  assert.equal(partial.text, "Saved, but not restarted (409): Saved, but Copilot could not arrange its restart: busy");
+  scripted.set("/mcp/copilot/settings", { status: 403, body: { error: "a wake only suggests" } });
+  const refused = await call("update_copilot_settings", { tips: { enabled: false } });
+  assert.equal(refused.text, "Not changed (403): a wake only suggests");
 });

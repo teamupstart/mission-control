@@ -33,6 +33,7 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 const { claimResidentWake, humanResidentTurn } = await import("../src/server/residents/loop-store.ts");
+const { endResidentRun } = await import("../src/server/residents/store.ts");
 
 type Patch = import("../src/shared/resident-overrides.ts").CopilotSettingsPatch;
 
@@ -146,6 +147,49 @@ test("only Copilot's own live run may change Copilot's settings, and only with t
   assert.equal(edits.length, 0);
 });
 
+/** A request body that runs `during` while the route is still reading it. */
+function bodyThatRuns(during: () => void, body: unknown): { body: ReadableStream<Uint8Array>; duplex: "half" } {
+  const bytes = new TextEncoder().encode(JSON.stringify(body));
+  return {
+    body: new ReadableStream<Uint8Array>({
+      pull(controller) {
+        during();
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }),
+    duplex: "half",
+  };
+}
+
+test("update_copilot_settings checks the wake again after reading the body: a wake that began meanwhile writes nothing", async () => {
+  const outcomes: string[] = [];
+  const app2 = new Hono();
+  registerCopilotSettingsRoutes(app2, registry, async (caller) => {
+    outcomes.push(caller.runId);
+    return { ok: true, message: "Saved." };
+  });
+  const send = (caller: ReturnType<typeof liveCaller>, during: () => void) =>
+    app2.request("/mcp/copilot/settings", { method: "POST", headers: caller.headers("update_copilot_settings"), ...bodyThatRuns(during, { tips: { enabled: false } }) } as RequestInit);
+
+  // A wake claims the turn while the request is still arriving. (A run that ends meanwhile is the
+  // last test in this file, because it ends Copilot's only run.)
+  human();
+  const woke = await send(copilot, wake);
+  assert.equal(woke.status, 403);
+  assert.equal(((await woke.json()) as { code: string }).code, COPILOT_WAKE_CANNOT_ACT);
+  assert.deepEqual(outcomes, []);
+});
+
+test("update_copilot_settings reports a save whose restart could not be arranged as saved, not as unchanged", async () => {
+  human();
+  const app2 = new Hono();
+  registerCopilotSettingsRoutes(app2, registry, async () => ({ ok: false, status: 409, saved: true, error: "Saved, but Copilot could not arrange its restart: busy" }));
+  const res = await app2.request("/mcp/copilot/settings", { method: "POST", headers: copilot.headers("update_copilot_settings"), body: JSON.stringify({ tips: { enabled: false } }) });
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { error: "Saved, but Copilot could not arrange its restart: busy", saved: true });
+});
+
 test("a settings patch keeps every other override, drops a value back at its default, and resolves", () => {
   const copilotProfile = BUILTIN_RESIDENTS.find((builtin) => builtin.id === "builtin:copilot")!;
   const defaults = copilotProfile.settings;
@@ -212,4 +256,23 @@ test("a learner record written before Phase 5 reads with no grants", () => {
   const before = { schemaVersion: 1, createdAt: 1, lessons: [], tips: [], featuresUsed: {}, preferences: {}, previewFlagsSeen: {} };
   const parsed = CopilotLearnerSchema.parse(before);
   assert.deepEqual(parsed.connectorGrants, []);
+});
+
+// Last: it ends Copilot's only run.
+test("update_copilot_settings checks the caller again after reading the body: a run that ended meanwhile writes nothing", async () => {
+  human();
+  const outcomes: string[] = [];
+  const app2 = new Hono();
+  registerCopilotSettingsRoutes(app2, registry, async (caller) => {
+    outcomes.push(caller.runId);
+    return { ok: true, message: "Saved." };
+  });
+  const ended = await app2.request("/mcp/copilot/settings", {
+    method: "POST",
+    headers: copilot.headers("update_copilot_settings"),
+    ...bodyThatRuns(() => assert.ok(endResidentRun(copilot.runId!, Date.now())), { tips: { enabled: false } }),
+  } as RequestInit);
+  assert.equal(ended.status, 403);
+  assert.match(((await ended.json()) as { error: string }).error, /Only Copilot's own live session/);
+  assert.deepEqual(outcomes, []);
 });

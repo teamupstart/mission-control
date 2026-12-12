@@ -1967,7 +1967,9 @@ server.registerTool(
     try {
       const body = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
       const res = await http("/mcp/copilot/settings", "POST", body, true, AbortSignal.timeout(30_000));
-      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string; saved?: boolean };
+      // Saved but not restarted is still an error to report, never "not changed": the new settings are stored.
+      if (!res.ok && answer.saved) return textResult(`Saved, but not restarted (${res.status}): ${answer.error ?? "the restart could not be arranged"}`, true);
       if (!res.ok) return textResult(`Not changed (${res.status}): ${answer.error ?? "unknown refusal"}`, true);
       return textResult(answer.message ?? "Saved.");
     } catch (err) {

@@ -17,10 +17,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
+import { renderCopilotDocsIndex } from "./copilot-knowledge.ts";
 
 interface EvalRow { id: string; kind: "how-to" | "trap"; question: string; expected: string; citations: string[] }
 interface EvalSet { passMark: number; rows: EvalRow[] }
-interface SessionRow { id: string; name?: string; state: string; task?: { kind?: string } | null; workCycle?: { active: boolean; completedAt?: number | null } | null }
+interface SessionRow { id: string; name?: string; state: string; task?: { kind?: string } | null; workCycle?: { active: boolean } | null }
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -55,9 +56,20 @@ async function copilotSession(): Promise<SessionRow> {
   return found;
 }
 
+/**
+ * The answer to one question: the assistant text that follows the question in the transcript.
+ *
+ * Bound to this question, not to whatever cycle finishes next. The transcript's size is recorded
+ * before the send and only what was written after it is read, and the answer must follow the
+ * question's own message there. An earlier cycle that completes while the question still waits in
+ * the buffer therefore never counts, and an answer with no text is "" rather than the previous
+ * question's reply.
+ */
 async function ask(sessionId: string, question: string): Promise<string> {
-  const before = (await get<SessionRow[]>("/api/sessions")).find((session) => session.id === sessionId)?.workCycle?.completedAt ?? null;
-  const sent = await fetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}/inject`, {
+  const id = encodeURIComponent(sessionId);
+  const { size } = await get<{ size: number | null }>(`/api/sessions/${id}/transcript/size`);
+  if (size === null) throw new Error("Copilot's transcript is not readable");
+  const sent = await fetch(`${base}/api/sessions/${id}/inject`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: question, buffer: true }),
@@ -67,21 +79,23 @@ async function ask(sessionId: string, question: string): Promise<string> {
   while (Date.now() < deadline) {
     await delay(2_000);
     const session = (await get<SessionRow[]>("/api/sessions")).find((candidate) => candidate.id === sessionId);
-    const done = session?.state === "idle" && !session.workCycle?.active && (session.workCycle?.completedAt ?? null) !== before;
-    if (!done) continue;
-    const transcript = await get<{ messages: { role: string; text: string }[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/transcript?turns=4`);
-    for (let index = transcript.messages.length - 1; index >= 0; index -= 1) {
-      const message = transcript.messages[index]!;
-      if (message.role === "assistant" && message.text.trim()) return message.text;
-    }
-    return "";
+    if (session?.state !== "idle" || session.workCycle?.active) continue;
+    const window = await get<{ messages: { role: string; text: string }[] }>(`/api/sessions/${id}/transcript?since=${size}`);
+    const asked = window.messages.findIndex((message) => message.role === "user" && message.text.includes(question));
+    // The question has not reached the conversation yet: a cycle that just ended was an earlier one.
+    if (asked < 0) continue;
+    const replies = window.messages.slice(asked + 1).filter((message) => message.role === "assistant" && message.text.trim());
+    return replies.at(-1)?.text ?? "";
   }
   throw new Error(`no answer within ${ANSWER_TIMEOUT_MS / 60_000} minutes`);
 }
 
 const set = JSON.parse(readFileSync(new URL("../test/fixtures/copilot-eval.json", import.meta.url), "utf8")) as EvalSet;
+// A citation counts only when it names a real heading: an invented `docs/...#anchor` satisfies
+// neither a row nor the every-answer-cites gate.
+const docKeys = new Set(renderCopilotDocsIndex().sections.map((section) => section.key));
 const session = await copilotSession();
-const results: { row: EvalRow; answer: string; cited: string[]; citesExpected: boolean; pass: boolean }[] = [];
+const results: { row: EvalRow; answer: string; cited: string[]; unresolved: string[]; citesExpected: boolean; pass: boolean }[] = [];
 for (const row of set.rows) {
   process.stdout.write(`${row.id} ${row.question} ... `);
   let answer: string;
@@ -90,10 +104,12 @@ for (const row of set.rows) {
   } catch (error) {
     answer = `(no answer: ${error instanceof Error ? error.message : String(error)})`;
   }
-  const cited = [...new Set(answer.match(CITATION) ?? [])];
+  const named = [...new Set(answer.match(CITATION) ?? [])];
+  const cited = named.filter((key) => docKeys.has(key));
+  const unresolved = named.filter((key) => !docKeys.has(key));
   const citesExpected = cited.some((key) => row.citations.includes(key));
   const pass = citesExpected && (row.kind === "how-to" || NEGATIVE.test(answer));
-  results.push({ row, answer, cited, citesExpected, pass });
+  results.push({ row, answer, cited, unresolved, citesExpected, pass });
   console.log(pass ? "pass" : "check");
 }
 
@@ -111,13 +127,14 @@ const report = [
   "",
   "Mark a provisional pass wrong when the answer is incorrect, and a check right when it cites an equivalent section.",
   "",
-  ...results.flatMap(({ row, answer, cited, pass }) => [
+  ...results.flatMap(({ row, answer, cited, unresolved, pass }) => [
     `## ${row.id}: ${row.question}`,
     "",
     `- Provisional: ${pass ? "pass" : "check"}`,
     `- Expected: ${row.expected}`,
     `- Expected citation: ${row.citations.map((key) => `\`${key}\``).join(", ")}`,
     `- Cited: ${cited.length > 0 ? cited.map((key) => `\`${key}\``).join(", ") : "none"}`,
+    ...(unresolved.length > 0 ? [`- Cited, but no such heading: ${unresolved.map((key) => `\`${key}\``).join(", ")}`] : []),
     "",
     answer.split("\n").map((line) => `> ${line}`).join("\n"),
     "",

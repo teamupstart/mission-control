@@ -256,7 +256,8 @@ export function registerCopilotMemoryRoutes(app: Hono, registry: Registry, memor
 }
 
 /** What a self-edit answers: the change was saved and a restart arranged, or why not. */
-export type CopilotSelfEditOutcome = { ok: true; message: string } | { ok: false; status: 400 | 404 | 409 | 503; error: string };
+/** `saved` marks the one partial outcome: the overrides were written, but the restart could not be arranged. */
+export type CopilotSelfEditOutcome = { ok: true; message: string } | { ok: false; status: 400 | 404 | 409 | 503; error: string; saved?: true };
 
 /**
  * `update_copilot_settings` (Phase 5, `docs/copilot.md#changing-its-own-settings`), behind the
@@ -283,7 +284,18 @@ export function registerCopilotSettingsRoutes(
     const parsed = await parseBody(c, CopilotSettingsPatchSchema);
     if (!parsed.ok) return parsed.res;
     if (!selfEdit) return c.json({ error: "Copilot's settings cannot be changed right now." }, 503);
-    const outcome = await selfEdit(copilotCaller(c, registry)!, parsed.data);
-    return outcome.ok ? c.json({ ok: true, message: outcome.message }) : c.json({ error: outcome.error }, outcome.status);
+    // Checked again after the body is read: the run may have ended (a restart) or a wake may have
+    // claimed the turn while the request was still arriving.
+    const caller = copilotCaller(c, registry);
+    if (!caller) return c.json({ error: "Only Copilot's own live session can change Copilot's settings." }, 403);
+    if (copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "Copilot may not change its own settings on a wake turn: a wake only suggests. Only the person's own message can change them.",
+      }, 403);
+    }
+    const outcome = await selfEdit(caller, parsed.data);
+    if (outcome.ok) return c.json({ ok: true, message: outcome.message });
+    return c.json({ error: outcome.error, ...(outcome.saved ? { saved: true } : {}) }, outcome.status);
   });
 }

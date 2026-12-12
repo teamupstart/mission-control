@@ -11079,7 +11079,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = writeSystemResidentOverrides(caller.profileId, view.revision, overrides, view.overridesRevision);
     if (!result.ok) return { ok: false, status: result.status, error: result.error };
     const restart = await deps.copilot!.restartSystemResident(caller.profileId, "self-edit", { runId: caller.runId });
-    if (!restart.ok) return { ok: false, status: 409, error: `Saved, but Copilot could not arrange its restart: ${restart.error}` };
+    if (!restart.ok) return { ok: false, status: 409, saved: true, error: `Saved, but Copilot could not arrange its restart: ${restart.error}` };
     return {
       ok: true,
       message: "Saved. Copilot restarts on its new settings when this turn ends: a new conversation begins, and this one stays readable.",

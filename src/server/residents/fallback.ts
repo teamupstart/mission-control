@@ -34,13 +34,25 @@ import { harnessFor } from "../harness/index.ts";
 import { harnessUsageBlockedUntil } from "../harness/usage-windows.ts";
 import type { DriverTurnDone, TurnDelivered } from "../registry.ts";
 import { residentGuardrail } from "./loop-store.ts";
-import { getResidentRun, listOpenResidentRuns, residentProfileRevision, residentRunForTask, residentRunIdentityByRequest } from "./store.ts";
+import {
+  getResidentRun,
+  listOpenResidentRuns,
+  liveSystemResidentRunId,
+  residentProfileRevision,
+  residentRunForTask,
+  residentRunIdentityByRequest,
+} from "./store.ts";
 import type { ResidentLaunchOutcome } from "./manager.ts";
 
 /** How often a fallback run with no wake and no stored reset asks whether its primary is back. */
 export const RESIDENT_RETURN_CHECK_INTERVAL_MS = 3_600_000;
 /** How long a relaunch waits for the new run's session before giving up on re-sending a message. */
 const REQUEUE_SESSION_WAIT_MS = 120_000;
+/**
+ * How long a system resident's unanswered message waits for its supervisor's next run after a
+ * move that did not launch: past the supervisor's longest retry delay (`COPILOT_RETRY_DELAYS_MS`).
+ */
+export const SYSTEM_HANDOFF_WAIT_MS = 20 * 60_000;
 
 /** The executable Setup's presence row resolves for each resident harness. */
 const RESIDENT_EXECUTABLE = {
@@ -513,7 +525,9 @@ export class ResidentFallback {
       const replaced = getResidentRun(run.id)?.run;
       if (replaced && replaced.endedAt !== null && isSystemResident(replaced)) {
         // A system resident's run ended before its move launched: close its task, and its
-        // supervisor launches it again.
+        // supervisor launches it again. The message the move was carrying goes to that next run,
+        // so the operator's question is not dropped with the task.
+        if (plan.message) void this.handOnToNextRun(replaced, plan.message);
         const task = this.deps.registry.getTask(replaced.taskId);
         if (task && !isTerminalTask(task.status)) {
           await this.deps.completeTask(task.id, `Could not move to its ${plan.slot}; Mission Control starts it again.`).catch((error: unknown) => {
@@ -549,6 +563,51 @@ export class ResidentFallback {
         console.error(`[residents] could not complete the replaced task ${task.id}:`, error);
       });
     }
+  }
+
+  /**
+   * Send a system resident's unanswered message to the next run its supervisor launches, once
+   * that run has launched. Waits `SYSTEM_HANDOFF_WAIT_MS`; logs, and drops it, past that or at stop.
+   */
+  private async handOnToNextRun(ended: ResidentRun, text: string): Promise<void> {
+    const next = await this.nextSystemRun(ended);
+    if (!next) {
+      console.error(`[residents] no run of ${ended.profileId} launched after its move did not; the unanswered message was not sent again`);
+      return;
+    }
+    if (this.requeued.has(next.id)) return;
+    this.requeued.add(next.id);
+    await this.requeue(next.id, next.taskId, text);
+  }
+
+  private nextSystemRun(ended: ResidentRun): Promise<ResidentRun | null> {
+    const live = (): ResidentRun | null => {
+      const id = liveSystemResidentRunId(ended.profileId);
+      if (!id || id === ended.id) return null;
+      const run = getResidentRun(id)?.run;
+      return run && run.endedAt === null && run.launchState === "launched" ? run : null;
+    };
+    const now = live();
+    if (now) return Promise.resolve(now);
+    if (this.stopped) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let unsubscribe = (): void => {};
+      const finish = (run: ResidentRun | null): void => {
+        clearTimeout(timer);
+        unsubscribe();
+        this.subscriptions = this.subscriptions.filter((entry) => entry !== cancel);
+        resolve(run);
+      };
+      const cancel = (): void => finish(null);
+      const timer = setTimeout(cancel, SYSTEM_HANDOFF_WAIT_MS);
+      timer.unref?.();
+      unsubscribe = this.deps.registry.subscribe((event) => {
+        if (event.type !== "session_upsert" && event.type !== "task_upsert" && event.type !== "resident_run_upsert") return;
+        const run = live();
+        if (run) finish(run);
+      });
+      this.subscriptions.push(cancel);
+    });
   }
 
   /** Send the message again once the new run's session exists. */

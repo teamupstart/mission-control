@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { withAgentTraceContext } from "./agent-trace-context.ts";
+import { withWorkUnit } from "./agent-work-unit.ts";
+import type { SdkLaunchOptions } from "./harness/types.ts";
 import { spawnSdkChild } from "./sdk/spawn-child.ts";
 import { resolveBinPath } from "./util/exec.ts";
 
-interface FactoryConnectionOptions {
+interface FactoryConnectionOptions extends Pick<SdkLaunchOptions, "childOwner" | "traceContext" | "workUnitId"> {
   executable?: string;
   apiKey: string | undefined;
   /** Private Droid home. Reuse it when resuming a session. */
@@ -15,6 +19,8 @@ interface FactoryConnectionOptions {
 type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
 interface FactorySessionOptions extends FactoryConnectionOptions {
+  /** Private home and transcript belong to this exact native session. */
+  managedId?: string;
   resumeId?: string;
   /** Exact ID from the local Droid catalog. On resume this is an assertion. */
   model?: string;
@@ -22,13 +28,19 @@ interface FactorySessionOptions extends FactoryConnectionOptions {
   reasoningEffort?: string;
 }
 
-interface FactorySession {
+export interface FactorySession {
+  pid: number | null;
+  signal: AbortSignal;
+  modelId: string | null;
+  interrupt(): Promise<void>;
   id: string;
   cwd: string;
   sendText(text: string, options?: FactoryTextTurnOptions): Promise<FactoryTurnOutcome>;
 }
 
 interface FactoryTextTurnOptions {
+  onAccepted?: () => void;
+  onUsage?: (usage: z.infer<typeof tokenUsageSchema>) => void;
   onText?: (delta: { messageId: string; blockIndex: number; text: string }) => void;
   signal?: AbortSignal;
 }
@@ -36,11 +48,29 @@ interface FactoryTextTurnOptions {
 type FactoryTurnOutcome = "completed" | "interrupted" | "failed";
 
 interface FactoryTransport {
+  pid: number | null;
   request: Request;
   signal: AbortSignal;
   invalidate(): void;
   subscribe(listener: (params: unknown) => void): () => void;
 }
+
+const tokenUsageSchema = z.object({
+  inputTokens: z.int().nonnegative(),
+  outputTokens: z.int().nonnegative(),
+  cacheReadTokens: z.int().nonnegative(),
+  cacheCreationTokens: z.int().nonnegative(),
+  thinkingTokens: z.int().nonnegative().optional(),
+});
+
+const managedBinding = z.object({
+  // load_session normally identifies the session only by the requested id.
+  sessionId: z.string().optional(),
+  settings: z.object({ autonomyLevel: z.literal("off"), modelId: z.string().min(1) }),
+  isAgentLoopInProgress: z.literal(false).optional(),
+  workingState: z.literal("idle").optional(),
+  queuedMessages: z.array(z.unknown()).max(0).optional(),
+});
 
 const MAX_FRAME_CHARS = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -104,14 +134,14 @@ async function withFactoryTransport<T>(
 
   const child = spawnSdkChild(execPath, ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc"], {
     cwd: options.cwd,
-    env: {
+    env: withWorkUnit(withAgentTraceContext({
       HOME: options.home,
       TMPDIR: options.home,
       PATH: process.env.PATH,
       LANG: process.env.LANG,
       FACTORY_API_KEY: apiKey,
-    },
-  });
+    }, options.traceContext), options.workUnitId),
+  }, options.childOwner);
   const lifetime = new AbortController();
   let listener: ((params: unknown) => void) | undefined;
   let pending: { id: string; resolve(result: unknown): void; reject(reason: Error): void } | undefined;
@@ -138,9 +168,13 @@ async function withFactoryTransport<T>(
     fail();
     resolve();
   }));
+  // A descendant can keep stdout open after Droid dies. Bound the drain
+  // while still letting buffered terminal notifications arrive before close.
+  child.once("exit", stop);
   child.once("error", fail);
   child.stdin.on("error", fail);
   child.stdout.on("error", fail);
+  child.stdout.once("end", fail);
   child.stderr.on("error", fail);
   child.stderr.resume();
 
@@ -192,6 +226,7 @@ async function withFactoryTransport<T>(
 
   try {
     return await operation({
+      pid: child.pid ?? null,
       request,
       signal: lifetime.signal,
       invalidate: fail,
@@ -246,17 +281,29 @@ export async function withFactorySession<T>(
     const { request } = transport;
     const models = modelId !== undefined || reasoningEffort !== undefined ? await readFactoryModels(request) : undefined;
     if (models && modelId !== undefined) validateFactoryModel(models, modelId, reasoningEffort);
+    const managedId = options.managedId;
+    let boundModelId: string | null = null;
+    const verifyBinding = (result: unknown) => {
+      if (!managedId) return;
+      const binding = managedBinding.parse(result);
+      if (binding.sessionId !== undefined && binding.sessionId !== managedId) throw new Error(failure);
+      boundModelId = binding.settings.modelId;
+    };
     let id: string;
     let reportedCwd: string | undefined;
     let settings: unknown;
     if (resumeId) {
       const result = await request("droid.load_session", { sessionId: resumeId, ...sessionOptions });
+      if (managedId && resumeId !== managedId) throw new Error(failure);
+      verifyBinding(result);
       id = resumeId;
       ({ cwd: reportedCwd, settings } = resumedSchema.parse(result));
     } else {
       const result = await request("droid.initialize_session", {
         machineId: "default", cwd, ...sessionOptions, modelId, reasoningEffort,
+        ...(managedId ? { sessionId: managedId, autonomyLevel: "off" } : {}),
       });
+      verifyBinding(result);
       const session = initializedSchema.parse(result);
       id = session.sessionId;
       reportedCwd = session.worktree?.path;
@@ -267,9 +314,10 @@ export async function withFactorySession<T>(
         // Initialization can omit the directory. Reload the fresh session in
         // the same child to read its cwd without changing checkout trust.
         const result = await request("droid.load_session", { sessionId: id, ...sessionOptions });
+        verifyBinding(result);
         ({ cwd: reportedCwd, settings } = resumedSchema.parse(result));
       }
-      if (await realpath(reportedCwd) !== cwd) {
+      if (!isAbsolute(reportedCwd) || await realpath(reportedCwd) !== cwd) {
         throw new Error("Factory session opened in an unexpected directory.");
       }
       if (models) {
@@ -281,7 +329,18 @@ export async function withFactorySession<T>(
         // For an effort-only selection, the active model is known once Droid opens the session.
         if (modelId === undefined) validateFactoryModel(models, reported.data.modelId, reasoningEffort);
       }
-      return await operation({ id, cwd, sendText: factoryTextSender(transport, id) });
+      if (transport.signal.aborted) throw new Error(failure);
+      return await operation({
+        id, cwd, modelId: boundModelId, pid: transport.pid, signal: transport.signal,
+        sendText: factoryTextSender(transport, id),
+        async interrupt() {
+          const ack = await request("droid.interrupt_session");
+          if (!turnAcknowledgmentSchema.safeParse(ack).success) {
+            transport.invalidate();
+            throw new Error("Factory did not confirm the interrupt.");
+          }
+        },
+      });
     } finally {
       await request("droid.close_session");
     }
@@ -322,6 +381,8 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
         }
         if (notification.turnId !== turnId) return;
         completed = true;
+        const usage = tokenUsageSchema.safeParse(notification.tokenUsage);
+        if (usage.success) options.onUsage?.(usage.data);
         const reason = notification.reason;
         resolveOutcome(reason === "completed" ? "completed" : reason === "cancelled" ? "interrupted" : "failed");
       }
@@ -331,7 +392,10 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
       const [, result] = await Promise.all([
         transport.request("droid.add_user_message", {
           messageId: turnId, text, queuePlacement: "end_of_turn",
-        }).then((ack) => turnAcknowledgmentSchema.parse(ack)),
+        }).then((ack) => {
+          turnAcknowledgmentSchema.parse(ack);
+          options.onAccepted?.();
+        }),
         outcome,
       ]);
       return result;

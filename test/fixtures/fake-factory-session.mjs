@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
+
+assert.equal(process.env.FACTORY_API_KEY, "synthetic-droid-test");
+assert.equal(process.env.TMPDIR, process.env.HOME);
+assert.equal(process.env.WORK_UNIT_ID, "fixture-unit");
+assert.equal(process.env.TRACEPARENT, "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01");
+
+const mode = basename(process.cwd());
+const settings = { modelId: "fixture-model", autonomyLevel: mode === "unsafe" ? "high" : "off" };
+const binding = join(process.env.HOME, "native.json");
+const write = (frame) => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
+const notify = (notification) => write({ method: "droid.session_notification", params: { sessionId, notification } });
+const tokenUsage = { inputTokens: 10, outputTokens: 8, cacheReadTokens: 4, cacheCreationTokens: 2, thinkingTokens: 1 };
+let sessionId;
+let turnId;
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const { method, params, id } = JSON.parse(line);
+  appendFileSync("calls.jsonl", JSON.stringify({ method, text: params.text, pid: process.pid }) + "\n");
+  if (method === "droid.list_models") {
+    write({ id, result: { models: [{
+      id: "fixture-pinned", displayName: "Pinned", supportedReasoningEfforts: ["low", "high"],
+    }] } });
+  } else if (method === "droid.initialize_session" || method === "droid.load_session") {
+    assert.equal(params.autoRejectPermissionRequests, true);
+    assert.equal(params.disableBuiltinSkills, true);
+    sessionId = params.sessionId;
+    assert.equal(basename(process.env.HOME), "factory-droid-" + sessionId);
+    if (method === "droid.initialize_session") {
+      assert.equal(params.autonomyLevel, "off");
+      assert.equal(params.cwd, process.cwd());
+      settings.modelId = params.modelId ?? settings.modelId;
+      settings.reasoningEffort = params.reasoningEffort ?? "low";
+      writeFileSync(binding, JSON.stringify({ sessionId, cwd: process.cwd(), settings }), { flag: "wx" });
+      write({ id, result: { sessionId: mode === "mismatch" ? "different" : sessionId, settings } });
+    } else {
+      const stored = JSON.parse(readFileSync(binding, "utf8"));
+      assert.equal(stored.sessionId, sessionId);
+      write({ id, result: { cwd: mode === "elsewhere" ? process.env.HOME : stored.cwd, settings: stored.settings } });
+    }
+  } else if (method === "droid.add_user_message") {
+    turnId = params.messageId;
+    const delta = (textDelta) => notify({
+      type: "assistant_text_delta", messageId: "reply-" + turnId, blockIndex: 0, textDelta,
+    });
+    delta("reply ");
+    if (params.text === "reject") {
+      write({ id, error: { code: -1, message: process.env.FACTORY_API_KEY } });
+      continue;
+    }
+    if (params.text === "hold" || params.text === "crash") {
+      write({ id, result: {} });
+      delta("partial");
+      if (params.text === "crash") process.stdout.write("", () => process.exit(1));
+      continue;
+    }
+    delta(params.text);
+    notify({ type: "session_token_usage_changed", tokenUsage });
+    notify({
+      type: "agent_turn_completed", turnId, reason: params.text === "error" ? "error" : "completed",
+      tokenUsage: params.text === "error" ? { ...tokenUsage, inputTokens: -1 } : tokenUsage,
+      cumulativeTokenUsage: { ...tokenUsage, inputTokens: 100 },
+    });
+    write({ id, result: {} });
+  } else if (method === "droid.interrupt_session") {
+    notify({ type: "agent_turn_completed", turnId, reason: "cancelled" });
+    write({ id, result: {} });
+  } else if (method === "droid.close_session") {
+    write({ id, result: {} });
+  } else {
+    assert.fail("unexpected method");
+  }
+}

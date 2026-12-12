@@ -27,16 +27,21 @@ interface FactoryStartupOptions {
   binary?: string;
 }
 
-/** Internal package smoke seam; never called by Setup or dispatch. Sends no prompt. */
-export async function runFactoryStartupCheck({ enabled, stateDir, home, cwd, binary = "droid" }: FactoryStartupOptions): Promise<void> {
+export async function factoryConnection({ enabled, stateDir, binary = "droid" }: Pick<FactoryStartupOptions, "enabled" | "stateDir" | "binary">) {
   if (!enabled) throw new FactoryStartupError("disabled");
   const execPath = await resolveBinPath(binary);
   if (!execPath || !isAbsolute(execPath)) throw new FactoryStartupError("missing-cli");
   const apiKey = await readFactoryApiKey(stateDir);
   if (!apiKey) throw new FactoryStartupError("missing-key");
 
+  return { executable: execPath, apiKey };
+}
+
+/** Internal package smoke seam; never called by Setup or dispatch. Sends no prompt. */
+export async function runFactoryStartupCheck(options: FactoryStartupOptions): Promise<void> {
+  const connection = await factoryConnection(options);
   try {
-    await probeFactorySession({ executable: execPath, apiKey, home, cwd });
+    await probeFactorySession({ ...connection, home: options.home, cwd: options.cwd });
   } catch {
     throw new FactoryStartupError("startup");
   }

@@ -8,6 +8,12 @@ export const SessionControlAuthorizationSchema = z.object({
   enabled: z.boolean(),
   /** Present only on a click confirming this specific Goal amendment. */
   goalAmendmentReviewId: z.uuid().optional(),
+  /**
+   * Present only on a click that saves, reverts or answers this session's intent
+   * (docs/plans/editable-intent, contract C7). It labels the change's surface `desktop`, and
+   * authorizes nothing: the same operation from a browser is logged as `browser`.
+   */
+  intentClick: z.literal(true).optional(),
 }).strict();
 export type SessionControlAuthorization = z.infer<typeof SessionControlAuthorizationSchema>;
 
@@ -22,7 +28,7 @@ export interface SessionControlAuthorizationReply {
 }
 
 /** One operator click for one exact session-settings access choice. */
-export const SessionSettingsAuthorizationSchema = SessionControlAuthorizationSchema.omit({ sessionId: true, goalAmendmentReviewId: true });
+export const SessionSettingsAuthorizationSchema = SessionControlAuthorizationSchema.omit({ sessionId: true, goalAmendmentReviewId: true, intentClick: true });
 export type SessionSettingsAuthorization = z.infer<typeof SessionSettingsAuthorizationSchema>;
 
 export interface SessionSettingsAuthorizationMessage extends SessionSettingsAuthorization {
@@ -97,3 +103,6 @@ export interface ResidentLaunchAuthorizationReply {
 export const SESSION_CONTROL_DESKTOP_REQUIRED =
   "Changing session control requires the Mission Control desktop app and its own daemon. " +
   "Stop any standalone daemon, then reopen the desktop app.";
+
+/** How long the shell keeps a trusted click armed before the daemon must consume it. */
+export const CLICK_AUTHORIZATION_TTL_MS = 15_000;

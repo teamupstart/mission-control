@@ -404,7 +404,7 @@ export class DetachedDigestDirectory {
     directory: DetachedDigestDirectory | null, ownership: RepositoryOwnership) {
     const guard = await open(guardPath, directoryFlags);
     try {
-      const entries = nativePlanFiles().openRemovalSlots(guard.fd);
+      const entries = await nativePlanFiles().openRemovalSlotsAsync(guard.fd);
       const key = identity(guard.fd) + "/" + identity(entries) + "/" + identity(source.fd);
       try {
         const root = await open(dirname(guardPath), directoryFlags);

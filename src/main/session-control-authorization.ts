@@ -3,7 +3,7 @@ import type { z } from "zod";
 import {
   ResidentLaunchAuthorizationSchema, SessionControlAuthorizationSchema, SessionSettingsAuthorizationSchema, WorkflowDecisionAuthorizationSchema,
   type ResidentLaunchAuthorizationReply, type SessionControlAuthorizationReply, type SessionSettingsAuthorizationReply,
-  type WorkflowDecisionAuthorizationReply,
+  type WorkflowDecisionAuthorizationReply, CLICK_AUTHORIZATION_TTL_MS,
 } from "../shared/session-control-authorization.ts";
 
 /**
@@ -21,7 +21,7 @@ function clickAuthorizations<T extends { requestId: string }>(
       if (!parsed.success) return false;
       for (const [id, entry] of armed) if (entry.expiresAt <= now) armed.delete(id);
       if (armed.has(parsed.data.requestId)) return false;
-      armed.set(parsed.data.requestId, { input: parsed.data, expiresAt: now + 15_000 });
+      armed.set(parsed.data.requestId, { input: parsed.data, expiresAt: now + CLICK_AUTHORIZATION_TTL_MS });
       return true;
     },
     /** Any ask naming an armed request id consumes it, granted or not. */
@@ -38,7 +38,7 @@ function clickAuthorizations<T extends { requestId: string }>(
 
 const sessionControl = clickAuthorizations(SessionControlAuthorizationSchema,
   (armed, asked) => armed.sessionId === asked.sessionId && armed.enabled === asked.enabled
-    && armed.goalAmendmentReviewId === asked.goalAmendmentReviewId);
+    && armed.goalAmendmentReviewId === asked.goalAmendmentReviewId && armed.intentClick === asked.intentClick);
 const sessionSettings = clickAuthorizations(SessionSettingsAuthorizationSchema,
   (armed, asked) => armed.enabled === asked.enabled);
 const residentLaunch = clickAuthorizations(ResidentLaunchAuthorizationSchema,

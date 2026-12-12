@@ -6,18 +6,20 @@
 // router already share, so an assigned name is one the operator would see as distinctive.
 
 import { normalizeSpokenName, validateSpokenName } from "./voice-names.ts";
+import { isReservedCallSign } from "./voice-practice-names.ts";
 
 /**
  * The names an automatic call sign is drawn from: a few dozen everyday nouns of two syllables or
  * more that start with many different sounds, so few pairs can be heard as each other. Every
  * entry passes `validateSpokenName` on its own and no two sound alike (`namesSoundAlike`);
  * `test/voice-call-sign-allocation.test.ts` holds both. Extend by appending a name that keeps
- * both true; order carries no meaning.
+ * both true and is not a voice practice call sign (`VOICE_PRACTICE_RESERVED_CALL_SIGNS`); order
+ * carries no meaning.
  */
 export const AUTO_CALL_SIGN_DICTIONARY = [
-  "Atlas", "Badger", "Banjo", "Bramble", "Cactus", "Cobalt", "Comet", "Delta", "Dynamo", "Echo",
+  "Atlas", "Badger", "Banjo", "Bramble", "Cactus", "Cobalt", "Comet", "Delta", "Dynamo",
   "Ember", "Falcon", "Gemini", "Granite", "Harbor", "Indigo", "Juniper", "Kestrel", "Koala",
-  "Lantern", "Lotus", "Mango", "Maple", "Marlin", "Mosaic", "Nimbus", "Nova", "Onyx", "Orchid",
+  "Lantern", "Lotus", "Mango", "Maple", "Marlin", "Mosaic", "Nimbus", "Onyx", "Orchid",
   "Phoenix", "Pixel", "Quasar", "Raven", "Rocket", "Saffron", "Sequoia", "Tango", "Topaz",
   "Tundra", "Velvet", "Voyager", "Walrus", "Yukon",
 ] as const;
@@ -56,15 +58,19 @@ function startIndex(seed: string, size: number): number {
  *     reusing it displaces them, so it is still the one agent on that name;
  *  3. otherwise null. The task is dispatched without a call sign rather than with one that can be
  *     heard as another agent's; the operator can still give it one.
+ *
+ * A voice practice call sign (`isReservedCallSign`) is never chosen, whatever `dictionary` holds and
+ * however free it is: when it is the only name left, the answer is null.
  */
 export function chooseAutoCallSign(
   claims: readonly CallSignClaim[],
   seed: string,
   dictionary: readonly string[] = AUTO_CALL_SIGN_DICTIONARY,
 ): string | null {
-  if (dictionary.length === 0) return null;
-  const start = startIndex(seed, dictionary.length);
-  const order = dictionary.map((_, i) => dictionary[(start + i) % dictionary.length]!);
+  const names = dictionary.filter((name) => !isReservedCallSign(name));
+  if (names.length === 0) return null;
+  const start = startIndex(seed, names.length);
+  const order = names.map((_, i) => names[(start + i) % names.length]!);
   const held = claims.filter((claim) => !claim.displaceable);
   const free = order.find((name) => validateSpokenName(name, claims).length === 0);
   if (free) return free;

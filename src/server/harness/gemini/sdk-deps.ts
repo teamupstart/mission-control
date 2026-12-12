@@ -7,6 +7,7 @@ import { sdkSubprocessEnv } from "../claude/sdk-deps.ts";
 import { readFrames } from "../codex/sdk-deps.ts";
 import type { AppServerTransport } from "../codex/app-server/client.ts";
 import type { SdkChildOwner } from "../types.ts";
+import { GeminiInteractivePromptError } from "./auth-diagnosis.ts";
 
 // The ONE module that starts a `gemini --acp` process.
 //
@@ -89,7 +90,15 @@ export function spawnAcpAgent(
   let diagnostic = "";
   async function* frames(): AsyncGenerator<unknown> {
     try {
-      for await (const frame of readFrames(child, failure, undefined, geminiOversizeFrame)) {
+      // Before the first frame, a line that is not one is the agent talking to a human: Gemini
+      // CLI with a saved `oauth-personal` choice and no stored token prints "Please visit the
+      // following URL to authorize the application:" here and then reads stdin - our
+      // `initialize` - as the authorization code (scout T12b). It never answers, so waiting
+      // only spends the whole initialize timeout; end the launch at the first such line.
+      const unframed = (): void => {
+        if (launching) throw new GeminiInteractivePromptError();
+      };
+      for await (const frame of readFrames(child, failure, undefined, geminiOversizeFrame, unframed)) {
         launching = false;
         diagnostic = "";
         yield frame;

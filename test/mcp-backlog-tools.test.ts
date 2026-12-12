@@ -457,6 +457,17 @@ test("MCP advertises and persists every backlog configuration field without laun
   assert.deepEqual(f.paths, ["/mcp/v2/tasks", "/mcp/v3/tasks"]);
 });
 
+test("MCP create_task and update_task refuse a voice practice call sign, naming why", async (t) => {
+  const f = await fixture(t);
+  const before = listTasks().length;
+  await f.call("create_task", { title: "Named work", intent: "Deliver it", repository: repoA, callSign: " echo " },
+    /echo is reserved for the voice practice agents, so no other agent can take it\. Choose another call sign\./);
+  assert.equal(listTasks().length, before, "nothing was created");
+  const task = await f.create({ callSign: "Marlowe" });
+  await f.call("update_task", { taskId: task.id, callSign: "Nova" }, /Nova is reserved for the voice practice agents/);
+  assert.equal(getTask(task.id)!.callSign, "Marlowe", "the stored call sign is unchanged");
+});
+
 test("MCP accepts and persists exactly 50 combined direct and shortcut dependencies", async (t) => {
   const f = await fixture(t);
   const prerequisites = Array.from({ length: 50 }, (_, i) => f.tasks.create({

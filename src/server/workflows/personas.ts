@@ -27,6 +27,7 @@ import type {
   WorkflowNodeExecutionOverride,
 } from "@shared/workflow.ts";
 import type { Registry } from "../registry.ts";
+import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
 import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
 import { enumeratePluginPersonaDocuments } from "../plugins/persona-sources.ts";
 import { WorkflowStore } from "./store.ts";
@@ -76,7 +77,7 @@ function resolvePersonaModel(
   model: string | null | undefined,
   envModel: string | null | undefined,
 ): ResolvedModel {
-  const spec = workflowPersonaModelSpec(runner);
+  const spec = workflowPersonaModelSpec(runner, codexProviderModelIds());
   const resolved = resolveModelChoice(spec, model, envModel);
   // A saved pair outlives the provider it was saved for: a Gemini Persona whose provider
   // fell back to Claude still carries `gemini-2.5-pro`. Never hand another provider's model
@@ -419,7 +420,7 @@ export class PersonaManager {
     }));
   }
 
-  /** Re-project effective values after the app-wide provider changes at runtime. */
+  /** Re-project effective values after the app-wide provider or Codex fallback changes. */
   refreshExecution(): void {
     for (const persona of this.store.personaCatalog()) {
       this.registry.upsertPersona(personaView(persona));

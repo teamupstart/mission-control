@@ -1,18 +1,27 @@
 import {
+  TOUR_DEMO_LABEL,
   SEE_WORK_TOUR_DEMO_INTENT,
   SEE_WORK_TOUR_PREVIEW_INTENT,
   WORKFLOWS_TOUR_PREVIEW_INTENT,
 } from "@shared/protocol.ts";
 import { providerModelDefault } from "@shared/model.ts";
+import { codexProviderModelIds } from "./harness/model-catalog-service.ts";
 import type { Task } from "@shared/types.ts";
 import type { MissionMcpRequirement } from "./mission-mcp.ts";
 import type { CreateTaskInput } from "./tasks.ts";
+import {
+  VOICE_PRACTICE_CALL_SIGNS,
+  VOICE_PRACTICE_LABEL,
+  VOICE_PRACTICE_ROLES,
+  VOICE_PRACTICE_TITLES,
+  VOICE_PRACTICE_TOUR_ID,
+  voicePracticeIntent,
+  voicePracticeRole,
+  type VoicePracticeRole,
+} from "@shared/voice-practice.ts";
 
-/**
- * The label every task a tour creates carries. A tour's own work never counts toward anything the
- * operator earns: the achievements tracker excludes tasks and sessions with this label.
- */
-export const TOUR_DEMO_LABEL = "tour-demo";
+/** Declared in the shared protocol so browser-safe tour identity can read it too. */
+export { TOUR_DEMO_LABEL };
 
 /**
  * The two operations a tour may ask the daemon for.
@@ -47,6 +56,12 @@ export interface ServerTourDefinition {
   id: string;
   /** The recipes this tour may launch, by operation. */
   operations: Partial<Record<TourOperation, TourTaskRecipe>>;
+  /**
+   * Recipes the tour launches through a route of its own rather than an operation, such as
+   * voice practice's two agents. Listed here so the one complete route can identify and close
+   * them like any other tour task.
+   */
+  launches?: readonly TourTaskRecipe[];
 }
 
 const SEE_WORK_DEMO: TourTaskRecipe = {
@@ -55,7 +70,9 @@ const SEE_WORK_DEMO: TourTaskRecipe = {
     intent: SEE_WORK_TOUR_DEMO_INTENT,
     kind: "ship",
     agent: "codex",
-    model: providerModelDefault("codex", "balanced"),
+    get model() {
+      return providerModelDefault("codex", "balanced", codexProviderModelIds());
+    },
     workflowId: null,
     grillFirst: false,
     backlog: true,
@@ -121,6 +138,35 @@ const WORKFLOWS_PREVIEW: TourTaskRecipe = {
 };
 
 /**
+ * One voice practice agent: a fixed Chat task on Claude that the Agent SDK runtime runs with the
+ * scripted practice player instead of a model (`voice-practice/launch.ts`). Its intent and call
+ * sign are the role's reserved one (`VOICE_PRACTICE_CALL_SIGNS`), written again by the start route.
+ */
+function voicePracticeRecipe(role: VoicePracticeRole): TourTaskRecipe {
+  return {
+    create: {
+      title: VOICE_PRACTICE_TITLES[role],
+      intent: voicePracticeIntent(role, VOICE_PRACTICE_CALL_SIGNS[role]),
+      kind: "chat",
+      agent: "claude",
+      workflowId: null,
+      grillFirst: false,
+      backlog: false,
+      dependencies: [],
+      priority: null,
+      labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL],
+    },
+    outcome: "Voice practice",
+    identifies: (task) => task.labels.includes(TOUR_DEMO_LABEL) && voicePracticeRole(task) === role,
+  };
+}
+
+/** Voice practice's two agents, by role: the one that answers, and the one that has stopped. */
+export const VOICE_PRACTICE_RECIPES: Readonly<Record<VoicePracticeRole, TourTaskRecipe>> = Object.fromEntries(
+  VOICE_PRACTICE_ROLES.map((role) => [role, voicePracticeRecipe(role)]),
+) as Record<VoicePracticeRole, TourTaskRecipe>;
+
+/**
  * Every tour the daemon will act for.
  *
  * The browser names a tour by id; this table decides what that name may do. An unknown id,
@@ -136,6 +182,11 @@ export const SERVER_TOURS: Readonly<Record<string, ServerTourDefinition>> = {
     id: "workflows",
     operations: { preview: WORKFLOWS_PREVIEW },
   },
+  [VOICE_PRACTICE_TOUR_ID]: {
+    id: VOICE_PRACTICE_TOUR_ID,
+    operations: {},
+    launches: Object.values(VOICE_PRACTICE_RECIPES),
+  },
 };
 
 export function serverTour(tourId: string | undefined): ServerTourDefinition | null {
@@ -144,5 +195,5 @@ export function serverTour(tourId: string | undefined): ServerTourDefinition | n
 
 /** The recipe a tour's task matches, or null when the task does not belong to that tour. */
 export function tourRecipeFor(tour: ServerTourDefinition, task: Task): TourTaskRecipe | null {
-  return Object.values(tour.operations).find((recipe) => recipe.identifies(task)) ?? null;
+  return [...Object.values(tour.operations), ...(tour.launches ?? [])].find((recipe) => recipe.identifies(task)) ?? null;
 }

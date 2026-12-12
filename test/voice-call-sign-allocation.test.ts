@@ -18,6 +18,9 @@ process.env.HARNESS_HOME = home;
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 
 const { AUTO_CALL_SIGN_DICTIONARY, chooseAutoCallSign } = await import("../src/shared/voice-call-signs.ts");
+const { answeringCallSign, heldPracticeCallSign, isReservedCallSign, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES, voicePracticeIntent } =
+  await import("../src/shared/voice-practice.ts");
+const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
 const { namesSoundAlike, validateSpokenName } = await import("../src/shared/voice-names.ts");
 const { allocateCallSign, callSignClaims } = await import("../src/server/voice/call-sign-allocation.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -74,6 +77,109 @@ test("with every name held, a finished task's exact name is reused before the ta
     "a finished task only heard like it keeps its own name, so reusing it would leave two on the roster");
   assert.equal(chooseAutoCallSign([claim("Atlas"), claim("Raven")], "seed", dictionary), null, "exhausted: no name at all");
   assert.equal(chooseAutoCallSign(AUTO_CALL_SIGN_DICTIONARY.map((name) => claim(name)), "seed"), null, "the whole dictionary held");
+});
+
+test("a voice practice call sign is never chosen, not even when it is the only free name", () => {
+  assert.deepEqual([...VOICE_PRACTICE_RESERVED_CALL_SIGNS], ["Echo", "Nova"]);
+  assert.equal((AUTO_CALL_SIGN_DICTIONARY as readonly string[]).some((entry) => isReservedCallSign(entry)), false, "none is in the dictionary");
+  for (const name of VOICE_PRACTICE_RESERVED_CALL_SIGNS) {
+    assert.equal(chooseAutoCallSign([], "seed", [name]), null, `${name} alone is not chosen`);
+    assert.equal(chooseAutoCallSign([], "seed", [name.toLowerCase()]), null, "in any spelling");
+  }
+  assert.equal(chooseAutoCallSign([claim("Atlas")], "seed", ["Atlas", "Echo", "Nova"]), null, "the only free names are reserved: none");
+  assert.equal(chooseAutoCallSign([claim("Atlas", true)], "seed", ["Echo", "Atlas"]), "Atlas", "a finished task's name before a reserved one");
+  for (let i = 0; i < 500; i++) {
+    const name = chooseAutoCallSign([], `task-${i}`);
+    assert.ok(name && !isReservedCallSign(name), `task-${i} took ${name}`);
+  }
+});
+
+test("with every unreserved name held, a launch goes unnamed even though Echo and Nova are free", async () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const roster = AUTO_CALL_SIGN_DICTIONARY.map((name, i) => entry({ key: `resident:q${i}`, kind: "resident", name, isReferenceName: true }));
+  const dispatcher = new Dispatcher(registry, undefined, {
+    assignCallSign: (task) => allocateCallSign(task, roster, [task]),
+    resolveBases: async () => { throw new Error("stopped before provisioning"); },
+  });
+  const unnamed = tasks.create({
+    repoRoot: "/repo", intent: "work", title: "Work", kind: "ship", agent: "claude", workflowId: null, backlog: true,
+  });
+  const launch = dispatcher.dispatch(unnamed.id);
+  assert.equal(registry.getTask(unnamed.id)!.status, "dispatching", "the launch is under way");
+  await launch.catch(() => {});
+  assert.equal(getTask(unnamed.id)!.callSign, undefined, "launched without a call sign");
+});
+
+test("ordinary work holding a practice call sign from before keeps it, answers to nothing, and is renamed only when the operator asks", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const listed = new Set(["rel-practice", "rel-running", "rel-hibernated", "rel-plain"]);
+  tasks.useCallSignAllocation((task) => allocateCallSign(task, [], registry.listTasks().filter((other) => listed.has(other.id))));
+  const practice = mkTask({
+    id: "rel-practice", title: VOICE_PRACTICE_TITLES.agent, intent: voicePracticeIntent("agent", "Echo"),
+    labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], callSign: "Echo", kind: "chat", status: "running", dispatchedAt: 5,
+  });
+  for (const task of [
+    practice,
+    mkTask({ id: "rel-running", title: "Fix the parser", callSign: "Echo", status: "running", dispatchedAt: 5, sessionId: "s-1" }),
+    mkTask({ id: "rel-hibernated", title: "Trim the log", callSign: "nova", status: "hibernated", dispatchedAt: 5 }),
+    mkTask({ id: "rel-plain", title: "Plain", callSign: "Marlowe", status: "running", dispatchedAt: 5 }),
+  ]) registry.upsertTask(task);
+  const now = (id: string) => registry.getTask(id)!.callSign ?? null;
+
+  // Nothing renames on its own: the stored names stay, and only the practice agent answers to one.
+  assert.equal(heldPracticeCallSign(registry.getTask("rel-running")!), "Echo");
+  assert.equal(heldPracticeCallSign(registry.getTask("rel-hibernated")!), "nova");
+  assert.equal(heldPracticeCallSign(practice), null, "the practice agent's name is its own");
+  assert.equal(heldPracticeCallSign(registry.getTask("rel-plain")!), null);
+  assert.equal(answeringCallSign(registry.getTask("rel-running")!), null, "it does not answer to Echo");
+  assert.equal(answeringCallSign(practice), "Echo");
+  assert.equal(answeringCallSign(registry.getTask("rel-plain")!), "Marlowe");
+
+  // The operator's "New call sign": a fresh automatic name, the work itself untouched.
+  const replaced = await tasks.replacePracticeCallSign("rel-running");
+  assert.equal(replaced.ok, true);
+  const fresh = now("rel-running");
+  assert.ok(fresh && (AUTO_CALL_SIGN_DICTIONARY as readonly string[]).includes(fresh) && !isReservedCallSign(fresh), `took ${fresh}`);
+  assert.equal(replaced.from, "Echo");
+  assert.equal(replaced.callSign, fresh);
+  assert.equal(registry.getTask("rel-running")!.status, "running", "the work itself is untouched");
+  assert.equal(now("rel-hibernated"), "nova", "another holder is left as it was until asked");
+  assert.match(String(info.mock.calls.at(-1)?.arguments[0]), /"Fix the parser" gave up Echo, which is kept for voice practice; it now answers to \w+/);
+
+  const second = await tasks.replacePracticeCallSign("rel-hibernated");
+  assert.equal(second.ok, true);
+  assert.notEqual(now("rel-hibernated"), fresh, "each fresh name avoids the others");
+  assert.notEqual(now("rel-hibernated"), "Marlowe");
+
+  // Only a holder of a practice name can be given one this way.
+  assert.deepEqual(await tasks.replacePracticeCallSign("rel-practice"), { ok: false, error: `${VOICE_PRACTICE_TITLES.agent} does not hold a voice practice call sign.` });
+  assert.deepEqual(await tasks.replacePracticeCallSign("rel-plain"), { ok: false, error: "Plain does not hold a voice practice call sign." });
+  assert.deepEqual(await tasks.replacePracticeCallSign("rel-missing"), { ok: false, error: "no such task" });
+  assert.equal(now("rel-practice"), "Echo");
+  assert.equal(now("rel-plain"), "Marlowe");
+});
+
+test("two New call signs pressed at once never give both holders the same name", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  // The first free name in a fixed order, so both replacements choose the same one up front.
+  tasks.useCallSignAllocation((task) => {
+    const held = new Set(registry.listTasks().filter((other) => other.id !== task.id && other.callSign).map((other) => other.callSign!.toLowerCase()));
+    return ["Atlas", "Basil"].find((name) => !held.has(name.toLowerCase())) ?? null;
+  });
+  registry.upsertTask(mkTask({ id: "race-a", title: "A", callSign: "Echo", status: "running", dispatchedAt: 5 }));
+  registry.upsertTask(mkTask({ id: "race-b", title: "B", callSign: "Nova", status: "running", dispatchedAt: 5 }));
+
+  const [a, b] = await Promise.all([tasks.replacePracticeCallSign("race-a"), tasks.replacePracticeCallSign("race-b")]);
+  assert.equal(a.ok, true, a.error);
+  assert.equal(b.ok, true, b.error);
+  const names = [registry.getTask("race-a")!.callSign, registry.getTask("race-b")!.callSign];
+  assert.deepEqual(names.toSorted(), ["Atlas", "Basil"], "the second rechecked its name at the write and took the next one");
+  assert.deepEqual([a.callSign, b.callSign].toSorted(), ["Atlas", "Basil"], "each reports the name it stored");
 });
 
 test("the claims are every unfinished task's name and the roster's, less the task's own", () => {

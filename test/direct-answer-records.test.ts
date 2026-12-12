@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { claimNextPendingTurn, closeDb, createPendingTurn, retireDeliveredPendingTurnKey } from "../src/server/db.ts";
-import { bindWrittenReply, stageWrittenReply, writtenReplyDisclosure, type WrittenFinalEvidence } from "../src/server/voice/direct-answer-records.ts";
+import { bindWrittenReply, stageWrittenReply, writtenReplyDisclosure, type OnWrittenFinal, type WrittenFinal, type WrittenFinalEvidence } from "../src/server/voice/direct-answer-records.ts";
 import { toMessage } from "../src/server/harness/claude/transcript.ts";
 import { parseCodexMessages } from "../src/server/harness/codex/transcript.ts";
 import { piToMessages } from "../src/server/harness/pi/transcript.ts";
@@ -158,7 +158,7 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   t.mock.method(voiceStateStore, "speakerUnavailable", (_voice: string, _state?: unknown, queueDuringTalk?: boolean) => queueDuringTalk ? blocked : "You are holding the talk key.");
   const jobs: AnnouncementJob[] = [];
   t.mock.method(voiceStateStore.speech, "open", (_purpose: string, _text: string, _card: null, job: AnnouncementJob) => { jobs.push(job); return null; });
-  admitWrittenAnswer(registry, sessionId, requestId, "receipt");
+  admitWrittenAnswer(registry, sessionId, requestId, "receipt", { recordId: requestId + "-final", text: "The build passed." });
   const job = jobs[0]!;
   assert.equal(job.priority, "interactive");
   assert.equal(job.eventKey, "final:session:" + sessionId + ":" + requestId);
@@ -190,7 +190,7 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   clock.mock.restore();
   assert.equal(job.valid(), true);
   openDb().prepare("UPDATE operator_request_deliveries SET staged_at = 1 WHERE request_id = ?").run(requestId);
-  admitWrittenAnswer(registry, sessionId, requestId, "receipt");
+  admitWrittenAnswer(registry, sessionId, requestId, "receipt", { recordId: requestId + "-final", text: "The build passed." });
   assert.equal(jobs.length, 1, "a stale final cannot open a job");
   const replacement = t.mock.method(registry, "operatorReplyIdentity", () => "replacement");
   assert.equal(job.valid(), false);
@@ -244,7 +244,7 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   const { appendFileSync, writeFileSync } = await import("node:fs");
   const { tempDir } = await import("./temp-root.mjs");
   const { mkSession } = await import("./helpers/session-fixture.ts");
-  const { anchorOperatorRequest } = await import("../src/server/db.ts");
+  const { anchorOperatorRequest, openDb } = await import("../src/server/db.ts");
   const { injectionFingerprint } = await import("../src/server/injections.ts");
   const { sessionMessages } = await import("../src/server/harness/index.ts");
   const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
@@ -259,9 +259,11 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   const transcript = sessionMessages(session)!;
   const append = (record: object) => appendFileSync(path, JSON.stringify(record) + "\n");
   const observed: string[] = [];
-  const scan = (onFinal?: (sessionId: string, requestId: string, evidence: WrittenFinalEvidence) => void) => scanWrittenReplies(registry, (sessionId, requestId, evidence) => {
+  const finals: Array<{ requestId: string; evidence: WrittenFinalEvidence; final: WrittenFinal }> = [];
+  const scan = (onFinal?: OnWrittenFinal) => scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => {
     observed.push(requestId);
-    onFinal?.(sessionId, requestId, evidence);
+    finals.push({ requestId, evidence, final });
+    onFinal?.(sessionId, requestId, evidence, final);
   });
   const deliver = (id: string, policy: DirectAnswerPolicy | null = "explicit", text = "Did the build pass?") => {
     const prompt = withRequestLine(text, id, policy ? { explicit: policy === "explicit" } : null);
@@ -270,10 +272,12 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
     const snapshot = transcript.read.snapshot!(path)!;
     anchorOperatorRequest(id, turn.revision, snapshot.fileId!, snapshot.size, injectionFingerprint(prompt));
     retireDeliveredPendingTurnKey(id, turn.revision, 3, null, session.id, identity);
+    // The outbox clock above is synthetic; the unstaged watch window is measured from wall time.
+    openDb().prepare("UPDATE operator_request_deliveries SET delivered_at = ? WHERE request_id = ?").run(Date.now(), id);
     return prompt;
   };
   const stage = (requestId: string, afterAdditionalInput?: true, writtenAnswer?: string, kind: SpokenReplyKind = "information") => stageWrittenReply(session.id, identity, { requestId, afterAdditionalInput, writtenAnswer, final: true, kind }, transcript, session.agentSessionId);
-  return { append, observed, scan, deliver, stage, transcript, session, identity };
+  return { append, observed, finals, scan, deliver, stage, transcript, session, identity, registry };
 }
 
 test("a native parent chain survives tool results and restart, while an unrelated final cannot consume the proposal", async () => {
@@ -510,7 +514,7 @@ test("identical delivered tasks have independent starts and one final category i
     setVoiceConfig({ spokenReplies: { directAnswers, completionAcknowledgment } });
     assert.equal(bindWrittenReply(identity, message), id);
     const count = jobs.length;
-    admitWrittenAnswer(registry, session, id, "receipt");
+    admitWrittenAnswer(registry, session, id, "receipt", { recordId: id + "-final", text: "The build passed." });
     assert.equal(withdrawn.at(-1), "start:session:" + session + ":" + id);
     assert.equal(jobs.length, count + Number(directAnswers || completionAcknowledgment));
     if (jobs.length > count) {
@@ -975,7 +979,7 @@ for (const terminal of ["final answer", "legacy completion", "turn end"] as cons
     const { voiceStateStore } = await import("../src/server/voice/state.ts");
     const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
     const { openDb } = await import("../src/server/db.ts");
-    const { append, scan, deliver, session, identity, registry, observed, setVoiceConfig } = await nativeWorkPlayback(t);
+    const { append, scan, deliver, session, identity, registry, observed, finals, setVoiceConfig } = await nativeWorkPlayback(t);
     setVoiceConfig({ spokenReplies: { workStarted: true, completionAcknowledgment: true } });
     let held = true;
     const synthesize = t.mock.fn(async () => ({ wav: new Uint8Array([1]), durationMs: 30 }));
@@ -1026,7 +1030,9 @@ for (const terminal of ["final answer", "legacy completion", "turn end"] as cons
     manager.resume();
     assert.equal(start?.state, "stopped");
     assert.equal(synthesize.mock.callCount(), 0, "release discarded the obsolete start before synthesis");
-    assert.deepEqual(observed, [], "an unstaged final grants no completion speech");
+    // The turn held this request alone, so its final confirms silently (D7): no reply kind, no speech.
+    assert.deepEqual(finals.map(f => [f.requestId, f.evidence, f.final.text]), terminal === "turn end" ? []
+      : [[id, "unstaged-single-input", "The build needs a signing key."]], "an unstaged final grants no completion speech");
     assert.equal(manager.live, null);
   });
 }
@@ -1257,7 +1263,7 @@ test("a held Claude start reaches the listener only while its original parent ch
     const job = manager.live;
     assert.ok(job);
     const binding = () => openDb().prepare("SELECT request_record_id, native_reply_cursor FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
-    assert.equal(binding().native_reply_cursor, "entry:" + userId);
+    assert.equal(binding().native_reply_cursor, 'entry:["' + userId + '"]');
     assert.equal(manager.speak(instance), null);
     const nextId = id + "-next";
     const role = interveningInput ? "user" : "assistant";
@@ -1266,7 +1272,7 @@ test("a held Claude start reaches the listener only while its original parent ch
     manager.resume();
     await nextTick();
     assert.equal(binding().request_record_id, userId, "the delivered user record remains bound");
-    assert.equal(binding().native_reply_cursor, interveningInput ? null : "entry:" + nextId);
+    assert.equal(binding().native_reply_cursor, interveningInput ? null : 'entry:["' + userId + '","' + nextId + '"]');
     assert.equal(announcementClaims.handedOff(`start:session:${session.id}:${id}`), !interveningInput);
     assert.equal(job.state, interveningInput ? "stopped" : "ready");
     assert.equal(manager.speak(instance)?.id ?? null, interveningInput ? null : job.id);
@@ -1378,3 +1384,393 @@ for (const scenario of ["start only", "completion only", "mismatched work final"
     assert.deepEqual(jobs.map(job => job.render()), lines);
   });
 }
+
+// ---- Phase 1: why staged replies were never confirmed -------------------------------------
+
+async function deliveryRow(requestId: string) {
+  const { openDb } = await import("../src/server/db.ts");
+  return openDb().prepare(`SELECT final_record_id, final_evidence, settle_blocker, settle_blocker_at, cancelled_at, native_reply_cursor
+    FROM operator_request_deliveries WHERE request_id = ?`).get(requestId) as {
+      final_record_id: string | null; final_evidence: string | null; settle_blocker: string | null; settle_blocker_at: number | null;
+      cancelled_at: number | null; native_reply_cursor: string | null;
+    };
+}
+
+// The dominant cause, measured over 14 days: Claude writes each parallel tool result under its
+// own tool_use record, may write them out of order, and continues the chain through hook,
+// reminder and environment attachments, meta records and system notes the evidence reader
+// dropped. A staged ordinary reply then never found its final.
+test("a Claude final settles its staged reply through parallel tool results and CLI scaffolding, across a restart", async () => {
+  const { append, scan, deliver, stage, finals } = await nativeReplyFixture("claude");
+  const id = "claude-parallel";
+  const prompt = deliver(id);
+  append({ type: "user", uuid: "request", parentUuid: null, message: { role: "user", content: prompt } });
+  assert.deepEqual({ ...stage(id) }, { instruction: "ordinary", receipt: null });
+  const tool = (uuid: string, parentUuid: string) => append({ type: "assistant", uuid, parentUuid,
+    message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "call-" + uuid, name: "Bash" }] } });
+  const result = (uuid: string, parentUuid: string) => append({ type: "user", uuid, parentUuid, sourceToolAssistantUUID: parentUuid,
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: "call-" + parentUuid, content: "ok" }] } });
+  append({ type: "attachment", uuid: "tools-listing", parentUuid: "request", attachment: { type: "deferred_tools_record", entries: [] } });
+  tool("lint", "tools-listing");
+  tool("typecheck", "lint");
+  tool("test", "typecheck");
+  result("test-result", "test");
+  result("lint-result", "lint");
+  result("typecheck-result", "typecheck");
+  scan();
+  closeDb();
+  append({ type: "attachment", uuid: "hook", parentUuid: "typecheck-result", attachment: { type: "hook_success", hookEvent: "PostToolUse" } });
+  append({ type: "user", uuid: "meta", parentUuid: "hook", isMeta: true, message: { role: "user", content: "Caveat: local command output." } });
+  append({ type: "system", uuid: "note", parentUuid: "meta", subtype: "informational", content: "Retrying." });
+  append({ type: "assistant", uuid: "final", parentUuid: "note", message: { role: "assistant", stop_reason: "end_turn", content: "CI passed on every check." } });
+  scan();
+  scan();
+  assert.deepEqual(finals.map(f => [f.requestId, f.evidence, f.final]), [[id, "parent-chain", { recordId: "final", text: "CI passed on every check." }]]);
+  const settled = await deliveryRow(id);
+  assert.deepEqual([settled.final_record_id, settled.final_evidence, settled.settle_blocker, settled.settle_blocker_at, settled.cancelled_at],
+    ["final", "parent-chain", null, null, null]);
+});
+
+test("descent from the request is still required: another input, a foreign queued message or an off-chain parent keeps the reply unconfirmed", async () => {
+  const { append, scan, deliver, stage, finals } = await nativeReplyFixture("claude");
+  for (const scenario of ["off-chain parent", "task notification", "operator steer", "compacted"] as const) {
+    const id = "claude-" + scenario.replaceAll(" ", "-");
+    const prompt = deliver(id);
+    append({ type: "user", uuid: id + "-request", parentUuid: null, message: { role: "user", content: prompt } });
+    assert.deepEqual({ ...stage(id) }, { instruction: "ordinary", receipt: null });
+    append({ type: "assistant", uuid: id + "-tool", parentUuid: id + "-request",
+      message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "call", name: "Bash" }] } });
+    let parent = id + "-tool";
+    if (scenario === "off-chain parent") parent = "a-different-branch";
+    else if (scenario === "compacted") {
+      append({ type: "system", uuid: id + "-boundary", parentUuid: null, subtype: "compact_boundary" });
+      parent = id + "-boundary";
+    } else {
+      // A background task's notice and an operator's steer are both someone else's input.
+      append({ type: "attachment", uuid: id + "-queued", parentUuid: parent, attachment: scenario === "task notification"
+        ? { type: "queued_command", commandMode: "task-notification", prompt: "A background task finished." }
+        : { type: "queued_command", commandMode: "prompt", origin: null, prompt: "Also check deployment." } });
+      parent = id + "-queued";
+    }
+    append({ type: "assistant", uuid: id + "-final", parentUuid: parent, message: { role: "assistant", stop_reason: "end_turn", content: "Done." } });
+    scan();
+    scan();
+    assert.equal((await deliveryRow(id)).final_record_id, null, scenario);
+    assert.equal((await deliveryRow(id)).settle_blocker, "shared-turn", scenario);
+  }
+  assert.deepEqual(finals, []);
+});
+
+test("an entry cursor written before the chain became a list still resumes", async () => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { append, scan, deliver, stage, finals } = await nativeReplyFixture("pi");
+  const id = "pi-legacy-cursor";
+  const prompt = deliver(id);
+  append({ type: "message", id: "request", parentId: null, message: { role: "user", content: prompt } });
+  assert.deepEqual({ ...stage(id) }, { instruction: "ordinary", receipt: null });
+  append({ type: "message", id: "progress", parentId: "request", message: { role: "assistant", stopReason: "toolUse", content: "Checking." } });
+  scan();
+  openDb().prepare("UPDATE operator_request_deliveries SET native_reply_cursor = 'entry:progress' WHERE request_id = ?").run(id);
+  append({ type: "message", id: "final", parentId: "progress", message: { role: "assistant", stopReason: "stop", content: "Ready." } });
+  scan();
+  assert.deepEqual(finals.map(f => [f.requestId, f.evidence]), [[id, "parent-chain"]]);
+});
+
+for (const agent of ["claude", "codex", "pi"] as const) {
+  test(`${agent}: an unstaged final confirms silently when its native turn held only that request`, async t => {
+    const { openDb } = await import("../src/server/db.ts");
+    const { append, scan, deliver, finals, session, identity } = await nativeReplyFixture(agent);
+    const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { voiceStateStore } = await import("../src/server/voice/state.ts");
+    const { Registry } = await import("../src/server/registry.ts");
+    const opened = t.mock.method(voiceStateStore.speech, "open", () => null);
+    const registry = new Registry();
+    t.mock.method(registry, "operatorReplyIdentity", () => identity);
+    t.mock.method(registry, "getSession", () => session);
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    const request = (id: string, turn: string) => {
+      const prompt = deliver(id, null, "Fix CI");
+      if (agent === "codex") {
+        append({ type: "event_msg", payload: { type: "task_started", turn_id: turn } });
+        append({ type: "event_msg", payload: { type: "user_message", turn_id: turn, message: prompt } });
+      } else if (agent === "claude") append({ type: "user", uuid: id + "-request", parentUuid: null, message: { role: "user", content: prompt } });
+      else append({ type: "message", id: id + "-request", parentId: null, message: { role: "user", content: prompt } });
+    };
+    const reply = (id: string, turn: string, text: string, parent = id + "-request") => {
+      if (agent === "codex") {
+        append({ type: "event_msg", payload: { type: "item_completed", turn_id: turn,
+          item: { type: "AgentMessage", id: id + "-final", phase: "final_answer", content: [{ text }] } } });
+      } else if (agent === "claude") {
+        append({ type: "assistant", uuid: id + "-final", parentUuid: parent, message: { role: "assistant", stop_reason: "end_turn", content: text } });
+      } else append({ type: "message", id: id + "-final", parentId: parent, message: { role: "assistant", stopReason: "stop", content: text } });
+    };
+    const other = (id: string, turn: string, words: string) => {
+      if (agent === "codex") append({ type: "event_msg", payload: { type: "user_message", turn_id: turn, message: words } });
+      else if (agent === "claude") append({ type: "user", uuid: id + "-other", parentUuid: id + "-request", message: { role: "user", content: words } });
+      else append({ type: "message", id: id + "-other", parentId: id + "-request", message: { role: "user", content: words } });
+      return id + "-other";
+    };
+
+    const sole = agent + "-sole";
+    request(sole, "turn-sole");
+    scan(onFinal);
+    // A restart mid-turn resumes from the stored offset and cursor.
+    closeDb();
+    reply(sole, "turn-sole", "CI is green.");
+    scan(onFinal);
+    scan(onFinal);
+    assert.deepEqual(finals.map(f => [f.requestId, f.evidence, f.final.text]), [[sole, "unstaged-single-input", "CI is green."]]);
+    assert.equal((await deliveryRow(sole)).final_evidence, "unstaged-single-input");
+    assert.equal(opened.mock.callCount(), 0, "an unstaged final has no reply kind and speaks nothing");
+
+    // A steered or shared turn, an abort or a cancelled request never settles this way.
+    for (const scenario of ["steered", "aborted"] as const) {
+      const id = agent + "-" + scenario;
+      const turn = "turn-" + scenario;
+      request(id, turn);
+      scan(onFinal);
+      let parent = id + "-request";
+      if (scenario === "steered") parent = other(id, turn, "Also check deployment.");
+      else if (agent === "codex") append({ type: "event_msg", payload: { type: "turn_aborted", turn_id: turn, reason: "interrupted" } });
+      else if (agent === "claude") append({ type: "user", uuid: id + "-abort", parentUuid: parent, message: { role: "user", content: "[Request interrupted by user]" } });
+      else {
+        append({ type: "message", id: id + "-aborted", parentId: parent, message: { role: "assistant", stopReason: "aborted", content: "Stopped." } });
+        parent = id + "-aborted";
+      }
+      reply(id, turn, "Done anyway.", parent);
+      scan(onFinal);
+      scan(onFinal);
+      assert.equal((await deliveryRow(id)).final_record_id, null, scenario);
+    }
+    // Watching stops a day after delivery.
+    const stale = agent + "-stale";
+    request(stale, "turn-stale");
+    scan(onFinal);
+    openDb().prepare("UPDATE operator_request_deliveries SET delivered_at = ? WHERE request_id = ?").run(Date.now() - 25 * 60 * 60_000, stale);
+    reply(stale, "turn-stale", "Late.");
+    scan(onFinal);
+    assert.equal((await deliveryRow(stale)).final_record_id, null);
+    assert.deepEqual(finals.map(f => f.requestId), [sole]);
+  });
+}
+
+test("each reason the scan gives up on a pending row is recorded as one metadata code and cleared on settlement", async t => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { renameSync, writeFileSync, readFileSync, truncateSync } = await import("node:fs");
+  const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { finalReceiptLine } = await import("../src/shared/voice-direct-answers.ts");
+  const secret = "Sapphire falcon";
+  const codes: Record<string, string | null> = {};
+  // No column of the row may carry the request's words, the final's prose or a takeaway.
+  const record = async (name: string, requestId: string) => {
+    const row = openDb().prepare("SELECT * FROM operator_request_deliveries WHERE request_id = ?").get(requestId)!;
+    assert.equal(JSON.stringify(row).includes(secret), false, name);
+    codes[name] = (await deliveryRow(requestId)).settle_blocker;
+  };
+
+  const claude = await nativeReplyFixture("claude");
+  const staged = (fixture: typeof claude, id: string, receipt = false) => {
+    const prompt = fixture.deliver(id, "explicit", secret + "?");
+    fixture.append({ type: "user", uuid: id + "-request", parentUuid: null, message: { role: "user", content: prompt } });
+    // Staged before the reader sees the request, a reply is issued a receipt.
+    const outcome = receipt
+      ? stageWrittenReply(fixture.session.id, fixture.identity, { requestId: id, final: true, kind: "information", takeaway: secret + "." })
+      : fixture.stage(id);
+    assert.equal(!!outcome?.receipt, receipt);
+    return outcome?.receipt ?? null;
+  };
+  const final = (fixture: typeof claude, id: string, text: string, parent = id + "-request") =>
+    fixture.append({ type: "assistant", uuid: id + "-final", parentUuid: parent, message: { role: "assistant", stop_reason: "end_turn", content: text } });
+  const registry = (over: Partial<{ sessionIds: () => IterableIterator<string>; operatorReplyIdentity: () => string }>) => ({
+    sessionIds: () => [claude.session.id].values(), getSession: (id: string) => id === claude.session.id ? claude.session : undefined,
+    operatorReplyIdentity: () => claude.identity, ...over });
+
+  staged(claude, "gone");
+  scanWrittenReplies(registry({ sessionIds: () => ["another-session"].values() }), () => {});
+  await record("session-gone", "gone");
+
+  staged(claude, "moved");
+  scanWrittenReplies(registry({ operatorReplyIdentity: () => "a-relaunched-episode" }), () => {});
+  await record("identity-changed", "moved");
+
+  const receipt = staged(claude, "unsigned", true)!;
+  final(claude, "unsigned", secret + " landed.");
+  claude.scan();
+  await record("receipt-missing", "unsigned");
+  // The agent's next final carries the receipt: the row settles and its code clears.
+  final(claude, "unsigned", secret + " landed.\n\n" + finalReceiptLine(receipt));
+  claude.scan();
+  assert.deepEqual(claude.finals.at(-1), { requestId: "unsigned", evidence: "receipt",
+    final: { recordId: "unsigned-final", text: secret + " landed." } }, "the callback's text drops the receipt line");
+  await record("settled", "unsigned");
+  assert.equal((await deliveryRow("unsigned")).settle_blocker_at, null, "settlement clears the blocker's time with its code");
+
+  const shared = staged(claude, "shared", true)!;
+  final(claude, "shared", "Both answered.\n\n" + finalReceiptLine(shared) + "\n" + finalReceiptLine("11111111-2222-4333-8444-555555555555"));
+  claude.scan();
+  await record("shared-turn", "shared");
+
+  staged(claude, "interrupted");
+  claude.append({ type: "user", uuid: "abort", parentUuid: "interrupted-request", message: { role: "user", content: "[Request interrupted by user]" } });
+  claude.scan();
+  await record("cancelled", "interrupted");
+
+  const codex = await nativeReplyFixture("codex");
+  const prompt = codex.deliver("rewritten", "explicit", secret + "?");
+  codex.append({ type: "event_msg", payload: { type: "task_started", turn_id: "rewritten-turn" } });
+  codex.append({ type: "event_msg", payload: { type: "user_message", turn_id: "rewritten-turn", message: prompt } });
+  assert.deepEqual({ ...codex.stage("rewritten", undefined, "The proposed answer.") }, { instruction: "exact-prose", receipt: null });
+  codex.append({ type: "event_msg", payload: { type: "item_completed", turn_id: "rewritten-turn",
+    item: { type: "AgentMessage", id: "rewritten-final", phase: "final_answer", content: [{ text: secret + " was rewritten." }] } } });
+  codex.scan();
+  await record("prose-mismatch", "rewritten");
+
+  // Transcript failures, each on a fresh fixture so one file's state cannot hide another's.
+  for (const failure of ["transcript-unavailable", "file-replaced", "transcript-shrunk", "page-misaligned", "scan-error", "oversized-abandoned"] as const) {
+    const fixture = await nativeReplyFixture("claude");
+    const id = "transcript-" + failure;
+    staged(fixture, id);
+    fixture.scan();
+    fixture.append({ type: "assistant", uuid: id + "-progress", parentUuid: id + "-request",
+      message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "call", name: "Bash" }] } });
+    // Both readers are optional on the interface; the Claude reader provides them.
+    const read = fixture.transcript.read as Required<Pick<typeof fixture.transcript.read, "snapshot" | "replyEvidenceAfter">>;
+    const path = fixture.transcript.path;
+    // Every row of this session is read in the same scan, so a stub lasts exactly that scan.
+    let stub: { mock: { restore(): void } } | undefined;
+    if (failure === "transcript-unavailable") stub = t.mock.method(read, "snapshot", () => null);
+    else if (failure === "file-replaced") {
+      writeFileSync(path + ".next", readFileSync(path));
+      renameSync(path + ".next", path);
+    } else if (failure === "transcript-shrunk") truncateSync(path, 10);
+    else if (failure === "page-misaligned") stub = t.mock.method(read, "replyEvidenceAfter", () => ({ records: [], start: 1, end: 1, atEnd: true }));
+    else if (failure === "scan-error") stub = t.mock.method(read, "replyEvidenceAfter", () => { throw new Error("unreadable"); });
+    else {
+      stub = t.mock.method(read, "replyEvidenceAfter", (_path: string, after: number) => ({ records: [], start: after, end: after, atEnd: false,
+        finishOversizedRecord: () => Promise.reject(new Error("unreadable record")) }));
+    }
+    fixture.scan();
+    stub?.mock.restore();
+    await nextTick();
+    await record(failure, id);
+  }
+
+  assert.deepEqual(codes, {
+    "session-gone": "session-gone", "identity-changed": "identity-changed", "receipt-missing": "receipt-missing", "settled": null,
+    "shared-turn": "shared-turn", "cancelled": "cancelled", "prose-mismatch": "prose-mismatch",
+    "transcript-unavailable": "transcript-unavailable", "file-replaced": "file-replaced", "transcript-shrunk": "transcript-shrunk",
+    "page-misaligned": "page-misaligned", "scan-error": "scan-error", "oversized-abandoned": "oversized-abandoned",
+  });
+  assert.equal((await deliveryRow("unsigned")).final_evidence, "receipt");
+});
+
+test("a read condition clears on the next successful read, while a rejected final's code stays until a final settles", async t => {
+  const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { finalReceiptLine } = await import("../src/shared/voice-direct-answers.ts");
+  const fixture = await nativeReplyFixture("claude");
+  const read = fixture.transcript.read as Required<Pick<typeof fixture.transcript.read, "replyEvidenceAfter">>;
+  const registry = (over: object = {}) => ({ sessionIds: () => [fixture.session.id].values(),
+    getSession: (id: string) => id === fixture.session.id ? fixture.session : undefined, operatorReplyIdentity: () => fixture.identity, ...over });
+  const progress = (id: string, n: number) => fixture.append({ type: "assistant", uuid: id + "-progress-" + n, parentUuid: n ? id + "-progress-" + (n - 1) : id + "-request",
+    message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "call-" + n, name: "Bash" }] } });
+  const code = async (id: string) => (await deliveryRow(id)).settle_blocker;
+
+  const id = "recovers";
+  const prompt = fixture.deliver(id);
+  fixture.append({ type: "user", uuid: id + "-request", parentUuid: null, message: { role: "user", content: prompt } });
+  assert.deepEqual({ ...fixture.stage(id) }, { instruction: "ordinary", receipt: null });
+  fixture.scan();
+  // The session is briefly absent, then answers as another conversation, then a read fails:
+  // each condition passes, and the next good read of the row clears it.
+  scanWrittenReplies(registry({ sessionIds: () => ["another-session"].values() }), () => {});
+  assert.equal(await code(id), "session-gone");
+  fixture.scan();
+  assert.equal(await code(id), null, "the session is back and its transcript was read");
+  scanWrittenReplies(registry({ operatorReplyIdentity: () => "a-relaunched-episode" }), () => {});
+  assert.equal(await code(id), "identity-changed");
+  fixture.scan();
+  assert.equal(await code(id), null);
+  progress(id, 0);
+  const failing = t.mock.method(read, "replyEvidenceAfter", () => { throw new Error("unreadable"); });
+  fixture.scan();
+  failing.mock.restore();
+  assert.equal(await code(id), "scan-error");
+  fixture.scan();
+  assert.equal(await code(id), null, "the page that failed was read on the next tick");
+
+  // A final the scan rejected keeps its code while the row waits for another final.
+  const signed = "signed";
+  const signedPrompt = fixture.deliver(signed);
+  fixture.append({ type: "user", uuid: signed + "-request", parentUuid: null, message: { role: "user", content: signedPrompt } });
+  const receipt = stageWrittenReply(fixture.session.id, fixture.identity, { requestId: signed, final: true, kind: "information" })!.receipt!;
+  fixture.append({ type: "assistant", uuid: signed + "-unsigned", parentUuid: signed + "-request", message: { role: "assistant", stop_reason: "end_turn", content: "Done." } });
+  fixture.scan();
+  assert.equal(await code(signed), "receipt-missing");
+  progress(signed, 0);
+  fixture.scan();
+  fixture.scan();
+  assert.equal(await code(signed), "receipt-missing", "later progress does not erase why the last final was refused");
+  // A passing read condition can neither replace that code nor, once it clears, erase it.
+  scanWrittenReplies(registry({ sessionIds: () => ["another-session"].values() }), () => {});
+  scanWrittenReplies(registry({ operatorReplyIdentity: () => "a-relaunched-episode" }), () => {});
+  assert.equal(await code(signed), "receipt-missing");
+  fixture.scan();
+  assert.equal(await code(signed), "receipt-missing");
+  fixture.append({ type: "assistant", uuid: signed + "-final", parentUuid: signed + "-progress-0", message: { role: "assistant", stop_reason: "end_turn",
+    content: "Done.\n\n" + finalReceiptLine(receipt) } });
+  fixture.scan();
+  assert.equal(await code(signed), null);
+  assert.equal((await deliveryRow(signed)).final_evidence, "receipt");
+});
+
+test("an unstaged final settles only inside its window, alone, and survives a work-start check that reads it first", async () => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { recordWorkStart, workStartHandoffReady } = await import("../src/server/voice/direct-answer-records.ts");
+  const { finalReceiptLine } = await import("../src/shared/voice-direct-answers.ts");
+  const { append, scan, deliver, finals, session, identity } = await nativeReplyFixture("claude");
+  const request = (id: string) => append({ type: "user", uuid: id + "-request", parentUuid: null, message: { role: "user", content: deliver(id, null, "Fix CI") } });
+  const final = (id: string, text: string) => append({ type: "assistant", uuid: id + "-final", parentUuid: id + "-request",
+    message: { role: "assistant", stop_reason: "end_turn", content: text } });
+
+  // A work-start check that reaches the final first stops without consuming it.
+  const started = "start-reads-first";
+  request(started);
+  scan();
+  assert.ok(recordWorkStart(session, identity, started));
+  final(started, "CI is green.");
+  assert.equal(workStartHandoffReady(session, identity, started), false, "the final makes the start obsolete");
+  scan();
+  assert.deepEqual(finals.map(f => [f.requestId, f.evidence]), [[started, "unstaged-single-input"]]);
+
+  // A work-start check whose first read holds both the request and its final binds the request
+  // and stops at the final before saving any cursor: the periodic scan still replays and settles it.
+  const firstRead = "start-first-read";
+  request(firstRead);
+  final(firstRead, "Already done.");
+  assert.equal(recordWorkStart(session, identity, firstRead), null, "no start for a request whose final is already written");
+  const bound = openDb().prepare("SELECT request_record_id, native_reply_cursor, request_seen FROM operator_request_deliveries WHERE request_id = ?").get(firstRead);
+  assert.deepEqual({ ...bound }, { request_record_id: firstRead + "-request", native_reply_cursor: null, request_seen: 0 });
+  scan();
+  assert.deepEqual(finals.map(f => [f.requestId, f.evidence]), [[started, "unstaged-single-input"], [firstRead, "unstaged-single-input"]]);
+
+  // A final carrying other requests' receipts answers several requests: it settles none.
+  const multi = "multiple-receipts";
+  request(multi);
+  scan();
+  final(multi, "Both done.\n\n" + finalReceiptLine("11111111-2222-4333-8444-555555555555") + "\n"
+    + finalReceiptLine("66666666-7777-4888-9999-000000000000"));
+  scan();
+  assert.equal((await deliveryRow(multi)).final_record_id, null);
+  assert.equal((await deliveryRow(multi)).settle_blocker, "shared-turn");
+
+  // A transcript first readable after the window: the request still binds, its final does not settle.
+  const late = "late-transcript";
+  request(late);
+  final(late, "Late.");
+  openDb().prepare("UPDATE operator_request_deliveries SET delivered_at = ? WHERE request_id = ?").run(Date.now() - 25 * 60 * 60_000, late);
+  scan();
+  scan();
+  const row = openDb().prepare("SELECT request_record_id, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(late);
+  assert.deepEqual({ ...row }, { request_record_id: late + "-request", final_record_id: null });
+  assert.deepEqual(finals.map(f => f.requestId), [started, firstRead]);
+});

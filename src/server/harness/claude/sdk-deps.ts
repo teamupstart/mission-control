@@ -4,6 +4,7 @@ import { spawnSdkChild } from "../../sdk/spawn-child.ts";
 import { agentSubprocessEnv, dropTerminalIdentityEnv } from "../../agent-subprocess-env.ts";
 import { locateExecutable } from "../../executables/locator.ts";
 import { readClaudeAuthProblem } from "./auth-diagnosis.ts";
+import type { ScriptedAgentLaunch } from "../types.ts";
 import type {
   ClaudeSdkDeps,
   ClaudeSdkOneShotDeps,
@@ -82,6 +83,36 @@ async function startQuery(params: StartQueryParams): Promise<ClaudeSdkQuery> {
   return startClaudeQuery(params, query);
 }
 
+/** What the SDK's local spawn hook was asked to run, or runs instead. */
+export interface SdkSpawnCommand {
+  command: string;
+  args: string[];
+  env: Record<string, string | undefined>;
+}
+
+/**
+ * The command the SDK's local spawn hook runs: exactly what the SDK asked for, except for a
+ * scripted player (the voice practice agent). That runs on the daemon's own binary with the
+ * script first, because a `node` the SDK picked from PATH may not exist inside the packaged app.
+ *
+ * The SDK hands a `.mjs` CLI path to a runtime it chose, as `node [runtime flags] script ...`,
+ * and any other path as the command itself. Both shapes keep only what follows the script, so
+ * the script appears once and no SDK-chosen runtime flag reaches the daemon's binary.
+ * `test/claude-sdk-process.test.ts` pins the shape the installed SDK actually produces.
+ */
+export function sdkSpawnCommand(
+  requested: { command: string; args: readonly string[]; env: Record<string, string | undefined> },
+  scripted: { script: string; runtime: ScriptedAgentLaunch["runtime"] } | undefined,
+): SdkSpawnCommand {
+  if (!scripted) return { command: requested.command, args: [...requested.args], env: requested.env };
+  const at = requested.command === scripted.script ? -1 : requested.args.indexOf(scripted.script);
+  return {
+    command: scripted.runtime.command,
+    args: [scripted.script, ...requested.args.slice(at + 1)],
+    env: { ...requested.env, ...scripted.runtime.env },
+  };
+}
+
 /** The vendor constructor receives the same tracked child-spawn boundary for every session. */
 export async function startClaudeQuery(
   params: StartQueryParams,
@@ -112,7 +143,9 @@ export async function startClaudeQuery(
       ...rest,
       canUseTool: canUseTool as unknown as VendorOptions["canUseTool"],
       hooks: hooks as VendorOptions["hooks"],
-      ...(mcpServers ? { mcpServers: mcpServers as VendorOptions["mcpServers"] } : {}),
+      // `argv` keeps any operator-installed Claude Code working; SDK 0.3.333's `initialize` default needs 2.1.326.
+      // Mission credentials reach MCP servers as owner-only file paths, never as argv values.
+      ...(mcpServers ? { mcpServers: mcpServers as VendorOptions["mcpServers"], mcpServersDelivery: "argv" as const } : {}),
     };
   } else {
     // The one-shot surface has none of the four opaque fields above, so every option is
@@ -125,8 +158,11 @@ export async function startClaudeQuery(
     // The vendor query deliberately exposes no PID. Its supported local-spawn seam
     // lets the owning driver supply exact lifetime evidence without guessing by cwd
     // or replacing the SDK's stdin, abort, or process-cleanup protocol.
+    const scripted = "scriptedRuntime" in params ? params.scriptedRuntime : undefined;
+    const script = params.options.pathToClaudeCodeExecutable;
     options.spawnClaudeCodeProcess = ({ command: executable, args, cwd, env, signal }) => {
-      const child = spawnSdkChild(executable, args, { cwd, env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
+      const launch = sdkSpawnCommand({ command: executable, args, env }, scripted && { script, runtime: scripted });
+      const child = spawnSdkChild(launch.command, launch.args, { cwd, env: launch.env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
       recoveryProcessId = child.pid ?? null;
       children.push({ child, closed: new Promise<void>(resolve => child.once("close", () => resolve())) });
       child.stderr.setEncoding("utf8");

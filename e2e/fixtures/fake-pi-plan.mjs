@@ -14,6 +14,19 @@ if (args.includes("--mode")) {
   process.env.HOME = home;
   process.env.PI_CODING_AGENT_DIR = join(home, "pi-agent");
   process.env.PI_OFFLINE = "1";
+  // A real model's first reply takes long enough for the daemon's discovery sweep to match this
+  // terminal session. This loopback provider answers at once, so an ask sent straight away can
+  // reach the daemon first and meet "no matching session", filing nothing. Ask only once the
+  // daemon lists this process (a terminal session id is `proc:<tty>:<pid>:<startMs>`).
+  const daemonKnowsThisSession = async () => {
+    const { baseURL } = JSON.parse(readFileSync(join(home, "pi-plan-daemon.json"), "utf8"));
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
+      const sessions = await fetch(`${baseURL}/api/sessions`).then(r => r.json()).catch(() => []);
+      if (sessions.some(session => session.id.split(":")[2] === String(process.pid))) return;
+      await new Promise(done => setTimeout(done, 100));
+    }
+    throw new Error(`the daemon never listed Pi process ${process.pid}`);
+  };
   const provider = createServer(async (req, res) => {
     let body = ""; for await (const chunk of req) body += chunk;
     const snapshot = join(home, "pi-plan-payload.json");
@@ -27,6 +40,7 @@ if (args.includes("--mode")) {
       && typeof message.content === "string"
       && message.content.includes("use Mission Control's `request_input` MCP tool"));
     if (!toolAnswer && hasRouting && payload.tools?.some(tool => tool.function.name === "request_input")) {
+      await daemonKnowsThisSession();
       frame({ role: "assistant", tool_calls: [{
         index: 0, id: "pi-inbox-proof", type: "function", function: {
           name: "request_input",

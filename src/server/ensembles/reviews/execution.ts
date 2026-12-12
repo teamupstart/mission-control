@@ -30,6 +30,7 @@ export interface ComparativeExecutionDeps {
   appRunner: ResolvedLlmRunner;
   /** The env override for a Persona's model (MISSION_WORKFLOW_PERSONA_MODEL), or null. */
   personaEnvModel: string | null;
+  codexModels?: readonly string[];
   /** The `ensemble-comparison` job model, resolved for whichever runner ends up chosen. */
   jobModel(runnerId: LlmRunnerId): string;
   jobRunner: ResolvedLlmRunner;
@@ -55,11 +56,12 @@ export function resolveEvaluatorExecution(
     ? guardProviderModel(
         runner.id,
         resolveModelChoice(
-          { ...workflowPersonaModelSpec(runner.id), fallback: providerModelDefault(runner.id, "balanced") },
+          { ...workflowPersonaModelSpec(runner.id), fallback: providerModelDefault(runner.id, "balanced", deps.codexModels) },
           explicitModel,
           deps.personaEnvModel,
         ).id,
         "balanced",
+        deps.codexModels,
       ).id
     : deps.jobModel(runner.id);
   const personaEffort = guidance.kind === "persona" ? guidance.effort : undefined;

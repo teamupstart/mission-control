@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -337,6 +337,33 @@ test("standing instructions ride the overlay's global memory, not turn one", asy
   assert.equal(reopened.standingInstructionsMechanism, "gemini-home-memory");
 });
 
+test("a session skill folder rides the overlay's skills folder beside the operator's, with no standing block", async () => {
+  const stateHome = tempDir("gemini-sdk-skills-");
+  const folder = join(tempDir("gemini-sdk-skills-bundle-"), "gemini");
+  mkdirSync(join(folder, "mission-alpha"), { recursive: true });
+  writeFileSync(join(folder, "mission-alpha", "SKILL.md"), "---\nname: alpha\ndescription: a\n---\n");
+  const operatorSkills = join(process.env.GEMINI_CLI_HOME!, ".gemini", "skills");
+  mkdirSync(join(operatorSkills, "operator-own"), { recursive: true });
+  let env: Record<string, string> | undefined;
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const handle = await geminiSdkSpec({
+    connect: async (_args, _cwd, _home, options) => { env = options?.env; return server; },
+  }).launch({
+    cwd: "/work/repo", stateHome, prompt: "fix the flaky test", model: null, effort: null, permissionMode: null,
+    mcp: null, extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "fix the flaky test", resume: null,
+    sessionSkillsDir: folder,
+  });
+  const overlay = join(stateHome, "gemini-home");
+  assert.deepEqual(env, { GEMINI_CLI_HOME: overlay });
+  const skills = join(overlay, ".gemini", "skills");
+  assert.deepEqual(readdirSync(skills).sort(), ["mission-alpha", "operator-own"]);
+  assert.equal(readFileSync(join(skills, "mission-alpha", "SKILL.md"), "utf8").includes("name: alpha"), true);
+  // No standing block was carried, so none is claimed.
+  assert.equal(handle.standingInstructionsMechanism, undefined);
+  assert.equal(existsSync(join(overlay, ".gemini", "GEMINI.md")), false);
+});
+
 test("an overlay that cannot be written sends the caller's prose instead, and says so", async () => {
   // A state home that is a FILE: nothing can be created under it.
   const blocked = join(tempDir("gemini-sdk-standing-blocked-"), "not-a-dir");
@@ -355,6 +382,29 @@ test("an overlay that cannot be written sends the caller's prose instead, and sa
   const prompt = server.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
   assert.equal(prompt.prompt[0]!.text, "Always run the linter.\n\nfix the flaky test");
   assert.equal(handle.standingInstructionsMechanism, "prompt-prefix");
+});
+
+test("a session skill folder whose private home cannot be written fails the launch, standing instructions or not", async () => {
+  // The caller counted the folder as delivered (required skills included), so starting without
+  // it would hand the agent none of them. No Gemini process starts.
+  const blocked = join(tempDir("gemini-sdk-skills-blocked-"), "not-a-dir");
+  writeFileSync(blocked, "");
+  const folder = tempDir("gemini-sdk-skills-folder-");
+  for (const standing of ["", "Always run the linter."]) {
+    let connected = false;
+    await assert.rejects(
+      geminiSdkSpec({
+        connect: async () => { connected = true; return new FakeAcp(replies()); },
+      }).launch({
+        cwd: "/work/repo", stateHome: blocked, prompt: "fix the flaky test", model: null, effort: null,
+        permissionMode: null, mcp: null, extraDirs: [], sessionSkillsDir: folder,
+        standingInstructions: standing, standingInstructionsPrompt: standing ? `${standing}\n\nfix the flaky test` : "",
+        resume: null,
+      }),
+      /private home could not be written, so this session's skill folder cannot reach it/,
+    );
+    assert.equal(connected, false, `no Gemini process starts (standing: ${JSON.stringify(standing)})`);
+  }
 });
 
 test("a launch whose intent Gemini refused fails, redacted, with the sign-in remedy, and reaps the child", async () => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HeardRow } from "../src/web/components/RecentlyHeard.tsx";
+import { HeardRow, trimSelectedWords } from "../src/web/components/RecentlyHeard.tsx";
 import { before, test } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { RecentlyHeard, VoiceRouter } from "../src/server/voice/router.ts";
@@ -253,4 +253,12 @@ test("Recently heard links a resend command to its source and the source to its 
     "resend-in-flight": "still on its way", "resend-duplicate": "already resent", "resend-stop": "a stop is not resent",
     "resend-two-parts": "two unsent parts", "resend-no-recipient": "no such recipient" };
   for (const [rule, label] of Object.entries(labels)) assert.match(table({ ...command, rule, resendOf: undefined, outcome: "cancelled" }), new RegExp(label), rule);
+});
+
+test("Fix a word keeps the spelling marks of a selection and drops the marks around it", () => {
+  assert.equal(trimSelectedWords(" C++, "), "C++");
+  assert.equal(trimSelectedWords("(C#)."), "C#");
+  assert.equal(trimSelectedWords("“cube   a net\nease”,"), "cube a net ease");
+  assert.equal(trimSelectedWords("AT&T!"), "AT&T");
+  assert.equal(trimSelectedWords("..."), "");
 });

@@ -1,3 +1,4 @@
+import { isIntentProposalReview } from "@shared/intent.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
 import { activePaneDialog, dialogMarker } from "@shared/session.ts";
 import { canMessage } from "@shared/pane.ts";
@@ -127,7 +128,9 @@ export function withOfferedOptions(review: ReviewItem): string {
  * escalation is the one outcome that costs a human's attention.
  */
 export function classifyPending(s: Session, reviews: ReviewItem[]): Pending {
-  const pend = reviews.filter((r) => r.sessionId === s.id && r.status === "pending");
+  // An intent card is the operator's to answer, never Foreman's, and its session keeps working
+  // (docs/plans/editable-intent): it is not a question this session is stopped on.
+  const pend = reviews.filter((r) => r.sessionId === s.id && r.status === "pending" && !isIntentProposalReview(r));
   const inputReview = pend.find((r) => r.kind === "input");
   if (inputReview) {
     return {

@@ -1,4 +1,4 @@
-import type { TourId } from "./contracts.ts";
+import type { GuidedTourId } from "./contracts.ts";
 
 /**
  * How long a registered owner lives.
@@ -138,7 +138,7 @@ export const TOUR_TARGET_NAMESPACES = {
     "drawer": "page",
     "drawer-pin": "page",
   },
-} as const satisfies Record<TourId, Readonly<Record<string, TourTargetScope>>>;
+} as const satisfies Record<GuidedTourId, Readonly<Record<string, TourTargetScope>>>;
 
 type Namespaces = typeof TOUR_TARGET_NAMESPACES;
 
@@ -177,9 +177,9 @@ export function tourTargetScope(id: string): TourTargetScope | null {
 }
 
 /** The tour that owns a namespaced target id. */
-export function tourTargetOwner(id: string): TourId | null {
+export function tourTargetOwner(id: string): GuidedTourId | null {
   const tour = id.slice(0, id.indexOf(":"));
-  return tour in TOUR_TARGET_NAMESPACES ? (tour as TourId) : null;
+  return tour in TOUR_TARGET_NAMESPACES ? (tour as GuidedTourId) : null;
 }
 
 export interface TourTargetRegistry {

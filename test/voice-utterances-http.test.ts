@@ -1,5 +1,6 @@
 import { deferred } from "./helpers/deferred.ts";
-import { VOICE_HELLO_LAPSE_MS, VOICE_SHELL_REPORT_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION } from "../src/shared/voice.ts";
+import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_SHELL_REPORT_LAPSE_MS,
+  VOICE_LISTENER_PROTOCOL_VERSION } from "../src/shared/voice.ts";
 import type { HeardEntry } from "../src/shared/voice-routing.ts";
 import assert from "node:assert/strict";
 import { beforeEach, test, type TestContext } from "node:test";
@@ -1622,6 +1623,59 @@ async function directHoldSubmitter() {
     })).json();
   };
 }
+
+// The native listener drops a refused direct hold and never posts it again. Before this, a hold the
+// dashboard could not confirm a dictation field for vanished: no row, no notice, no log line.
+test("a direct hold refused because dictation focus is unconfirmed is kept in Recently heard as not sent", async t => {
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: unknown) => { logged.push(String(line)); });
+  const { openCards } = registry.voiceRouter!;
+  for (const id of ["first", "second"]) t.after(openCards.connect(id, true));
+  const publish = registry.emitQuestionEvent.bind(registry);
+  // Two dashboards each report a focused field: neither can be typed into.
+  t.mock.method(registry, "emitQuestionEvent", (event: Parameters<typeof publish>[0]) => {
+    if (event.type === "voice_dictation_probe") openCards.acknowledgeDictation(event.windowId, event.sequence, randomUUID());
+    else publish(event);
+  });
+  const hold = await directHoldSubmitter();
+  assert.deepEqual(await (await hold())("focus-lost"), { accepted: false });
+  const row = (await readHeard()).find(entry => entry.id === "focus-lost");
+  assert.ok(row, "the hold is in Recently heard");
+  assert.equal(row.rule, "not-sent");
+  assert.equal(row.text, "Will wait");
+  assert.match(row.detail ?? "", /^Not sent: Mission Control could not confirm which field to type this into\./u);
+  assert.ok(logged.some(line => line.startsWith("[voice] declined a push-to-talk utterance stage=focus-unconfirmed local=true ")));
+  assert.ok(!logged.join("\n").includes("Will wait"), "the log has no words");
+  assert.deepEqual(queued("Will"), []);
+});
+
+test("a dedicated hold the daemon stops authorizing says Not listening, then Not sent at key-up", async t => {
+  t.mock.method(console, "warn", () => {});
+  await directHoldSubmitter();
+  const session = voiceStateStore.state().pushToTalkSession;
+  const report = (fields: Record<string, unknown>) => post("/voice/shell-report", { registeredHotkey: "cmd+ctrl+alt+v",
+    capabilities: { hotkey: { available: true } }, pushToTalkSession: session, reportedAtHostUs: voiceHostTimeUs(), ...fields }, token);
+  const press = voiceHostTimeUs();
+  await report({ pushToTalk: true, pushToTalkPressedAtHostUs: press });
+  assert.equal(voiceStateStore.state().mode, "push-to-talk");
+  assert.equal(voiceStateStore.state().pushToTalkBlocked, undefined);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // A grant-binding change mid-hold: the listener closes this hold's microphone.
+  const config = await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ inputDevice: "system-default" }) });
+  assert.equal(config.status, 200);
+  assert.equal(voiceStateStore.state().pushToTalkBlocked, "grant");
+  const before = (await readHeard()).length;
+  await report({ pushToTalk: false, pushToTalkReleasedAtHostUs: voiceHostTimeUs() });
+  assert.equal(voiceStateStore.state().pushToTalkBlocked, undefined);
+  assert.equal((await readHeard()).length, before, "the listener gets the grace to report the hold itself");
+  t.mock.timers.tick(VOICE_HOLD_NOT_SENT_GRACE_MS);
+  const heard = await readHeard();
+  // Newest first.
+  assert.deepEqual(heard.slice(0, heard.length - before).map(row => [row.rule, row.detail]),
+    [["not-sent", VOICE_HOLD_BLOCK_TEXT.grant.notSent]]);
+  assert.equal(cards.at(-1)?.reason, "not-sent");
+});
 
 test("a capacity-refused direct hold can retry its ID once when a card slot opens", async () => {
   const hold = await directHoldSubmitter();

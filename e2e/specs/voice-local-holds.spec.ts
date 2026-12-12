@@ -1,11 +1,10 @@
-import type { Page } from "@playwright/test";
 import type { HeardEntry } from "../../src/shared/voice-routing.ts";
-import { REPORTED_SIDEKICK_MESSAGES, REPORTED_SIDEKICK_NAME_ONLY, reportedText } from "../../test/fixtures/voice-prefix-corpus.ts";
-import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { FILLER_ONLY_HOLDS, REPORTED_SIDEKICK_MESSAGES, REPORTED_SIDEKICK_NAME_ONLY, reportedText } from "../../test/fixtures/voice-prefix-corpus.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
+import { captureCard, holdToTalk, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { beListener, beVoiceShortcut, enableVoice, listenerDirective, say, submitDirectHold } from "../fixtures/voice.ts";
+import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
 test("Push-to-talk arms the desktop listener by default and honors an explicit opt-out", async ({ daemon, dashboard: page }) => {
   await enableVoice(daemon);
@@ -60,24 +59,6 @@ test("a missing direct hold acknowledgement explains the failed delivery and pre
   }
 });
 
-/** Push-to-talk with the address window on, a fixture listener and its shortcut armed for direct holds. */
-async function holdToTalk(page: Page, daemon: DaemonHandle) {
-  await setupCards(page, daemon);
-  expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: {
-    kind: "flag", id: "voice-prefix-recovery", enabled: true,
-  } })).ok()).toBe(true);
-  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } })).ok()).toBe(true);
-  const listener = await beListener(daemon, { backend: "fluidaudio", version: "4.3" });
-  const { state } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();
-  const shortcut = await beVoiceShortcut(daemon, state);
-  const hold = async (text: string) => {
-    const { localHold } = await listenerDirective(daemon);
-    expect(localHold).toBeDefined();
-    await submitDirectHold(daemon, localHold!.grant, text);
-  };
-  return { hold, stop: () => { shortcut.stop(); listener.stop(); } };
-}
-
 test("a push-to-talk hold with no call sign asks who it is for, or shows a not-sent notice, and never drops the words", async ({ daemon, dashboard: page }) => {
   const { hold, stop } = await holdToTalk(page, daemon);
   try {
@@ -85,6 +66,8 @@ test("a push-to-talk hold with no call sign asks who it is for, or shows a not-s
     await hold(text);
     const notice = page.getByRole("status").filter({ hasText: "Not sent. No recipients are running." });
     await expect(notice).toContainText(text);
+    // The notice only reports a status, so it is one Dismiss button; its words stay selectable.
+    await expect(notice.getByRole("button", { name: "Dismiss: Not sent. No recipients are running." })).toHaveCount(1);
     await captureCard(notice, "unaddressed-hold-not-sent");
 
     await runningAgent(page, daemon, "Steve");
@@ -114,6 +97,39 @@ test("a push-to-talk hold with no call sign asks who it is for, or shows a not-s
     expect(entries.filter(entry => entry.text === text).map(entry => [entry.rule, entry.outcome, entry.detail]))
       .toEqual([["unaddressed-hold", "cancelled", "Not sent. The voice cards are full."], ["unaddressed-hold", "cancelled", "picked"],
         ["unaddressed-hold", "cancelled", "Not sent. No recipients are running."]]);
+  } finally {
+    stop();
+  }
+});
+
+test("a push-to-talk hold of only one or two fillers is ignored like Always-on, and a hold with a real word still asks", async ({ daemon, dashboard: page }) => {
+  await runningAgent(page, daemon, "Steve");
+  const { hold, stop } = await holdToTalk(page, daemon);
+  try {
+    for (const text of FILLER_ONLY_HOLDS) await hold(text);
+    // A later hold with a real word still asks, so the fillers above were routed, not lost in flight.
+    const words = "Check the build.";
+    await hold(words);
+    const picker = page.getByRole("status").filter({ hasText: "Who is this for?" });
+    await expect(picker).toContainText(words);
+    await expect(picker).toHaveCount(1);
+    await expect(page.getByRole("status").filter({ hasText: "Not sent." })).toHaveCount(0);
+    expect(withDaemonDb(daemon, db => db.prepare("SELECT count(*) AS n FROM session_spoken_turns").get()?.n)).toBe(0);
+    await picker.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(picker).toHaveCount(0);
+
+    const { entries } = await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json() as { entries: HeardEntry[] };
+    expect(FILLER_ONLY_HOLDS.map(text => entries.filter(entry => entry.text === text).map(entry => [entry.rule, entry.outcome])))
+      .toEqual(FILLER_ONLY_HOLDS.map(() => [["no-name", "ignored"]]));
+    await openVoiceTab(page, "Recently heard", daemon.baseURL);
+    const history = page.getByRole("region", { name: "Recently heard" });
+    for (const text of FILLER_ONLY_HOLDS) {
+      const row = history.getByRole("row").filter({ has: page.getByText(text, { exact: true }) });
+      await expect(row).toHaveCount(1);
+      await expect(row).toContainText("no opening name");
+      await expect(row).toContainText("Not routed");
+    }
+    await captureCard(history, "filler-only-holds-ignored");
   } finally {
     stop();
   }

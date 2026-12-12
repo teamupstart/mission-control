@@ -31,13 +31,14 @@ export const VOICE_SETTINGS_TABS = [
       "voice/key-openai",
       "voice/key-jev",
       "voice/roster",
+      "voice/custom-words",
     ],
   },
   {
     id: "replies",
     label: "Spoken replies",
     hint: "The voice that speaks questions aloud, and answering forms by voice",
-    anchors: ["voice/spoken-replies", "voice/focus-spoken", "voice/inbox-announcements", "voice/plan-forms"],
+    anchors: ["voice/spoken-replies", "voice/focus-spoken", "voice/hold-during-calls", "voice/answer-length", "voice/inbox-announcements", "voice/replies-in-inbox", "voice/plan-forms"],
   },
   {
     id: "screen",

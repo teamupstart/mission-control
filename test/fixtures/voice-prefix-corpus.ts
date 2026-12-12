@@ -313,10 +313,16 @@ export const REPORTED_SIDEKICK_MESSAGES = [
 ] as const;
 /** The same list's call sign with nothing after it. */
 export const REPORTED_SIDEKICK_NAME_ONLY = { heardAt: "21:05:03", text: "Mm. Sidekick.", prefix: "Mm. " } as const;
-/** The same list's lone noise words, correctly ignored then and still ignored in Always-on. */
+/** The same list's lone noise words, correctly ignored then and ignored in Always-on and push-to-talk alike. */
 export const REPORTED_NOISE_WORDS = [
   { heardAt: "16:37:09", text: "Yeah." }, { heardAt: "16:39:34", text: "Okay." }, { heardAt: "21:05:07", text: "Mm." }, { heardAt: "21:08:14", text: "So" },
 ] as const;
+
+/**
+ * Push-to-talk holds whose whole transcript is one or two known fillers or openers (operator report,
+ * 2026-12-08): nothing to route, so no "Who is this for?" card, as the same words in Always-on.
+ */
+export const FILLER_ONLY_HOLDS = ["Um", "Hmm, uh", "Uh, um.", "Hmm.", "Mm-hmm.", "Uh-huh?", "Umm..."] as const;
 
 export function reportedText(utterance: (typeof REPORTED_SIDEKICK_MESSAGES)[number]): string {
   return utterance.prefix + utterance.name + ", " + utterance.message;

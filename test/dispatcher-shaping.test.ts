@@ -290,6 +290,7 @@ test("with the flag off, and with no shaper, turn one and argv are byte-identica
     if (agent === "codex") {
       assert.match(none.prompt, /Schedule the first check near the expected finish/);
       assert.match(none.prompt, /back off between checks/);
+      assert.match(none.prompt, /Always call `report_awaiting` before you wait on background work/);
     }
     // Normalized for what every launch mints afresh: Pi's session id, the disposable state
     // home and the per-worktree credential path.

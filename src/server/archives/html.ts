@@ -1,5 +1,6 @@
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { ARCHIVE_TEXT_LIMITS } from "@shared/archives.ts";
+import { checkoutFragmentHref } from "@shared/checkout-links.ts";
 
 /**
  * Static-HTML validation and visible-text extraction for an archived report page.
@@ -109,6 +110,8 @@ const HTML_WHITESPACE = new Set(["\t", "\n", "\f", "\r", " "]);
 
 /** A scheme, per RFC 3986, is what turns a reference into somewhere else entirely. */
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+/** A checkout root file at a line (`README.md:12`), which `SCHEME_RE` alone would take for a URL. */
+const ROOT_LOCATION_RE = /^[^/:?#]+:\d+(?::\d+)?(?:[?#]|$)/;
 
 /** Bounded inline images: big enough for a chart, small enough not to be a payload. */
 const MAX_DATA_URL_CHARS = 4 * 1024 * 1024;
@@ -414,6 +417,83 @@ export function unlinkMissingCompanions(
   }
   parts.push(html.slice(cursor));
   return { html: parts.join(""), unlinked: [...unlinked].sort() };
+}
+
+/**
+ * `html` with every `<a href>` that names a file outside `targets` rewritten to the
+ * `#checkout:<path>` fragment form, and the paths it rewrote.
+ *
+ * A managed plan saves only its own bundle files as relative links, because its page is
+ * archived byte for byte and an archive re-checks its page against the files it holds. A plan
+ * still has to point at files in its checkout - a mock-up under `docs/mockups/` above all - and
+ * an agent writes those as plain links. This keeps the plain link working and the archive valid:
+ * the link is stored as a fragment, which both checks accept and the plan reader opens as a
+ * checkout file (`checkoutFragmentPath` in the dashboard). In an archive it is a dead anchor.
+ *
+ * Only a clickable `<a href>` whose whole value is one relative reference staying inside the
+ * plan's directory is rewritten, without its query or fragment, and only when `checkoutFileExists`
+ * says the checkout holds that file (or, for `docs/x.md:12`, the file before the `:line`). Anything
+ * else is taken for a misspelled bundle file or checkout path and still refused, so the typo is
+ * reported at save rather than becoming a link that opens nothing. Every other attribute, a link
+ * that climbs out (`../`), an absolute path and every scheme keep their bytes, so the validator
+ * still refuses what it refused before. Only the attribute's text changes, located by its source
+ * offsets as `unlinkMissingCompanions` does.
+ */
+export function checkoutLinksAsFragments(
+  html: string,
+  targets: ReadonlySet<string>,
+  checkoutFileExists: (path: string) => boolean = () => false,
+): { html: string; rewritten: string[] } {
+  let document: DefaultTreeAdapterTypes.Document;
+  try {
+    document = parse(html, { ...PARSER_OPTIONS, sourceCodeLocationInfo: true });
+  } catch {
+    return { html, rewritten: [] };
+  }
+  const exists = (path: string): boolean => {
+    if (checkoutFileExists(path)) return true;
+    const located = path.match(/^(.+?):\d+(?::\d+)?$/);
+    return Boolean(located && checkoutFileExists(located[1]!));
+  };
+  const spans: Array<{ start: number; end: number; replacement: string }> = [];
+  const rewritten = new Set<string>();
+  walk(document, (node) => {
+    if (!isElement(node)) return true;
+    const tag = node.tagName.toLowerCase();
+    for (const attr of node.attrs) {
+      const name = attributeName(attr);
+      if (!isClickableDestination(tag, name)) continue;
+      const value = attr.value.trim();
+      // `README.md:12` reads like a scheme but is a root file at a line; any other scheme is a URL.
+      if (!value || value.startsWith("#") || value.startsWith("//") || (SCHEME_RE.test(value) && !ROOT_LOCATION_RE.test(value))) continue;
+      const path = resolveInsideReport(value);
+      // The checkout answers whether this is a link to one of its files: a file that exists is
+      // linked, and anything else - a misspelled bundle name or checkout path - stays refused.
+      if (!path || targets.has(path) || !exists(path)) continue;
+      const location = node.sourceCodeLocation?.attrs?.[attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name]
+        ?? node.sourceCodeLocation?.attrs?.[attr.name];
+      if (!location) continue;
+      const source = html.slice(location.startOffset, location.endOffset);
+      const written = source.slice(0, source.indexOf("=") < 0 ? source.length : source.indexOf("=")).trimEnd();
+      const href = checkoutFragmentHref(path);
+      spans.push({
+        start: location.startOffset,
+        end: location.endOffset,
+        replacement: `${written}="${href.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`,
+      });
+      rewritten.add(path);
+    }
+    return true;
+  });
+  if (spans.length === 0) return { html, rewritten: [] };
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    parts.push(html.slice(cursor, span.start), span.replacement);
+    cursor = span.end;
+  }
+  parts.push(html.slice(cursor));
+  return { html: parts.join(""), rewritten: [...rewritten].sort() };
 }
 
 // ---------------------------------------------------------------------------

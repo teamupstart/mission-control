@@ -40,9 +40,11 @@ test("close stops the relaunched agent and the servers it started, not just the 
   const inner = join(dir, "inner.mjs");
   writeFileSync(inner, `
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 const server = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-writeFileSync(process.env.PIDS, JSON.stringify({ entry: process.ppid, inner: process.pid, server: server.pid }));
+// Written whole and then renamed into place, so the test never reads a file still being written.
+writeFileSync(process.env.PIDS + ".partial", JSON.stringify({ entry: process.ppid, inner: process.pid, server: server.pid }));
+renameSync(process.env.PIDS + ".partial", process.env.PIDS);
 process.stdin.resume();
 setInterval(() => {}, 1000);
 `);
@@ -60,11 +62,18 @@ child.on("exit", (code) => process.exit(code ?? 0));
     await transport.close().catch(() => {});
     if (started) forceStop([started.inner, started.server], started.entry);
   });
-  for (let i = 0; i < 100 && !existsSync(pids); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  // Deadlines, not attempt counts: a loaded machine can take seconds to start three processes or
+  // to reap them, and each loop ends as soon as its condition holds.
+  const until = async (done: () => boolean, ms: number): Promise<void> => {
+    const deadline = Date.now() + ms;
+    while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  await until(() => existsSync(pids), 30_000);
   started = JSON.parse(readFileSync(pids, "utf8")) as { entry: number; inner: number; server: number };
   assert.ok(alive(started.inner) && alive(started.server));
   await transport.close();
-  for (let i = 0; i < 60 && (alive(started.inner) || alive(started.server)); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  const stopped = started;
+  await until(() => !alive(stopped.inner) && !alive(stopped.server), 30_000);
   assert.equal(alive(started.inner), false, "the relaunched agent is stopped");
   assert.equal(alive(started.server), false, "and so is the server it started");
 });

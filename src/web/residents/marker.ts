@@ -8,6 +8,8 @@ import {
   type ResidentRunSummary,
 } from "@shared/residents.ts";
 import { quotedReferenceName, normalizeSpokenName } from "@shared/voice-names.ts";
+import { withoutSystemResidents } from "@shared/residents.ts";
+import { activeReferenceName } from "@shared/voice-practice-names.ts";
 import type { Session, Task } from "@shared/types.ts";
 
 /**
@@ -47,6 +49,8 @@ export interface ResidentSessionMark extends ResidentChipMark {
   changedTo: number | null;
   /** The pinned revision's Control other sessions: whether this run asks for session control. */
   controlOtherSessions: boolean;
+  /** What its fallback chip says, when the run is on its fallback. Absent or null on its primary. */
+  fallback?: ResidentRunSummary["fallback"];
 }
 
 /**
@@ -95,7 +99,8 @@ export function residentMarksBySession(
 ): ReadonlyMap<string, ResidentSessionMark> {
   const out = new Map<string, ResidentSessionMark>();
   if (runs.length === 0) return out;
-  const runByTask = new Map(runs.map((run) => [run.taskId, run]));
+  // A system resident (Copilot) has no marker: it is drawn only on the Residents page.
+  const runByTask = new Map(withoutSystemResidents(runs).map((run) => [run.taskId, run]));
   const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
   const firstByTitle = new Map<string, ResidentSessionMark>();
   for (const session of sessions) {
@@ -181,7 +186,7 @@ export function residentSessionMark(
   listening = false,
 ): ResidentSessionMark {
   const marker = residentMarker(run.settings);
-  const referenceName = (profile ?? run).settings.identity.referenceName?.trim();
+  const referenceName = activeReferenceName((profile ?? run).settings.identity.referenceName);
   return {
     ...(listening && referenceName ? { listeningTitle: quotedReferenceName(referenceName) } : {}),
     runId: run.id,
@@ -194,6 +199,7 @@ export function residentSessionMark(
     revision: run.profileRevision,
     changedTo: profile && profile.revision > run.profileRevision ? profile.revision : null,
     controlOtherSessions: run.settings.authority.controlOtherSessions,
+    fallback: run.fallback,
   };
 }
 

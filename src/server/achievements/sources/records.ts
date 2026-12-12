@@ -4,15 +4,17 @@
 // ships, and one whose query fails never holds back the others. The same query (in
 // `record-queries.ts`) serves the backfill and every live re-read. A source re-reads its records
 // after the registry event that accompanies the write it counts, or, for a write that raises no
-// event (a voice delivery, a YOLO merge, a merge stamp), after that write notes achievement
-// activity. Once its achievement is unlocked a source reads nothing more.
+// event (a voice delivery, a spoken message's answer, a YOLO merge, a merge stamp), after that
+// write notes achievement activity. Once its achievement is unlocked a source reads nothing more.
 
 import type { DatabaseSync } from "node:sqlite";
 import type { ServerEvent } from "@shared/types.ts";
 import { unlockedKeys } from "../store.ts";
 import type { AchievementSource, AchievementSourceReading } from "../tracker.ts";
 import {
+  allStationsAnswered,
   authoredWorkflowRan,
+  crossRepositoryShipped,
   ensembleCompleted,
   OPERATOR_REPORT_READS,
   operatorAnswered,
@@ -76,6 +78,9 @@ const RECORD_ACHIEVEMENTS: readonly RecordAchievement[] = [
   },
   // A voice delivery raises no event: `settleDeliveredPendingTurn` notes activity.
   { key: "speak-up", earned: spokenMessageDelivered, triggers: never },
+  // Neither a voice delivery nor the stamp of its answer (`settleFinal` in
+  // `voice/direct-answer-records.ts`) raises an event; both note activity.
+  { key: "all-stations", earned: allStationsAnswered, triggers: never },
   {
     key: "workflow-author",
     earned: authoredWorkflowRan,
@@ -107,6 +112,12 @@ const RECORD_ACHIEVEMENTS: readonly RecordAchievement[] = [
     triggers: (event) => event.type === "review_upsert" && event.review.kind === "plan-decisions" && event.review.status === "answered",
   },
   { key: "stack-landed", earned: stackLanded, triggers: never },
+  // Merge stamps note activity; a task reaching done after its merges is read again too.
+  {
+    key: "cross-repository-ship",
+    earned: crossRepositoryShipped,
+    triggers: (event) => event.type === "task_upsert" && event.task.status === "done",
+  },
   { key: "plan-to-production", earned: phasedPlanShipped, triggers: never },
 ];
 

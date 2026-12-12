@@ -66,8 +66,13 @@ export function tourOpened(tourId: string): void {
   heartbeat = setInterval(() => { if (active === run) send(run, "started"); }, ACHIEVEMENT_TOUR_HEARTBEAT_MS);
 }
 
-/** This dashboard's tour ended: `finished` on its last step, `exited` any other way. */
-export function tourClosed(state: Exclude<AchievementTourState, "started">): void {
+/**
+ * This dashboard's tour ended: `finished` on its last step, `exited` any other way. With `tourId`,
+ * only a run of that tour ends: a page that cleans up after another tour has already opened (voice
+ * practice, left for a tour started from the palette) must not close the newer one.
+ */
+export function tourClosed(state: Exclude<AchievementTourState, "started">, tourId?: string): void {
+  if (tourId !== undefined && active?.tourId !== tourId) return;
   const run = active;
   active = null;
   stopHeartbeat();

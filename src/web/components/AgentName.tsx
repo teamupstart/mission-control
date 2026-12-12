@@ -91,6 +91,7 @@ export function InboxActionButton({
   disabled = false,
   cardOpen = false,
   dialogDefault = false,
+  id,
   ariaLabel,
   ariaExpanded,
   ariaControls,
@@ -108,6 +109,11 @@ export function InboxActionButton({
   cardOpen?: boolean;
   /** Let the enclosing dialog activate this button with Cmd+Enter or Ctrl+Enter. */
   dialogDefault?: boolean;
+  /**
+   * The button's element id, so a field can name it as the button its own Cmd+Enter presses
+   * (`data-dialog-default-button`, `lib/dialog-default.ts`).
+   */
+  id?: string;
   ariaLabel?: string;
   /** For a control that shows and hides something: whether it is shown now. */
   ariaExpanded?: boolean;
@@ -119,6 +125,7 @@ export function InboxActionButton({
       <Tooltip label={tooltip}>
         <button
           type="button"
+          id={id}
           className={className}
           disabled={disabled}
           aria-label={ariaLabel}

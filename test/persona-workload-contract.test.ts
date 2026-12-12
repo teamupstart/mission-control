@@ -221,7 +221,7 @@ test("both resolved providers get one isolated launch, safe audit replay and one
         }),
       );
       return { verdict: pass, usage: { input_tokens: 1, output_tokens: 1 } };
-    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, undefined, {
       env: {}, readClaudeLogin: async () => '{"claudeAiOauth":{"accessToken":"access"}}',
       readCodexLogin: async () => '{"tokens":{"access_token":"access","id_token":"id","account_id":"account","refresh_token":"private"}}',
     }) });
@@ -518,6 +518,19 @@ test("a newer Claude build with the exact repository inventory runs the review",
   const output = await fixture.run();
   assert.deepEqual(output.verdict, pass);
   assert.deepEqual(await fixture.launches(), ["version", "session", "init"]);
+});
+
+// SDK 0.3.333 made stdin delivery the default, which only Claude Code 2.1.326 and newer read.
+test("Claude hands the repository server over --mcp-config, which every accepted build reads", async (t) => {
+  const fixture = await capabilityFixture(t, "claude", {
+    version: "2.1.319 (Claude Code)",
+    tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput"],
+  });
+  await fixture.run();
+  const argv = JSON.parse(await readFile(join(fixture.launch.cwd, "session-argv.json"), "utf8")) as string[];
+  const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
+  assert.deepEqual(Object.keys(config.mcpServers), ["repository"]);
+  assert.equal(config.mcpServers.repository.command, fixture.launch.mcp.command);
 });
 
 test("Codex refuses an extra enabled MCP server before starting a review session", async (t) => {
@@ -821,7 +834,7 @@ for (const provider of ["claude", "codex"] as const) {
   test(`an absent ${provider} login blocks credential preflight before repository materialization`, async () => {
     const lookups: string[] = [];
     const f = executor(async () => assert.fail("provider launched"), {
-      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, undefined, {
         env: {},
         readClaudeLogin: async () => { lookups.push("claude"); return null; },
         readCodexLogin: async () => { lookups.push("codex"); throw new Error("No login file"); },

@@ -162,9 +162,15 @@ if (recordDir) {
       listedEnvironmentMatches: process.env.E2E_LISTED_TOKEN === "synthetic-profile-credential",
       unlistedEnvironmentAbsent: process.env.E2E_UNLISTED_TOKEN === undefined,
       workUnitId: process.env.WORK_UNIT_ID ?? null,
+      // The home it was started with: a session-scoped skills launch names its private one.
+      codexHome: process.env.CODEX_HOME ?? null,
+      codexSqliteHome: process.env.CODEX_SQLITE_HOME ?? null,
     }, null, 2),
   );
 }
+
+/** Set once this app-server has opened a thread, so a later call can say what preceded it. */
+let threadOpened = false;
 
 function recordResumePhase(phase) {
   if (!recordDir) return;
@@ -198,27 +204,37 @@ const CATALOG_ROWS = [
   ["gpt-5.4", "GPT-5.4", "Strong model for everyday coding.", false],
   ["gpt-5.4-mini", "GPT-5.4-Mini", "Small, fast, and cost-efficient model.", false],
   ["gpt-5.6-e2e-hidden", "GPT-5.6 Hidden", "Never offered in a picker.", true],
-].map(([id, displayName, description, hidden]) => ({
-  id,
-  model: id,
-  upgrade: null,
-  upgradeInfo: null,
-  availabilityNux: null,
-  displayName,
-  description,
-  hidden,
-  supportedReasoningEfforts: [
-    { reasoningEffort: "low", description: "Fast responses with lighter reasoning" },
-    { reasoningEffort: "medium", description: "Balances speed and reasoning depth" },
-  ],
-  defaultReasoningEffort: "medium",
-  inputModalities: ["text", "image"],
-  supportsPersonality: false,
-  additionalSpeedTiers: [],
-  serviceTiers: [],
-  defaultServiceTier: null,
-  isDefault: id === "gpt-6-astra",
-}));
+];
+
+function catalogRow([id, displayName, description, hidden]) {
+  return {
+    id,
+    model: id,
+    upgrade: null,
+    upgradeInfo: null,
+    availabilityNux: null,
+    displayName,
+    description,
+    hidden,
+    supportedReasoningEfforts: [
+      { reasoningEffort: "low", description: "Fast responses with lighter reasoning" },
+      { reasoningEffort: "medium", description: "Balances speed and reasoning depth" },
+    ],
+    defaultReasoningEffort: "medium",
+    inputModalities: ["text", "image"],
+    supportsPersonality: false,
+    additionalSpeedTiers: [],
+    serviceTiers: [],
+    defaultServiceTier: null,
+    isDefault: id === "gpt-6-astra",
+  };
+}
+
+const NEW_SOL_ROWS = [
+  ["gpt-6.10-sol", "GPT-6.10 Sol", "Newest visible Sol.", false],
+  ["gpt-6.2-sol", "GPT-6.2 Sol", "Previous Sol.", false],
+  ["gpt-7-sol", "GPT-7 Sol", "Hidden successor.", true],
+];
 
 /**
  * Whether the next catalog probe succeeds, read per request from a control file.
@@ -943,11 +959,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // The catalog probe. It arrives on the same connection a session would use, so the
       // fake answers it here rather than refusing non-session argv the way the Pi fake can.
       recordCatalogProbe(params ?? null);
-      if (catalogMode() !== "success") {
+      const mode = catalogMode();
+      if (mode !== "success" && mode !== "new-sol") {
         respondError(id, -32000, "fake-codex: scripted catalog failure");
         return;
       }
-      respond(id, { data: CATALOG_ROWS, nextCursor: null });
+      const rows = mode === "new-sol" ? [...CATALOG_ROWS, ...NEW_SOL_ROWS] : CATALOG_ROWS;
+      respond(id, { data: rows.map(catalogRow), nextCursor: null });
       return;
     }
     case "config/read": {
@@ -1016,7 +1034,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       return;
     }
+    case "skills/extraRoots/set":
+      // A session's private skill folder, added as a skill root. Recorded with whether a thread
+      // was already open: the driver must add it before `thread/start` or `thread/resume`.
+      if (recordDir) {
+        writeFileSync(
+          join(recordDir, "codex", `skills-extra-roots-${Date.now()}-${process.pid}.json`),
+          JSON.stringify({ extraRoots: params?.extraRoots ?? null, threadOpened, codexHome: process.env.CODEX_HOME ?? null }, null, 2),
+        );
+      }
+      respond(id, {});
+      return;
     case "thread/start":
+      threadOpened = true;
       if (recordDir && configuredResidentMcp) {
         writeFileSync(join(recordDir, "codex", `resident-mcp-${process.pid}.json`), JSON.stringify(configuredResidentMcp));
       }
@@ -1038,6 +1068,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       return;
     case "thread/resume": {
+      threadOpened = true;
       recordResumePhase("started");
       const finishResume = () => {
         respond(id, {

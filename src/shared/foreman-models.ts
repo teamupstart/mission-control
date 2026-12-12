@@ -185,11 +185,12 @@ export function resolveForemanModel(
   cfg: ForemanModelConfig | null | undefined,
   env: Record<string, string | undefined> = {},
   runner: LlmRunnerId = "claude",
+  codexModels?: readonly string[],
 ): ResolvedForemanModel {
   const spec = FOREMAN_MODEL_SPECS[role];
   const tier = role === "review" || role === "verify" ? "deep" : role === "backlog" ? "balanced" : "cheap";
   const chosen = resolveModelChoice(
-    { ...spec, fallback: providerModelDefault(runner, tier) },
+    { ...spec, fallback: providerModelDefault(runner, tier, codexModels) },
     cfg?.[spec.configKey],
     env[spec.envVar],
   );
@@ -200,7 +201,7 @@ export function resolveForemanModel(
   // provider change moves this role's effective provider with no Foreman write at all, so
   // there is no patch to intercept and only resolution is left. Same helper as
   // `resolveLlmJobModel`, deliberately.
-  const guarded = guardProviderModel(runner, chosen.id, tier);
+  const guarded = guardProviderModel(runner, chosen.id, tier, codexModels);
   return {
     role,
     id: guarded.id,
@@ -222,9 +223,10 @@ export function resolveForemanModels(
    * role has overridden, and because several callers still legitimately have one answer.
    */
   runner: LlmRunnerId | ((role: ForemanModelRole) => LlmRunnerId) = "claude",
+  codexModels?: readonly string[],
 ): Record<ForemanModelRole, ResolvedForemanModel> {
   const runnerFor = typeof runner === "function" ? runner : (): LlmRunnerId => runner;
   return Object.fromEntries(
-    FOREMAN_MODEL_ROLES.map((role) => [role, resolveForemanModel(role, cfg, env, runnerFor(role))]),
+    FOREMAN_MODEL_ROLES.map((role) => [role, resolveForemanModel(role, cfg, env, runnerFor(role), codexModels)]),
   ) as Record<ForemanModelRole, ResolvedForemanModel>;
 }

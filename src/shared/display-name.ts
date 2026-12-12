@@ -7,6 +7,7 @@
 import { residentMarkerColor, type ResidentMarkerColorId, type ResidentRunSummary } from "./residents.ts";
 import type { Session } from "./types.ts";
 import { quotedReferenceName, taskKindTakesCallSign } from "./voice-names.ts";
+import { activeReferenceName } from "./voice-practice-names.ts";
 
 /**
  * What an agent might be called, highest rank first:
@@ -175,13 +176,64 @@ export function sessionDisplayNameInput(
     callSign: spokenNames ? sessionCallSign(session) : null,
     resident: run
       ? {
-          referenceName: spokenNames ? run.settings.identity.referenceName ?? null : null,
+          referenceName: spokenNames ? activeReferenceName(run.settings.identity.referenceName) : null,
           name: spokenNames ? run.currentProfileName ?? run.settings.identity.name : run.settings.identity.name,
           colorId: residentMarkerColor(run.settings.board.colorId),
         }
       : null,
     taskTitle: session.task?.title ?? null,
     sessionName: session.name,
+  };
+}
+
+/**
+ * What a Reply stores in place of its author's name when it has none (`voice-replies.ts`). It
+ * names nobody, so the resolver reads it as no name at all, like `AGENT_NAME_FALLBACK`.
+ */
+export const STORED_AUTHOR_NAME_FALLBACK = "Agent";
+
+/** An author as a Report or a Reply stores it at post time (`ReportAuthor`). */
+export interface StoredAuthorNames {
+  /** The voice-on and voice-off names at post time; older rows have only `name`. */
+  labels?: { spoken: string; fallback: string };
+  /** Present when the spoken label is a resident's reference name. */
+  referenceNameActive?: boolean;
+  name: string;
+  residentProfileId: string | null;
+}
+
+/**
+ * The resolver's input for an author a Report or a Reply stored, for when its session is gone.
+ *
+ * The stored names are the ones `sessionDisplayNameInput` gave at post time: `labels.fallback` is
+ * what ranks 2 to 5 resolved to, `labels.spoken` the call sign or reference name that outranked
+ * it. They go back in at the ranks they came from, so `agentNamePair` names a gone session by the
+ * same precedence as a live one. A resident's profile name ranks as a resident, in its board
+ * colour, while a run of that profile is known; otherwise it ranks as the session's name. A stored
+ * placeholder ("a session", or a Reply's "Agent") is no name, so the rule's own fallback answers.
+ * `spokenNames` is the `voice` flag, as for a live session.
+ */
+export function storedAuthorNameInput(
+  author: StoredAuthorNames,
+  runs: readonly (ResidentNameSource & { profileId?: string })[],
+  spokenNames = false,
+): AgentDisplayNameInput {
+  const stored = author.labels?.fallback ?? author.name;
+  const title = stored === AGENT_NAME_FALLBACK || stored === STORED_AUTHOR_NAME_FALLBACK ? null : present(stored);
+  const spoken = spokenNames ? present(author.labels?.spoken) : null;
+  const run = author.residentProfileId === null ? undefined : runs.find((candidate) => candidate.profileId === author.residentProfileId);
+  const resident = run && title
+    ? {
+        referenceName: author.referenceNameActive === undefined ? null : spoken,
+        name: title,
+        colorId: residentMarkerColor(run.settings.board.colorId),
+      }
+    : null;
+  return {
+    callSign: resident?.referenceName ? null : spoken,
+    resident,
+    taskTitle: null,
+    sessionName: resident ? null : title,
   };
 }
 

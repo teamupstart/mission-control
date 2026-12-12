@@ -477,6 +477,8 @@ export async function createRuntime(
         ...(options.appendSystemPrompt.length > 0
           ? { appendSystemPromptOverride: (base) => [...base, ...options.appendSystemPrompt] }
           : {}),
+        // Merged after Pi's own skill folders on every load, so a clear keeps them too.
+        ...(options.additionalSkillPaths?.length ? { additionalSkillPaths: [...options.additionalSkillPaths] } : {}),
       },
     });
     options.signal?.throwIfAborted();

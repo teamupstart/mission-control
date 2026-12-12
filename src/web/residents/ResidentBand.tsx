@@ -1,4 +1,6 @@
 import { ResidentLoopControls, ResidentLoopStatusLine } from "./ResidentLoopControls.tsx";
+import { ResidentModeChip } from "./ResidentModeChip.tsx";
+import { ResidentFallbackChip } from "./ResidentFallbackChip.tsx";
 import type { Session } from "@shared/types.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { ResidentChip } from "./ResidentChip.tsx";
@@ -37,6 +39,8 @@ export function ResidentBand({
       <ResidentChip mark={mark} title={residentMarkTitle(mark)} />
       <span className="resident-band-word">Resident</span>
       <span className="resident-band-name">{mark.name}</span>
+      {mark.loop?.settings && <ResidentModeChip loop={mark.loop.settings.loop} />}
+      <ResidentFallbackChip fallback={mark.fallback} />
       <span className="resident-band-fact">
         {mark.personaName ? `${mark.personaName} · ` : ""}revision {mark.revision}
         {mark.pin ? " · pinned" : ""}
@@ -50,7 +54,7 @@ export function ResidentBand({
       )}
       {mark.loop && <ResidentLoopStatusLine loop={mark.loop} session={session} />}
       <span className="resident-band-spacer" />
-      <ResidentLoopControls mark={mark} />
+      <ResidentLoopControls mark={mark} sessionId={session?.id ?? null} />
       {session && (mark.controlOtherSessions || session.sessionControlEnabled === true || session.sessionInspectionOnly === true) && (
         <ResidentControlStatus session={session} name={mark.name} />
       )}

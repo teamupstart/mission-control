@@ -47,7 +47,7 @@ function run(profileId: string, taskId: string, createdAt = 1): ResidentRunSumma
     id: `run-${taskId}`, profileId, profileRevision: 1, taskId, launchState: "launched", personaName: null,
     compaction: { betweenIterations: true, nativeBackstop: false },
     loopState: "waiting", iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null,
-    pauseReason: null, wakeReason: null, runRequestedAt: null,
+    pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallback: null,
     settings: profile(profileId, { name: "pinned" }).settings, createdAt,
   };
 }
@@ -475,6 +475,35 @@ test("a session frame that changes neither its liveness nor its task does not re
   assert.equal(reads, 0);
   assert.equal(changes.length, before);
   assert.equal(names.roster().length, 1);
+});
+
+test("only a practice agent is listed under a practice call sign: never ordinary work or a resident, in any state", async () => {
+  const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
+  const { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } = await import("../src/shared/voice-practice.ts");
+  const roster = (tasks: Task[], live: Session[] = [], profiles: ResidentProfile[] = []) => computeVoiceRoster({
+    profiles, runs: [], tasks, liveSessions: live, stoppedAt: (task) => task.completedAt ?? 0, now: HOUR,
+  }).roster.map((entry) => `${entry.name} ${entry.state}`);
+  // Ordinary work holding one from before the names were reserved, whatever its state.
+  assert.deepEqual(roster([
+    callSignTask("t-running", "Echo"),
+    callSignTask("t-hibernated", "nova", { status: "hibernated", sessionId: null }),
+    callSignTask("t-stopped", "Echo", { sessionId: "s-gone" }),
+    callSignTask("t-done", "Nova", { status: "done", completedAt: HOUR - 1, sessionId: null }),
+    callSignTask("t-otto", "Otto", { status: "done", completedAt: HOUR - 1, sessionId: null }),
+  ], [liveSession("s-running", "t-running")]), ["Otto not-running"], "an unreserved name keeps its usual rules");
+  // The practice agent is listed under its name, running or stopped for the resend step.
+  const practice = (id: string, role: "agent" | "absent", name: string, over: Partial<Task> = {}) => callSignTask(id, name, {
+    title: VOICE_PRACTICE_TITLES[role], intent: voicePracticeIntent(role, name), labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], kind: "chat", ...over,
+  });
+  assert.deepEqual(roster([practice("p-echo", "agent", "Echo"), practice("p-nova", "absent", "Nova", { status: "failed", sessionId: "s-old" }),
+    callSignTask("t-stopped", "Echo", { sessionId: "s-gone" })], [liveSession("s-echo", "p-echo")]), ["Echo running", "Nova not-running"]);
+  // A resident's reserved reference name gives way to its profile name; one named only by a
+  // reserved name is not listed.
+  assert.deepEqual(roster([], [], [
+    profile("p-ref", { name: "Release Captain", referenceName: "Echo" }),
+    profile("p-name", { name: "Nova" }),
+    profile("p-ok", { name: "Watcher", referenceName: "Scout" }),
+  ]), ["Release Captain not-running", "Scout not-running"]);
 });
 
 test("residents come first, then sessions, each by name", () => {

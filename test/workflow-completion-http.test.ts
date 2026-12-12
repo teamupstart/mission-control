@@ -5,6 +5,7 @@ import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { SessionIntentGuard } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const PROMPTED_INTENT: SessionIntentGuard = {
   objective: "Finish the prompted workflow",
@@ -248,7 +249,7 @@ test("completion HTTP claims server-owned identity once and atomically retires t
     maxRepairRounds: 2,
     now: 1,
   });
-  registry.upsertGoal("prompted", {
+  seedGoal(registry, "prompted", {
     prompt: "Finish the prompted workflow",
     text: "Finish the prompted workflow",
     objective: "Finish the prompted workflow",

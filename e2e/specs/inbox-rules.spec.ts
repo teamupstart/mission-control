@@ -370,8 +370,11 @@ test.describe("A Stuck row set aside", () => {
     await expect(row()).toHaveCount(0);
     expect(await markFigure(page, "to answer")).toBe(0);
 
-    // A second rule shows at once, and dismissing it leaves the first rule's in force.
+    // A second rule shows at once, and dismissing it leaves the first rule's in force. The
+    // dismissal above moved on to the report, so the new row is chosen from the list.
     served = [escalated(id, "escalated-1")];
+    await inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option", { name: /Foreman escalation unanswered/ })
+      .click({ timeout: 15_000 });
     await expect(row()).toContainText("Foreman escalated: Approve the migration?", { timeout: 15_000 });
     await row().getByRole("button", { name: `Dismiss ${title} from the inbox` }).click();
     await expect(row()).toHaveCount(0);

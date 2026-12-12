@@ -31,6 +31,17 @@ process exit, including crashes; orderly shutdown closes SQLite before releasing
 file and its metadata remain at the same path across restarts and upgrades and are not a state
 or database migration.
 
+The daemon's commits do not wait on the disk. `src/server/wal-checkpointer.ts` runs the writer at
+`synchronous=NORMAL`, so a commit only appends to the write-ahead log. A worker thread
+(`wal-checkpoint-worker.mjs`) makes PASSIVE checkpoint passes on its own connection and does the
+syncing. The writer's inline auto-checkpoint stays on only to bound the log's size. It is set to 64,000
+pages instead of 1,000, so an ordinary write burst ends long before it. It copies committed pages and writes
+no rows, so the daemon is still the only SQLite writer. A crash or kill of the process loses no
+commit. An OS crash or power loss can roll back commits since the last pass, which follows new
+writes within a second. If the worker cannot start or dies, the writer returns to SQLite's
+defaults and logs `[sqlite] checkpoint worker failed`. Orderly shutdown closes the worker's
+connection before the writer's.
+
 Electron requests shutdown over each owned utility's private message port and holds the shell
 open while Foreman and the daemon drain, bounded by the shared quit deadline. A utility timeout
 or failed message requests termination and awaits its exit; the overall deadline lets Electron
@@ -140,6 +151,8 @@ Restoring-session rows are not `Session` objects. They have no driver and partic
 Sitrep, notification, selection, action, workflow, Foreman, or automation path. The supervisor owns
 their transient lifetime, while `Registry.sessions` remains the sole real-session collection.
 
+After each discovery sweep attempt, the poller asynchronously reads the current branch once per distinct live SDK checkout path. A checkout has a ten-second read budget. On timeout the poller logs the path, keeps the session's last branch and continues. Later sweeps skip that path until its original read settles.
+
 Discovery's unseen-session loop applies only to `runtime === "terminal"`. A missing terminal process says nothing about an SDK session.
 
 Managed Pi may yield its SDK handle while startup awaits project trust or an extension's
@@ -221,7 +234,9 @@ have completed before absence can start a clock.
 The observer issues claims through `TaskManager`'s shared repository cleanup queue. The
 manager revalidates ownership, the claim, occupancy, Git registration, changed files and
 publication before calling the provider, and at the destructive boundary under the native
-slot lock where applicable. Git fallback removes without force and keeps local branches.
+slot lock where applicable. Git fallback moves ignored files to evidence under the cleanup
+reservation when the sweep is enabled, then requires a strict clean status. It removes without
+force and keeps local branches.
 Archives must settle before teardown. Explicit cleanup and check-lease release retain their
 existing ownership paths. See the [retention policy](../worktrees-and-checks.md#task-worktree-retention)
 and [configuration reference](../configuration.md#task-worktree-retention).

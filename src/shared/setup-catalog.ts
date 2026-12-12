@@ -51,6 +51,8 @@ export const SETUP_DEPENDENCY_IDS = [
   "factory-droid-key",
   "gemini-cli",
   "gemini-mcp-trust",
+  "agy-cli",
+  "agy-auth",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -747,6 +749,33 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       service: "gemini-mcp-trust",
       label: "Trust Mission Control in Gemini CLI",
       note: "Set trust to true on mcpServers.mission-control in ~/.gemini/settings.json, preserving other settings and a recovery copy. Restart Gemini CLI sessions to apply. Needs the MCP server registered in Gemini CLI; this offers Install Claude integrations when it is not.",
+    },
+  },
+  // Google's Antigravity CLI, where Mission Control's Gemini sessions are moving: Google
+  // refuses personal accounts in the Gemini CLI. Detection only for now, so both rows are
+  // optional - no session runs on `agy` yet.
+  "agy-cli": {
+    id: "agy-cli",
+    label: "Antigravity CLI",
+    family: "agents",
+    requirement: "optional",
+    flag: GEMINI_INTEGRATION_FLAG_ID,
+    enables: "Gemini sessions are moving to Google's Antigravity CLI (agy), which accepts a personal Google account. Mission Control reads its location and version; nothing runs on it yet.",
+    remedy: { kind: "link", url: "https://antigravity.google", label: "Get Antigravity" },
+  },
+  "agy-auth": {
+    id: "agy-auth",
+    label: "Antigravity CLI sign-in",
+    family: "agents",
+    requirement: "optional",
+    flag: GEMINI_INTEGRATION_FLAG_ID,
+    after: "agy-cli",
+    enables: "Checked with agy usage --json, which reads the account's quota and sends no prompt. No sign-in starts during detection.",
+    remedy: {
+      kind: "command",
+      purpose: "sign-in",
+      argv: ["agy", "acp", "--login"],
+      note: "Sign the Antigravity CLI in with your Google account in a terminal, then press Re-check.",
     },
   },
 };

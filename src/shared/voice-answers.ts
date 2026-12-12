@@ -27,7 +27,7 @@ export const OpenCardsSchema = z.object({
   dictationTarget: z.string().uuid().optional(),
   cards: z.array(z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("question"), sessionId: z.string().optional(), id: z.string().min(1), focused: z.boolean() }).strict(),
-    z.object({ kind: z.enum(["plan", "report", "stuck"]), id: z.string().min(1), focused: z.boolean(),
+    z.object({ kind: z.enum(["plan", "report", "stuck", "reply"]), id: z.string().min(1), focused: z.boolean(),
       sessionId: z.string(), agentKey: z.string().optional(), actions: z.array(z.enum(INBOX_ACTIONS.map(a => a.id))).max(INBOX_ACTIONS.length).optional() }).strict(),
   ])).max(512),
 }).strict();
@@ -69,7 +69,7 @@ export function planVoiceTarget(cards: DrawnVoiceCard[], address: Address) {
 export type VoiceInboxEvent = { address: Address } & (
   | ({ type: "voice_form_fill"; windowId: string; capturedAtMonotonicMs: number } & VoiceFormFill)
   | { type: "voice_form_submit"; reviewId: string; submitId: string; windowId: string }
-  | { type: "voice_inbox_action"; windowId: string; cardId: string; kind: "report" | "stuck"; action: InboxActionId; text: string; requestId: string });
+  | { type: "voice_inbox_action"; windowId: string; cardId: string; kind: "report" | "stuck" | "reply"; action: InboxActionId; text: string; requestId: string });
 
 export function ordinal(position: number): string {
   const suffix = position % 100 >= 11 && position % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][position % 10] ?? "th";

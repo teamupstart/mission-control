@@ -8,11 +8,15 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
 import { REPOSITORY_DEFAULT_BUDGETS } from "../src/shared/repository-access.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-inspector-deadline-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { WorkflowEngine } = await import("../src/server/workflows/engine.ts");
 const { LocalPersonaWorkloadExecutor } = await import("../src/server/workflows/persona-workload/executor.ts");

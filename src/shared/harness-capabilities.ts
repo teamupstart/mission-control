@@ -13,6 +13,7 @@ import type {
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { GEMINI_UNSUPPORTED_ACCOUNT_REMEDY } from "./gemini-sign-in.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
 
@@ -246,12 +247,91 @@ export interface SkillsSpec {
    */
   homeVariable?: string;
   /**
-   * The single directory name used when the daemon runs on an explicit home override. An
-   * isolated daemon has its own, usually empty, config and no business reconciling the
-   * real install's symlinks against it - see `claudeSkillsDir`, which records the data
-   * loss that rule exists to prevent.
+   * The single directory name used when the daemon runs on an explicit home override that is
+   * not the default state dir. An isolated daemon has its own, usually empty, config and no
+   * business reconciling the real install's symlinks against it - see `skillsDirFor`, which
+   * records the data loss that rule exists to prevent, and why an explicit home that IS the
+   * default state dir (the packaged app's) still reconciles the real directory.
    */
   isolatedDirName: string;
+}
+
+/**
+ * How one runtime receives a session skill bundle (`src/server/skills/session-bundle.ts`).
+ *
+ * `liveReload` says whether a running session on this runtime picks up a change to its bundle
+ * (by the harness's own watcher or `SkillsSpec.reloadCommand`). False means a toggle reaches
+ * that session at its next launch. The reload itself is still `SkillsSpec`'s; this only states
+ * whether the bundle's folder is one the reload re-reads.
+ */
+export type SessionSkillsDelivery =
+  | {
+      /** Launch argv naming the bundle root. Rendered on fresh launch and on resume. */
+      kind: "launch-args";
+      args: (root: string) => readonly string[];
+      liveReload: boolean;
+      /**
+       * A one-time trust record the harness needs before it loads a launch-named folder
+       * without asking, or null when it asks nothing. Named here, run by the daemon
+       * (`src/server/skills/delivery.ts`).
+       */
+      folderTrust: "claude-project-trust" | null;
+    }
+  | {
+      /**
+       * The embedded driver passes the bundle root through a launch option of its SDK: Claude's
+       * `additionalDirectories` (a folder whose `.claude/skills` loads), Pi's resource-loader
+       * `additionalSkillPaths` (a folder whose skills load).
+       */
+      kind: "sdk-option";
+      option: "additionalDirectories" | "additionalSkillPaths";
+      liveReload: boolean;
+    }
+  | {
+      /**
+       * The embedded driver hands its app-server the bundle's skills folder as an extra skill
+       * root (`skills/extraRoots/set`) after `initialize` and before it opens a thread.
+       */
+      kind: "app-server-roots";
+      liveReload: boolean;
+    }
+  | {
+      /**
+       * The launch runs from a private copy of the harness's home, whose skills folder is a real
+       * folder: a link to each of the operator's own entries plus the bundle's skills. `overlay`
+       * names the home (`src/server/skills/delivery.ts` resolves it). `codex-home` is the bundle
+       * root itself, linking back to every entry of the operator's Codex home and holding the
+       * copies in its skills folder; `gemini-cli-home` is refreshed by a skills change for every
+       * running session it can reach.
+       */
+      kind: "home-overlay";
+      overlay: "codex-home" | "gemini-cli-home";
+      liveReload: boolean;
+    };
+
+/**
+ * Per-session skill delivery: the enabled catalog skills copied into a private folder for one
+ * session, instead of (or, during the rollout, beside) the machine-wide links `SkillsSpec`
+ * describes. Behind the `session-scoped-skills` preview flag.
+ *
+ * Declared only when EVERY runtime in `runtimes` has a delivery, so "this harness gets
+ * session skills" is one answer per harness rather than per launch. Launchers read this slot;
+ * none of them compares agent names.
+ */
+export interface SessionSkillsSpec {
+  /** One delivery per runtime the harness has. */
+  delivery: Readonly<Partial<Record<SessionRuntime, SessionSkillsDelivery>>>;
+  /**
+   * The bundle's folder layout for this harness: `root` is the folder the session is pointed
+   * at, relative to the bundle; `skills` is where `mission-<id>/` copies sit, relative to `root`.
+   */
+  layout: { root: readonly string[]; skills: readonly string[] };
+  /**
+   * The harnesses whose machine-wide skills folder (their `SkillsSpec`) this harness also
+   * reads. The duplicate rule leaves a skill out of the bundle while one of our links for it
+   * exists in any of these folders, so nothing loads twice.
+   */
+  readsGlobalSkillsOf: readonly AgentType[];
 }
 
 /** Machine-wide file extension loader; directory resolution is shared with skills. */
@@ -629,6 +709,14 @@ interface HarnessCapabilitiesBase {
   sdkDriverStoppable: boolean;
   /** Measured resident maintenance layers. Claude native threshold failed the 2.1.310 probe. */
   residentCompaction: { betweenIterations: boolean; nativeBackstop: boolean } | null;
+  /**
+   * Whether an Agent SDK launch can be limited to a named list of the harness's own built-in
+   * tools (shell, file edits and the rest), with every other built-in removed from the model.
+   * A system resident (Copilot) runs only on a harness that declares it, because its read-only
+   * boundary covers those tools as well as Mission MCP calls (`residentBuiltinToolsForTask`).
+   * Null for a harness whose native tools cannot be withheld at launch.
+   */
+  builtinToolAllowlist: { mechanism: "sdk-tools-option" } | null;
   /** Matches this entry's key in `HARNESS_CAPABILITIES`. */
   id: AgentType;
   /** Preview flag gating visibility and new dispatches for this harness, or null when generally available. */
@@ -668,6 +756,8 @@ interface HarnessCapabilitiesBase {
   resumes: boolean;
   permissionModes: PermissionModeSpec | null;
   skills: SkillsSpec | null;
+  /** Null until every runtime of this harness can receive a session skill bundle. */
+  sessionSkills: SessionSkillsSpec | null;
   /** Null until exact isolation, including native additions on resume, has passed a real probe. */
   skillSelection: SkillSelectionSpec | null;
   /** Null until a real probe shows a launch starts exactly a run's MCP snapshot. */
@@ -766,6 +856,27 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     },
     extensions: null,
     skills: CLAUDE_SKILLS,
+    // Measured against Claude Code 2.1.341 on a real terminal, with no prompt sent: a folder
+    // named by `--add-dir` has its `.claude/skills` loaded under the skills' own names, a skill
+    // added to or removed from it while the session runs is picked up live, and
+    // `/reload-skills` re-reads it too (its count dropped after a removal). The SDK's
+    // `additionalDirectories` renders the same `--add-dir`. Repeated, not variadic, for the
+    // reason `multiRepoDispatch` gives below.
+    //
+    // The terminal asks "Adding a new directory ... Is this a directory you created or one you
+    // trust?" for every `--add-dir` folder a session has not worked in, with "No, start without
+    // it" preselected, and the answer lasts for that session only. It does not ask when an
+    // ancestor is a trusted project, so the daemon records that trust once for the bundle root
+    // (`claude-project-trust`; approved by the operator). The SDK runs without a TTY, where
+    // Claude Code skips trust dialogs.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "launch-args", args: (root) => ["--add-dir", root], liveReload: true, folderTrust: "claude-project-trust" },
+        sdk: { kind: "sdk-option", option: "additionalDirectories", liveReload: true },
+      },
+      layout: { root: ["claude"], skills: [".claude", "skills"] },
+      readsGlobalSkillsOf: ["claude"],
+    },
     skillSelection: null, // 2.1.310: overlay and launch settings still expose project skills.
     // 2.1.310 and SDK 0.3.310: `strictMcpConfig` excluded user, local, project and plugin
     // fixtures; only the passed servers started, each with exactly its passed definition.
@@ -783,6 +894,8 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     },
     clearContext: { command: "/clear" },
     residentCompaction: { betweenIterations: true, nativeBackstop: false },
+    // The Agent SDK `tools` option (`--tools`): a list names every built-in the session keeps.
+    builtinToolAllowlist: { mechanism: "sdk-tools-option" },
     mcp: { cli: "claude", scope: "user", envFlag: "-e", serverName: "mission-control", migration: { kind: "jsonc", homeFile: ".claude.json", key: "mcpServers" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: {
@@ -949,6 +1062,28 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
         sources: "user, trusted workspace, system, managed and enabled plugin MCP servers",
       },
     },
+    // Measured against codex-cli 0.172.0 and 0.174.0 with no prompt sent. The bundle's
+    // `codex/skills` folder holds the copies under their frontmatter names, so `$name` is
+    // unchanged.
+    //
+    // - Embedded: `skills/extraRoots/set` adds that folder beside the default roots;
+    //   `skills/list` then lists its skills, and adding or removing one fires `skills/changed`.
+    // - Terminal: no flag or config key adds a root, so the launch runs with the bundle's
+    //   `codex` folder as its `CODEX_HOME`. It links every entry of the operator's home -
+    //   `config.toml`, `auth.json` and `sessions` included - and its `skills` is a real folder
+    //   of links to the operator's own skills plus the copies. A symlinked skill loads. With a
+    //   thread open, adding a skill fires `skills/changed`; a removal was not reported within
+    //   four seconds, though a re-scan no longer lists it.
+    //
+    // Both reload by Codex's own watcher, so neither needs a reload command.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "home-overlay", overlay: "codex-home", liveReload: true },
+        sdk: { kind: "app-server-roots", liveReload: true },
+      },
+      layout: { root: ["codex"], skills: ["skills"] },
+      readsGlobalSkillsOf: ["codex"],
+    },
     skills: {
       reloadCommand: null,
       reloadIdleSource: null,
@@ -974,6 +1109,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // this said while the value was null, a line that would land in the prompt as text.
     clearContext: { command: "/clear" },
     residentCompaction: { betweenIterations: true, nativeBackstop: true },
+    builtinToolAllowlist: null,
     // `codex mcp add <name> --env K=V -- <cmd>`: a different CLI and a different config
     // file from Claude's, which is what `cli` and `envFlag` carry. `scope: null` is the
     // real difference - Codex writes one registration and has no `-s user|project` to
@@ -1091,6 +1227,21 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // makes its transcript an attributable idle source for the verified command.
     skillSelection: null,
     mcpSelection: null, // No MCP client.
+    // The terminal (0.85.1) takes a repeatable `--skill <path>`, and a folder loads every skill
+    // beneath it (`dist/core/skills.js` `loadSkills`); `/reload` re-runs the loader with the
+    // same paths. The SDK (pinned 1.8.0) takes the same folders as the resource loader's
+    // `additionalSkillPaths`, which `AgentSession.reload()` re-merges - but Mission Control's
+    // driver has no reload to call: the reload loop delivers `/reload` as a turn, and an SDK
+    // `prompt()` runs only extension commands. So an embedded Pi session reads its folder at
+    // launch, relaunch and restore. Pi also reads `~/.agents/skills`, Codex's folder.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "launch-args", args: (root) => ["--skill", root], liveReload: true, folderTrust: null },
+        sdk: { kind: "sdk-option", option: "additionalSkillPaths", liveReload: false },
+      },
+      layout: { root: ["pi"], skills: [] },
+      readsGlobalSkillsOf: ["pi", "codex"],
+    },
     skills: {
       reloadCommand: "/reload",
       reloadIdleSource: "transcript",
@@ -1125,6 +1276,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // summarises rather than clears). Hookless sessions have no attributable transcript path.
     clearContext: { command: "/new" },
     residentCompaction: null,
+    builtinToolAllowlist: null,
     // Null: pi has no MCP client at all - it extends via in-process TS extensions, not MCP - so
     // the installer says so rather than shelling out to a registration CLI that does not exist.
     mcp: null,
@@ -1197,13 +1349,16 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // continues in a new process seeded with it (`GeminiSdkSession.compact`). The backstop is
     // Gemini CLI's own compression, `model.compressionThreshold` in the launch's private home.
     residentCompaction: { betweenIterations: true, nativeBackstop: true },
+    builtinToolAllowlist: null,
     // `sdk` is `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over stdio.
     runtimes: ["terminal", "sdk"],
     // `gemini --resume <sessionId>` reopens a saved conversation in a terminal.
     resumes: true,
     discoversModels: true,
+    // Never "run gemini to sign in": Google refuses every personal account in the Gemini CLI,
+    // so that advice cannot work (`unsupported-account` in `auth-diagnosis.ts`).
     modelProviderSignIn:
-      "Gemini CLI only lists models available to your signed-in Google account or API key. Run gemini in a terminal to sign in, or set GEMINI_API_KEY, and try again.",
+      `Gemini CLI only lists models available to your Gemini API key or Vertex AI environment. Set GEMINI_API_KEY and try again. ${GEMINI_UNSUPPORTED_ACCOUNT_REMEDY}.`,
     permissionModes: {
       pickable: ["default", "acceptEdits", "plan", "bypassPermissions"],
       // No verified live terminal TUI mode control (`geminiTui` is null): a terminal session
@@ -1232,6 +1387,22 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // naming the skill, and `reference` the bare name. Gemini also reads `~/.agents/skills`,
     // Codex's directory, and lets that alias win a name clash, so a skill installed for both
     // loads once.
+    //
+    // Session skills ride the launch's private `GEMINI_CLI_HOME` (`home-overlay.ts`), which both
+    // runtimes already run from when they carry anything else of Mission's. Gemini reads skills
+    // one level deep (`SKILL.md` and `*/SKILL.md`) from `<home>/.gemini/skills` and
+    // `<home>/.agents/skills`, so the overlay's `.gemini/skills` becomes a real folder: a link to
+    // each of the operator's entries and one to each of the bundle's skills, refreshed on every
+    // skills change. `.agents` stays linked to the operator's own. The terminal re-reads it on
+    // `/skills reload`; ACP has no such command and reads it at its next launch.
+    sessionSkills: {
+      delivery: {
+        terminal: { kind: "home-overlay", overlay: "gemini-cli-home", liveReload: true },
+        sdk: { kind: "home-overlay", overlay: "gemini-cli-home", liveReload: false },
+      },
+      layout: { root: ["gemini"], skills: [] },
+      readsGlobalSkillsOf: ["gemini", "codex"],
+    },
     skills: {
       reloadCommand: "/skills reload",
       // Terminal only: `gemini --acp` 0.72.1 advertises no `/skills` command (its

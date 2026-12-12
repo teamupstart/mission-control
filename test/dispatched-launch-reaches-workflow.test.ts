@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Session, Task } from "../src/shared/types.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal as seedFixtureGoal } from "./helpers/goal-seed.ts";
 
 // The whole reported failure, end to end, at the seams a person actually feels it:
 // a dispatched ship session is launched, the composed prompt comes back through
@@ -259,7 +260,7 @@ function dispatch(slug: string, taskOverrides: Partial<Task> = {}, seedGoal = tr
   // What the refiner writes for a first prompt it could classify. Tier 2 is a model call,
   // so its OUTPUT is seeded rather than its call - the reconciler's own behaviour is
   // goal-refiner.test.ts's subject, and faking the call would not make this test say more.
-  if (seedGoal) registry.upsertGoal(registrationId, {
+  if (seedGoal) seedFixtureGoal(registry, registrationId, {
     objective: task.intent,
     text: task.intent,
     focus: task.intent,
@@ -1035,7 +1036,7 @@ for (const scenario of [
     const fullObjective = `${IMPLEMENTATION_OBJECTIVE}\nRequirements: ${"x".repeat(3890)}`;
     if (followupRestriction) {
       assert.equal(resolvedSessionIntent(readGoal())?.objective, IMPLEMENTATION_OBJECTIVE);
-      if (fullLengthContract) d.registry.upsertGoal(d.sessionId, { objective: fullObjective });
+      if (fullLengthContract) seedFixtureGoal(d.registry, d.sessionId, { objective: fullObjective });
       revision = 3;
       instruction = followupRestriction;
       recordTranscript([["user", MOCKUP_OBJECTIVE], offered, ["user", selection], ["user", instruction]]);
@@ -1045,7 +1046,7 @@ for (const scenario of [
     }
     if (legacyHold || legacyRelease) {
       const legacyObjective = `${IMPLEMENTATION_OBJECTIVE}\nDo not open a PR.`;
-      d.registry.upsertGoal(d.sessionId, { objective: legacyObjective });
+      seedFixtureGoal(d.registry, d.sessionId, { objective: legacyObjective });
       assert.equal(resolvedSessionIntent(readGoal())?.objective, legacyObjective);
       assert.equal(await tick(), false, "a settled markerless objective must hold before reconciliation");
       assert.equal(verifyPrompts.length, 0);
@@ -1805,7 +1806,7 @@ test("a parked reconsideration classifies the window that passed its check, even
 
   // Revision 1 settled. Revision 2, the approval, parked `unclear` by an earlier build, while
   // the agent's transcript had not yet recorded the approval, so the first check finds nothing.
-  d.registry.upsertGoal(d.sessionId, {
+  seedFixtureGoal(d.registry, d.sessionId, {
     objective: RECOMMENDATION_FIXTURE.investigationObjective, text: "Investigate the Inspector diff cap",
     relationship: "initial", objectiveVersion: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "model",
   });
@@ -2354,6 +2355,8 @@ for (const boundary of [
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "different HEAD");
     assert.equal(await assessment(), "stale");
     const settled = d.registry.getGoal(d.sessionId)!;
+    // The writer's patch has no null opening; nothing below changes it, so it is left out.
+    const { openingPrompt: _opening, ...settledPatch } = settled;
     for (const changed of [
       { relationship: "amend" as const }, { relationship: "replace" as const },
       { relationship: "unclear" as const }, { objectiveVersion: settled.objectiveVersion + 1 },
@@ -2361,11 +2364,12 @@ for (const boundary of [
       { objective: settled.objective + "\nAutomatic handoff: operator only" },
       { prompt: "continue and release the handoff" }, { handoffReleasedAt: now },
     ]) {
-      d.registry.upsertGoal(d.sessionId, changed);
+      // An objective change goes through the logged intent writer; the rest are plain merges.
+      seedFixtureGoal(d.registry, d.sessionId, changed);
       assert.equal(await assessment(), undefined, JSON.stringify(changed));
       // A release stamp is monotonic. Exercise that case last.
       if ("handoffReleasedAt" in changed) break;
-      d.registry.upsertGoal(d.sessionId, settled);
+      seedFixtureGoal(d.registry, d.sessionId, settledPatch);
     }
     hook("UserPromptSubmit", now + 50, "continue and add another feature");
     await waitForRevision(5);

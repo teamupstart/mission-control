@@ -20,7 +20,11 @@ const version = '1.10.0';
 type Listed = {tag_name: string; draft: boolean; prerelease: boolean; assets: {id: number; name: string; size: number; state: string}[]};
 function fixture(t: test.TestContext, failure = '', appName = 'Agent Mission Control.app', inventory?: Listed[]) {
   const dir = realpathSync(tempDir('binary-bootstrap-'));
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  // Retried: a run killed at its bound leaves the fake gh behind, because its output goes to files
+  // rather than the pipes spawnSync waits on. Under load that gh is still starting up and appends
+  // its first line to tools.log while the directory is being deleted, which fails a plain recursive
+  // delete with ENOTEMPTY. `maxRetries` backs off on exactly that; gh writes nothing further.
+  t.after(() => rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 200}));
   const bin = join(dir, 'bin'); mkdirSync(bin);
   const candidate = join(dir, 'candidate.app');
   const alpha = failure === 'alpha' || failure === 'missing-alpha' || failure === 'alpha-pending';

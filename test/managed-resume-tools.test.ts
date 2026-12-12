@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedResumeFixture, writeResumeProcessInventory } from "./helpers/managed-resume-fixture.ts";
@@ -21,7 +21,9 @@ const { prepareTerminalResume, managedResumeRoot, RESUME_GUARD_CHECK_TIMEOUT_MS 
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { openDb, insertStandingInstructions } = await import("../src/server/db.ts");
-const { MISSION_MCP_TOOLS, verifyMissionMcpTools } = await import("../src/server/mission-mcp.ts");
+const { MISSION_MCP_TOOLS, missionMcpVocabulary, verifyMissionMcpTools } = await import("../src/server/mission-mcp.ts");
+// With editable-intent off, as here, a resume pre-approves the vocabulary without the intent tools.
+const PREVIEW_OFF_TOOLS = missionMcpVocabulary(false);
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { claimResumeLease, completeResumeLease, createResumeLease, beginResumeLaunch, readResumeLease,
   resumeLeaseRoot, resumeLeaseStatus, revokeResumeLease, reconcileResumeLeases, RESUME_START_MS } = await import("../src/server/terminal/resume-lease.ts");
@@ -87,7 +89,7 @@ test("Claude config is private, isolated and actually serves the required MCP pr
   ]);
   try {
     assert.notEqual(a.stateHome, b.stateHome);
-    assert.deepEqual(a.requiredTools, [...MISSION_MCP_TOOLS]);
+    assert.deepEqual(a.requiredTools, [...PREVIEW_OFF_TOOLS]);
     const config = a.argv[a.argv.indexOf("--mcp-config") + 1]!;
     assert.ok(config.startsWith(a.stateHome + "/"));
     assert.equal(lstatSync(config).mode & 0o077, 0);
@@ -96,7 +98,7 @@ test("Claude config is private, isolated and actually serves the required MCP pr
     assert.equal(parsed.env.MISSION_SESSION_ID, undefined);
     assert.equal(parsed.env.TMUX_PANE, undefined);
     assert.deepEqual(a.argv.flatMap((arg, index) => arg === "--allowed-tools" ? [a.argv[index + 1]] : []),
-      [MISSION_MCP_TOOLS.map((tool) => `mcp__mission-control__${tool}`).join(",")]);
+      [PREVIEW_OFF_TOOLS.map((tool) => `mcp__mission-control__${tool}`).join(",")]);
     assert.deepEqual(a.argv.flatMap((arg, index) => arg === "--add-dir" ? [a.argv[index + 1]] : []),
       [attachedCheckout]);
     assert.ok(!a.argv.includes("--append-system-prompt"));
@@ -110,6 +112,129 @@ test("Claude config is private, isolated and actually serves the required MCP pr
     delete process.env.TMUX_PANE;
     a.dispose(); b.dispose();
   }
+});
+
+test("a resumed Claude terminal gets its own skill folder with session-scoped-skills on, and none with it off", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  // The trust record and the duplicate rule read these; keep both inside the fixture.
+  const saved = { config: process.env.CLAUDE_CONFIG_DIR, skills: process.env.CLAUDE_SKILLS_DIR };
+  process.env.CLAUDE_CONFIG_DIR = tempDir("resume-claude-config-");
+  process.env.CLAUDE_SKILLS_DIR = tempDir("resume-claude-skills-");
+  writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, ".claude.json"), "{}");
+  t.after(() => {
+    setFlag(false);
+    for (const [name, value] of [["CLAUDE_CONFIG_DIR", saved.config], ["CLAUDE_SKILLS_DIR", saved.skills]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+
+  setFlag(false);
+  const off = await prepareTerminalResume({ ...session("skills-off"), runtime: "terminal" }, context);
+  try { assert.equal(off.argv.includes("--add-dir"), false); } finally { off.dispose(); }
+
+  setFlag(true);
+  const on = await prepareTerminalResume({ ...session("skills-on"), runtime: "terminal" }, context);
+  try {
+    const at = on.argv.indexOf("--add-dir");
+    assert.ok(at > 0, "the resume argv carries --add-dir");
+    const root = on.argv[at + 1]!;
+    assert.equal(root, realpathSync(root));
+    assert.ok(root.startsWith(join(realpathSync(home), "session-skills", "launch-")) && root.endsWith(join("", "claude")));
+    const manifest = JSON.parse(readFileSync(join(dirname(root), "manifest.json"), "utf8"));
+    assert.equal(manifest.agent, "claude");
+    assert.deepEqual(manifest.owner, { kind: "launch-home", path: on.lease.home });
+  } finally { on.dispose(); }
+});
+
+test("a resumed Claude terminal whose trust record cannot be written gets no folder, and the gate refuses an undelivered skill", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { bindSessionBundleSighting } = await import("../src/server/skills/session-bundle.ts");
+  const { getSkillsConfig, setSkillsConfig } = await import("../src/server/skills/config.ts");
+  const { requiredSkillCommand } = await import("../src/server/skills/invoke.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  const saved = { config: process.env.CLAUDE_CONFIG_DIR, skills: process.env.CLAUDE_SKILLS_DIR, cfg: getSkillsConfig() };
+  // A Claude config folder with no config in it, and no global links.
+  process.env.CLAUDE_CONFIG_DIR = tempDir("resume-no-claude-config-");
+  process.env.CLAUDE_SKILLS_DIR = tempDir("resume-no-links-");
+  t.after(() => {
+    setFlag(false);
+    setSkillsConfig(saved.cfg);
+    for (const [name, value] of [["CLAUDE_CONFIG_DIR", saved.config], ["CLAUDE_SKILLS_DIR", saved.skills]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  t.mock.method(console, "warn", () => {});
+  setSkillsConfig({ enabled: true, skills: { "pull-request": true } });
+  setFlag(true);
+
+  const resumed = await prepareTerminalResume({ ...session("skills-untrusted"), runtime: "terminal" }, context);
+  try {
+    assert.equal(resumed.argv.includes("--add-dir"), false, "no folder Claude was not told to trust");
+    bindSessionBundleSighting(resumed.lease.home, "proc:resumed-untrusted");
+    const refused = requiredSkillCommand(mkSession({ id: "proc:resumed-untrusted", agent: "claude", startedAt: Date.now() }), "pull-request");
+    assert.equal(refused.ok, false);
+    assert.match(refused.ok ? "" : refused.message, /neither in its own skill folder nor from a global link/);
+  } finally { resumed.dispose(); }
+});
+
+test("resumed Pi and Gemini terminals carry their own skill folder with session-scoped-skills on", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
+  const names = ["PI_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR", "GEMINI_CLI_HOME", "MISSION_GEMINI_BIN"] as const;
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  // The duplicate rule reads these and the overlay mirrors the Gemini home: all inside the fixture.
+  for (const name of ["PI_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR"] as const) process.env[name] = tempDir("resume-skills-links-");
+  process.env.GEMINI_CLI_HOME = tempDir("resume-gemini-home-");
+  const bin = join(home, "fake-gemini-bin-skills");
+  writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  process.env.MISSION_GEMINI_BIN = bin;
+  t.after(() => {
+    setFlag(false);
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+    }
+  });
+  const unmanaged = { ...context, managed: false };
+  const pi = { ...session("pi-skills-resume"), agent: "pi" as const, runtime: "terminal" as const };
+  const gemini = { ...session("gemini-skills-resume"), agent: "gemini" as const, runtime: "terminal" as const };
+
+  setFlag(false);
+  const piOff = await prepareTerminalResume(pi, unmanaged);
+  try { assert.equal(piOff.argv.includes("--skill"), false); } finally { piOff.dispose(); }
+  const geminiOff = await prepareTerminalResume(gemini, unmanaged);
+  try {
+    const record = JSON.parse(readFileSync(join(geminiOff.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
+    assert.equal(record.env.GEMINI_CLI_HOME, undefined, "flag off: no private home, as before");
+  } finally { geminiOff.dispose(); }
+
+  setFlag(true);
+  const piOn = await prepareTerminalResume(pi, unmanaged);
+  try {
+    const at = piOn.argv.indexOf("--skill");
+    assert.ok(at > 0, "the resume argv carries --skill");
+    const root = piOn.argv[at + 1]!;
+    assert.ok(root.startsWith(join(realpathSync(home), "session-skills", "launch-")) && root.endsWith(join("", "pi")));
+    const manifest = JSON.parse(readFileSync(join(dirname(root), "manifest.json"), "utf8"));
+    assert.deepEqual([manifest.agent, manifest.owner], ["pi", { kind: "launch-home", path: piOn.lease.home }]);
+  } finally { piOn.dispose(); }
+
+  // Nothing else to carry, yet the private home is built for the folder, and no trust is asked.
+  const geminiOn = await prepareTerminalResume(gemini, unmanaged);
+  try {
+    assert.ok(!geminiOn.argv.includes("--skip-trust"));
+    const record = JSON.parse(readFileSync(join(geminiOn.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
+    const cliHome = record.env.GEMINI_CLI_HOME!;
+    assert.ok(cliHome?.startsWith(geminiOn.stateHome), String(cliHome));
+    const skills = join(cliHome, ".gemini", "skills");
+    assert.equal(lstatSync(skills).isSymbolicLink(), false, "a real skills folder, not the operator's");
+  } finally { geminiOn.dispose(); }
 });
 
 test("Codex resumes retain each permission posture, exact scope and coupled hooks", async () => {
@@ -162,7 +287,7 @@ test("Pi prepares a native resume through a verified installed extension", async
       assert.deepEqual(prepared.argv, [process.execPath, "--session", nativeId]);
       assert.equal(prepared.descriptor, null, "Pi uses its installed extension instead of MCP-client registration");
       assert.equal(prepared.instrumented, true);
-      assert.deepEqual(prepared.requiredTools, [...MISSION_MCP_TOOLS]);
+      assert.deepEqual(prepared.requiredTools, [...PREVIEW_OFF_TOOLS]);
       const launch = JSON.parse(readFileSync(join(prepared.stateHome, "launch.json"), "utf8"));
       assert.deepEqual(launch.argv, prepared.argv);
       assert.equal(launch.env.MISSION_HOME, prepared.stateHome);
@@ -181,7 +306,7 @@ test("an embedded Gemini session resumed in a terminal keeps its tools in its ow
     const prepared = await prepareTerminalResume(gemini, context);
     try {
       assert.deepEqual(prepared.argv.slice(1, 5), ["--resume", "gemini-acp-conversation", "--approval-mode", "auto_edit"]);
-      assert.deepEqual(prepared.requiredTools, [...MISSION_MCP_TOOLS], "a managed embedded session keeps its whole vocabulary");
+      assert.deepEqual(prepared.requiredTools, [...PREVIEW_OFF_TOOLS], "a managed embedded session keeps its whole vocabulary");
       assert.ok(prepared.descriptor, "the resume registers the server for itself");
       // The server starts only in a trusted folder; the policy lets the operator-input tools run.
       const policy = join(prepared.stateHome, "gemini-mission-policy.toml");

@@ -187,7 +187,7 @@ test("without randomUUID a pending card can cancel and a stopped resident can re
     if (launches.length === 1) await route.fulfill({ status: 503, json: { error: "Try the launch again" } });
     else await route.continue();
   });
-  const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  const resident = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Build reviewer", referenceName: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } });
   expect(resident.ok(), await resident.text()).toBe(true);
@@ -203,6 +203,8 @@ test("without randomUUID a pending card can cancel and a stopped resident can re
   await card.getByRole("button", { name: 'Relaunch "Marlowe"' }).click();
   await expect(card).toContainText("Try the launch again");
   await card.getByRole("button", { name: 'Relaunch "Marlowe"' }).click();
+  // An accepted relaunch takes the card away at once; the refused one above kept it with its reason.
+  await expect(card).toHaveCount(0, { timeout: 5000 });
   await expect.poll(async () => ((await (await page.request.get(daemon.baseURL + "/api/sessions")).json()) as Session[]).some(s => s.task?.kind === "resident")).toBe(true);
   expect(launches).toHaveLength(2);
   expect(launches[0]).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
@@ -212,7 +214,7 @@ test("without randomUUID a pending card can cancel and a stopped resident can re
 test("a stopped resident stays visible through keyboard focus, reconnect and a slow relaunch", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false } } });
-  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } })).ok()).toBe(true);
   const release = Promise.withResolvers<void>();
@@ -301,7 +303,10 @@ test("a finished task opens a separate follow-up draft and preserves the regular
   await expect(dialog).toHaveCount(0);
   await expect(nameField).toHaveValue("Unfinished reviewer");
   await followUp.click();
+  // The superseded opening left the card; the one that opens the draft closes it.
+  await expect(done).toBeVisible();
   await leave.getByRole("button", { name: "Discard and leave" }).click();
+  await expect(done).toHaveCount(0);
   await expectContentClearsBorder(dialog);
   await expect(repo).toHaveValue(daemon.repo);
   await expect(intent).toHaveValue("");

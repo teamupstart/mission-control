@@ -8,10 +8,11 @@ import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
 
 /**
  * Why an inbox control has no spoken form. A control that only moves you somewhere else, only
- * shows or hides text, only hides a row, or acts on a whole section without naming an agent is
- * reached by a click and never by speech.
+ * shows or hides text, only hides a row, acts on a whole section without naming an agent, or
+ * starts audio is reached by a click and never by speech. Speech that starts playback would talk
+ * over the microphone that heard it.
  */
-export const INBOX_CLICK_ONLY_REASONS = ["navigation", "dismissal", "disclosure", "section-wide"] as const;
+export const INBOX_CLICK_ONLY_REASONS = ["navigation", "dismissal", "disclosure", "section-wide", "playback"] as const;
 export type InboxClickOnlyReason = (typeof INBOX_CLICK_ONLY_REASONS)[number];
 
 /**
@@ -133,6 +134,12 @@ export const INBOX_ACTIONS = [
   // aside until a chosen time, and Show now on the Snoozed tab brings it back early.
   { id: "remind-later", label: "Remind me later", spoken: null, clickOnly: "dismissal" },
   { id: "show-now", label: "Show now", spoken: null, clickOnly: "dismissal" },
+  // A voice Reply's Play (`voice-inbox-replies`): speaks the stored spoken version again, and Stop
+  // while it plays. It starts audio, so it is reached by a click.
+  { id: "play", label: "Play", spoken: null, clickOnly: "playback" },
+  // A voice Reply's mute: hides that agent's Replies without marking any read, as a dismissal
+  // hides a row. Unmute lives in Settings > Voice > Spoken replies.
+  { id: "mute-replies", label: "Mute replies", spoken: null, clickOnly: "dismissal" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

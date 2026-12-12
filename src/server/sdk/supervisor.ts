@@ -6,7 +6,8 @@ import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
-import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { residentBuiltinToolsForTask, residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
+import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -16,6 +17,7 @@ import { darwinCheckIdentity } from "../../../scripts/darwin-process-identity.mj
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_MCP_ALLOWED_CALLS_ENV } from "@shared/mission-mcp-calls.ts";
 import { sessionScoutCredentialLocator } from "../scouts/submission-auth.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { modelBelongsToAnotherHarness } from "@shared/model.ts";
@@ -33,12 +35,17 @@ import type { Registry, SdkSessionRegistration } from "../registry.ts";
 import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
+  COPILOT_MISSION_MCP_TOOLS,
+  copilotRequirementTools,
+  intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
 } from "../mission-mcp.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { noteKeyFor, SDK_SESSION_ID_PREFIX } from "../registry.ts";
 import type { LaunchPresentationInput } from "../launch-presentation.ts";
 import { sleep } from "../util/timers.ts";
@@ -63,6 +70,7 @@ import { standingInstructionsForResume } from "../instructions/resume.ts";
 import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
+import { prepareSessionSkills, refusedSessionSkills, undeliveredSkillProblem } from "../skills/delivery.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
@@ -79,6 +87,9 @@ import {
   setSdkSessionModel,
   setSdkSessionPermissionMode,
   setSdkSessionStatus,
+  markSdkSessionEndedUnexpectedly,
+  clearSdkSessionUnexpectedEnd,
+  sdkSessionEndedUnexpectedly,
   noteSdkSessionResumeDeferred,
   clearSdkSessionResumeDeferrals,
   setSdkSessionTurnInProgress,
@@ -135,6 +146,7 @@ function missionToolCaller(sessionId: string) {
 function missionMcpForSession(
   descriptor: MissionMcpDescriptor | null,
   sessionId: string,
+  allowedCalls?: readonly string[],
 ): MissionMcpDescriptor | null {
   if (!descriptor) return null;
   const caller = missionToolCaller(sessionId);
@@ -144,8 +156,25 @@ function missionMcpForSession(
       ...descriptor.env,
       [MISSION_SESSION_ID_ENV]: caller.sessionId,
       [SCOUT_SESSION_LOCATOR_ENV]: caller.locator,
+      // A system resident's server makes only its own calls, and none without its credential, so
+      // its read-only boundary does not rest on the daemon recognising that credential.
+      ...(allowedCalls ? { [MISSION_MCP_ALLOWED_CALLS_ENV]: allowedCalls.join(",") } : {}),
     },
   };
+}
+
+/** The Mission MCP calls a launch is held to: Copilot's for a system resident (the launch with a built-in list). */
+function systemResidentMissionCalls(builtinTools: readonly string[] | undefined): readonly string[] | undefined {
+  return builtinTools ? COPILOT_MISSION_MCP_TOOLS : undefined;
+}
+
+/**
+ * The Mission tools a launch pre-approves. A system resident's are its own requirement tools, so
+ * none of them waits on a permission answer nobody gives when automatic dispatch permissions are
+ * off: it relaunches on its own, and a held call would keep its one live run occupied.
+ */
+function preapprovedMissionToolsFor(builtinTools: readonly string[] | undefined, preapproved: readonly string[]): readonly string[] {
+  return builtinTools ? copilotRequirementTools() : preapproved;
 }
 
 /** The block a pair with an out-of-band channel carries there, or `""` for one without. */
@@ -202,9 +231,19 @@ class SessionFrozenError extends Error {}
 /** The refusal an automated turn meets on a paused session, held or frozen. */
 const SESSION_HELD = "this session is paused - its automated turns wait until it resumes";
 
+// `ps lstart` has whole-second resolution, and Linux derives it from boot time plus elapsed
+// ticks, so a driver's own start can read up to a second after the moment it was observed.
+const PROCESS_START_SLACK_MS = 2_000;
+
 export class SdkSupervisor {
   /** Live handles by session id. The only reference to a running driver. */
   private handles = new Map<string, SdkSessionHandle>();
+  /**
+   * The handle last adopted for each session id, kept past teardown while its process scans
+   * finish. A scan may record a lifetime only for its own handle, so a later adoption under
+   * the same id never inherits a predecessor's absence proof.
+   */
+  private lifetimeOwners = new Map<string, SdkSessionHandle>();
   /**
    * The tail of each session's delivery chain.
    *
@@ -261,6 +300,8 @@ export class SdkSupervisor {
   private hibernating = new Set<string>();
   /** Hibernated sessions a `wake` is relaunching, so a second Resume cannot launch it twice. */
   private waking = new Set<string>();
+  /** Exited sessions `reopenAfterExit` is relaunching, so a second attempt cannot launch it twice. */
+  private reopeningExited = new Set<string>();
   /**
    * Woken drivers whose task has not been bound back to them yet. One that ends in that window,
    * stopped by a Resume that refused it or exiting on its own, leaves its row `hibernated` as it
@@ -347,6 +388,9 @@ export class SdkSupervisor {
       }
       const episodeState = managedRestoreState(row.id);
       if (episodeState && (episodeState !== "live" || row.status !== "suspended")) {
+        // Still marked live: the previous daemon died without suspending it, so its end was
+        // unexpected rather than one anybody asked for.
+        if (episodeState === "live" || episodeState === "recoverable") markSdkSessionEndedUnexpectedly(row.id);
         managedDeparture(row.id);
         setSdkSessionStatus(row.id, "exited");
         continue;
@@ -513,6 +557,8 @@ export class SdkSupervisor {
     advisorModel?: AdvisorChoice | null;
     permissionMode: PermissionMode | null;
     mcp: MissionMcpDescriptor | null;
+    /** Mission tools allowed without a prompt beyond the operator input tools (`SdkLaunchOptions`). */
+    preapprovedMissionTools?: readonly string[];
     /** A resident run's pinned MCP set; absent for every other launch. */
     residentMcp?: ResidentMcpLaunch | null;
     /**
@@ -521,6 +567,12 @@ export class SdkSupervisor {
      * single-checkout session.
      */
     extraDirs?: readonly string[];
+    /**
+     * Skills turn one tells the agent to run (a plan's skills, Grill me first's). The launch is
+     * refused, before the driver starts, when its session skill folder could not be prepared
+     * and no global link delivers one of them. Omitted: nothing is required.
+     */
+    requiredSkills?: readonly string[];
     /**
      * What the operator's repository standing instructions resolved to for this launch.
      *
@@ -585,25 +637,42 @@ export class SdkSupervisor {
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
+      const builtinTools = await residentBuiltinToolsForTask(input.agent, input.taskId);
+      const preapproved = preapprovedMissionToolsFor(builtinTools, input.preapprovedMissionTools ?? []);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
+      const scriptedAgent = voicePracticeLaunch(input.taskId ? this.registry.getTask(input.taskId) : null);
+      // Keyed by this session's id, minted above before the driver exists.
+      const sessionSkills = prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id });
+      const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
+      if (undeliveredSkills) throw new Error(undeliveredSkills);
       handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
         residentStateDir,
+        ...(builtinTools ? { builtinTools } : {}),
         namedEnvironment,
         residentCompaction: await residentNativeCompactionForTask(input.taskId),
         model: input.model,
         effort: input.effort,
         advisorModel: input.advisorModel,
         permissionMode: input.permissionMode,
-        mcp: missionMcpForSession(input.mcp, id),
+        mcp: missionMcpForSession(input.mcp, id, systemResidentMissionCalls(builtinTools)),
+        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(id) } : {}),
         residentMcp: input.residentMcp ?? null,
         extraDirs,
+        sessionSkillsDir: sessionSkills.directory,
+        // A runtime that refuses the folder leaves its skills undelivered: discard it, and refuse
+        // a launch that required one of them, exactly as if the folder had never been made.
+        sessionSkillsRefused: (reason) => {
+          const undelivered = refusedSessionSkills(input.agent, id, reason, input.requiredSkills ?? []);
+          if (undelivered) throw new Error(undelivered);
+        },
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the
@@ -800,6 +869,7 @@ export class SdkSupervisor {
       agentSessionId: durable.agentSessionId ?? null,
     });
     this.handles.set(registration.id, handle);
+    this.lifetimeOwners.set(registration.id, handle);
     if (input.stateHome) this.stateHomes.set(registration.id, input.stateHome);
     this.unfinishedTurns.set(
       registration.id,
@@ -1369,6 +1439,86 @@ export class SdkSupervisor {
   }
 
   /**
+   * Whether this session's runtime went away without anybody asking: a driver that ended on its
+   * own, or a live row a dead daemon left behind. Durable across restarts
+   * (`sdk_sessions.ended_unexpectedly_at`). An operator's Kill, a hibernation, a handoff and a
+   * clean shutdown never set it, so automatic recovery acting only on these never undoes a
+   * deliberate end.
+   */
+  endedUnexpectedly(id: string): boolean {
+    return sdkSessionEndedUnexpectedly(id);
+  }
+
+  /** The unexpected end has been dealt with: reopened, replaced or left to the operator. */
+  settleUnexpectedEnd(id: string): void {
+    clearSdkSessionUnexpectedEnd(id);
+  }
+
+  /** Whether a `wake` or `reopenAfterExit` is relaunching this session right now. */
+  reopening(id: string): boolean {
+    return this.waking.has(id) || this.reopeningExited.has(id);
+  }
+
+  /**
+   * Relaunch a session whose driver ended unexpectedly under the SAME id and conversation,
+   * exactly as a daemon restart does (`resume`). The row is `exited` or `failed`: a previous
+   * daemon died without suspending it, or its runtime went away while this daemon ran.
+   *
+   * The caller owns the proof that the old runtime is gone and the claim on the session's work
+   * episode; this owns only the relaunch. A relaunch that does not adopt leaves the row as it
+   * found it and throws with the reason. On success the session is registered and its task,
+   * which an unexpected exit leaves bound to it, carries on with it.
+   */
+  async reopenAfterExit(id: string): Promise<Session> {
+    if (this.shuttingDown) throw new Error("Mission Control is shutting down");
+    if (this.handles.has(id)) throw new Error("its agent is already running");
+    if (this.reopening(id)) throw new Error("it is already resuming");
+    if (this.registry.getSession(id)) throw new Error("it is still shutting down. Try again in a few seconds");
+    const row = getSdkSession(id);
+    if (!row) throw new Error("its embedded session record is gone");
+    if (row.status !== "exited" && row.status !== "failed") {
+      throw new Error(`its embedded session is ${row.status ?? row.statusRaw}, not exited`);
+    }
+    const endedAs = row.status;
+    if (!existsSync(row.cwd)) throw new Error(`its working directory ${row.cwd} no longer exists`);
+    this.reopeningExited.add(id);
+    // A continuation, not a new session, to every count and card that tells the two apart.
+    noteSessionRestoring(row.id, row.taskId);
+    try {
+      await this.resume(row);
+    } catch (error) {
+      if (this.handles.has(id)) {
+        // Adopted, then a later step threw: the conversation is open again and its pump owns it.
+        console.error(`[sdk] ${id} reopened, but a step after adoption failed:`, error);
+      } else {
+        setSdkSessionStatus(id, endedAs);
+        throw error;
+      }
+    } finally {
+      this.reopeningExited.delete(id);
+    }
+    const session = this.registry.getSession(id);
+    if (session) {
+      // Reopened: adoption cleared the mark, and an end from here on is decided afresh by the new
+      // driver's pump.
+      return session;
+    }
+    // A driver no card holds must not keep the conversation open with nothing to show or end it.
+    let stopFailure: string | null = null;
+    if (this.handles.has(id)) {
+      try {
+        await this.stop(id);
+      } catch (error) {
+        stopFailure = error instanceof Error ? error.message : String(error);
+      }
+    }
+    setSdkSessionStatus(id, endedAs);
+    throw new Error(stopFailure === null
+      ? "its agent started but did not register"
+      : `its agent started but did not register, and could not be stopped (${stopFailure})`);
+  }
+
+  /**
    * The stop itself, without lifting the session's pause. Shutdown's path (`stopAll`): the
    * daemon is going down, not the session, and `PauseManager.stop()` has already continued the
    * driver's processes so it can drain while keeping the pause record, which the next daemon
@@ -1649,10 +1799,14 @@ export class SdkSupervisor {
    * lookup would otherwise fall back to the launch task.
    */
   private restoreWorkUnitId(row: SdkSessionRow, ownerTaskId: string | null = null): string | null {
+    return launchWorkUnitId(this.restoreOwnerTask(row, ownerTaskId));
+  }
+
+  /** The task that owns a restored session now, with its launch task only as the fallback. */
+  private restoreOwnerTask(row: SdkSessionRow, ownerTaskId: string | null = null): Task | null {
     const ownerId = ownerTaskId ?? taskIdForSession(row.id) ?? row.taskId;
     // The registry first, then SQLite: the registry may already have dropped a finished task.
-    const owner = ownerId ? (this.registry.getTask(ownerId) ?? getDurableTask(ownerId) ?? null) : null;
-    return launchWorkUnitId(owner);
+    return ownerId ? (this.registry.getTask(ownerId) ?? getDurableTask(ownerId) ?? null) : null;
   }
 
   /**
@@ -1673,13 +1827,17 @@ export class SdkSupervisor {
   ): Promise<void> {
     if (row.extraDirs === null) throw new ResumeDeferred("additional checkout grants could not be read");
     const task = row.taskId ? this.registry.getTask(row.taskId) : null;
+    // The owning task decides, like the work unit: launch provenance does not track reassignment.
+    const owner = this.restoreOwnerTask(row, ownerTaskId) ?? task;
+    const preapprovedMissionTools = owner ? intentMissionMcpTools(owner, featureEnabled(EDITABLE_INTENT_FLAG_ID)) : [];
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);
     using reservation = reserveWorktreeUse([row.cwd, ...extraDirs]);
     if (!reservation) throw new ResumeDeferred("automatic cleanup currently owns this checkout");
     if (!row.agent) throw new Error("its harness is not one this build knows");
-    const spec = sdkFor(row.agent);
+    const agent = row.agent;
+    const spec = sdkFor(agent);
     if (!spec) throw new Error(`${row.agent} has no embedded driver in this build`);
     if (!row.agentSessionId) {
       throw new Error("it never reported a session id, so there is nothing to continue");
@@ -1746,14 +1904,20 @@ export class SdkSupervisor {
     // completed - says nothing about the bundle a rebuild or a calmer boot will find, so the
     // row is DEFERRED: left `suspended` for the next restore rather than failed and evicted.
     if (capabilitiesFor(row.agent).missionTools?.mechanism === "mcp-client") {
-      const ask = "this session requires Mission Control's request_input and request_plan_decisions tools, but";
+      // A system resident also needs its own tools, which its standing instructions direct it to
+      // use. A harness it cannot run on is still a system resident here; its launch refuses below.
+      const systemResident = await residentBuiltinToolsForTask(row.agent, row.taskId).then((tools) => tools !== undefined, () => true);
+      const required = systemResident ? [...new Set([...OPERATOR_INPUT_TOOLS, ...copilotRequirementTools()])] : OPERATOR_INPUT_TOOLS;
+      const ask = systemResident
+        ? `this session requires Mission Control's ${required.join(", ")} tools, but`
+        : "this session requires Mission Control's request_input and request_plan_decisions tools, but";
       if (!mcp) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be resolved for the resume - rebuild with: npm run build`);
       }
       let published: Awaited<ReturnType<typeof verifyMissionMcpTools>>;
       try {
-        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(OPERATOR_INPUT_TOOLS, mcp);
+        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(required, mcp);
       } catch (error) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be checked: ${error instanceof Error ? error.message : String(error)}`);
@@ -1787,10 +1951,14 @@ export class SdkSupervisor {
     let launched: SdkSessionHandle | null = null;
     try {
       const residentStateDir = await residentStateForTask(row.taskId);
+      const builtinTools = await residentBuiltinToolsForTask(row.agent, row.taskId);
+      const preapproved = preapprovedMissionToolsFor(builtinTools, preapprovedMissionTools);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
+      const scriptedAgent = voicePracticeLaunch(task);
       const handle = await spec.launch({
         childOwner,
+        ...(scriptedAgent ? { scriptedAgent } : {}),
         namedEnvironment,
         cwd: row.cwd,
         stateHome,
@@ -1798,6 +1966,7 @@ export class SdkSupervisor {
         // agent start the task over on top of whatever it had already done.
         prompt: "",
         residentStateDir,
+        ...(builtinTools ? { builtinTools } : {}),
         residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
         model: row.model,
         effort: row.effort,
@@ -1805,7 +1974,9 @@ export class SdkSupervisor {
         // did, even if somebody has since edited the task's pin.
         advisorModel: row.advisorModel,
         permissionMode: row.permissionMode,
-        mcp: missionMcpForSession(mcp, row.id),
+        mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(builtinTools)),
+        // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
+        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
         ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(row.id) } : {}),
@@ -1813,6 +1984,11 @@ export class SdkSupervisor {
         // so a restart resumes exactly the servers it launched with.
         residentMcp: task ? this.residentMcp?.(task) ?? null : null,
         extraDirs,
+        // Rebuilt for the restored driver under the same session id: a restart may have swept
+        // the old folder, and the catalog or the enabled set may have moved since.
+        sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
+        // A restore has no required skills to enforce; a refused folder is only discarded.
+        sessionSkillsRefused: (reason) => void refusedSessionSkills(agent, row.id, reason, []),
         // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
         // ends the process that carried the operator's text, so a resume that omitted it
         // would quietly drop a rule the session had been running under - but re-reading live
@@ -2038,30 +2214,44 @@ export class SdkSupervisor {
     // stream ending must not leave a row claiming the session is still resumable.
     let outcome: SdkSessionStatus = "exited";
     let observedPid: number | null = null;
-    const captureProcess = async (pid: number | null) => {
+    // The scans behind the recorded lifetime, in the order they were asked for. Never awaited
+    // ahead of an event: a fleet scan takes seconds on a loaded machine, and holding `bound`
+    // behind one left the registry without the agent's identity while that agent was already
+    // calling Mission Control - a scout's report was then attributed to no work episode, and
+    // its completion refused it as never submitted. Unknown is already the safe answer here.
+    let lifetime = Promise.resolve();
+    const captureProcess = (pid: number | null): void => {
       // A replacement must never inherit its predecessor's absence proof. Null is unknown.
+      // Synchronous, so it still lands before the event that revealed the new pid.
       if (pid !== observedPid) recordSdkSessionProcess(id, null);
       observedPid = pid;
       if (!pid || !Number.isSafeInteger(pid) || pid <= 0) return;
-      try {
-        const snapshot = await (this.deps.processSnapshot ?? listProcessesSnapshot)();
-        const child = snapshot.processes.find((p) => p.pid === pid && p.startMs > 0);
-        if (!snapshot.unknownReason && child && this.handles.get(id) === handle && handle.recoveryProcessId === pid) {
-          // Capture while this driver is owned. Fingerprinting a later lookup would
-          // bless a replacement PID; retaining raw argv could disclose credentials.
-          const darwinIdentity = process.platform === 'darwin'
-            ? darwinCheckIdentity(`${child.startRaw} ${child.command}`) : null;
-          recordSdkSessionProcess(id, { pid, startMs: child.startMs, ...(darwinIdentity ? {darwinIdentity} : {}) });
-        }
-      } catch { /* Missing inventory leaves the lifetime unknown, never a guessed exit. */ }
+      // The driver held this pid when the scan was asked for, so its process started by then.
+      // A scan that answers after the driver exited can find the pid reused by a process that
+      // started later, and that one must never become this session's lifetime.
+      const requestedAt = Date.now();
+      lifetime = lifetime.then(async () => {
+        try {
+          const snapshot = await (this.deps.processSnapshot ?? listProcessesSnapshot)();
+          const child = snapshot.processes.find((p) => p.pid === pid && p.startMs > 0
+            && p.startMs <= requestedAt + PROCESS_START_SLACK_MS);
+          if (!snapshot.unknownReason && child && this.lifetimeOwners.get(id) === handle && handle.recoveryProcessId === pid) {
+            // Capture while this driver is owned. Fingerprinting a later lookup would
+            // bless a replacement PID; retaining raw argv could disclose credentials.
+            const darwinIdentity = process.platform === 'darwin'
+              ? darwinCheckIdentity(`${child.startRaw} ${child.command}`) : null;
+            recordSdkSessionProcess(id, { pid, startMs: child.startMs, ...(darwinIdentity ? {darwinIdentity} : {}) });
+          }
+        } catch { /* Missing inventory leaves the lifetime unknown, never a guessed exit. */ }
+      });
     };
     try {
-      if (handle.recoveryProcessId) await captureProcess(handle.recoveryProcessId);
+      if (handle.recoveryProcessId) captureProcess(handle.recoveryProcessId);
       for await (const evt of handle.events) {
         const pid = handle.recoveryProcessId ?? null;
         // No process scan per token. Binding retries a startup observation, and a changed
         // driver PID invalidates the saved lifetime before that driver's event is published.
-        if (pid !== observedPid || (evt.kind === "bound" && pid)) await captureProcess(pid);
+        if (pid !== observedPid || (evt.kind === "bound" && pid)) captureProcess(pid);
         let deferIdle = false;
         if (evt.kind === "bound") {
           recordSdkSessionBinding(id, evt.agentSessionId, evt.modelId);
@@ -2088,7 +2278,9 @@ export class SdkSupervisor {
           } else if (evt.failure?.kind === "capacity") {
             // The queued turn is the retry, and the work is still unfinished until it ends.
             holdWorkCycle = true;
-          } else if (!evt.failure) {
+          } else {
+            // A clean turn, or one that ended for a reason no retry answers (`exhausted`): the
+            // capacity episode, if any, is over either way.
             this.capacityAttempts.delete(id);
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);
@@ -2132,7 +2324,7 @@ export class SdkSupervisor {
       console.error(`[sdk] event stream for ${id} failed:`, err);
       outcome = "failed";
     } finally {
-      if ((handle.recoveryProcessId ?? null) !== observedPid) await captureProcess(handle.recoveryProcessId ?? null);
+      if ((handle.recoveryProcessId ?? null) !== observedPid) captureProcess(handle.recoveryProcessId ?? null);
       // A pipe or event stream may close while its child lives. Only the adapter can
       // acknowledge OS child closure (or disposal for an in-process runtime).
       void handle.runtimeClosed?.then(() => recordSdkRuntimeClosed(id, instance))
@@ -2148,10 +2340,15 @@ export class SdkSupervisor {
       this.acceptingTurns.delete(id);
       this.pendingLaunchGoalPrompts.delete(id);
       this.launchGoalNoteKeys.delete(id);
+      // Decided before `stopping` is forgotten: nobody asked this driver to end. Not a stop, a
+      // hibernation, a handoff or the daemon going down, so its runtime went away by itself.
+      const unexpected = !this.shuttingDown && !this.stopping.has(id) && !this.endsHibernated(id) && !this.handingOff.has(id);
       this.stopping.delete(id);
       cleanupDisposableAgentStateHome(this.stateHomes.get(id));
       this.stateHomes.delete(id);
       try {
+        if (unexpected) markSdkSessionEndedUnexpectedly(id);
+        else clearSdkSessionUnexpectedEnd(id);
         // A hibernating driver's conversation is on disk whatever its stream did on the way out.
         setSdkSessionStatus(id, outcome === "failed" && !this.endsHibernated(id) ? "failed" : this.endStatus(id));
       } catch (err) {
@@ -2170,6 +2367,12 @@ export class SdkSupervisor {
           console.error(`[sdk] final eviction for ${id} failed:`, err);
         }
       }
+      // Detached, so neither teardown nor a `stop()` awaiting this pump waits on a fleet scan.
+      // A stream that ends right after binding still records its lifetime once the scan
+      // answers, because ownership is released only after the last scan has.
+      void lifetime.then(() => {
+        if (this.lifetimeOwners.get(id) === handle) this.lifetimeOwners.delete(id);
+      });
     }
   }
 

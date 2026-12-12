@@ -86,6 +86,8 @@ final class Segment {
     private var finalPhrase: Segment?
     /// Like the real microphone, a hold that lost speech delivers none of it at release.
     private var heldLost = false
+    /// A hold whose microphone never detected speech: no onset and no phrase at release.
+    private var nothingHeard = false
     private let source: AsyncStream<Segment>.Continuation
 
     init(selection: String, held: Bool, endOfSpeechMs: Int, limit: CaptureLimit, onSpeechStart: @escaping (Int64) -> Void,
@@ -130,6 +132,17 @@ final class Segment {
                 onSpeechStart(625)
                 heldLost = true
                 onSegmentDropped(625, .captureLimit)
+            } else if selection == "undecodable-hold" {
+                // A hold that heard speech whose phrase the recognizer cannot decode.
+                heldPhrases = [Segment("undecodable")]
+                onSpeechStart(625)
+            } else if selection == "silent-hold" {
+                // A hold that heard speech but whose every phrase decodes to no words.
+                heldPhrases = [Segment("silent")]
+                finalPhrase = Segment("silent")
+                onSpeechStart(625)
+            } else if selection == "no-speech-hold" {
+                nothingHeard = true
             } else if selection == "partial-hold" {
                 let complete = Segment("completed hold")
                 heldPhrases = [complete]
@@ -212,8 +225,9 @@ final class Segment {
         if releasedAt != nil {
             Recognizer.pendingDecode?.resume()
             Recognizer.pendingDecode = nil
-            if handoff { return heldLost ? [] : heldPhrases }
-            return heldLost ? [] : heldPhrases + [finalPhrase ?? Segment("final phrase")]
+            if heldLost || nothingHeard { return [] }
+            if handoff { return heldPhrases }
+            return heldPhrases + [finalPhrase ?? Segment("final phrase")]
         }
         return []
     }
@@ -269,6 +283,7 @@ struct FixtureUtterance: HoldTranscript {
             }.value
         }
         if segment.label == "undecodable" { throw CocoaError(.coderReadCorrupt) }
+        if segment.label == "silent" { return nil }
         if segment.label == "in-flight" || segment.label == "first hold" {
             // Model inference can complete after its task is cancelled. Return
             // the old result only once the second capture is already active.

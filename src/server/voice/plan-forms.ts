@@ -1,7 +1,9 @@
 import { MAX_PLAN_DECISIONS_WITH_APPROVAL } from "@shared/protocol.ts";
 import type { PlanDecisionAnswer, ReviewItem } from "@shared/types.ts";
 import { ordinal, spokenOrdinal, type VoiceFormFill } from "@shared/voice-answers.ts";
-import { matchAnswer } from "./questions.ts";
+import { explicitAnswerText, matchAnswer, requestedChoice } from "./questions.ts";
+import { badgeLetters, badgeSelection, isBadge, isBadgeList, modelCardFill } from "./card-fill.ts";
+import { isPrefixFillerOrOpener } from "@shared/voice-heard-words.ts";
 import type { VoiceDecider } from "./decide.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 
@@ -12,28 +14,116 @@ for (let i = 1; i <= MAX_PLAN_DECISIONS_WITH_APPROVAL; i++) {
   for (const label of [ordinal(i), spokenOrdinal(i), String(i)]) positions.set(label, i - 1);
 }
 const positionPattern = [...positions.keys()].sort((a, b) => b.length - a.length).join("|").replaceAll(" ", "[ -]");
-const clause = new RegExp("(?:^|(?:,\\s*|\\s+)(?:and\\s+)?)(" + positionPattern + ")\\s+one\\s+", "giu");
+const clause = new RegExp("(?:^|(?:,\\s*|\\s+)(?:and\\s+)?)(" + positionPattern + ")(\\s+one)?\\s+", "giu");
+const answerText = (text: string) => text.trim().replace(/[.!?]+$/u, "");
 
-export function isFormChoice(words: string) {
-  return words.matchAll(clause).next().value?.index === 0;
+/**
+ * Where each decision's answer starts. "Second one" always counts. A bare ordinal such as
+ * "third A" counts only before option badges, so "first one the second option" stays one answer.
+ */
+function clauses(words: string) {
+  const found = [...words.matchAll(clause)];
+  return found.filter((match, i) => match[2] || (!/^\d+$/u.test(match[1]!) &&
+    isBadgeList(answerText(words.slice(match.index + match[0].length, found[i + 1]?.index)))));
 }
 
-export async function formChoices(review: ReviewItem, words: string, decider: VoiceDecider, target: SpokenName | null, signal: AbortSignal) {
-  const starts = [...words.matchAll(clause)];
-  if (starts[0]?.index !== 0) return null;
+export function isFormChoice(words: string) {
+  return clauses(words)[0]?.index === 0;
+}
+
+/**
+ * The fills for a spoken plan command. Position clauses ("first one B") are read directly.
+ * With `modelFallback`, speech without them is read by the decision model against the whole form,
+ * keeping what `current` already selected where the speech is unsure. A plan with one decision
+ * also takes a choice phrase without a position ("option B", "pick B"); with several, that
+ * phrase names no decision.
+ */
+export async function formChoices(review: ReviewItem, words: string, decider: VoiceDecider, target: SpokenName | null,
+  signal: AbortSignal, modelFallback = false, current: readonly PlanDecisionAnswer[] = []) {
+  const starts = clauses(words);
+  if (starts[0]?.index !== 0) {
+    if (modelFallback) {
+      const filled = await modelCardFill(review.decisions ?? [], words, decider, target, signal, current);
+      return filled === "failed" || !filled.length ? null : filled;
+    }
+    if (review.decisions?.length !== 1 || !choiceLike(words)) return null;
+    const result = await matchAnswer(review, words, false, decider, target, signal);
+    return !result || result === "matcher-failed" || !result.selections ? null : result.selections;
+  }
   const selections: PlanDecisionAnswer[] = [];
   for (const [i, start] of starts.entries()) {
     const index = positions.get(start[1]!.toLowerCase().replaceAll("-", " "))!;
     const decision = review.decisions?.[index];
     if (!decision || signal.aborted) return null;
-    const answer = words.slice(start.index + start[0].length, starts[i + 1]?.index).trim().replace(/[.!?]+$/u, "");
+    const answer = answerText(words.slice(start.index + start[0].length, starts[i + 1]?.index));
     if (!answer) return null;
-    const choice = /^(?:[a-z]|a[a-z])$/iu.test(answer) ? "option " + answer : answer;
+    if ((badgeLetters(answer)?.length ?? 0) > 1) {
+      // Several badges choose several options, which only a checkbox decision accepts.
+      const selection = badgeSelection(decision, answer);
+      if (!selection) return null;
+      selections.push(selection);
+      continue;
+    }
+    // One badge selects by position. Any other word, "no" included, matches a label or goes to the model.
+    const choice = isBadge(answer) ? "option " + answer : answer;
     const result = await matchAnswer({ ...review, decisions: [decision] }, choice, false, decider, target, signal);
     if (!result || result === "matcher-failed" || !result.selections) return null;
     selections.push(...result.selections);
   }
   return selections;
+}
+
+export const choiceLike = (text: string) => isFormChoice(text) || requestedChoice(text) !== undefined || explicitAnswerText(text) !== undefined;
+const submitLike = (text: string) => /^submit[.!?]*$/iu.test(text);
+// "first one ..." at the start, whatever follows. A bare "first" is an ordinary word here.
+const positionStart = (text: string) => {
+  const match = text.matchAll(clause).next().value;
+  return match?.index === 0 && !!match[2];
+};
+// A card command at the start of the words, even with more after it ("submit yet").
+const commandStart = (text: string) => choiceLike(text) || positionStart(text) ||
+  /^(?:(?:submit|option|pick|choose|select|go with|my answer)\b|answer\s*:)/iu.test(text);
+
+/**
+ * Unnamed speech for the focused card, without the fillers and stray sounds a recognizer puts
+ * in front of it: "Yeah. First one A" and "S option A" fill the card like "first one A".
+ * Known fillers and openers always go. Before a choice phrase, up to two single-letter sounds
+ * also go ("S option A"); other words never do, so "I will submit" is not "submit". A
+ * negated card command ("don't submit yet", "not option B", "never first one A") is null: it
+ * never acts on the card. Other speech that opens with a negation ("No, keep SQLite", "Not
+ * yet") is an ordinary answer for the label matcher or the model. `fixed` says a fixed
+ * phrase matched; otherwise the decision model reads the words, and the model only fills,
+ * never submits.
+ */
+export function cardFillText(text: string): { text: string; fixed: boolean } | null {
+  let words = text.trim().split(/\s+/u);
+  const plain = (word: string) => word.toLowerCase().replace(/^\p{P}+|\p{P}+$/gu, "");
+  while (words.length > 1 && isPrefixFillerOrOpener(plain(words[0]!))) words = words.slice(1);
+  const [first, second] = words.map(plain);
+  const negation = /^(?:not|don['’]?t|never|no)$/u.test(first!) ? 1 : first === "do" && second === "not" ? 2 : 0;
+  if (negation && words.length > negation && commandStart(words.slice(negation).join(" "))) return null;
+  const rest = words.join(" ");
+  if (submitLike(rest) || choiceLike(rest)) return { text: rest, fixed: true };
+  for (const skip of [1, 2]) {
+    if (words.length <= skip || !words.slice(0, skip).every(word => /^\p{L}$/u.test(plain(word)))) break;
+    const shorter = words.slice(skip).join(" ");
+    if (choiceLike(shorter)) return { text: shorter, fixed: true };
+  }
+  return { text: rest, fixed: false };
+}
+
+/**
+ * A call sign heard twice ("Saffron Saffron, first one A") leaves the repeat at the start of
+ * the message. It is dropped only when a card command follows it, so "Deploy, deploy to
+ * staging" keeps its verb and reaches Deploy as written.
+ */
+export function withoutRepeatedCallSign(body: string, name: string): string {
+  const plain = (word: string) => word.toLowerCase().replace(/^[.,!?]+|[.,!?]+$/gu, "");
+  const nameWords = name.trim().split(/\s+/u).map(plain);
+  const words = body.trim().split(/\s+/u);
+  if (words.length <= nameWords.length || !nameWords.every((word, i) => plain(words[i]!) === word)) return body;
+  const rest = words.slice(nameWords.length).join(" ");
+  return submitLike(rest) || choiceLike(rest) ? rest : body;
 }
 
 const SUBMIT_TIMEOUT_MS = 5000;

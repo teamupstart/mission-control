@@ -196,6 +196,12 @@ export interface ClaudeSdkQueryOptions {
   allowedTools?: string[];
   /** Tools removed from the session (`--disallowedTools`); the ask channel removes `AskUserQuestion`. */
   disallowedTools?: string[];
+  /**
+   * The built-in tools the session keeps (`--tools`); every other built-in is removed from the
+   * model. Absent keeps Claude Code's default set. MCP tools are not in this list: a system
+   * resident's are its pinned snapshot (`strictMcpConfig`) and the daemon gate.
+   */
+  tools?: string[];
   mcpServers?: Record<string, unknown>;
   /**
    * Only `mcpServers` - no user, local, project or plugin MCP configuration. Set for a resident
@@ -237,9 +243,14 @@ export interface ClaudeSdkOneShotQueryOptions {
   env: Record<string, string | undefined>;
   abortController: AbortController;
   tools: string[];
-  /** Inline flag settings, used only when a validated grant carries deny rules. */
+  /**
+   * Inline flag settings. Optional only for the no-turn model-catalog probe, which shares
+   * this shape; every one-shot sends connector and MCP denials plus any grant's path rules.
+   */
   settings?: string;
   settingSources: ("user" | "project" | "local")[];
+  /** Admit only `mcpServers`; a one-shot passes none, so no MCP server loads. */
+  strictMcpConfig?: boolean;
   /**
    * Optional because a granted review takes as many turns as its tool results need, so it
    * sends no cap at all. The capped runs are not all worth the same number: a schema run
@@ -266,6 +277,8 @@ export interface ClaudeSdkDeps {
   /** A failed constructor reports outstanding child lifetimes separately from its rejection. */
   query(params: {
     childOwner?: import("../types.ts").SdkChildOwner;
+    /** Start the CLI path as a script on this runtime: the voice practice agent. */
+    scriptedRuntime?: import("../types.ts").ScriptedAgentLaunch["runtime"];
     onFailedStartClosure?: (closed: Promise<void>) => void;
     prompt: AsyncIterable<ClaudeSdkUserMessage>;
     options: ClaudeSdkQueryOptions;

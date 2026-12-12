@@ -27,7 +27,10 @@ export const SECRET_TOKEN_SHAPES: readonly RegExp[] = [
   /\bglpat-[A-Za-z0-9_-]{20,}/,
   /\bnpm_[A-Za-z0-9]{36}\b/,
   // JWTs: three base64url segments. The middle one carries the claims.
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  // The lookbehind tries only the first `eyJ` of each segment. A later one in the same
+  // segment cannot match where the first failed, and retrying every one made a long run
+  // of `eyJ-` quadratic: 64 KB took seconds.
+  /\beyJ(?<!\beyJ[A-Za-z0-9_-]*?\beyJ)[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
 ];
 
 /** Whether `text` holds a well-known credential: a token shape or a private key header. */

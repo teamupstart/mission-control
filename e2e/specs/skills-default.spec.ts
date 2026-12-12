@@ -39,6 +39,14 @@ test("a fresh installation shows every shipped skill on and keeps operator opt-o
   for (const skill of view.skills) {
     await expect(dashboard.getByRole("checkbox", { name: new RegExp(`^Enable /${skill.name} in every`) })).toBeChecked();
   }
+  // The setup skill ships in the bundle like the rest, and starts on with them.
+  expect(view.skills.map((skill) => skill.id)).toContain("setup");
+  const setup = dashboard.getByRole("checkbox", { name: /^Enable \/setup in every/ });
+  await expect(setup).toBeChecked();
+  if (process.env.MC_E2E_EVIDENCE) {
+    await setup.scrollIntoViewIfNeeded();
+    await dashboard.screenshot({ path: `${EVIDENCE}setup-row.png` });
+  }
   expect(view.enabled).toBe(true);
   expect(view.skills.every((skill) => skill.enabled)).toBe(true);
   expect(view.problems).toEqual([]);

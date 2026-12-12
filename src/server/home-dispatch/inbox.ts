@@ -11,14 +11,18 @@ import {
 } from "@shared/home-dispatch.ts";
 import { inboxStateFor, needsYouOrder, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
+import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
+import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { MODV2_KEYS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
-import type { ReviewItem, Session, Task } from "@shared/types.ts";
-import type { WorkflowRunSummary } from "@shared/workflow.ts";
+import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
+import { workflowRunIsOpen, type WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { getForemanConfig } from "../foreman/config.ts";
+import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
@@ -198,7 +202,19 @@ function blockedReasonOf(run: WorkflowRunSummary): string | null {
   return null;
 }
 
-function runBlock(run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
+/**
+ * The run's stages as the dashboard's stage meter draws them, read only for an open run: a finished
+ * run's ladder no longer moves, and each read loads the run's attempts. Absent when the run has no
+ * stage list, or its detail cannot be read.
+ */
+function stagesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "stages" | "stageIndex"> {
+  if (!workflowRunIsOpen(run.status)) return {};
+  const found = deps.workflows?.run(run.id);
+  const progress = found?.kind === "found" ? workflowStageProgress(found.detail) : null;
+  return progress ? { stages: progress.stages, stageIndex: progress.current } : {};
+}
+
+function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
   return {
     workflowId: run.workflowId,
     slug: workflowSlug(run.workflowName),
@@ -206,10 +222,11 @@ function runBlock(run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["r
     status: run.status,
     phase: run.phase || null,
     step: run.round > 0 ? run.round : null,
-    of: null,
+    of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
     blockedReason: blockedReasonOf(run),
     reviewers: reviewerRowsFor(run.id),
+    ...stagesOf(deps, run),
   };
 }
 
@@ -368,7 +385,13 @@ export function buildInbox(
   const runs = runsBySession(deps);
   const positions = queuePositions(tasks);
   const items: HomeDispatchInboxItem[] = [];
-  const counts = Object.fromEntries(INBOX_STATES.map((st) => [st, 0])) as Record<InboxState, number>;
+  const noStates = () => Object.fromEntries(INBOX_STATES.map((st) => [st, 0])) as Record<InboxState, number>;
+  const counts = noStates();
+  const kindCounts = Object.fromEntries(TASK_KINDS.map((k) => [k, noStates()])) as Record<TaskKind, Record<InboxState, number>>;
+  const count = (kind: TaskKind, state: InboxState): void => {
+    counts[state] += 1;
+    kindCounts[kind][state] += 1;
+  };
 
   for (const task of tasks) {
     const origin = origins.get(task.id) ?? NO_ORIGIN;
@@ -377,21 +400,21 @@ export function buildInbox(
     // One count per task, whatever the task is shown as: a task with several pending requests is one
     // waiting task, and a resident without a request is still a running task. The `global` block
     // reads these same counts.
-    if (state !== null) counts[state] += 1;
+    if (state !== null) count(task.kind, state);
     // A resident run is in the inbox only while it has a request; the Residents tab lists the rest.
     if (resident && !pending) continue;
     if (state === null) continue;
 
     const started = task.dispatchedAt ?? task.createdAt;
-    const elapsedMs = state === "queued" || state === "shelved"
-      ? undefined
-      : Math.max(0, (task.completedAt ?? now) - started);
+    const inBacklog = state === "queued" || state === "shelved";
+    const elapsedMs = inBacklog ? undefined : Math.max(0, (task.completedAt ?? now) - started);
     const costUsd = session?.cost?.costUsd ?? undefined;
     const subagents = subagentCountsFor(session);
+    const model = session ? sessionModelLabel(session) : null;
     const pr = prBlock(task, session);
     const shaping = shapingOf(task);
     // Voice's name for the worker, only while voice is on (the dashboard's `spokenNames` rule).
-    const callSign = featureEnabled(VOICE_FLAG) ? sessionCallSign({ task: { kind: task.kind, callSign: task.callSign ?? undefined } }) : null;
+    const callSign = featureEnabled(VOICE_FLAG) ? sessionCallSign({ task: { kind: task.kind, callSign: answeringCallSign(task) ?? undefined } }) : null;
     const item: HomeDispatchInboxItem = {
       taskId: task.id,
       title: task.title,
@@ -405,6 +428,7 @@ export function buildInbox(
         startedBySession: origin.originSessionId,
       })),
       changedAt: Math.max(task.updatedAt, pending?.createdAt ?? 0),
+      ...(inBacklog ? {} : { startedAt: started }),
       ...(positions.has(task.id) ? { queuePosition: positions.get(task.id)! } : {}),
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),
@@ -416,8 +440,9 @@ export function buildInbox(
         : false,
       agent: task.agent,
       runtime: session?.runtime ?? null,
+      ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
-      ...(run ? { run: runBlock(run) } : {}),
+      ...(run ? { run: runBlock(deps, run) } : {}),
       ...(pending ? { pending: pendingFor(pending, resident !== undefined) } : {}),
       ...(resident ? { resident: { runId: resident.run.id, name: resident.name } } : {}),
       ...(shaping ? { shaping } : {}),
@@ -429,13 +454,13 @@ export function buildInbox(
   // A question no task owns (taken over, ambiguous or taskless) is one waiting item that needs the
   // person, so it is counted too, and `needsYou` and the counts agree.
   const unattributed = unattributedItems(deps, resolved, origins);
-  for (const item of unattributed) counts[item.state] += 1;
+  for (const item of unattributed) count(item.kind, item.state);
   items.push(...unattributed);
 
   const needsYou = needsYouOrder(items);
   const byId = new Map(items.map((i) => [i.taskId, i]));
   const dashboardOnly = needsYou.filter((id) => byId.get(id)?.pending?.dashboardOnly).length;
-  return { items, needsYou, counts, slots: slotsOf(deps), dashboardOnly };
+  return { items, needsYou, counts, kindCounts, slots: slotsOf(deps), dashboardOnly };
 }
 
 /**
@@ -485,5 +510,11 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
   const inbox = buildInbox(deps, outcome.resolved);
-  return c.json({ ...inbox, global: globalOf(inbox), prefs: { idleBandHidden: getUiConfig().idleBandHidden } });
+  return c.json({
+    ...inbox,
+    global: globalOf(inbox),
+    prefs: { idleBandHidden: getUiConfig().idleBandHidden },
+    foreman: foremanPresence(),
+    keyboardShortcuts: featureEnabled(MODV2_KEYS_FLAG_ID),
+  });
 };

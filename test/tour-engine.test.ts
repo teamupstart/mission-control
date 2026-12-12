@@ -161,6 +161,7 @@ function seeWorkRuntime(
     dispatchOpen: false,
     dispatchBriefReady: false,
     dispatchRepoReady: false,
+    dispatchModel: null,
     completeOpen: false,
     reviewPending: false,
     reviewOpen: false,

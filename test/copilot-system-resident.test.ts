@@ -1,0 +1,757 @@
+import { afterEach, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// Copilot as a system resident (Phase 2): the single-live-run guard, overrides on its shipped
+// defaults, and the supervisor that keeps it running. `ResidentManager.launch` runs against a real
+// Registry, TaskManager and SQLite; only the dispatcher is a stand-in that binds a session or
+// fails, as in `residents-launch.test.ts`. The supervisor's clock and timers are the test's.
+
+ensureNativeStateLockAddon();
+
+const home = tempDir("mission-copilot-system-resident-");
+process.env.HARNESS_HOME = home;
+
+const { Registry } = await import("../src/server/registry.ts");
+const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const { ResidentManager, SYSTEM_RESIDENT_LAUNCH_REFUSAL } = await import("../src/server/residents/manager.ts");
+const store = await import("../src/server/residents/store.ts");
+const { openDb } = await import("../src/server/db.ts");
+const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
+const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
+const { CopilotSupervisor, COPILOT_PROFILE_ID, COPILOT_RELAUNCH_DELAY_MS, COPILOT_RETRY_DELAYS_MS, COPILOT_SHORT_RUN_MS } =
+  await import("../src/server/copilot/supervisor.ts");
+const { readSystemResidentSupervision, writeSystemResidentSupervision } = await import("../src/server/copilot/supervision-store.ts");
+const { COPILOT_DIGEST_HASH } = await import("../src/server/copilot/knowledge.generated.ts");
+const { copilotLaunchInputsHash } = await import("../src/server/copilot/supervisor.ts");
+const { SERVICE_VERSION } = await import("../src/server/version.ts");
+const LAUNCH_INPUTS_HASH = copilotLaunchInputsHash();
+const flags = await import("../src/server/feature-flags/index.ts");
+const { COPILOT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { isSystemResident, residentLaunchInput } = await import("../src/shared/residents.ts");
+const { ResidentProfileOverridesSchema } = await import("../src/shared/resident-overrides.ts");
+
+type Registry = InstanceType<typeof Registry>;
+type Manager = InstanceType<typeof ResidentManager>;
+type Supervisor = InstanceType<typeof CopilotSupervisor>;
+
+const setFlag = (enabled: boolean) =>
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: COPILOT_FLAG_ID, enabled }).ok, true);
+
+const managers: Manager[] = [];
+const supervisors: Supervisor[] = [];
+afterEach(async () => {
+  for (const supervisor of supervisors.splice(0)) await supervisor.stop();
+  for (const manager of managers.splice(0)) await manager.stop();
+});
+
+let clock = 1_000_000;
+beforeEach(() => {
+  openDb().exec(`DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;
+    DELETE FROM resident_profile_overrides; DELETE FROM system_resident_supervision; DELETE FROM sdk_sessions; DELETE FROM tasks;`);
+  setFlag(true);
+  clock = 1_000_000;
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, clock);
+});
+
+type DispatchMode = "start" | "fail";
+
+function harness(mode: { current: DispatchMode } = { current: "start" }) {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
+    async dispatch(id) {
+      await Promise.resolve();
+      const task = registry.getTask(id)!;
+      if (mode.current === "fail") {
+        registry.upsertTask({ ...task, status: "failed", error: "agent binary \"claude\" not found on PATH" });
+        return;
+      }
+      upsertSdkSession({
+        id: `sdk-${id}`, agent: task.agent, agentSessionId: null, cwd: `/private/${id}`, taskId: id,
+        model: task.model, effort: task.effort, permissionMode: null, status: "starting", turnInProgress: true,
+      });
+      registry.upsertTask({ ...task, status: "running", sessionId: `sdk-${id}` });
+    },
+  };
+  const residents = new ResidentManager({
+    registry,
+    createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
+    persona: (id) => BUILTIN_PERSONAS.find((persona) => persona.id === id) ?? null,
+    launchResponseWaitMs: 5_000,
+    now: () => clock,
+  });
+  residents.start();
+  managers.push(residents);
+  return { registry, tasks, residents, mode };
+}
+
+/** A supervisor on the test's clock, with timers the test fires by hand. */
+function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string } = {}) {
+  const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
+  const completed: string[] = [];
+  const flagListeners = new Set<() => void>();
+  const supervisor = new CopilotSupervisor({
+    registry: h.registry,
+    residents: h.residents,
+    loop: { pause: () => {} },
+    completeTask: async (taskId, outcome) => {
+      completed.push(`${taskId}:${outcome}`);
+      const task = h.registry.getTask(taskId);
+      if (task) h.registry.upsertTask({ ...task, status: "done" });
+    },
+    enabled: () => flags.featureEnabled(COPILOT_FLAG_ID),
+    onFlagsChanged: (listener) => { flagListeners.add(listener); return () => flagListeners.delete(listener); },
+    digestHash: over.digestHash,
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      const timer = { fn, ms, cleared: false };
+      timers.push(timer);
+      return timer as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: (timer) => { (timer as unknown as { cleared: boolean }).cleared = true; },
+    resetWait: { attempts: 1, intervalMs: 1 },
+  });
+  supervisors.push(supervisor);
+  const pending = () => timers.filter((timer) => !timer.cleared);
+  return {
+    supervisor,
+    completed,
+    pending,
+    /** Fire the one pending timer and let the attempt it starts settle. */
+    async fire(): Promise<number> {
+      const due = pending();
+      assert.equal(due.length, 1, `expected one pending timer, found ${due.length}`);
+      due[0]!.cleared = true;
+      due[0]!.fn();
+      await settle();
+      return due[0]!.ms;
+    },
+    async flagChanged(): Promise<void> {
+      for (const listener of flagListeners) listener();
+      await settle();
+    },
+  };
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+function runs(): { id: string; ended: boolean; failed: boolean; request: string; slot: string | null }[] {
+  return (openDb().prepare(`SELECT id, ended_at, launch_state, launch_request_id, system_live_slot FROM resident_runs
+    WHERE profile_id = ? ORDER BY created_at, rowid`).all(COPILOT_PROFILE_ID) as {
+    id: string; ended_at: number | null; launch_state: string; launch_request_id: string; system_live_slot: string | null;
+  }[]).map((row) => ({ id: row.id, ended: row.ended_at !== null, failed: row.launch_state === "failed", request: row.launch_request_id, slot: row.system_live_slot }));
+}
+const liveRuns = () => runs().filter((run) => !run.ended && !run.failed);
+
+// ---- identity ----
+
+test("Copilot is the one system resident, and only a builtin id with the system mark is one", () => {
+  const copilot = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.equal(isSystemResident(copilot), true);
+  assert.deepEqual(
+    BUILTIN_RESIDENTS.filter((builtin) => isSystemResident(builtin)).map((builtin) => builtin.id),
+    [COPILOT_PROFILE_ID],
+  );
+  // An operator profile carrying the mark is not a system resident: the id must be a builtin's.
+  assert.equal(isSystemResident({ id: "operator-profile", settings: copilot.settings }), false);
+  assert.equal(copilot.settings.execution.model, "claude-sonnet-5-5");
+  assert.equal(copilot.settings.execution.effort, "medium");
+  assert.equal(copilot.settings.loop.spendCapUsd, 10);
+  assert.equal(copilot.settings.mcp.inheritDefaults, false);
+});
+
+test("with the copilot flag off the profile is neither listed nor launchable", async () => {
+  setFlag(false);
+  assert.equal(store.getAvailableResidentProfile(COPILOT_PROFILE_ID), null);
+  assert.equal(store.listLiveResidentProfiles().some((profile) => profile.id === COPILOT_PROFILE_ID), false);
+  const h = harness();
+  const outcome = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:off" }, { systemLaunch: true });
+  assert.equal(outcome.ok, false);
+  assert.equal(!outcome.ok && "code" in outcome && outcome.code, "not_found");
+});
+
+// ---- the single live run ----
+
+test("only the supervisor's launch starts Copilot: Dispatch, the dock and the launch route are refused", async () => {
+  const h = harness();
+  const outcome = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "dock-click" });
+  assert.equal(outcome.ok, false);
+  assert.equal(!outcome.ok && "error" in outcome && outcome.error, SYSTEM_RESIDENT_LAUNCH_REFUSAL);
+  assert.equal(runs().length, 0);
+});
+
+test("a second Copilot run is refused from every path while one is live, and allowed once it ends", async () => {
+  const h = harness();
+  const first = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:a" }, { systemLaunch: true });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const live = liveRuns();
+  assert.equal(live.length, 1);
+  assert.equal(live[0]!.slot, COPILOT_PROFILE_ID);
+
+  // A second launch with a new request id: the typed conflict naming the live run.
+  const second = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:b" }, { systemLaunch: true });
+  assert.equal(second.ok, false);
+  assert.equal(!second.ok && "code" in second && second.code, "system_resident_live");
+  assert.equal(!second.ok && "runId" in second && second.runId, live[0]!.id);
+
+  // A direct reservation, as any other path would write it, is refused by SQLite.
+  const direct = store.reserveResidentRun({
+    id: "direct", profileId: COPILOT_PROFILE_ID, profileRevision: 1, taskId: "direct-task", launchRequestId: "direct",
+    launchInput: residentLaunchInput(null, ""), repoSpelling: "", persona: null, runInstructions: "", at: clock,
+    systemLiveSlot: COPILOT_PROFILE_ID,
+  });
+  assert.deepEqual(direct, { reserved: false, systemLive: live[0]!.id });
+  assert.equal(liveRuns().length, 1);
+
+  // Once the run ends its slot is free.
+  h.residents.endRun(live[0]!.id);
+  assert.equal(store.liveSystemResidentRunId(COPILOT_PROFILE_ID), null);
+  const third = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:c" }, { systemLaunch: true });
+  assert.equal(third.ok, true, JSON.stringify(third));
+  assert.equal(liveRuns().length, 1);
+});
+
+test("a failed launch frees the slot", async () => {
+  const h = harness({ current: "fail" });
+  await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:fail" }, { systemLaunch: true });
+  await settle();
+  assert.equal(runs()[0]!.failed, true);
+  assert.equal(store.liveSystemResidentRunId(COPILOT_PROFILE_ID), null);
+});
+
+// ---- overrides ----
+
+test("an override changes only the fields it states, and Reset to defaults removes them all", () => {
+  const h = harness();
+  const before = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const saved = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, before.revision, { loop: { spendCapUsd: 4 } });
+  assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
+  const after = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.equal(after.revision, before.revision + 1);
+  assert.equal(after.settings.loop.spendCapUsd, 4);
+  assert.deepEqual({ ...after.settings.loop, spendCapUsd: 10 }, before.settings.loop, "every other loop field keeps its default");
+  assert.equal(after.settings.identity.system, true, "an override never drops the system mark");
+  assert.deepEqual(h.residents.profileOverrides(COPILOT_PROFILE_ID)?.overrides, { loop: { spendCapUsd: 4 } });
+
+  // A stale revision is refused, compare-and-set.
+  const stale = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, before.revision, { loop: { spendCapUsd: 5 } });
+  assert.equal(stale.ok, false);
+  assert.equal(!stale.ok && stale.status, 409);
+
+  const reset = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, after.revision, null);
+  assert.equal(reset.ok, true);
+  const restored = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.deepEqual(restored.settings, before.settings);
+  assert.equal(store.readResidentProfileOverrides(COPILOT_PROFILE_ID), null);
+});
+
+test("an override that matches a default still moves the save token, so an older view cannot replace it", () => {
+  const h = harness();
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const opened = h.residents.profileOverrides(COPILOT_PROFILE_ID)!;
+  assert.equal(opened.overridesRevision, 0);
+  // A states the shipped spend cap explicitly: the settings, and so the profile revision, stay put.
+  const a = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { spendCapUsd: profile.settings.loop.spendCapUsd } }, opened.overridesRevision);
+  assert.equal(a.ok && a.changed, false);
+  assert.equal(store.getResidentProfile(COPILOT_PROFILE_ID)!.revision, profile.revision);
+  assert.equal(h.residents.profileOverrides(COPILOT_PROFILE_ID)!.overridesRevision, 1);
+  // B opened the editor before A saved: same profile revision, older overrides revision.
+  const b = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { delaySeconds: 3600 } }, opened.overridesRevision);
+  assert.equal(b.ok, false);
+  assert.equal(!b.ok && b.status, 409);
+  assert.deepEqual(h.residents.profileOverrides(COPILOT_PROFILE_ID)!.overrides, { loop: { spendCapUsd: profile.settings.loop.spendCapUsd } });
+  const bReset = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, null, opened.overridesRevision);
+  assert.equal(bReset.ok, false);
+  // With the current token the reset goes through.
+  assert.equal(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, null, 1).ok, true);
+  assert.equal(h.residents.profileOverrides(COPILOT_PROFILE_ID)!.overridesRevision, 0);
+});
+
+test("an effort-only override keeps following a newly shipped model, and a model override stores its harness", () => {
+  const h = harness();
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.equal(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { execution: { effort: "high" } }).ok, true);
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT_PROFILE_ID)?.overrides, { execution: { effort: "high" } });
+
+  // The next release ships another default model: the effort override survives, the model follows.
+  const upgraded = BUILTIN_RESIDENTS.map((builtin) => builtin.id !== COPILOT_PROFILE_ID ? builtin : {
+    ...builtin, settings: { ...builtin.settings, execution: { ...builtin.settings.execution, model: "claude-opus-5-5" } },
+  });
+  store.reconcileBuiltinResidentProfiles(upgraded, clock + 1);
+  const after = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.equal(after.settings.execution.model, "claude-opus-5-5");
+  assert.equal(after.settings.execution.effort, "high");
+
+  // A model override is stored with the harness it names, so a later harness default cannot split them.
+  assert.equal(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, after.revision, { execution: { model: "claude-haiku-5-5" } }).ok, true);
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT_PROFILE_ID)?.overrides, {
+    execution: { model: "claude-haiku-5-5", agent: "claude" },
+  });
+});
+
+test("an upgrade keeps overrides applied over the new defaults", () => {
+  const h = harness();
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.equal(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { instructions: { markdown: "Answer in French." } }).ok, true);
+  const upgraded = BUILTIN_RESIDENTS.map((builtin) => builtin.id !== COPILOT_PROFILE_ID ? builtin : {
+    ...builtin, settings: { ...builtin.settings, loop: { ...builtin.settings.loop, spendCapUsd: 12 } },
+  });
+  store.reconcileBuiltinResidentProfiles(upgraded, clock + 1);
+  const after = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.equal(after.settings.instructions.markdown, "Answer in French.");
+  assert.equal(after.settings.loop.spendCapUsd, 12);
+  // Reconciling again with nothing new writes no revision.
+  store.reconcileBuiltinResidentProfiles(upgraded, clock + 2);
+  assert.equal(store.getResidentProfile(COPILOT_PROFILE_ID)!.revision, after.revision);
+});
+
+test("overrides refuse what they may not change, and other built-ins still refuse edits", () => {
+  const h = harness();
+  assert.equal(ResidentProfileOverridesSchema.safeParse({ loop: { prompt: "do more" } }).success, false);
+  assert.equal(ResidentProfileOverridesSchema.safeParse({ persona: { personaId: "" } }).success, false);
+  assert.equal(ResidentProfileOverridesSchema.safeParse({ authority: { controlOtherSessions: true } }).success, false);
+  // A delay outside the shipped bounds is refused, because the bounds are not overridable.
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const tooOften = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { delaySeconds: 60 } });
+  assert.equal(tooOften.ok, false);
+  assert.equal(!tooOften.ok && tooOften.status, 400);
+
+  // Settings that could not launch are refused before they are stored, not saved and then logged.
+  const missing = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, {
+    mcp: { selected: [{ source: "custom", id: "00000000-0000-4000-8000-000000000000" }] },
+  });
+  assert.equal(missing.ok, false);
+  assert.equal(!missing.ok && missing.status, 400);
+  assert.match(!missing.ok ? missing.error : "", /custom MCP server no longer exists/);
+  assert.equal(h.residents.profileOverrides(COPILOT_PROFILE_ID)?.overrides.mcp, undefined);
+  assert.equal(store.getResidentProfile(COPILOT_PROFILE_ID)!.revision, profile.revision);
+
+  const shepherd = store.getResidentProfile("builtin:agent-shepherd")!;
+  const edit = h.residents.updateProfile(shepherd.id, shepherd.revision, shepherd.settings);
+  assert.equal(edit.ok, false);
+  const overrides = h.residents.writeProfileOverrides(shepherd.id, shepherd.revision, { loop: { spendCapUsd: 1 } });
+  assert.equal(overrides.ok, false);
+  assert.equal(!overrides.ok && overrides.status, 409);
+  assert.equal(h.residents.profileOverrides(shepherd.id), null);
+});
+
+// ---- built-in tools ----
+
+test("Copilot runs only on a harness that can withhold its built-in tools", () => {
+  const h = harness();
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const codex = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { execution: { agent: "codex" } });
+  assert.equal(codex.ok, false);
+  assert.equal(!codex.ok && codex.status, 400);
+  assert.match(!codex.ok ? codex.error : "", /built-in tools cannot be limited/);
+  assert.equal(h.residents.profileOverrides(COPILOT_PROFILE_ID)?.overrides.execution, undefined);
+  // The launch check refuses it too, so a profile written any other way cannot start.
+  const onCodex = { ...profile.settings, execution: { ...profile.settings.execution, agent: "codex" as const, model: null } };
+  assert.match(h.residents.settingsProblem(onCodex) ?? "", /built-in tools cannot be limited/);
+  // Only a system resident is held to it.
+  const shepherd = store.getResidentProfile("builtin:agent-shepherd")!;
+  const ordinary = { ...shepherd.settings, execution: { ...shepherd.settings.execution, agent: "codex" as const, model: null } };
+  assert.doesNotMatch(h.residents.settingsProblem(ordinary) ?? "", /built-in tools/);
+});
+
+test("a system resident's run keeps no built-in tools and never reopens in a terminal", async () => {
+  const { residentBuiltinToolsForTask } = await import("../src/server/residents/launch.ts");
+  const { resumeContext, SYSTEM_RESIDENT_TERMINAL_REFUSAL } = await import("../src/server/resume-context.ts");
+  const { prepareTerminalResume } = await import("../src/server/harness/resume.ts");
+  const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+  seedResidentRun("copilot-task");
+  seedResidentRun("shepherd-task", "builtin:agent-shepherd");
+  assert.deepEqual(await residentBuiltinToolsForTask("claude", "copilot-task"), []);
+  await assert.rejects(residentBuiltinToolsForTask("codex", "copilot-task"), /built-in tools cannot be limited/);
+  assert.equal(await residentBuiltinToolsForTask("claude", "shepherd-task"), undefined);
+  assert.equal(await residentBuiltinToolsForTask("claude", null), undefined);
+
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const task = (id: string) => mkTask({ id, kind: "resident", agent: "claude" });
+  const source = { id: "sdk-copilot", agent: "claude" as const, agentSessionId: "thread", cwd: home, runtime: "sdk" as const, permissionMode: null };
+  const copilot = resumeContext(source as never, task("copilot-task"), false, false);
+  assert.equal(copilot.terminalRefusal, SYSTEM_RESIDENT_TERMINAL_REFUSAL);
+  await assert.rejects(prepareTerminalResume(source as never, copilot), /cannot continue in a terminal/);
+  assert.equal(resumeContext(source as never, task("shepherd-task"), false, false).terminalRefusal, null);
+});
+
+// ---- the supervisor ----
+
+test("the supervisor starts Copilot once, and relaunches a minute after a run ends", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.match(liveRuns()[0]!.request, /^copilot:start:/);
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.runDigestHash, LAUNCH_INPUTS_HASH);
+
+  // The run ends after a while: a relaunch is due in a minute, not before.
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  h.residents.endRun(liveRuns()[0]!.id);
+  await settle();
+  assert.equal(liveRuns().length, 0);
+  assert.equal(s.pending()[0]?.ms, COPILOT_RELAUNCH_DELAY_MS);
+  await s.fire();
+  assert.equal(liveRuns().length, 1);
+  assert.match(liveRuns()[0]!.request, /^copilot:relaunch:/);
+});
+
+test("consecutive failures back off at five and fifteen minutes, then stop with the reason", async () => {
+  const h = harness({ current: "fail" });
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.failures, 1);
+  assert.equal(await s.fire(), COPILOT_RETRY_DELAYS_MS[0]);
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.failures, 2);
+  assert.equal(await s.fire(), COPILOT_RETRY_DELAYS_MS[1]);
+  const stopped = readSystemResidentSupervision(COPILOT_PROFILE_ID)!;
+  assert.equal(stopped.failures, 3);
+  assert.match(stopped.stoppedReason ?? "", /stopped relaunching after 3 failed attempts/);
+  assert.match(stopped.stoppedReason ?? "", /not found on PATH/);
+  assert.equal(s.pending().length, 0, "nothing more is scheduled");
+  assert.equal(s.supervisor.status().stoppedReason, stopped.stoppedReason);
+  assert.equal(runs().filter((run) => run.failed).length, 3);
+});
+
+test("a run that ends right after it starts counts as a failure rather than relaunching each minute", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  h.residents.endRun(liveRuns()[0]!.id);
+  await settle();
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.failures, 1);
+  assert.equal(s.pending()[0]?.ms, COPILOT_RETRY_DELAYS_MS[0]);
+});
+
+test("a restart completes the replaced run's task and leaves exactly one run", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  const restarted = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+  assert.deepEqual(restarted, { ok: true });
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, first.id);
+  assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
+  assert.equal(s.completed.length, 1, "the replaced run's task is completed, not left for the operator");
+});
+
+test("a restart while the relaunch timer is armed cancels it, so only one replacement starts", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  // The run ends on its own after a healthy stretch, which arms the relaunch.
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  h.residents.endRun(first.id);
+  await settle();
+  assert.equal(liveRuns().length, 0);
+  const armed = s.pending();
+  assert.equal(armed.length, 1);
+  assert.equal(armed[0]!.ms, COPILOT_RELAUNCH_DELAY_MS);
+  // An operator restart lands before the timer fires.
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.equal(armed[0]!.cleared, true, "the restart cancelled the armed relaunch");
+  assert.equal(s.pending().length, 0);
+  // Even a timer that fires late finds the live run and launches nothing.
+  armed[0]!.fn();
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.equal(runs().length, 2);
+});
+
+test("a restart whose replacement is refused answers the refusal, and its retry stays scheduled", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  h.mode.current = "fail";
+  const restarted = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+  assert.equal(restarted.ok, false);
+  assert.match(!restarted.ok ? restarted.error : "", /not found on PATH/);
+  await settle();
+  assert.equal(liveRuns().length, 0);
+  assert.equal(s.pending()[0]?.ms, COPILOT_RETRY_DELAYS_MS[0], "the background retry is still scheduled");
+});
+
+test("a restart for a revision the profile has moved past ends nothing", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  const revision = store.getResidentProfile(COPILOT_PROFILE_ID)!.revision;
+  const refused = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id, expectedRevision: revision - 1 });
+  assert.equal(refused.ok, false);
+  assert.match(!refused.ok ? refused.error : "", /now at revision/);
+  assert.equal(liveRuns()[0]?.id, first.id);
+  assert.equal(s.completed.length, 0);
+  // Naming the current revision restarts it.
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id, expectedRevision: revision }), { ok: true });
+  await settle();
+  assert.notEqual(liveRuns()[0]?.id, first.id);
+});
+
+test("an idle action checks again on its turn: a flag turned back on keeps the run", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  const internals = s.supervisor as unknown as { waitingForIdle: "complete" | "restart" | null; tryIdleAction(): void };
+  // The run looked idle with the flag off, so its completion was queued...
+  setFlag(false);
+  internals.waitingForIdle = "complete";
+  internals.tryIdleAction();
+  // ...and the flag came back on before that completion's turn.
+  setFlag(true);
+  await settle();
+  assert.equal(liveRuns()[0]?.id, run.id);
+  assert.equal(s.completed.length, 0);
+});
+
+test("an idle action queued before stop() ends nothing once supervision has stopped", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  const internals = s.supervisor as unknown as { waitingForIdle: "complete" | "restart" | null; tryIdleAction(): void };
+  setFlag(false);
+  internals.waitingForIdle = "complete";
+  internals.tryIdleAction();
+  await s.supervisor.stop();
+  setFlag(true);
+  assert.equal(liveRuns()[0]?.id, run.id);
+  assert.equal(s.completed.length, 0);
+});
+
+test("a restart queued before stop() ends nothing", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  const restarting = s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+  const stopping = s.supervisor.stop();
+  const restarted = await restarting;
+  await stopping;
+  assert.equal(restarted.ok, false);
+  assert.equal(liveRuns()[0]?.id, run.id);
+  assert.equal(s.completed.length, 0);
+});
+
+test("a flag turned off behind a queued restart still completes the run once that restart steps aside", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const internals = s.supervisor as unknown as {
+    waitingForIdle: "complete" | "restart" | null;
+    tryIdleAction(): void;
+    reconcile(reason: string): Promise<void>;
+  };
+  // A reconcile is queued, then a captured restart behind it, and the flag turns off before
+  // either runs: the reconcile asks for a completion while the restart still holds the action.
+  void internals.reconcile("relaunch");
+  internals.waitingForIdle = "restart";
+  internals.tryIdleAction();
+  setFlag(false);
+  await settle();
+  assert.equal(liveRuns().length, 0, "the pending completion ended the run");
+  assert.equal(s.completed.length, 1);
+});
+
+test("a supervisor step that throws is logged, never left as an unhandled rejection", async (t) => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => { process.off("unhandledRejection", onUnhandled); });
+  const errors = t.mock.method(console, "error", () => {});
+  const internals = s.supervisor as unknown as {
+    deps: { enabled: () => boolean };
+    waitingForIdle: "complete" | "restart" | null;
+    tryIdleAction(): void;
+  };
+  const enabled = internals.deps.enabled;
+  internals.deps.enabled = () => { throw new Error("the database is locked"); };
+  try {
+    // A queued idle action, and a reconcile from a flag change, both reach the throw.
+    internals.waitingForIdle = "complete";
+    internals.tryIdleAction();
+    await s.flagChanged();
+    await settle();
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    internals.deps.enabled = enabled;
+  }
+  assert.deepEqual(unhandled, []);
+  assert.ok(errors.mock.calls.some((call) => String(call.arguments[0]).includes("supervisor step failed")));
+});
+
+test("two restarts of the same run leave its first replacement running", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  // Both requests named the first run while it was live; they settle one after the other.
+  const [one, two] = await Promise.all([
+    s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id }),
+    s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id }),
+  ]);
+  assert.deepEqual([one, two], [{ ok: true }, { ok: true }]);
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, first.id);
+  assert.equal(runs().length, 2, "the second request did not end the replacement and launch a third run");
+  assert.equal(s.completed.length, 1);
+});
+
+test("Copilot's tasks stay marked and out of the line summary after a restart ends their run, and after a failed launch", async () => {
+  const { getTask, systemResidentTaskIds } = await import("../src/server/db.ts");
+  const taskOf = (runId: string) =>
+    (openDb().prepare("SELECT task_id FROM resident_runs WHERE id = ?").get(runId) as { task_id: string }).task_id;
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
+  await settle();
+  const ended = taskOf(first.id);
+  const live = taskOf(liveRuns()[0]!.id);
+  // The replaced run is gone from the live runs, yet its done task keeps the mark: in the
+  // registry the dashboard is fed from, and on a fresh load from the database.
+  assert.equal(h.registry.listResidentRuns().some((run) => run.taskId === ended), false);
+  assert.equal(h.registry.getTask(ended)?.status, "done");
+  assert.equal(h.registry.getTask(ended)?.systemResident, true);
+  assert.equal(getTask(ended)?.systemResident, true);
+  assert.equal(h.registry.getTask(live)?.systemResident, true);
+
+  // A launch that fails leaves a failed task, marked the same way.
+  h.mode.current = "fail";
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+  await settle();
+  const failed = runs().find((run) => run.failed)!;
+  assert.ok(failed, "the restart's launch failed");
+  assert.equal(h.registry.getTask(taskOf(failed.id))?.status, "failed");
+  assert.equal(h.registry.getTask(taskOf(failed.id))?.systemResident, true);
+
+  // Another resident's task carries no mark.
+  const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+  seedResidentRun("shepherd-task", "builtin:agent-shepherd");
+  assert.equal(systemResidentTaskIds().has("shepherd-task"), false);
+
+  // The line summary is what it would be with none of Copilot's tasks: they are left out, live,
+  // ended or failed alike.
+  const copilotTasks = [ended, live, taskOf(failed.id)];
+  const summary = JSON.stringify(h.registry.lineSummaryNow(clock));
+  const tasks = (h.registry as unknown as { tasks: Map<string, unknown> }).tasks;
+  for (const id of copilotTasks) tasks.delete(id);
+  assert.equal(summary, JSON.stringify(h.registry.lineSummaryNow(clock)));
+});
+
+test("a request id stored before a crash is replayed, so the retry adopts the run instead of starting another", async () => {
+  const h = harness();
+  writeSystemResidentSupervision(COPILOT_PROFILE_ID, { requestId: "copilot:start:before-crash", requestReason: "start" }, clock);
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.equal(liveRuns()[0]!.request, "copilot:start:before-crash");
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.requestId, null);
+});
+
+test("the supervisor launches nothing while another run of the profile is live", async () => {
+  const h = harness();
+  const live = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:other" }, { systemLaunch: true });
+  assert.equal(live.ok, true);
+  writeSystemResidentSupervision(COPILOT_PROFILE_ID, { runId: liveRuns()[0]!.id, runDigestHash: LAUNCH_INPUTS_HASH }, clock);
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  assert.equal(runs().length, 1);
+  assert.equal(s.completed.length, 0);
+});
+
+test("turning the flag off stops relaunching and completes the live run", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  setFlag(false);
+  await s.flagChanged();
+  assert.equal(liveRuns().length, 0);
+  assert.equal(runs().find((candidate) => candidate.id === run.id)!.ended, true);
+  assert.equal(s.completed.length, 1);
+  assert.equal(s.pending().length, 0, "no relaunch is scheduled while the flag is off");
+  // Back on, it starts again.
+  setFlag(true);
+  await s.flagChanged();
+  assert.equal(liveRuns().length, 1);
+});
+
+test("a live run launched with other inputs (digest, version or Persona) is restarted", async () => {
+  const h = harness();
+  const s = supervise(h, { digestHash: "a-newer-digest" });
+  // A run the previous build launched, recorded with this build's digest under another hash.
+  const old = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:old-build" }, { systemLaunch: true });
+  assert.equal(old.ok, true);
+  writeSystemResidentSupervision(COPILOT_PROFILE_ID, { runId: liveRuns()[0]!.id, runDigestHash: LAUNCH_INPUTS_HASH }, clock);
+  s.supervisor.start();
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.runDigestHash, "a-newer-digest");
+});
+
+test("the launch inputs hash changes with the digest, the version or the Persona guidance", () => {
+  const persona = BUILTIN_PERSONAS.find((entry) => entry.id === "builtin:copilot")!;
+  assert.ok(persona.guidanceMarkdown.length > 0);
+  const inputs = { digestHash: COPILOT_DIGEST_HASH, version: SERVICE_VERSION, personaGuidance: persona.guidanceMarkdown };
+  // This build's default is exactly these inputs.
+  assert.equal(copilotLaunchInputsHash(inputs), LAUNCH_INPUTS_HASH);
+  assert.notEqual(copilotLaunchInputsHash({ ...inputs, digestHash: "another" }), LAUNCH_INPUTS_HASH);
+  assert.notEqual(copilotLaunchInputsHash({ ...inputs, version: `${SERVICE_VERSION}-next` }), LAUNCH_INPUTS_HASH);
+  assert.notEqual(copilotLaunchInputsHash({ ...inputs, personaGuidance: `${persona.guidanceMarkdown}\nOne more rule.` }), LAUNCH_INPUTS_HASH);
+});
+
+test("saving an override restarts Copilot on the new revision", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const before = liveRuns()[0]!;
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.equal(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { spendCapUsd: 3 } }).ok, true);
+  s.supervisor.profileChanged();
+  await settle();
+  const after = liveRuns();
+  assert.equal(after.length, 1);
+  assert.notEqual(after[0]!.id, before.id);
+  assert.equal(store.getResidentRun(after[0]!.id)!.run.profileRevision, profile.revision + 1);
+});

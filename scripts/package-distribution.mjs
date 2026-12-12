@@ -11,6 +11,7 @@ import { verifyDistributionApp, verifyDistributionDmg, verifyDistributionArchive
 import { qualifySignedRuntime } from './qualify-signed-runtime.mjs';
 import { distributionStages, distributionFailure, preserveFailureExit } from './distribution-diagnostics.mjs';
 import { notarizeDistribution } from './notarize-distribution.mjs';
+import { packedAppRoot, restorePackagedModFiles } from './packaged-mod-files.mjs';
 
 export function distributionCredentials(env, policy) {
   if (!env.CSC_NAME || !env.CSC_NAME.endsWith(`(${policy.teamId})`) || !env.CSC_NAME.startsWith('Developer ID Application: ')) {
@@ -65,7 +66,11 @@ export async function packageDistribution({repoRoot = process.cwd(), env = proce
   };
   const config = distributionBuilderConfig(metadata, env.CSC_NAME, output);
   await stages.run('build', () => buildQuietly({targets: Platform.MAC.createTarget(['dir'], Arch.arm64),
-    config: {...config, afterPack: () => stages.enter('sign')}, publish: 'never'}));
+    // This replaces electron-builder.yml's afterPack, so it restores the mod files that one would.
+    config: {...config, afterPack: async (context) => {
+      await restorePackagedModFiles(packedAppRoot(context), repoRoot);
+      stages.enter('sign');
+    }}, publish: 'never'}));
   const app = join(output, 'mac-arm64', binaryBundleName(metadata));
   await stages.run('notarize (app)', () => notarizeDistribution(app, credentials, {env}));
   await stages.run('verifyDistributionApp', () => verifyDistributionApp(app, metadata, policy));

@@ -41,6 +41,7 @@ test("an upgraded database preserves Phase 1 runs and gains loop tables with the
     "resident_iterations",
     "resident_mcp_secrets",
     "resident_pacing_calls",
+    "resident_profile_overrides",
     "resident_profile_revisions",
     "resident_profiles",
     "resident_run_mcp_secrets",

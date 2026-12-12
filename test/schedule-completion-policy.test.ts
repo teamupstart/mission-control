@@ -14,6 +14,7 @@ import {
 import type { ScheduleDefinition } from "../src/shared/schedules.ts";
 import { PROMPTED_COMPLETION_OUTCOMES } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 /**
  * What is at stake: a recurring mission that files work for ever, blocked for ever by one
@@ -523,7 +524,7 @@ test("the prompted-consumption route is what carries the verdict to the task", a
     prompt: objective,
     env: {},
   });
-  registry.upsertGoal(sessionId, {
+  seedGoal(registry, sessionId, {
     prompt: objective,
     text: objective,
     objective,
@@ -609,7 +610,7 @@ function heldMissionRun(
   hook("UserPromptSubmit", at);
   workAndPark(at + 1);
   // What the goal refiner stores for that prompt: the hold rides along on the objective.
-  registry.upsertGoal(sessionId, {
+  seedGoal(registry, sessionId, {
     prompt, text: prompt, objective: `${prompt}\nAutomatic handoff: operator only`, focus: prompt,
     relationship: "initial", rationale: "Initial objective", objectiveVersion: 1,
     promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "model",

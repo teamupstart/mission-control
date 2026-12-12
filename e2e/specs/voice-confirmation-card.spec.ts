@@ -139,7 +139,7 @@ test("an in-transit Cancel can reach the daemon after the retry control returns"
 
 test("an expired pending frame stays silent while a live cancel window chimes", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon, 3);
-  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Steve", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } })).ok()).toBe(true);
   const { config } = await (await page.request.get(daemon.baseURL + "/api/ui/config")).json();

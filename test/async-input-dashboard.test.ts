@@ -23,7 +23,7 @@ import { stateDisplay } from "../src/web/lib/format.ts";
 import { reviewChordTarget, reviewShortcutTarget } from "../src/web/lib/review-shortcut.ts";
 import { mergeConversation, reviewEntries, type ConversationRow } from "../src/web/lib/episodes.ts";
 import { timelineReviewsFor } from "../src/web/lib/timelineReviews.ts";
-import { transcriptRows } from "../src/web/lib/tools.ts";
+import { transcriptRows } from "../src/shared/transcript-tools.ts";
 import { ReviewCard } from "../src/web/components/ReviewModal.tsx";
 import { SnoozeSheet } from "../src/web/components/ReviewSnooze.tsx";
 import { AskedQuestionCard, ClosedQuestionCard } from "../src/web/components/AskedQuestion.tsx";

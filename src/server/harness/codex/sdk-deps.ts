@@ -167,6 +167,11 @@ export async function* readFrames(
   maxFrameChars: number = MAX_FRAME_CHARS,
   /** The refusal for a frame past the ceiling, for a server other than Codex's. */
   oversize: (mib: number) => string = codexOversizeFrame,
+  /**
+   * Shown each non-blank line that is not JSON, before it is skipped. A server whose stray
+   * line means something (Gemini CLI's login prompt) throws from here to end the stream.
+   */
+  onUnframed?: (line: string) => void,
 ): AsyncGenerator<unknown> {
   if (failure.error) throw failure.error;
   const stdout = child.stdout;
@@ -191,11 +196,15 @@ export async function* readFrames(
       pieces.length = 0;
       held = 0;
       if (!line) continue;
+      let frame: unknown;
       try {
-        yield JSON.parse(line) as unknown;
+        frame = JSON.parse(line) as unknown;
       } catch {
         // Not a frame. See above.
+        onUnframed?.(line);
+        continue;
       }
+      yield frame;
     }
     if (text) hold(text);
   }

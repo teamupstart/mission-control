@@ -23,7 +23,7 @@ const { skillsDirFor } = await import("../src/server/skills/reconcile.ts");
 const { originOf, forgetInjections } = await import("../src/server/injections.ts");
 const { CLAUDE_SKILLS } = await import("../src/shared/harness-capabilities.ts");
 const { PULL_REQUEST_SKILL, RETRO_SKILL, missionSkillDirName } = await import("../src/shared/skills.ts");
-const { COMPLETE_RETRO_NO_CHANGE_TOOL } = await import("../src/server/retro-tool.ts");
+const { COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL } = await import("../src/server/retro-tool.ts");
 const { onAchievementSignal } = await import("../src/server/achievements/signals.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
@@ -237,7 +237,7 @@ test("a merged work pull request starts one linked task and duplicate clicks reu
   const source = bindSourceTask(f, session, repo, Date.now());
   let launches = 0;
   f.tasks.dispatch = async (id, options) => {
-    assert.deepEqual(options?.missionMcp?.tools, [COMPLETE_RETRO_NO_CHANGE_TOOL]);
+    assert.deepEqual(options?.missionMcp?.tools, [COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL]);
     const current = f.tasks.get(id);
     assert.ok(current);
     if (current.status === "backlog") {
@@ -255,6 +255,7 @@ test("a merged work pull request starts one linked task and duplicate clicks reu
   assert.equal(first.task.repoRoot, source.repoRoot);
   assert.match(first.task.intent, /pull-request skill/);
   assert.ok(first.task.intent.includes(COMPLETE_RETRO_NO_CHANGE_TOOL));
+  assert.ok(first.task.intent.includes(REPORT_RETRO_OUTCOME_TOOL), "the brief names the report step");
   assert.equal(f.typed.length, 0, "the merged source session receives no retro prompt");
 
   const replayResponse = await retro(f.app, session.id);

@@ -25,6 +25,7 @@ import type { PipelineCommission, PipelineRun } from "@shared/pipeline.ts";
 import { pipelineRunKeyOf } from "@shared/pipeline.ts";
 import type { AttentionDismissal, AttentionSnooze, UiConfig } from "@shared/protocol.ts";
 import type { ReportItem } from "@shared/reports.ts";
+import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { residentMarker, type ResidentRunSummary } from "@shared/residents.ts";
 import { isAwaiting } from "@shared/session.ts";
 import type { Stall } from "@shared/stall.ts";
@@ -49,6 +50,10 @@ export interface InboxFiguresInputs {
   pipelineCommissions: readonly PipelineCommission[];
   /** Agent reports waiting to be read. */
   reports: readonly ReportItem[];
+  /** Filed voice Replies not yet handled; empty while that feature is off. Optional for older callers. */
+  voiceReplies?: readonly VoiceReplyItem[];
+  /** Speakers whose Replies are muted. */
+  replyMutes?: readonly ReplyMute[];
   /** The daemon's current stalls. Absent means not detected yet: no Stuck rows. */
   stalls?: readonly Stall[];
   /** The UI config fields the fold and the Board order read. */
@@ -145,9 +150,13 @@ export function computeInboxFigures(inputs: InboxFiguresInputs): DaemonInboxFigu
     groupByRepo: ui.groupBoardByRepo,
   };
 
+  // Replies count toward to read here as they do on the dashboard; mutes leave them out.
+  const replies = inputs.voiceReplies?.length
+    ? { voiceReplies: inputs.voiceReplies, mutedReplySpeakers: new Set((inputs.replyMutes ?? []).map((mute) => mute.sourceKey)) }
+    : {};
   let fold: AttentionFold;
   if (dismissed === null || snoozes === null) {
-    fold = foldWhileDismissalsUnknown(inputs.reports, sessions, undefined, { categories, inboxRules: true });
+    fold = foldWhileDismissalsUnknown(inputs.reports, sessions, undefined, { categories, inboxRules: true, ...replies });
   } else {
     // Idle's Stalled section, ordered over the placed fleet with no search filter: the stalls
     // the Stuck rows leave to it (`stalledDrawn` in `App.tsx`).
@@ -164,6 +173,7 @@ export function computeInboxFigures(inputs: InboxFiguresInputs): DaemonInboxFigu
       tasks: inputs.tasks,
       dismissed,
       reports: inputs.reports,
+      ...replies,
       categories,
       inboxRules: true,
       snoozes,

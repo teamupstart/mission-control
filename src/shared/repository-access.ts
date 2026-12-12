@@ -125,6 +125,12 @@ const SubmissionHistoryPolicySchema = z.strictObject({
 export const SUBMISSION_HISTORY_POLICY = SubmissionHistoryPolicySchema.parse({
   version: 2, traversal: "head_only",
 });
+/**
+ * The largest object a repository snapshot can hold. Capture refuses anything larger, and the
+ * reader buffers one blob up to this size so a small window into a large file can be served.
+ * It bounds daemon memory, not what a call returns: `callBytes` still pages every response.
+ */
+export const REPOSITORY_MAX_BLOB_BYTES = 64 * 1024 * 1024;
 export const RepositoryBudgetsSchema = z.strictObject({
   callBytes: z.number().int().min(4096).max(1048576).default(1048576),
   callItems: z.number().int().min(1).max(1000).default(100),
@@ -349,6 +355,8 @@ export const REPOSITORY_FAILURE_CODES = [
   "cancelled",
   "timeout",
   "audit_unavailable",
+  // A blob larger than REPOSITORY_MAX_BLOB_BYTES. It fails only its own call.
+  "oversized",
 ] as const;
 export const RepositoryQueryAuditMetadataSchema = z
   .strictObject({

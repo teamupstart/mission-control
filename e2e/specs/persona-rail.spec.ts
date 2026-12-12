@@ -216,46 +216,49 @@ test("a property chip opens its control, and the override it takes survives a sa
   await expect.poll(() => hash(dashboard)).toBe("#/library");
 });
 
-test("the editable model control offers the shipped default for each selected provider", async ({
-  dashboard,
-  daemon,
-}) => {
-  const personaId = await seedPersona(daemon);
-  // Exercise ModelField's shipped fallback while the server defaults are unavailable.
-  // A resolved model from the daemon would mask the wrong provider's fallback.
-  await dashboard.route("**/api/personas/defaults", route => route.fulfill({ status: 503 }));
-  await dashboard.goto(`${daemon.baseURL}/#/library/personas/${personaId}`);
-  // The dashboard fixture already loaded defaults on the Fleet page. Start a fresh editor.
-  await dashboard.reload();
-  for (const [provider, expected, capture] of [
-    ["codex", "Default - gpt-6.2-sol", "06-codex-shipped-default"],
-    ["claude", "Default - claude-sonnet-5-5", "07-claude-shipped-default"],
-  ] as const) {
-    await chip(dashboard, "provider").click();
-    await dashboard.getByRole("combobox", { name: "Provider override" }).selectOption(provider);
-    await dashboard.keyboard.press("Escape");
-    await chip(dashboard, "model").click();
+for (const defaults of ["live", "shipped"] as const) {
+  test(`the editable model control offers the ${defaults} default for each selected provider`, async ({
+    dashboard,
+    daemon,
+  }) => {
+    const personaId = await seedPersona(daemon);
+    if (defaults === "shipped") {
+      await dashboard.route("**/api/personas/defaults", route => route.fulfill({ status: 503 }));
+    }
+    await dashboard.goto(`${daemon.baseURL}/#/library/personas/${personaId}`);
+    // Clear any defaults that the dashboard fixture loaded on the Fleet page.
+    await dashboard.reload();
+    for (const [provider, expected] of [
+      ["codex", defaults === "live" ? "gpt-6-sol" : "gpt-6.2-sol"],
+      ["claude", "claude-sonnet-5-5"],
+    ] as const) {
+      await chip(dashboard, "provider").click();
+      await dashboard.getByRole("combobox", { name: "Provider override" }).selectOption(provider);
+      await dashboard.keyboard.press("Escape");
+      await chip(dashboard, "model").click();
 
-    const model = dashboard.getByRole("group", { name: "Model override" }).getByRole("combobox");
-    await expect(model).toBeEnabled();
-    await expect(model).toHaveValue("");
-    await expect(model.locator("option:checked")).toHaveText(expected);
-    await shoot(dashboard, capture);
-    await dashboard.keyboard.press("Escape");
-  }
-});
+      const model = dashboard.getByRole("group", { name: "Model override" }).getByRole("combobox");
+      await expect(model).toBeEnabled();
+      await expect(model).toHaveValue("");
+      await expect(model.locator("option:checked")).toHaveText(`Default - ${expected}`);
+      await shoot(dashboard, `${provider}-${defaults}-default`);
+      await dashboard.keyboard.press("Escape");
+    }
+  });
+}
 
 test("a built-in promotes Duplicate and offers no Save at all", async ({ dashboard, daemon }) => {
   const personaId = await seedPersona(daemon);
   const personas = await api<SeededPersona[]>(daemon, "/api/personas");
   const shipped = personas.find((persona) => persona.builtin);
   expect(shipped, "this build ships no built-in Personas").toBeTruthy();
+  const save = dashboard.getByRole("button", { name: /^Save$/ });
 
   // Present first, so its absence below is a fact about built-ins rather than about the
   // selector.
   await dashboard.goto(`${daemon.baseURL}/#/library/personas/${personaId}`);
   await expect(nameField(dashboard)).toHaveValue("Rail reviewer");
-  await expect(dashboard.getByRole("button", { name: "Save" })).toBeVisible();
+  await expect(save).toBeVisible();
 
   // Reached through the rail rather than the address bar, which is both the real path and
   // the only one that works: the route seeds the selection as this surface MOUNTS, and a
@@ -269,7 +272,7 @@ test("a built-in promotes Duplicate and offers no Save at all", async ({ dashboa
    * two controls to its right and perfectly available. There is no revision this editor
    * could write, so it does not offer one.
    */
-  await expect(dashboard.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await expect(save).toHaveCount(0);
   const duplicate = dashboard.getByRole("button", { name: "Duplicate to edit" });
   await expect(duplicate).toBeVisible();
   await expect(nameField(dashboard)).toHaveAttribute("readonly", "");
@@ -281,5 +284,6 @@ test("a built-in promotes Duplicate and offers no Save at all", async ({ dashboa
   await duplicate.click();
   await expect(nameField(dashboard)).toHaveValue(`${shipped!.name} copy`);
   await expect(nameField(dashboard)).not.toHaveAttribute("readonly", "");
-  await expect(dashboard.getByRole("button", { name: "Save" })).toBeEnabled();
+  await nameField(dashboard).fill(`Edited ${shipped!.name}`);
+  await expect(save).toBeEnabled();
 });

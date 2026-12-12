@@ -1,5 +1,5 @@
 import type { ReleaseVersions } from './assert-release-version.mjs';
-export function distributionInput(input: {ref: string; commit: string; head: string; versions: ReleaseVersions;
+export function distributionInput(input: {ref: string; commit: string; head: string; runCommit: string | undefined; versions: ReleaseVersions;
   commitTags?: string[];
   sourceTag?: {ref: string; commit: string};
   ciRuns: Array<{head_sha: string; head_branch?: string; event: string; conclusion: string; head_repository?: {full_name: string}}>;

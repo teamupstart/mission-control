@@ -37,7 +37,7 @@ import {
   type AcpToolCall,
   type AcpToolKind,
 } from "./acp-protocol.ts";
-import { classifyGeminiFailure, geminiLaunchError, GEMINI_SIGN_IN_REMEDY, type GeminiFailure } from "./auth-diagnosis.ts";
+import { classifyGeminiFailure, geminiFailureRemedy, geminiLaunchError, type GeminiFailure } from "./auth-diagnosis.ts";
 import { defaultGeminiSdkDeps, geminiAcpEnv, type GeminiSdkDeps } from "./sdk-deps.ts";
 import { GEMINI_TRUST_WORKSPACE_ENV, prepareGeminiAcpLaunch } from "./acp-launch.ts";
 import { prepareGeminiHomeOverlay } from "./home-overlay.ts";
@@ -1252,7 +1252,8 @@ async function withinStartup<T>(work: Promise<T>, ms: number): Promise<T> {
 /** The card's sentence for a failure, with the remedy when there is one. */
 function failureSentence(failure: GeminiFailure): string {
   const base = `Gemini CLI: ${failure.message.replace(/[.\s]+$/, "")}`;
-  return failure.kind === "authentication" ? `${base}. ${GEMINI_SIGN_IN_REMEDY}.` : base;
+  const remedy = geminiFailureRemedy(failure.kind);
+  return remedy ? `${base}. ${remedy}.` : base;
 }
 
 /**
@@ -1293,25 +1294,33 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         extraDirs: opts.extraDirs,
         baseEnv: agentEnv,
       });
-      // The private home carries the standing instructions in its global memory file, and for a
-      // Resident the settings copy without the operator's servers and with the backstop. A
+      // The private home carries the standing instructions in its global memory file, for a
+      // Resident the settings copy without the operator's servers and with the backstop, and the
+      // session's skill folder (`sessionSkills`, `home-overlay`) in its `.gemini/skills`. A
       // standing-only overlay that cannot be written falls back to the prose the caller composed,
-      // and says so; a Resident's cannot, because without it the set is not pinned.
+      // and says so. One carrying a Resident's set or a skill folder cannot: without it the set is
+      // not pinned, and the folder the caller already counted as delivered (required skills
+      // included, `undeliveredSkillProblem`) would never reach the agent, so the launch fails as
+      // a terminal launch does. ACP has no `/skills reload`, so the folder is read at launch,
+      // relaunch and restore, each of which rebuilds this home.
       let standingMechanism: StandingInstructionsMechanism | undefined;
       let overlayEnv: Record<string, string> = {};
       const residentOverlay = resident !== null || compressionThreshold !== null;
-      if (opts.standingInstructions || residentOverlay) {
+      const sessionSkills = opts.sessionSkillsDir ?? null;
+      if (opts.standingInstructions || residentOverlay || sessionSkills) {
         try {
           overlayEnv = prepareGeminiHomeOverlay({
             stateHome: opts.stateHome,
             standingInstructions: opts.standingInstructions,
             isolateMcp: resident !== null,
             compressionThreshold,
+            sessionSkills,
           }).env;
           if (opts.standingInstructions) standingMechanism = "gemini-home-memory";
         } catch (err) {
           if (residentOverlay) throw new Error(`Gemini CLI's private home for this resident could not be written: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-          console.warn("[sdk] gemini standing instructions overlay unavailable, sending them as prose:", err);
+          if (sessionSkills) throw new Error(`Gemini CLI's private home could not be written, so this session's skill folder cannot reach it: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+          console.warn("[sdk] gemini private home unavailable; standing instructions go as prose:", err);
           standingMechanism = "prompt-prefix";
         }
       }
@@ -1351,6 +1360,11 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         );
         // Pumped BEFORE the handshake, because the handshake's own response arrives on it.
         const pumping = client.pump();
+        // A stream that fails during the handshake (an interactive login prompt, a refused
+        // exec) rejects `pumping` before anything awaits it. The handshake's own waiter carries
+        // that failure to the launch, and every later `await pumping` still sees it; this only
+        // keeps the daemon from reporting it as an unhandled rejection in between.
+        pumping.catch(() => {});
         try {
           const params: AcpInitializeParams = {
             protocolVersion: ACP_PROTOCOL_VERSION,

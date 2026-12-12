@@ -129,6 +129,20 @@ test("a recorded Foreman packet echoed back by the prompt hook never becomes the
   );
 });
 
+test("an intent notice echoed back by the prompt hook opens no revision", () => {
+  // The notice is the daemon's report of an intent the operator already set
+  // (docs/plans/editable-intent, contract C4); hearing it back must not reopen that intent.
+  const { registry, session, submit } = withSession("authorship-intent", "%84");
+  submit(HUMAN_ASK);
+  const notice = "Intent notice from Mission Control. This session's intent changed. Version 2 is now the intent your work is judged against; follow it from here.\n\nShip only the docs";
+  recordInjection(session.id, notice, "intent");
+  assert.equal(originOf(session.id, notice), "intent");
+  submit(notice);
+  const after = registry.getGoal(session.id);
+  assert.equal(after?.prompt, HUMAN_ASK);
+  assert.equal(after?.promptRevision, 1, "an intent turn opens no revision for the refiner");
+});
+
 test("the suppression matches the submitted text, which the goal reading has reshaped", () => {
   // Load-bearing, and the reason `HookSpec` carries two prompt readings. `promptText` applies
   // Claude's scaffolding grammar, which collapses every whitespace run - so a multi-line

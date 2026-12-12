@@ -104,6 +104,7 @@ export function inboxFigures(fold: AttentionFold, options: InboxFiguresOptions =
       case "pipeline_halt":
       case "parked_finalization":
       case "launch_failure":
+      case "voice_replies":
       case "agent_reports":
         break;
     }

@@ -349,3 +349,28 @@ test("the live preview of a phrase that could still be switch to or swap to is n
   assert.deepEqual(h.dictated.map(d => d.text), ["Um,", "switch the", "switch the build to main"]);
   h.router.speechFinished("cap-1");
 });
+
+test("a typed practice focus never replaces a real agent's Focus which? card", async () => {
+  const h = harness({ roster: [agent("Steve"), agent("Luna"), agent("Stevie"), agent("Echo")] });
+  const { key } = await h.say("focus Steven");
+  assert.equal(h.cards.at(-1)!.reason, "focus-unsure");
+  const typed = { id: "typed:focus", text: "focus Echo", capturedAt: Date.now(), backend: "fluidaudio" as const, words: [] };
+  assert.equal(await h.router.acceptTyped(typed, [agent("Echo")]), "accepted");
+  assert.equal(h.events.at(-1)?.sessionId, "s:Echo", "the practice agent is focused");
+  assert.equal(h.cards.findLast(card => card.id === key)?.state, "unsure", "the real Focus which? still asks");
+});
+
+test("a typed practice focus leaves a real agent's pending focus request alone, and replaces only a practice agent's", async () => {
+  const practice = [agent("Echo"), agent("Pixel")];
+  const h = harness({ roster: [agent("Steve"), agent("Luna"), ...practice] });
+  const { key } = await h.say("focus Steve");
+  const typed = (id: string, text: string) => ({ id: `typed:${id}`, text, capturedAt: Date.now(), backend: "fluidaudio" as const, words: [] });
+  assert.equal(await h.router.acceptTyped(typed("echo", "focus Echo"), practice), "accepted");
+  assert.equal(h.events.length, 2);
+  assert.notEqual(h.entry(key).detail, "Replaced by a later focus");
+  assert.equal(h.router.claimFocus(h.events[0]!.requestId), true, "Steve's window can still claim his focus");
+  assert.equal(await h.router.acceptTyped(typed("pixel", "focus Pixel"), practice), "accepted");
+  assert.equal(h.router.claimFocus(h.events[1]!.requestId), false, "the later practice focus replaced Echo's");
+  assert.equal(h.router.claimFocus(h.events[2]!.requestId), true);
+  assert.equal(h.router.completeFocus(h.events[0]!.requestId, "focused"), true, "Steve's focus still completes");
+});

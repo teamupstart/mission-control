@@ -45,9 +45,30 @@ function record(extra) {
       // The global memory file real Gemini CLI reads into every request's system instruction:
       // where an embedded launch's out-of-band standing instructions land.
       globalMemory: readGlobalMemory(),
+      // The user skills real Gemini CLI would load: `*/SKILL.md` one level under each root.
+      skills: readUserSkills(),
       ...extra,
     }, null, 2),
   );
+}
+
+/**
+ * Each user skill root Gemini CLI 0.72.1 reads under its home, with the entries holding a
+ * `SKILL.md` it would load (through links, as Gemini follows them). Only what a session launched
+ * with this home sees; a spec compares it with the session's own skill folder.
+ */
+function readUserSkills() {
+  const home = process.env.GEMINI_CLI_HOME?.trim() || homedir();
+  const roots = { gemini: join(home, ".gemini", "skills"), agents: join(home, ".agents", "skills") };
+  return Object.fromEntries(Object.entries(roots).map(([name, root]) => {
+    let entries = [];
+    try {
+      entries = readdirSync(root).filter((entry) => existsSync(join(root, entry, "SKILL.md"))).sort();
+    } catch {
+      // No such root: nothing loads from it.
+    }
+    return [name, entries];
+  }));
 }
 
 function readGlobalMemory() {

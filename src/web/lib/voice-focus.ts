@@ -52,11 +52,20 @@ export interface VoiceFocusActions {
   overlayOpen(): boolean;
   session(sessionId: string): VoiceFocusBefore["session"];
   /**
-   * Go to the fleet. False when a leave dialog holds the page: the focus has then stayed, whatever
-   * the operator decides in that dialog later, and the phrase is typed back before it renders.
+   * Go to where `sessionId`'s message box is: the fleet, or the page already showing it (voice
+   * practice keeps its own agent's box). False when a leave dialog holds the page: the focus has
+   * then stayed, whatever the operator decides in that dialog later, and the phrase is typed back
+   * before it renders.
    */
-  navigateToFleet(): boolean;
+  navigateToFleet(sessionId: string): boolean;
   open(sessionId: string, resident: boolean): void;
+  /**
+   * Whether `sessionId` is Copilot's, a system resident whose conversation lives in the Copilot
+   * console rather than in a session detail. Absent reads as never.
+   */
+  isCopilot?(sessionId: string): boolean;
+  /** Open the Copilot console where it is, instead of moving to the fleet. */
+  openCopilot?(): void;
   /** Park a composer focus request for the session and wait for its view's report. */
   focusComposer(sessionId: string): Promise<ComposerFocusOutcome | null>;
   reveal(activate: boolean): void;
@@ -115,8 +124,13 @@ export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusA
   if (phrase) actions.retract(phrase);
   // Only "Bring Mission Control forward" raises the app. Without it nothing is raised.
   if (event.activate) actions.reveal(true);
-  if (!actions.navigateToFleet()) return finish({ result: "stayed" });
-  actions.open(event.sessionId, event.resident);
+  if (actions.isCopilot?.(event.sessionId) && actions.openCopilot) {
+    // Copilot's conversation is the console on every page: open it here, without navigating.
+    actions.openCopilot();
+  } else {
+    if (!actions.navigateToFleet(event.sessionId)) return finish({ result: "stayed" });
+    actions.open(event.sessionId, event.resident);
+  }
   const composer = await actions.focusComposer(event.sessionId);
   const front = event.activate && composer?.result === "focused" ? await actions.frontAfterReveal() : actions.pageInFront();
   return finish(voiceFocusAfter(composer, front));
@@ -161,7 +175,7 @@ export function voiceFocusQueue(run: (event: VoiceFocusEvent) => Promise<unknown
 }
 
 /** The steps App supplies: what the dashboard knows and does. */
-export type VoiceFocusAppActions = Pick<VoiceFocusActions, "overlayOpen" | "session" | "navigateToFleet" | "open" | "reveal">;
+export type VoiceFocusAppActions = Pick<VoiceFocusActions, "overlayOpen" | "session" | "navigateToFleet" | "open" | "reveal" | "isCopilot" | "openCopilot">;
 
 /**
  * App's steps, read when each one runs rather than copied when the event arrived. A request waits
@@ -171,8 +185,10 @@ export function currentFocusActions(current: () => VoiceFocusAppActions): VoiceF
   return {
     overlayOpen: () => current().overlayOpen(),
     session: sessionId => current().session(sessionId),
-    navigateToFleet: () => current().navigateToFleet(),
+    navigateToFleet: sessionId => current().navigateToFleet(sessionId),
     open: (sessionId, resident) => current().open(sessionId, resident),
+    isCopilot: sessionId => current().isCopilot?.(sessionId) ?? false,
+    openCopilot: () => current().openCopilot?.(),
     reveal: activate => current().reveal(activate),
   };
 }

@@ -23,6 +23,7 @@ const flags = await import("../src/server/feature-flags/index.ts");
 const shared = await import("../src/shared/home-dispatch.ts");
 const { dispatchBannerPlain } = await import("../src/shared/home-dispatch-banner.ts");
 const drafts = await import("../src/server/home-dispatch/drafts.ts");
+const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { resolveDispatchRuntime } = await import("../src/server/harnesses.ts");
 const { configuredTerminalDeps } = await import("../src/server/terminals-config.ts");
 const { OK, fakeEmulator, fakeMultiplexer } = await import("./helpers/terminal-fakes.ts");
@@ -92,6 +93,9 @@ beforeEach(() => {
   const d = openDb();
   d.exec("DELETE FROM home_dispatch_sessions");
   drafts.clearHomeDispatchDrafts();
+  // The fixture repository stays untrusted, so a delivery Workflow cannot arm: registering a
+  // session would otherwise trust it (`autoTrustRepos`), and the refusal cases need it refused.
+  patchWorkflowPolicy({ autoTrustRepos: false, repoAllowlist: [] });
   mock.restoreAll();
   mock.method(Date, "now", Date.now);
   dispatched = [];

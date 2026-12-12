@@ -302,8 +302,8 @@ test("an empty box advertises the model the daemon RESOLVED, not the shipped fal
   );
 });
 
-test("a shipped default says so, so an empty box is never mistaken for an unset one", () => {
-  assert.match(render(), /Shipped default\./);
+test("an inherited default is identified in the model source note", () => {
+  assert.match(render(), /class="foreman-model-source">Default model\.<\/p>/);
 });
 
 test("a config override renders in the box and explains nothing further", () => {

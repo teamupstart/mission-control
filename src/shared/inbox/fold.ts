@@ -19,6 +19,7 @@ import {
 import { activePaneDialog } from "../session.ts";
 import type { AttentionDismissalKey } from "../protocol.ts";
 import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts";
+import type { VoiceReplyItem } from "../voice-replies.ts";
 import { legacyStallFingerprint, type ObservedStall, type Stall } from "../stall.ts";
 import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-failure.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
@@ -208,6 +209,21 @@ export type AttentionItem =
     }
   | {
       /**
+       * One agent's filed voice Replies (`voice-inbox-replies`): the written replies to voice
+       * requests that were not fully spoken. Something to READ, like reports: counted toward
+       * `toRead`, never `total`, and they claim no session. Grouped by speaker source key, which
+       * a Reply copies at filing so the row reads after its session has gone.
+       */
+      kind: "voice_replies";
+      /** `voice-replies:<speakerKey>`. */
+      id: string;
+      speakerKey: string;
+      authorName: string;
+      /** This speaker's Replies, oldest filed first. */
+      replies: VoiceReplyItem[];
+    }
+  | {
+      /**
        * One agent's reports waiting to be read. Something to READ, never something
        * owed: these rows count toward `toRead` and never toward `total`, and they claim no session,
        * so a report can neither turn a session amber nor hide one from the backstop.
@@ -246,6 +262,7 @@ export const INBOX_SECTION_ORDER = [
   "session_stuck",
   "parked_finalization",
   "launch_failure",
+  "voice_replies",
   "agent_reports",
 ] as const satisfies readonly AttentionItem["kind"][];
 
@@ -271,6 +288,7 @@ export const INBOX_CATEGORY_OF_KIND = {
   pipeline_halt: "pipelines",
   session_stuck: "stuck",
   session_blocked: "waitingOnYou",
+  voice_replies: "replies",
   agent_reports: "reports",
   session_reviews: null,
   launch_failure: null,
@@ -394,6 +412,16 @@ export interface AttentionInput {
    */
   mutedAuthors?: ReadonlySet<string>;
   /**
+   * Filed voice Replies the dashboard holds (`voice-inbox-replies`). Optional, and absent means no
+   * Replies section: the caller passes them only while the feature is on.
+   */
+  voiceReplies?: readonly VoiceReplyItem[];
+  /**
+   * Speaker source keys whose Replies are muted (`reply_mutes`). Left out of the section and
+   * `toRead` without being marked read. Report mutes never hide a Reply.
+   */
+  mutedReplySpeakers?: ReadonlySet<string>;
+  /**
    * The daemon's current stalls (`GET /api/away/stalls`). Absent, or with stall detection off, the fold draws no Stuck rows and is the fold every
    * caller that predates them already gets.
    */
@@ -486,7 +514,8 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       // The inbox is the only answer surface. Decline settles the waiting MCP call.
       return [];
     case "agent_reports":
-      // Mark read is a report row's dismissal; there is nothing to dismiss without reading.
+    case "voice_replies":
+      // Mark read is a report's and a Reply's dismissal; there is nothing to dismiss without reading.
       return [];
     case "launch_failure":
       // Its Dismiss sets the failure's own `dismissedAt`, so the row, the board and `did not start`
@@ -641,7 +670,9 @@ function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>
  *  8. **Parked finalizations** - a stuck destructive step.
  *  9. **Did not start** - open launch failures, under `launchFailures` only. Counted in neither
  *     figure: the top bar's `did not start` already counts them.
- * 10. **Reports** - agent reports waiting to be read, grouped by author. Last, so the inbox's own
+ * 10. **Replies** - filed voice Replies, grouped by speaker, oldest first. Counted in `toRead`.
+ *     A speaker whose Replies are muted (`mutedReplySpeakers`) is left out, never marked read.
+ * 11. **Reports** - agent reports waiting to be read, grouped by author. Last, so the inbox's own
  *     Snoozed heading always follows it, and counted in `toRead` rather than `total`. A muted
  *     author's reports are left out (`mutedAuthors`) without being marked read.
  *
@@ -903,7 +934,23 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     }
   }
 
-  // (10) Agent reports waiting to be read, one row per author. A report that replaced another keeps
+  // (10) Filed voice Replies, one row per speaker, speakers ordered by their oldest Reply.
+  const repliesBySpeaker = new Map<string, VoiceReplyItem[]>();
+  for (const reply of input.voiceReplies ?? []) {
+    if (input.mutedReplySpeakers?.has(reply.author.key)) continue;
+    const group = repliesBySpeaker.get(reply.author.key);
+    if (group) group.push(reply);
+    else repliesBySpeaker.set(reply.author.key, [reply]);
+  }
+  const byFiling = (a: VoiceReplyItem, b: VoiceReplyItem) => a.filedAt - b.filedAt || (a.id < b.id ? -1 : 1);
+  for (const [speakerKey, replies] of [...repliesBySpeaker.entries()]
+    .map(([key, group]) => [key, [...group].sort(byFiling)] as const)
+    .sort(([keyA, a], [keyB, b]) => byFiling(a[0]!, b[0]!) || (keyA < keyB ? -1 : 1))) {
+    const newest = replies.at(-1)!;
+    items.push({ kind: "voice_replies", id: "voice-replies:" + speakerKey, speakerKey, authorName: reportAuthorLabel(newest.author), replies });
+  }
+
+  // (11) Agent reports waiting to be read, one row per author. A report that replaced another keeps
   // the place of the first report of its chain (`rootCreatedAt`), so an update does not jump the
   // queue; authors are ordered by their oldest report, so the longest wait still leads.
   const reportsByAuthor = new Map<string, ReportItem[]>();
@@ -947,12 +994,13 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       ? listed
       // Report rows are never dismissed: Mark read is how a report leaves, and their empty key
       // list must never be read as "every key dismissed" by a later change to `isDismissed`.
-      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" ||
+      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" || item.kind === "voice_replies" ||
         item.kind === "launch_failure" || !isDismissed(item, dismissed, input.inboxRules));
   let total = 0;
   let toRead = 0;
   for (const item of visible) {
     if (item.kind === "agent_reports") toRead += item.reports.length;
+    else if (item.kind === "voice_replies") toRead += item.replies.length;
     // Counted by the top bar's own `did not start` figure, never as an answer owed.
     else if (item.kind !== "launch_failure") total += item.kind === "session_reviews" ? item.reviews.length : 1;
   }
@@ -986,15 +1034,20 @@ const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
  * as the full fold does, and with `inboxRules` a report can be dismissed by its root, so reports
  * are held back with every other dismissible row. Without `rules` the result is unchanged.
  * `launchFailureTasks`, under the `inbox-launch-failures` preview, keeps the Did not start rows:
- * their dismissal is the failure's own, so nothing about them is unknown.
+ * their dismissal is the failure's own, so nothing about them is unknown. `voiceReplies` keeps the
+ * Replies rows for the same reason: Mark read is their only way out, so no dismissal can hide one.
  */
 export function foldWhileDismissalsUnknown(
   reports?: readonly ReportItem[],
   controlRequestSessions: readonly Session[] = [],
   mutedAuthors?: ReadonlySet<string>,
-  rules?: { categories?: InboxCategories; inboxRules?: boolean; launchFailureTasks?: readonly Task[] },
+  rules?: {
+    categories?: InboxCategories; inboxRules?: boolean; launchFailureTasks?: readonly Task[];
+    voiceReplies?: readonly VoiceReplyItem[]; mutedReplySpeakers?: ReadonlySet<string>;
+  },
 ): AttentionFold {
   const heldReports = rules?.inboxRules || !inboxCategoryOn(rules?.categories, "reports") ? undefined : reports;
+  const heldReplies = inboxCategoryOn(rules?.categories, "replies") ? rules?.voiceReplies : undefined;
   const reportFold = foldAttention({
     sessions: [],
     reviews: [],
@@ -1002,6 +1055,7 @@ export function foldWhileDismissalsUnknown(
     ...(heldReports ? { reports: heldReports } : {}),
     ...(mutedAuthors ? { mutedAuthors } : {}),
     ...(rules?.launchFailureTasks ? { tasks: rules.launchFailureTasks, launchFailures: true } : {}),
+    ...(heldReplies ? { voiceReplies: heldReplies, ...(rules?.mutedReplySpeakers ? { mutedReplySpeakers: rules.mutedReplySpeakers } : {}) } : {}),
   });
   const requests = inboxCategoryOn(rules?.categories, "sessionControl") ? controlRequestItems(controlRequestSessions) : [];
   const held = { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };

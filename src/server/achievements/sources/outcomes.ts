@@ -1,4 +1,4 @@
-// The outcome achievements: the eight first-time achievements and the six ladders.
+// The outcome achievements: the eight first-time achievements and the seven ladders.
 //
 // Every one is derived from records the daemon already keeps, so the same read serves the
 // backfill and the live evaluation: the backfill reads it once when achievements are first on,
@@ -18,7 +18,7 @@ import { isApprovingActor } from "@shared/review-item.ts";
 import { isAchievementOperator } from "../actors.ts";
 import type { PlanDecisionAnswer, ReviewActor, ServerEvent, TaskKind } from "@shared/types.ts";
 import { pullRequestKey, pullRequestRepoKey } from "../../db.ts";
-import { notTourDemoTaskSql, rememberTourSessions, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
+import { notTourDemoEnsembleSql, notTourDemoTaskSql, rememberTourSessions, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
 import type { AchievementSource, AchievementSourceReading } from "../tracker.ts";
 
 /** First-time achievements earned by a merged pull request from a task of this kind. */
@@ -157,7 +157,7 @@ export function readOutcomes(db: DatabaseSync): AchievementSourceReading {
       // Every answerer counts here, Foreman included: the ladder counts cards answered.
       "questions-answered": count(db, `SELECT COUNT(*) AS n FROM reviews r WHERE r.kind = 'input' AND r.status = 'answered'
         AND r.session_id NOT IN (${TOUR_DEMO_SESSIONS_SQL})`),
-      "ensembles-run": count(db, "SELECT COUNT(*) AS n FROM ensemble_runs WHERE status = 'completed'"),
+      "ensembles-run": count(db, `SELECT COUNT(*) AS n FROM ensemble_runs e WHERE e.status = 'completed' AND ${notTourDemoEnsembleSql("e")}`),
       "repositories-shipped": repositories.size,
     },
   };
@@ -181,6 +181,24 @@ export function outcomeTrigger(event: ServerEvent): boolean {
   }
 }
 
+/**
+ * SQL true when the `operator_request_deliveries` row aliased `alias` delivered a message the
+ * operator spoke, outside a tour's sessions. Speak up, All stations and the Spoken messages ladder
+ * all read it. The alias is always a literal in source, never input.
+ */
+export function spokenDeliverySql(alias: string): string {
+  return `${alias}.channel = 'voice' AND ${alias}.session_id NOT IN (${TOUR_DEMO_SESSIONS_SQL})`;
+}
+
+/**
+ * The Spoken messages ladder: every message the operator spoke that was delivered to an agent.
+ * It counts deliveries, never time: no hour of day or run of days plays any part.
+ */
+export function readSpokenMessages(db: DatabaseSync): AchievementSourceReading {
+  rememberTourSessions(db);
+  return { ladders: { "spoken-messages": count(db, `SELECT COUNT(*) AS n FROM operator_request_deliveries d WHERE ${spokenDeliverySql("d")}`) } };
+}
+
 export const OUTCOME_SOURCES: readonly AchievementSource[] = [
   {
     id: "outcomes",
@@ -189,6 +207,18 @@ export const OUTCOME_SOURCES: readonly AchievementSource[] = [
     backfill: readOutcomes,
     live(context) {
       context.watch(readOutcomes, outcomeTrigger);
+    },
+  },
+  // Its own source, so a database whose `outcomes` source backfilled before this ladder shipped
+  // still backfills it. A voice delivery raises no event: `settleDeliveredPendingTurn` notes
+  // activity, which re-reads every watch.
+  {
+    id: "outcomes:spoken-messages",
+    keys: [],
+    ladders: ["spoken-messages"],
+    backfill: readSpokenMessages,
+    live(context) {
+      context.watch(readSpokenMessages, () => false);
     },
   },
 ];

@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
 } from "@shared/settings-mcp.ts";
-import { McpCreateScheduleSchema, McpSchedulePreviewSchema } from "@shared/protocol.ts";
+import {
+  McpArchiveScheduleSchema,
+  McpCreateScheduleSchema,
+  McpSchedulePreviewSchema,
+  McpSetScheduleEnabledSchema,
+} from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
@@ -23,6 +28,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  MISSION_MCP_ALLOWED_CALLS_ENV,
+  MISSION_MCP_CALLER_HEADER,
+  MISSION_MCP_TOOL_HEADER,
+  missionMcpCallRefusal,
+  missionMcpCallTag,
+  missionMcpToolOffered,
+  parseMissionMcpAllowedCalls,
+} from "@shared/mission-mcp-calls.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ReviewWaitResponse } from "@shared/async-input.ts";
@@ -31,7 +46,10 @@ import {
   SESSION_AWAITING_LIMITS, SESSION_AWAITING_WAKE_SOURCES, SESSION_BLOCKER_KINDS, SESSION_BLOCKER_LIMITS,
 } from "@shared/types.ts";
 import { reviewToolResult } from "@shared/review-item.ts";
+import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
+import { COPILOT_SEARCH_LIMIT, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
   WORKFLOW_IMAGE_LIMITS,
@@ -64,6 +82,7 @@ import { reportProductIssueWithConfirmation } from "./product-issues.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
+import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX } from "@shared/protocol.ts";
 import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
@@ -91,6 +110,20 @@ const PRODUCT_ISSUE_CLIENT = productIssueClientFromEnvironment(
   process.env[PRODUCT_ISSUE_CLIENT_ENV],
 );
 
+/**
+ * The tool call in progress, as `missionMcpCallTag` spells it. Set around every tool handler by
+ * the `registerTool` wrapper below, so `http` can name the tool on every request it makes for it
+ * without any handler passing it along.
+ */
+const currentToolCall = new AsyncLocalStorage<string>();
+
+/**
+ * The only calls this server may make, when the daemon restricted it (a system resident's server,
+ * `MISSION_MCP_ALLOWED_CALLS_ENV`), or null. A restricted server registers only the tools those
+ * calls name, and `http` sends nothing else, nor anything without the session's credential.
+ */
+const ALLOWED_CALLS = parseMissionMcpAllowedCalls(process.env[MISSION_MCP_ALLOWED_CALLS_ENV]);
+
 async function http(
   path: string,
   method: string,
@@ -109,10 +142,17 @@ async function http(
     "content-type": "application/json",
     "x-harness-token": readClientToken(),
   };
-  if (scoutCredential) {
-    const credential = readSessionScoutSubmissionCredential(process.cwd());
-    if (credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
+  const tool = currentToolCall.getStore();
+  // Every request made for a tool names the tool and the calling session, so the daemon's gates
+  // (`src/server/copilot/tool-gate.ts`) can decide by tool and caller whatever route it reaches.
+  const credential = tool || scoutCredential || ALLOWED_CALLS ? readSessionScoutSubmissionCredential(process.cwd()) : "";
+  const refusal = missionMcpCallRefusal(ALLOWED_CALLS, tool, credential);
+  if (refusal) throw new Error(refusal);
+  if (tool) {
+    headers[MISSION_MCP_TOOL_HEADER] = tool;
+    if (credential) headers[MISSION_MCP_CALLER_HEADER] = credential;
   }
+  if (scoutCredential && credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
   return fetch(BASE_URL + path, {
     method,
     headers,
@@ -340,6 +380,19 @@ const server = new McpServer(
   { name: "mission-control", version: "0.1.0" },
   { instructions: TASK_REFERENCE_RULE },
 );
+
+// Run every tool handler inside its call's tag, so `http` names the tool on each request it makes.
+// Wrapped once here, before any tool is registered, rather than at each registration: a tool
+// added later is tagged without remembering to. The tag reads the call's own input, so a
+// per-action tool (`mission_settings`) is tagged with the action it asks for.
+{
+  const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...args: unknown[]) => unknown) => unknown;
+  // A restricted server (`ALLOWED_CALLS`) does not offer a tool its allowed calls never name.
+  (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
+    missionMcpToolOffered(ALLOWED_CALLS, name)
+      ? register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)))
+      : undefined;
+}
 
 server.registerTool("list_workflow_runs", {
   description: "List your own Mission Control workflow runs, with optional status, workflowId and session filters. Reading other sessions' runs requires a read-only inspection or session-control grant. Follow nextCursor for more results. Use get_workflow_run before changing a run.",
@@ -622,7 +675,9 @@ server.registerTool(
       const review = await waitForResolution(created.id, extra, true);
       if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
-      return textResult(result.text, result.isError);
+      // A receipt and an answer message both name the review. A result this call waited for
+      // names it too, so a retro can report it (`report_retro_outcome`) however the answer came.
+      return textResult(`${result.text}\n\nReview id: ${review.id}`, result.isError);
     } catch (err) {
       if (err instanceof AskRefused) return textResult(err.message, true);
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
@@ -860,11 +915,11 @@ const scheduleToolGuidance =
   "A due run files a backlog task, not an immediate agent launch. Foreman's existing gates govern execution. " +
   "Mission Control must be running; missed runs follow missedPolicy on wake or restart. ";
 
-async function scheduleRequest(path: string, method: string, body?: unknown) {
+async function scheduleRequest(path: string, method: string, body?: unknown, unchanged = "no schedule was created") {
   try {
     const res = await http(path, method, body, false, AbortSignal.timeout(30_000));
     if (res.status === 404 && !res.headers.get("content-type")?.includes("application/json")) {
-      return textResult("This daemon does not support recurring missions through MCP. Update or restart Mission Control; no schedule was created.", true);
+      return textResult(`This daemon does not support this recurring-mission operation through MCP. Update or restart Mission Control; ${unchanged}.`, true);
     }
     if (!res.ok) return textResult(`Schedule request failed (${res.status}): ${await res.text()}`, true);
     return textResult(JSON.stringify(await res.json(), null, 2));
@@ -880,7 +935,8 @@ server.registerTool("create_schedule", {
     "Enabled by default; enabled:false saves paused. Defaults: skip active work, coalesce missed runs to the latest, " +
     "manual completion, inherited kind agent and no after-work workflow. Choose auto-on-conclusion for runs " +
     "Foreman may complete without a merged PR. Returns the durable schedule, canonical repository and nextRunAt. " +
-    "Use list_schedules to inspect saved missions and the Missions dashboard to edit, pause or archive them.",
+    "Use list_schedules to inspect saved missions, set_schedule_enabled to pause or resume one, archive_schedule to " +
+    "retire one, and the Missions dashboard to edit, unarchive or permanently delete them.",
   inputSchema: McpCreateScheduleSchema,
 }, async (input) => scheduleRequest("/mcp/schedules", "POST", {
   ...input, template: { ...input.template, repoRoot: resolve(input.template.repoRoot) },
@@ -903,6 +959,27 @@ server.registerTool("list_schedules", {
     "Use this to check whether a mission already exists before creating one or retrying an uncertain create.",
   inputSchema: {},
 }, async () => scheduleRequest("/mcp/schedules", "GET"));
+
+const scheduleIdPath = (id: string, action: string) => `/mcp/schedules/${encodeURIComponent(id)}/${action}`;
+
+server.registerTool("set_schedule_enabled", {
+  title: "Pause or resume a recurring mission",
+  description: "Pause (enabled:false) or resume (enabled:true) one live recurring mission by scheduleId from list_schedules. " +
+    "A paused mission files nothing; resuming starts from now and owes no runs for the pause. Tasks already filed are unaffected. " +
+    "Returns the updated schedule.",
+  inputSchema: McpSetScheduleEnabledSchema,
+}, async ({ scheduleId, enabled }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "set-enabled"), "POST", { enabled }, "the mission was not changed"));
+
+server.registerTool("archive_schedule", {
+  title: "Archive a recurring mission",
+  description: "Archive one recurring mission by scheduleId: its clock stops and it leaves list_schedules, but its run history " +
+    "is kept and the operator can unarchive or delete it from the Missions dashboard. Tasks already filed are unaffected. " +
+    "Permanent deletion is not available through MCP: it is an operator action in the Missions dashboard. " +
+    "Returns the archived schedule.",
+  inputSchema: McpArchiveScheduleSchema,
+}, async ({ scheduleId }) =>
+  scheduleRequest(scheduleIdPath(scheduleId, "archive"), "POST", {}, "the mission was not changed"));
 
 /** Saved task facts only: never resolve another session's private state. */
 function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
@@ -1307,7 +1384,7 @@ server.registerTool(
   "spoken_reply",
   {
     title: "Identify the final reply to a delivered operator message",
-    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
+    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
     inputSchema: SpokenReplyInputSchema.shape,
   },
   async (input, call) => {
@@ -1609,6 +1686,157 @@ server.registerTool(
   },
 );
 
+// The intent this session is judged against (docs/plans/editable-intent, plan section 4b). Both
+// tools answer behind the `editable-intent` preview; with it off the daemon says so.
+server.registerTool(
+  "get_intent",
+  {
+    title: "Read this session's intent",
+    description:
+      "Read the intent Mission Control judges this session's work against: its full text, its version, " +
+      "whether something (Foreman or a bound workflow) judges this session, and whether a proposed change " +
+      "is waiting for the operator. Read it before proposing a change with propose_intent_change.",
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/intent/read", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, false, AbortSignal.timeout(30_000));
+      return textResult(await res.text(), !res.ok);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "propose_intent_change",
+  {
+    title: "Propose a change to this session's intent",
+    description:
+      "Propose a new intent when the work shows the current one cannot or should not be met as written. " +
+      "Send the whole revised intent, not a diff, and a one-line reason. The operator decides in the inbox; " +
+      "keep working meanwhile, and the answer arrives later as a message. Do not use it to restate the " +
+      "operator's own steering, which Mission Control already reconciles. Refused when nothing judges this " +
+      "session, and for a change the operator already kept the current intent over.",
+    inputSchema: {
+      proposedIntent: z.string().trim().min(1).max(INTENT_MAX).describe("The whole revised intent, as Markdown"),
+      reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX).describe("One line: why the intent should change"),
+    },
+  },
+  async ({ proposedIntent, reason }) => {
+    try {
+      const res = await http("/mcp/intent/propose", "POST",
+        { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), proposedIntent, reason }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { kind?: string; objectiveVersion?: number; error?: string };
+      if (!res.ok) return textResult(`Not proposed (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      if (body.kind === "approved") {
+        return textResult(`Approved automatically: the task stopped asking about intent changes, so version ${body.objectiveVersion} is now your intent.`);
+      }
+      return textResult(body.kind === "joined"
+        ? "Added to the intent card already waiting for the operator. Keep working; the answer arrives later as a message."
+        : "Filed for the operator in the inbox. Keep working; the answer arrives later as a message.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's docs lookup (docs/copilot.md#looking-things-up): the docs of the build the daemon is
+// running, split at their headings. Read-only, local and lexical. Both answer behind the `copilot`
+// preview, and only to a live session Mission Control registered.
+server.registerTool(
+  "copilot_search_docs",
+  {
+    title: "Search Mission Control's docs",
+    description:
+      "Search Mission Control's own documentation for a question or topic. Returns up to eight sections, " +
+      "best first, each with its title, its `docs/<file>.md#<anchor>` key and a short excerpt. Read a " +
+      "match in full with copilot_read_doc, and cite its key in your answer.",
+    inputSchema: {
+      query: CopilotSearchDocsInputSchema.shape.query.describe("What to look for, in plain words"),
+      limit: CopilotSearchDocsInputSchema.shape.limit.describe(`How many matches, 1 to ${COPILOT_SEARCH_LIMIT}; default ${COPILOT_SEARCH_LIMIT}`),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ query, limit }) => {
+    try {
+      const res = await http("/mcp/copilot/docs/search", "POST", { query, limit }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { matches?: CopilotDocMatch[]; error?: string; message?: string };
+      if (!res.ok) return textResult(`Search refused (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      if (!Array.isArray(body.matches)) return textResult("Search failed: Mission Control's reply held no matches list.", true);
+      const matches = body.matches;
+      if (matches.length === 0) return textResult("No section of the docs matches that. Try other words.");
+      return textResult(matches.map((match, n) => `${n + 1}. ${match.title} - ${match.key}\n   ${match.excerpt}`).join("\n"));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_read_doc",
+  {
+    title: "Read a section of Mission Control's docs",
+    description:
+      "Read one section of Mission Control's documentation, subsections included, by the path and anchor " +
+      "of its key (`docs/<file>.md#<anchor>`, as copilot_search_docs returns it). A long section comes in " +
+      "pages of about six thousand tokens; the reply says how many there are.",
+    inputSchema: {
+      path: CopilotReadDocInputSchema.shape.path.describe("The doc's path, for example docs/voice.md"),
+      anchor: CopilotReadDocInputSchema.shape.anchor.describe("The heading anchor, for example turning-voice-on"),
+      page: CopilotReadDocInputSchema.shape.page.describe("The page to read, from 1; default 1"),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ path, anchor, page }) => {
+    try {
+      const res = await http("/mcp/copilot/docs/read", "POST", { path, anchor, page }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as Partial<CopilotDocPage> & { error?: string; message?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      const { key, text, page: at, pages } = body;
+      if (typeof key !== "string" || typeof text !== "string" || typeof at !== "number" || typeof pages !== "number") {
+        return textResult("Not read: Mission Control's reply was not a doc page.", true);
+      }
+      const more = at < pages ? `\n\n(Page ${at} of ${pages}. Call copilot_read_doc with page ${at + 1} for more.)` : "";
+      return textResult(`${key} (page ${at} of ${pages})\n\n${text}${more}`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's pointer (docs/copilot.md#showing-you-around): open a dashboard screen, point at one
+// registered element, or start a guided tour, on the person's own dashboard. Copilot only, and only
+// on a human turn: a wake turn is refused with `copilot_wake_cannot_act`.
+server.registerTool(
+  "copilot_show",
+  {
+    title: "Show the person something in Mission Control",
+    description:
+      "Open a screen of the person's Mission Control dashboard, point at one element on it, or start a guided " +
+      "tour, while you explain. The Copilot console stays open. Give at least one of route, target or tour. " +
+      `Targets are ${Object.keys(COPILOT_PAGE_TARGETS).join(", ")}, or settings:<anchor> for one Settings ` +
+      "control (for example settings:voice/mode). The reply says what the dashboard did, including when it " +
+      "could not find the element. Only when the person asked; never on a wake.",
+    inputSchema: {
+      route: CopilotShowFieldsSchema.shape.route.describe("A dashboard hash to open, for example #/settings/voice or #/library"),
+      target: CopilotShowFieldsSchema.shape.target.describe("The element to point at, for example dispatch-button or settings:voice/mode"),
+      tour: CopilotShowFieldsSchema.shape.tour.describe(`A guided tour to start: ${COPILOT_SHOW_TOURS.join(", ")}`),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ route, target, tour }) => {
+    try {
+      const res = await http("/mcp/copilot/show", "POST", { route, target, tour }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { outcome?: string; message?: string; error?: string; code?: string };
+      if (!res.ok) return textResult(`Not shown (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      return textResult(body.message ?? `The dashboard answered: ${body.outcome ?? "nothing"}.`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
 // Answer one line comment a human left on a file, in the thread it was written in.
 //
 // Non-blocking: no `extra`, no long poll. The agent posts its answer
@@ -1794,6 +2022,91 @@ server.registerTool(
   },
 );
 
+/** How long `report_retro_outcome` waits for the daemon, which reads up to three commits from git. */
+const RETRO_REPORT_DEADLINE_MS = 120_000;
+
+/** What `report_retro_outcome` answers while the `outcome-ledger` preview is off. Not an error. */
+const RETRO_REPORT_LEDGER_OFF =
+  "The outcome ledger is off in this Mission Control, so there is nothing to record. " +
+  "Nothing failed; do not mention it.";
+
+/** The daemon's `requireFeature` 404 for the outcome ledger, as opposed to a 404 for no session. */
+function ledgerDisabled(body: string): boolean {
+  try {
+    return (JSON.parse(body) as { feature?: unknown }).feature === OUTCOME_LEDGER_FLAG_ID;
+  } catch {
+    return false;
+  }
+}
+
+// The retro's last step: tell the outcome ledger what it produced. Like the no-change exit above,
+// it accepts no task id, path or hash: the daemon attributes the session, decides which completion
+// the report settles, checks the review, and reads what the commits changed itself. The zod here
+// mirrors `ReportRetroOutcomeSchema` in `@shared/outcome-ledger.ts`, which the route enforces.
+server.registerTool(
+  "report_retro_outcome",
+  {
+    title: "Report what a retro produced",
+    description:
+      "The retro skill's last step. Tell Mission Control's outcome ledger what this retro produced: " +
+      "committed (approved memories were committed; name the review and the commit shas), " +
+      "none-approved (the human skipped every proposal), dismissed (the human dismissed the form), " +
+      "or nothing-to-propose (no qualifying memory, so no form was filed; name no review). " +
+      "Mission Control checks the review and reads the commits itself. When the outcome ledger is " +
+      "off, the result says so and there is nothing to mention. Any other refusal is information: " +
+      "the commit and pull request are unaffected.",
+    inputSchema: {
+      result: z.enum(RETRO_REPORT_RESULTS).describe("What the retro produced"),
+      reviewId: z
+        .string()
+        .optional()
+        .describe("The retro's request_plan_decisions review id. Required unless the result is nothing-to-propose"),
+      commits: z
+        .array(z.string())
+        .min(1)
+        .max(RETRO_REPORT_MAX_COMMITS)
+        .optional()
+        .describe("The memory commit shas, only for a committed result"),
+    },
+  },
+  async ({ result, reviewId, commits }, extra) => {
+    try {
+      // Bounded and cancellable. The daemon's git reads are each bounded too, so this deadline
+      // covers several of them. Retrying after an abort is safe: an identical report replays.
+      const res = await http("/mcp/retros/outcome", "POST", {
+        env: ENV,
+        sessionId: SESSION_ID,
+        cwd: process.cwd(),
+        result,
+        ...(reviewId === undefined ? {} : { reviewId }),
+        ...(commits === undefined ? {} : { commits }),
+      }, false, untilCancelledOr(extra.signal, RETRO_REPORT_DEADLINE_MS));
+      if (!res.ok) {
+        const text = await res.text();
+        // The ledger is a preview, while this tool and the skill's step are not gated. With the
+        // preview off the report has nowhere to go, which is the expected state rather than a
+        // failure, so it answers quietly instead of as an error the agent would relay.
+        if (res.status === 404 && ledgerDisabled(text)) return textResult(RETRO_REPORT_LEDGER_OFF);
+        return textResult(
+          `Mission Control did not record this retro outcome (${res.status}): ${text}. ` +
+          "This does not affect the commit or pull request.",
+          true,
+        );
+      }
+      const body = (await res.json()) as { replayed?: boolean; outcomeId?: string | null; lessons?: number };
+      if (body.replayed) return textResult("Mission Control had already recorded this retro outcome.");
+      const lessons = body.lessons ? ` with ${body.lessons} lesson${body.lessons === 1 ? "" : "s"}` : "";
+      return textResult(
+        body.outcomeId
+          ? `Mission Control recorded this retro outcome${lessons}.`
+          : `Mission Control recorded this retro outcome${lessons}; it settles the task's ledger row when the task completes.`,
+      );
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
 // Submit this ensemble member's finished work for comparison. The member NEVER names itself: the
 // daemon derives which member from this session's pane/id/cwd, so the arguments carry only the
 // member's own bounded claims - no ensemble, member, task, session, worktree, artifact or ref id.
@@ -1902,7 +2215,7 @@ server.registerTool("get_pull_request_policy", {
   }
 });
 server.registerTool("schedule_next_iteration", {
-  description: "Set the next resident wake delay within your pinned profile bounds. During a turn the delay starts at completion. Returns a callId; replay that id after any unknown outcome to read the original receipt safely. A new callId is a new intent.",
+  description: "Set the next resident wake delay within your pinned profile bounds. During a turn the delay starts at completion. Returns a callId; replay that id after any unknown outcome to read the original receipt safely. A new callId is a new intent. Refused when your profile's loop is off: an on-call resident acts only when the operator messages it.",
   inputSchema: ScheduleNextIterationSchema.extend({ callId: z.string().min(1).max(200).optional() }).shape,
 }, async (input) => {
   const result = await scheduleResidentIteration(input, (body, signal) =>

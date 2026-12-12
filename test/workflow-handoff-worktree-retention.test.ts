@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-handoff-retention-");
 process.env.MISSION_HOME = home;
@@ -65,7 +66,7 @@ test("initial shipping-workflow handoff retains the task worktree and lease, blo
   });
   registry.upsertTask(task);
   const objective = "Implement the change, then hand it to the shipping workflow";
-  registry.upsertGoal("handoff-session", {
+  seedGoal(registry, "handoff-session", {
     prompt: objective, text: objective, objective, focus: objective, relationship: "initial",
     rationale: "Initial objective", objectiveVersion: 1, promptRevision: 1,
     resolvedPromptRevision: 1, pendingPrompts: [], source: "heuristic",

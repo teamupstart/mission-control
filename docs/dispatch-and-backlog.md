@@ -208,6 +208,10 @@ word, a name that sounds like another agent's, one short syllable, or a voice co
 warnings explain and never block; **Dispatch** stays enabled whatever they say. Closed, the fold's
 summary names the call sign beside the Persona.
 
+Echo and Nova, the voice practice agents' names, are reserved for them. **Dispatch** or **Save**
+with either is refused, and the form shows why and keeps your draft. See
+[Call signs](voice.md#call-signs).
+
 Left blank, the task is given a call sign as it launches when a safe one is free: a distinctive
 name no other agent is heard as, from a short built-in list. If every safe name is taken, it
 launches without one. Your own call sign is always kept. See
@@ -430,6 +434,11 @@ restores the prior mission choice, including None; an explicit after-work edit c
 restoration. Ship keeps the mission's own choice, which starts on None (see
 [Recurring missions](recurring-missions.md#the-after-work-handoff)).
 
+## Task kinds
+
+The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
+other kinds change what the agent is told and what counts as finished.
+
 **document** writes or maintains repository documentation and produces a reviewable diff.
 It is available in Dispatch, backlog, Recurring Missions, and task sources, with per-kind
 harness/model defaults in [Settings > Models](models.md#task-kinds). Its default
@@ -543,6 +552,8 @@ Recurring Missions resolve the same per-kind dispatch default when they create a
 task of a kind those surfaces support without naming a Workflow.
 Internal Ensemble member and replacement tasks opt out because an Ensemble's optional
 Workflow belongs only at its final N-to-one handoff.
+
+## Repository, title and backlog details
 
 The repo picker is a **searchable index of your workspace** - the daemon scans the directories
 listed in the **Repositories** family of **Settings → Setup**, seeded with `~/workspace`, `~/code`, `~/dev`, and
@@ -979,6 +990,10 @@ The Board's Backlog column and the Line's **Backlog** drawer both carry a search
 
 - **Search** opens a field that matches every word you type against a task's title, task text,
   labels, and repository name, ignoring case. Matching words are highlighted in each title.
+  A task whose title lacks a word the search found in its task text shows that text around the
+  match, under **Task text**. A match in another field, such as a label past the card's third,
+  shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
+  line.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and

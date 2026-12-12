@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   defaultWindowForModel,
   effectiveContextWindow,
+  guardProviderModel,
   isLongContext,
   MODEL_CATALOG,
   modelLabel,
@@ -53,6 +54,26 @@ test("Codex defaults use the current model family at each workload tier", () => 
   assert.equal(providerModelDefault("codex", "deep"), "gpt-6.2-sol");
   assert.equal(providerModelDefault("codex", "balanced"), "gpt-6.2-sol");
   assert.equal(providerModelDefault("codex", "cheap"), "gpt-6-luna");
+});
+
+test("Codex deep and balanced defaults order visible Sol versions numerically", () => {
+  const live = ["gpt-6.10-sol", "gpt-6.2-sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-7-astra", "gpt-8-sol-preview"];
+  for (const tier of ["deep", "balanced"] as const) {
+    assert.equal(providerModelDefault("codex", tier, live), "gpt-6.10-sol");
+    assert.equal(providerModelDefault("codex", tier, ["gpt-6.10-sol", "gpt-7-sol"]), "gpt-7-sol");
+    assert.equal(providerModelDefault("codex", tier, ["gpt-6-sol", "gpt-6.1-sol"]), "gpt-6.1-sol");
+    assert.equal(providerModelDefault("codex", tier, ["gpt-6.2-sol", "gpt-6.2.1-sol"]), "gpt-6.2.1-sol");
+    for (const unavailable of [undefined, [], ["gpt-7-astra"]]) {
+      assert.equal(providerModelDefault("codex", tier, unavailable), "gpt-6.2-sol");
+    }
+  }
+  assert.equal(providerModelDefault("codex", "cheap", live), "gpt-6-luna");
+  assert.deepEqual(guardProviderModel("codex", "gpt-5.6-sol", "deep", live), {
+    id: "gpt-5.6-sol", unsupported: null,
+  });
+  assert.deepEqual(guardProviderModel("codex", "claude-sonnet-5", "deep", live), {
+    id: "gpt-6.10-sol", unsupported: "claude-sonnet-5",
+  });
 });
 
 test("modelLabel maps Claude ids to friendly names", () => {

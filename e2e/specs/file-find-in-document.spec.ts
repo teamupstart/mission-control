@@ -316,11 +316,11 @@ test("one find session crosses the Preview/Editor toggle, each surface counting 
 
   await dashboard.keyboard.press("Meta+f");
   await searchbox(dashboard).fill("reconnect");
-  await dashboard.getByRole("button", { name: "Aa" }).click();
-  await expect(dashboard.getByRole("button", { name: "Aa" })).toHaveAttribute("aria-pressed", "true");
+  await dashboard.getByRole("button", { name: "Aa", exact: true }).click();
+  await expect(dashboard.getByRole("button", { name: "Aa", exact: true })).toHaveAttribute("aria-pressed", "true");
   // Case-sensitive: the heading's capitalised "Reconnect" drops out, the two paragraphs stay.
   await expect(marks(dashboard)).toHaveCount(2);
-  await dashboard.getByRole("button", { name: "Aa" }).click();
+  await dashboard.getByRole("button", { name: "Aa", exact: true }).click();
   await expect(marks(dashboard)).toHaveCount(3);
 
   // Land on the second hit, then cross the toggle.
@@ -332,7 +332,7 @@ test("one find session crosses the Preview/Editor toggle, each surface counting 
   await expect(dashboard.getByLabel(`Editor for ${PLAN}`)).toBeVisible();
   // The query and the case flag survived, and the count is re-derived over SOURCE.
   await expect(searchbox(dashboard)).toHaveValue("reconnect");
-  await expect(dashboard.getByRole("button", { name: "Aa" })).toHaveAttribute("aria-pressed", "false");
+  await expect(dashboard.getByRole("button", { name: "Aa", exact: true })).toHaveAttribute("aria-pressed", "false");
   await expect(decorations(dashboard)).toHaveCount(3);
   await expect(currentDecoration(dashboard)).toHaveCount(1);
   // Position crossed by source line - the same neighbourhood, so the same ordinal here.

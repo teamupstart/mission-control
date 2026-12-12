@@ -20,6 +20,7 @@ import type {
   ReviewStatus,
 } from "./types.ts";
 import { snoozedToolResultText } from "./review-snooze.ts";
+import { isIntentProposalReview } from "./intent.ts";
 
 /**
  * The terminal statuses a person can put a review into.
@@ -165,6 +166,9 @@ export const CONTINUATION_ACTOR_POLICY = {
 export function deliversContinuation(review: ReviewItem): boolean {
   const by = review.resolvedBy;
   if (!by || !HUMAN_REVIEW_STATUSES.has(review.status)) return false;
+  // An intent card is the daemon's, not the session's: it waits in no call, and the session hears
+  // its answer through an intent notice (docs/plans/editable-intent, finding F5), never this outbox.
+  if (isIntentProposalReview(review)) return false;
   const { anyWait, messageWait } = CONTINUATION_ACTOR_POLICY;
   if ((anyWait.actors as readonly string[]).includes(by) || anyWait.prefixes.some((prefix) => by.startsWith(prefix))) return true;
   return review.waitMode === "message" && (messageWait.actors as readonly string[]).includes(by);

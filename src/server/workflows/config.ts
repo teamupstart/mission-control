@@ -120,9 +120,19 @@ export function getWorkflowPolicyForBackup() {
  * only partly understands - the same restraint `dropLegacyCheckCommands` shows below.
  */
 function keepPreFieldCommandConsent(blob: unknown): unknown {
-  if (!blob || typeof blob !== "object" || Array.isArray(blob)) return blob ?? {};
-  if (Object.prototype.hasOwnProperty.call(blob, "checksEnabled")) return blob;
-  return { ...(blob as Record<string, unknown>), checksEnabled: false };
+  // No stored policy on a database that exists: the operator never saved one, so nothing says they
+  // chose auto-trust. A fresh install records it on in its own row (`createAppConfig`).
+  if (blob === null || blob === undefined) return { autoTrustRepos: false };
+  if (typeof blob !== "object" || Array.isArray(blob)) return blob;
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(blob, key);
+  const held: Record<string, unknown> = {};
+  if (!has("checksEnabled")) held.checksEnabled = false;
+  // The same rule for auto-trust: a fresh install records it on when its database is created. A
+  // stored policy without the key predates it, and its
+  // allowlist was the trust boundary that operator set by hand; opening Claude Code in another
+  // repository must not widen it until they turn the setting on, and Settings asks before it does.
+  if (!has("autoTrustRepos")) held.autoTrustRepos = false;
+  return Object.keys(held).length === 0 ? blob : { ...(blob as Record<string, unknown>), ...held };
 }
 
 /** A creator's explicit choice (a workflow or `null`) wins; an omitted one takes the kind's row. */
@@ -207,8 +217,16 @@ export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy 
  */
 function keepStoredCommandConsent(input: WorkflowPolicyInput): WorkflowPolicyInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
-  if (Object.prototype.hasOwnProperty.call(input, "checksEnabled")) return input;
-  return { ...input, checksEnabled: getWorkflowPolicy().checksEnabled };
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(input, key);
+  if (has("checksEnabled") && has("autoTrustRepos")) return input;
+  // Both fields are consent a request that is silent about them must not grant: `.default()` would
+  // answer "on" for a stored policy that reads them as off (an install from before they existed).
+  const stored = getWorkflowPolicy();
+  return {
+    ...input,
+    ...(has("checksEnabled") ? {} : { checksEnabled: stored.checksEnabled }),
+    ...(has("autoTrustRepos") ? {} : { autoTrustRepos: stored.autoTrustRepos }),
+  };
 }
 
 /** One legacy `checkCommands` row that survived validation, ready to become an override. */

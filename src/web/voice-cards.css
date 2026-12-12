@@ -39,6 +39,10 @@
 .vc-roster { display: flex; align-items: center; gap: 9px; background: var(--bg-2); color: var(--fg);
   border: 1px solid var(--border-soft); border-radius: 8px; padding: 6px 9px; text-align: left; font: inherit; }
 button.vc-roster:hover { border-color: var(--working); }
+/* CandidateList caps the rows at about five; the rest scroll. Grid rows never shrink to fit the cap,
+   and the inset keeps a focused row's outline inside the scroller. */
+.vc-candidates { display: grid; gap: 7px; position: relative; box-sizing: border-box; padding: 2px; margin: -2px;
+  overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
 .vc-name { color: color-mix(in oklab, var(--resident, var(--fg)) 88%, var(--fg)); font-weight: 650; }
 .vc-roster .agent-dot { --agent-accent: var(--resident, var(--dim)); }
 .vc-role { display: block; }

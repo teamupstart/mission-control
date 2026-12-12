@@ -569,9 +569,20 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
           assert.notEqual(again.value.run.id, runId);
           assert.equal(again.value.run.triggerSource, "manual");
         } else {
-          const evaluations = checks === "passing" && scenario === "unchanged"
-            ? await Promise.all([evaluate(), evaluate()]) : [await evaluate()];
-          assert.ok(evaluations.some(Boolean), `Foreman evaluated the ${checks} turn`);
+          // The claim's checkout comparison has a 500 ms synchronous wall-clock budget, and a
+          // stall past it correctly earns a fresh review. A loaded full run stalled this process
+          // that long and turned the pending turn into a new run. Hold the clock so the
+          // scenario, not the machine's load, decides. The budget's own tests are in
+          // session-action-runtime-readback.test.ts.
+          const heldAt = performance.now();
+          const clock = t.mock.method(performance, "now", () => heldAt);
+          try {
+            const evaluations = checks === "passing" && scenario === "unchanged"
+              ? await Promise.all([evaluate(), evaluate()]) : [await evaluate()];
+            assert.ok(evaluations.some(Boolean), `Foreman evaluated the ${checks} turn`);
+          } finally {
+            clock.mock.restore();
+          }
         }
         if (checks === "passing" && scenario === "new intent") {
           assert.equal(h.registry.getQueue(h.sessionId)?.promptedDecision?.outcome, "held");
@@ -783,6 +794,24 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
             const manual = { ...closed, triggerSource: "manual" as const };
             assert.ok(!duplicatePublicationProof(h.store, manual, binding, h.sessionId, key, ci),
               "a manual trigger cannot reuse an automatic review");
+            // Editable intent, phase 3: the proof compares the intent each run reviews now, so an
+            // intent applied to the duplicate after it started is read, and a different version is
+            // no duplicate of the accepted review.
+            const { freezeWorkflowRunIntent } = await import("../src/server/workflows/intent-fingerprint.ts");
+            const { openDb } = await import("../src/server/db.ts");
+            const source = closed.intent!.intentSource!;
+            const { fingerprint: _fingerprint, ...input } = closed.intent!;
+            const adopted = h.store.adoptRunIntent(closed.id, {
+              intent: freezeWorkflowRunIntent({ ...input, intentSource: { ...source, objectiveVersion: source.objectiveVersion + 1 } }),
+              changeId: null, actor: "human", surface: "browser",
+            });
+            assert.equal(adopted.ok, true);
+            const adoptedRun = h.store.getRun(closed.id)!;
+            assert.equal(adoptedRun.intent?.intentSource?.objectiveVersion, source.objectiveVersion + 1);
+            assert.ok(!duplicatePublicationProof(h.store, adoptedRun, binding, h.sessionId, key, ci),
+              "a review of a later intent is not a duplicate of the accepted one");
+            openDb().prepare("DELETE FROM workflow_run_intent_adoptions WHERE run_id = ?").run(closed.id);
+            assert.ok(duplicatePublicationProof(h.store, h.store.getRun(closed.id)!, binding, h.sessionId, key, ci));
           });
           const thread = { id: "review-thread", isResolved: false, path: "src/card.ts", comments: { nodes: [{
             id: "review-comment", url: url + "#discussion_r1", body: "Please address this finding.",

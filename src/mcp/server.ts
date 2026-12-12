@@ -28,6 +28,17 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  MISSION_MCP_ALLOWED_CALLS_ENV,
+  MISSION_MCP_CALLER_HEADER,
+  MISSION_MCP_TOOL_HEADER,
+  missionMcpCallRefusal,
+  missionMcpCallTag,
+  missionMcpToolOffered,
+  MISSION_MCP_PROBE_ENV,
+  parseMissionMcpAllowedCalls,
+} from "@shared/mission-mcp-calls.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ReviewWaitResponse } from "@shared/async-input.ts";
@@ -38,6 +49,8 @@ import {
 import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
+import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
   WORKFLOW_IMAGE_LIMITS,
@@ -70,6 +83,7 @@ import { reportProductIssueWithConfirmation } from "./product-issues.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_HEADER,
 } from "@shared/pipeline.ts";
+import { INTENT_MAX, INTENT_PROPOSAL_REASON_MAX } from "@shared/protocol.ts";
 import { MAX_TASK_EXTRA_REPOS, inputQuestionProblem, McpTaskConfigurationSchema, McpWorkUnitChoiceSchema, McpUpdateTaskSchema, McpDeleteTaskSchema, McpCancelTaskSchema, McpListTasksSchema, McpGetTaskSchema, type McpTaskSnapshot, ProductIssueDraftSchema, WorkflowCommandExitCodeSchema } from "@shared/protocol.ts";
 import { readPipelineCallerCredential } from "./pipeline-credential.ts";
 import { submitWorkflowEvidenceToDaemon } from "./workflow-evidence.ts";
@@ -97,6 +111,20 @@ const PRODUCT_ISSUE_CLIENT = productIssueClientFromEnvironment(
   process.env[PRODUCT_ISSUE_CLIENT_ENV],
 );
 
+/**
+ * The tool call in progress, as `missionMcpCallTag` spells it. Set around every tool handler by
+ * the `registerTool` wrapper below, so `http` can name the tool on every request it makes for it
+ * without any handler passing it along.
+ */
+const currentToolCall = new AsyncLocalStorage<string>();
+
+/**
+ * The only calls this server may make, when the daemon restricted it (a system resident's server,
+ * `MISSION_MCP_ALLOWED_CALLS_ENV`), or null. A restricted server registers only the tools those
+ * calls name, and `http` sends nothing else, nor anything without the session's credential.
+ */
+const ALLOWED_CALLS = parseMissionMcpAllowedCalls(process.env[MISSION_MCP_ALLOWED_CALLS_ENV]);
+
 async function http(
   path: string,
   method: string,
@@ -115,10 +143,17 @@ async function http(
     "content-type": "application/json",
     "x-harness-token": readClientToken(),
   };
-  if (scoutCredential) {
-    const credential = readSessionScoutSubmissionCredential(process.cwd());
-    if (credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
+  const tool = currentToolCall.getStore();
+  // Every request made for a tool names the tool and the calling session, so the daemon's gates
+  // (`src/server/copilot/tool-gate.ts`) can decide by tool and caller whatever route it reaches.
+  const credential = tool || scoutCredential || ALLOWED_CALLS ? readSessionScoutSubmissionCredential(process.cwd()) : "";
+  const refusal = missionMcpCallRefusal(ALLOWED_CALLS, tool, credential);
+  if (refusal) throw new Error(refusal);
+  if (tool) {
+    headers[MISSION_MCP_TOOL_HEADER] = tool;
+    if (credential) headers[MISSION_MCP_CALLER_HEADER] = credential;
   }
+  if (scoutCredential && credential) headers[SCOUT_SUBMISSION_CREDENTIAL_HEADER] = credential;
   return fetch(BASE_URL + path, {
     method,
     headers,
@@ -346,6 +381,19 @@ const server = new McpServer(
   { name: "mission-control", version: "0.1.0" },
   { instructions: TASK_REFERENCE_RULE },
 );
+
+// Run every tool handler inside its call's tag, so `http` names the tool on each request it makes.
+// Wrapped once here, before any tool is registered, rather than at each registration: a tool
+// added later is tagged without remembering to. The tag reads the call's own input, so a
+// per-action tool (`mission_settings`) is tagged with the action it asks for.
+{
+  const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...args: unknown[]) => unknown) => unknown;
+  // A restricted server (`ALLOWED_CALLS`) does not offer a tool its allowed calls never name.
+  (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
+    missionMcpToolOffered(ALLOWED_CALLS, name, process.env[MISSION_MCP_PROBE_ENV] === "1")
+      ? register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)))
+      : undefined;
+}
 
 server.registerTool("list_workflow_runs", {
   description: "List your own Mission Control workflow runs, with optional status, workflowId and session filters. Reading other sessions' runs requires a read-only inspection or session-control grant. Follow nextCursor for more results. Use get_workflow_run before changing a run.",
@@ -1633,6 +1681,247 @@ server.registerTool(
         return textResult(`Mission Control refused this clear (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       }
       return textResult(body.cleared ? "Wait cleared." : "There was no wait to clear.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// The intent this session is judged against (docs/plans/editable-intent, plan section 4b). Both
+// tools answer behind the `editable-intent` preview; with it off the daemon says so.
+server.registerTool(
+  "get_intent",
+  {
+    title: "Read this session's intent",
+    description:
+      "Read the intent Mission Control judges this session's work against: its full text, its version, " +
+      "whether something (Foreman or a bound workflow) judges this session, and whether a proposed change " +
+      "is waiting for the operator. Read it before proposing a change with propose_intent_change.",
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/intent/read", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd() }, false, AbortSignal.timeout(30_000));
+      return textResult(await res.text(), !res.ok);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "propose_intent_change",
+  {
+    title: "Propose a change to this session's intent",
+    description:
+      "Propose a new intent when the work shows the current one cannot or should not be met as written. " +
+      "Send the whole revised intent, not a diff, and a one-line reason. The operator decides in the inbox; " +
+      "keep working meanwhile, and the answer arrives later as a message. Do not use it to restate the " +
+      "operator's own steering, which Mission Control already reconciles. Refused when nothing judges this " +
+      "session, and for a change the operator already kept the current intent over.",
+    inputSchema: {
+      proposedIntent: z.string().trim().min(1).max(INTENT_MAX).describe("The whole revised intent, as Markdown"),
+      reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX).describe("One line: why the intent should change"),
+    },
+  },
+  async ({ proposedIntent, reason }) => {
+    try {
+      const res = await http("/mcp/intent/propose", "POST",
+        { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), proposedIntent, reason }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { kind?: string; objectiveVersion?: number; error?: string };
+      if (!res.ok) return textResult(`Not proposed (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      if (body.kind === "approved") {
+        return textResult(`Approved automatically: the task stopped asking about intent changes, so version ${body.objectiveVersion} is now your intent.`);
+      }
+      return textResult(body.kind === "joined"
+        ? "Added to the intent card already waiting for the operator. Keep working; the answer arrives later as a message."
+        : "Filed for the operator in the inbox. Keep working; the answer arrives later as a message.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's docs lookup (docs/copilot.md#looking-things-up): the docs of the build the daemon is
+// running, split at their headings. Read-only, local and lexical. Both answer behind the `copilot`
+// preview, and only to a live session Mission Control registered.
+server.registerTool(
+  "copilot_search_docs",
+  {
+    title: "Search Mission Control's docs",
+    description:
+      "Search Mission Control's own documentation for a question or topic. Returns up to eight sections, " +
+      "best first, each with its title, its `docs/<file>.md#<anchor>` key and a short excerpt. Read a " +
+      "match in full with copilot_read_doc, and cite its key in your answer.",
+    inputSchema: {
+      query: CopilotSearchDocsInputSchema.shape.query.describe("What to look for, in plain words"),
+      limit: CopilotSearchDocsInputSchema.shape.limit.describe(`How many matches, 1 to ${COPILOT_SEARCH_LIMIT}; default ${COPILOT_SEARCH_LIMIT}`),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ query, limit }) => {
+    try {
+      const res = await http("/mcp/copilot/docs/search", "POST", { query, limit }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { matches?: CopilotDocMatch[]; error?: string; message?: string };
+      if (!res.ok) return textResult(`Search refused (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      if (!Array.isArray(body.matches)) return textResult("Search failed: Mission Control's reply held no matches list.", true);
+      const matches = body.matches;
+      if (matches.length === 0) return textResult("No section of the docs matches that. Try other words.");
+      return textResult(matches.map((match, n) => `${n + 1}. ${match.title} - ${match.key}\n   ${match.excerpt}`).join("\n"));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_read_doc",
+  {
+    title: "Read a section of Mission Control's docs",
+    description:
+      "Read one section of Mission Control's documentation, subsections included, by the path and anchor " +
+      "of its key (`docs/<file>.md#<anchor>`, as copilot_search_docs returns it). A long section comes in " +
+      "pages of about six thousand tokens; the reply says how many there are.",
+    inputSchema: {
+      path: CopilotReadDocInputSchema.shape.path.describe("The doc's path, for example docs/voice.md"),
+      anchor: CopilotReadDocInputSchema.shape.anchor.describe("The heading anchor, for example turning-voice-on"),
+      page: CopilotReadDocInputSchema.shape.page.describe("The page to read, from 1; default 1"),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ path, anchor, page }) => {
+    try {
+      const res = await http("/mcp/copilot/docs/read", "POST", { path, anchor, page }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as Partial<CopilotDocPage> & { error?: string; message?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      const { key, text, page: at, pages } = body;
+      if (typeof key !== "string" || typeof text !== "string" || typeof at !== "number" || typeof pages !== "number") {
+        return textResult("Not read: Mission Control's reply was not a doc page.", true);
+      }
+      const more = at < pages ? `\n\n(Page ${at} of ${pages}. Call copilot_read_doc with page ${at + 1} for more.)` : "";
+      return textResult(`${key} (page ${at} of ${pages})\n\n${text}${more}`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's pointer (docs/copilot.md#showing-you-around): open a dashboard screen, point at one
+// registered element, or start a guided tour, on the person's own dashboard. Copilot only, and only
+// on a human turn: a wake turn is refused with `copilot_wake_cannot_act`.
+server.registerTool(
+  "copilot_show",
+  {
+    title: "Show the person something in Mission Control",
+    description:
+      "Open a screen of the person's Mission Control dashboard, point at one element on it, or start a guided " +
+      "tour, while you explain. The Copilot console stays open. Give at least one of route, target or tour. " +
+      `Targets are ${Object.keys(COPILOT_PAGE_TARGETS).join(", ")}, or settings:<anchor> for one Settings ` +
+      "control (for example settings:voice/mode). The reply says what the dashboard did, including when it " +
+      "could not find the element. Only when the person asked; never on a wake.",
+    inputSchema: {
+      route: CopilotShowFieldsSchema.shape.route.describe("A dashboard hash to open, for example #/settings/voice or #/library"),
+      target: CopilotShowFieldsSchema.shape.target.describe("The element to point at, for example dispatch-button or settings:voice/mode"),
+      tour: CopilotShowFieldsSchema.shape.tour.describe(`A guided tour to start: ${COPILOT_SHOW_TOURS.join(", ")}`),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ route, target, tour }) => {
+    try {
+      const res = await http("/mcp/copilot/show", "POST", { route, target, tour }, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { outcome?: string; message?: string; error?: string; code?: string };
+      if (!res.ok) return textResult(`Not shown (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
+      return textResult(body.message ?? `The dashboard answered: ${body.outcome ?? "nothing"}.`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's memory (docs/copilot.md#memory): what the person has learned, the tips Mission
+// Control raised for them, and their progress. Copilot only. A wake may read, and may record only
+// a rewrite of the pending tip.
+server.registerTool(
+  "copilot_get_learner",
+  {
+    title: "Read what you know about the person",
+    description:
+      "Read the learner record: the lessons you taught and whether each landed, the tips Mission Control raised " +
+      "and their state, the features the person has used (counts and times only), their stated preferences, " +
+      "the tip pending in the console, and the teaching level to answer at. Read it at the start of every " +
+      "conversation and before teaching anything.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/learning/read", "POST", {}, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string; status?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      const repair = body.status === "repair"
+        ? "The learner record needs repair, so it reads as empty. Tell the person they can reset it from What Copilot knows about you.\n\n"
+        : "";
+      return textResult(`${repair}${JSON.stringify(body, null, 2)}`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_record_learning",
+  {
+    title: "Record what the person has learned",
+    description:
+      "Record one entry in the learner record. kind lesson: a topic you taught (taught), that landed (learned) or that " +
+      "the person does not want (dismissed), with an optional short evidence note and the feature that shows it landed. " +
+      "kind preference: set or clear a stated preference. kind tip: mark a tip's rule learned or dismissed. " +
+      "kind pendingTip: rewrite the text of the tip pending for a rule into one personalized suggestion, at most " +
+      "280 characters; it never creates a tip. Never record message text, names or anything secret. On a wake, only " +
+      "pendingTip is accepted.",
+    inputSchema: {
+      kind: z.enum(["lesson", "preference", "tip", "pendingTip"]).describe("What to record"),
+      state: z.enum(["taught", "learned", "dismissed"]).optional().describe("lesson: taught, learned or dismissed. tip: learned or dismissed"),
+      topic: z.string().max(80).optional().describe("lesson: the topic, a few words"),
+      evidence: z.string().max(120).optional().describe("lesson: what showed it, at most 120 characters, never quoted message text"),
+      feature: z.enum(COPILOT_FEATURES).optional().describe("lesson: the feature use that will show it landed"),
+      action: z.enum(["set", "clear"]).optional().describe("preference: set or clear"),
+      key: z.string().max(40).optional().describe("preference: a short key such as verbosity"),
+      value: z.string().max(120).optional().describe("preference: the value to set"),
+      ruleId: z.enum(COPILOT_TIP_RULE_IDS).optional().describe("tip and pendingTip: the tip's rule"),
+      text: z.string().max(280).optional().describe("pendingTip: the personalized suggestion"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      const body = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+      const res = await http("/mcp/copilot/learning", "POST", body, true, AbortSignal.timeout(30_000));
+      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) return textResult(`Not recorded (${res.status}): ${answer.error ?? "unknown refusal"}`, true);
+      return textResult(answer.message ?? "Recorded.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_get_achievements",
+  {
+    title: "Read the person's progress",
+    description:
+      "Read the person's progress in Mission Control: their level and its name, each unlock with when it happened, " +
+      "and each ladder's value. Use it to judge what to suggest next. Refused while the person has it switched off.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/progress", "POST", {}, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      return textResult(JSON.stringify(body, null, 2));
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

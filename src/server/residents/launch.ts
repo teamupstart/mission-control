@@ -1,5 +1,9 @@
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { residentLoops, type ResidentRun } from "@shared/residents.ts";
+import { isSystemResident, residentLoops, type ResidentRun } from "@shared/residents.ts";
+import { COPILOT_DIGEST } from "../copilot/knowledge.generated.ts";
+import { COPILOT_BUILTIN_TOOLS } from "@shared/copilot.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { SERVICE_VERSION } from "../version.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import type { AgentType, SessionRuntime, Task } from "@shared/types.ts";
 import { taskRepoManifest } from "../repo-manifest.ts";
@@ -41,6 +45,11 @@ export interface ResidentLaunchContributor {
   /** Stable for logs and tests; never persisted. */
   id: string;
   contribute(context: ResidentLaunchContext): ResidentLaunchContribution;
+  /**
+   * Left out of the restatement a wake carries after a compaction. Only for a block that rides on
+   * the standing instructions anyway and is too large to repeat in a turn: Copilot's digest.
+   */
+  notRestated?: true;
 }
 
 /** The heading the resident section of the standing instructions opens with. */
@@ -58,10 +67,44 @@ export const personaInstructionsContributor: ResidentLaunchContributor = {
     const parts = [`${RESIDENT_STANDING_HEADING}: ${run.persona?.name ?? run.settings.identity.name}`];
     const guidance = run.persona?.guidanceMarkdown.trim();
     if (guidance) parts.push(guidance);
+    return { standingInstructions: parts.join("\n\n") };
+  },
+};
+
+/** The heading Copilot's knowledge digest is delivered under. */
+export const COPILOT_KNOWLEDGE_HEADING = "## Mission Control knowledge";
+
+/**
+ * A system resident's knowledge, between its Persona and the operator's instructions (R3.3): the
+ * generated digest (`COPILOT_DIGEST`) and the version of the app it describes, which is not in the
+ * digest so that a release's version bump never makes the committed digest stale (C7). Every
+ * other resident gets nothing. Not restated after a compaction: it never left the standing
+ * instructions, and at about 40,000 tokens it would dwarf the turn that repeated it.
+ */
+export const copilotKnowledgeContributor: ResidentLaunchContributor = {
+  id: "copilotKnowledge",
+  notRestated: true,
+  contribute({ run }) {
+    if (!isSystemResident(run)) return {};
+    return {
+      standingInstructions: `${COPILOT_KNOWLEDGE_HEADING}\n\nYou are running in Mission Control ${SERVICE_VERSION}.\n\n${COPILOT_DIGEST.trim()}`,
+    };
+  },
+};
+
+/**
+ * The profile's instructions, then this run's: how this profile wants the resident to work, and
+ * what this launch is about. Last of the role, so for a system resident the operator's own
+ * instructions follow its Persona and digest and never replace them.
+ */
+export const profileInstructionsContributor: ResidentLaunchContributor = {
+  id: "profileInstructions",
+  contribute({ run }) {
+    const parts: string[] = [];
     const profile = run.settings.instructions.markdown.trim();
     if (profile) parts.push(`### Profile instructions\n\n${profile}`);
     if (run.runInstructions) parts.push(`### Instructions for this run\n\n${run.runInstructions}`);
-    return { standingInstructions: parts.join("\n\n") };
+    return parts.length > 0 ? { standingInstructions: parts.join("\n\n") } : {};
   },
 };
 
@@ -101,7 +144,11 @@ export const RESIDENT_LOOP_OFF_SECTION = `### Loop off\n\nYour profile turns the
 
 /** Ordered. Append; never reorder an existing entry, because order is delivery order. */
 export const RESIDENT_LAUNCH_CONTRIBUTORS: readonly ResidentLaunchContributor[] = [
+  // The role, in three parts that join exactly as the one block they replaced: the Persona, a
+  // system resident's knowledge (nothing for any other resident), then the instructions.
   personaInstructionsContributor,
+  copilotKnowledgeContributor,
+  profileInstructionsContributor,
   { id: "compaction", contribute: ({ run, agent }) => capabilitiesFor(agent).residentCompaction?.nativeBackstop
     ? { residentCompaction: { threshold: run.settings.loop.contextThreshold } } : {} },
   mcpContributor,
@@ -156,7 +203,8 @@ export const RESIDENT_RESTATEMENT_HEADING = "## Your standing task, restated aft
  */
 export function residentStandingSection(run: ResidentRun): string {
   const none: StandingInstructionsDelivery = { text: "", mechanism: "none", sources: [] };
-  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk" }, none).standing.text;
+  const restated = RESIDENT_LAUNCH_CONTRIBUTORS.filter((contributor) => !contributor.notRestated);
+  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk" }, none, restated).standing.text;
 }
 
 /**
@@ -189,6 +237,29 @@ export async function residentNativeCompactionForTask(taskId: string | null, tok
   const settings = RESIDENT_LAUNCH_CONTRIBUTORS.map((part) => part.contribute({ run, agent: run.settings.execution.agent, runtime: "sdk" }))
     .find((part) => part.residentCompaction)?.residentCompaction;
   return settings && tokenLimit !== undefined ? { ...settings, tokenLimit } : settings;
+}
+
+/**
+ * The built-in tools a task's SDK launch keeps, re-derived from durable run ownership for fresh
+ * launches and every SDK restore: Copilot's list for a system resident's run, undefined for every
+ * other task. Throws for a system resident on a harness that cannot withhold its built-ins, so its
+ * read-only boundary is never launched without them withheld.
+ */
+export async function residentBuiltinToolsForTask(agent: AgentType, taskId: string | null): Promise<readonly string[] | undefined> {
+  if (!taskId) return undefined;
+  const { residentRunForTask } = await import("./store.ts");
+  const run = residentRunForTask(taskId)?.run;
+  if (!run || !isSystemResident(run)) return undefined;
+  const problem = systemResidentHarnessProblem(agent);
+  if (problem) throw new Error(problem);
+  return COPILOT_BUILTIN_TOOLS;
+}
+
+/** Why a system resident cannot run on `agent`, or null when its built-in tools can be withheld. */
+export function systemResidentHarnessProblem(agent: AgentType): string | null {
+  return capabilitiesFor(agent).builtinToolAllowlist
+    ? null
+    : `${AGENT_IDENTITY[agent].label} cannot run a system resident: its built-in tools cannot be limited to the resident's read-only list`;
 }
 
 /** Re-derived from durable run ownership for fresh launches and every SDK restore. */

@@ -269,7 +269,9 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
           sha256: createHash("sha256").update("report").digest("hex"),
         }] : [],
       };
-      options.afterEvidenceProbe?.();
+      // A real probe's Git I/O resolves on a later turn, so a write "during the probe" never runs
+      // inside the caller's synchronous claim budget.
+      if (options.afterEvidenceProbe) await Promise.resolve().then(options.afterEvidenceProbe);
       return probe;
     } } : {}),
     ...(options.readEvidenceProbe ? { readEvidenceProbe: options.readEvidenceProbe } : {}),

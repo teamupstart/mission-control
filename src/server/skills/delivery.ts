@@ -1,12 +1,26 @@
 import { realpathSync } from "node:fs";
-import { SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
+import { join } from "node:path";
+import { GEMINI_INTEGRATION_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HARNESS_CAPABILITIES, harnessAvailable } from "@shared/harness-capabilities.ts";
 import type { SessionSkillsDelivery } from "@shared/harness-capabilities.ts";
-import type { AgentType, SessionRuntime } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { claudeLaunchConfigPath, trustClaudeSessionSkillsRoot } from "../harness/claude/session-skills-trust.ts";
-import { getSkillsConfig } from "./config.ts";
+import { prepareCodexSessionHome } from "../harness/codex/session-home.ts";
+import { AGENT_TYPES, type AgentType, type SessionRuntime } from "@shared/types.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { raiseSessionSkillsRefusedNotice } from "./cleanup-notice.ts";
+import { getSkillsConfig, reconcileSkills } from "./config.ts";
 import {
+  globalDeliveryFor,
+  markSessionSkillsRefused,
+  owesGlobalLinkRestoration,
+  sessionSkillsRefused,
+  settleGlobalLinkRestoration,
+  type DeliveryDeps,
+} from "./global-delivery.ts";
+import { skillsDirFor } from "./reconcile.ts";
+import {
+  discardEmbeddedSessionBundle,
   discardSessionBundle,
   globalLinkDelivers,
   materializeSessionBundle,
@@ -14,23 +28,17 @@ import {
   type SessionBundleOwner,
 } from "./session-bundle.ts";
 
-// The two delivery predicates, shared by launch, the required-skill gate, and (in a later phase)
-// the reconciler and Settings. One owner, so "does this harness get session skills" and "does it
-// get machine-wide links" can never be answered two ways.
+// The two delivery predicates, shared by launch, the required-skill gate, the reconciler and
+// Settings. One owner, so "does this harness get session skills" and "does it get machine-wide
+// links" can never be answered two ways.
 
-export interface DeliveryDeps {
-  /** The `session-scoped-skills` preview flag. */
-  flag: () => boolean;
-  /**
-   * The global install switch ("Also install for sessions Mission Control didn't start"). Read
-   * by `globalDelivery` ONLY. Off until the setting exists (a later phase supplies it).
-   */
-  globalInstall: () => boolean;
-}
+export type { DeliveryDeps } from "./global-delivery.ts";
+export { forgetSessionSkillRefusals, globalSkillFolders } from "./global-delivery.ts";
 
 export const defaultDeliveryDeps: DeliveryDeps = {
   flag: () => featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID),
-  globalInstall: () => false,
+  globalInstall: () => getSkillsConfig().globalInstall,
+  sessionRefused: sessionSkillsRefused,
 };
 
 /**
@@ -46,13 +54,39 @@ export function sessionDelivery(agent: AgentType, deps: DeliveryDeps = defaultDe
  * Whether this harness's machine-wide skills folder gets our links: for a harness that loads
  * skills at all, when the flag is off, the global switch is on, or the harness has no
  * per-session mechanism yet. Both predicates can hold at once; the duplicate rule keeps a
- * session from loading a skill twice. Nothing consults this to write links yet; the reconciler
- * adopts it when global cleanup ships.
+ * session from loading a skill twice. The reconciler writes and retires the global folders by
+ * the same rule (`globalSkillFolders`, `global-delivery.ts`).
  */
 export function globalDelivery(agent: AgentType, deps: DeliveryDeps = defaultDeliveryDeps): boolean {
-  const caps = HARNESS_CAPABILITIES[agent];
-  if (!caps.skills) return false;
-  return !deps.flag() || deps.globalInstall() || caps.sessionSkills === null;
+  return globalDeliveryFor(agent, deps);
+}
+
+/**
+ * How one harness gets Mission Control's skills, as the Skills panel says it: per session, and
+ * also machine-wide while the global switch is on, or machine-wide only for a harness with no
+ * per-session mechanism. Null for a harness that loads no skills at all.
+ */
+export function skillDeliveryOf(
+  agent: AgentType,
+  deps: DeliveryDeps = defaultDeliveryDeps,
+): { session: boolean; global: boolean } | null {
+  if (!HARNESS_CAPABILITIES[agent].skills) return null;
+  return { session: sessionDelivery(agent, deps), global: globalDelivery(agent, deps) };
+}
+
+/**
+ * The Skills panel's per-harness delivery rows (`SkillsView.delivery`): every skill-loading
+ * harness the operator can see. Null while the preview is off, so the panel says nothing new.
+ */
+export function skillDeliveryRows(
+  deps: DeliveryDeps = defaultDeliveryDeps,
+  previewHarnesses: boolean = featureEnabled(GEMINI_INTEGRATION_FLAG_ID),
+): Array<{ agent: AgentType; session: boolean; global: boolean }> | null {
+  if (!deps.flag()) return null;
+  return AGENT_TYPES.flatMap((agent) => {
+    const delivery = harnessAvailable(agent, previewHarnesses) ? skillDeliveryOf(agent, deps) : null;
+    return delivery ? [{ agent, ...delivery }] : [];
+  });
 }
 
 /** What one launch carries to deliver its bundle. Empty when nothing is delivered. */
@@ -60,10 +94,14 @@ export interface SessionSkillsLaunch {
   /** Argv for a `launch-args` runtime. */
   args: readonly string[];
   /**
-   * The bundle root, for a runtime that passes it through its SDK (`sdk-option`) or links its
-   * skills into the launch's private home (`home-overlay`). Null otherwise.
+   * The folder an embedded runtime or a launch's private home is handed: the bundle root for an
+   * `sdk-option` runtime or the `gemini-cli-home` overlay, which links its skills into the
+   * launch's private home; the bundle's skills folder for an `app-server-roots` one. Null
+   * otherwise.
    */
   directory: string | null;
+  /** Environment for a `home-overlay` runtime: the private home it runs with. Absent: none. */
+  env?: Readonly<Record<string, string>>;
   /** The skill ids the delivered bundle holds. Empty when nothing is delivered. */
   skills: readonly string[];
   /** Things the operator should know about; a launch never fails over them. */
@@ -114,8 +152,9 @@ function runFolderTrust(delivery: SessionSkillsDelivery, target: FolderTrustTarg
  * `sessionDelivery` does not hold. Called on every fresh launch, resume and restore, before the
  * agent starts.
  *
- * Fails OPEN: a bundle that cannot be written, or a folder-trust record a delivery needs and
- * cannot get, is logged and the launch goes on without the folder. While the machine-wide links
+ * Fails OPEN: a bundle that cannot be written, a folder-trust record a delivery needs and
+ * cannot get, or a private home that cannot be built (a Codex home or `sessions` folder that
+ * cannot be made), is logged and the launch goes on without the folder. While the machine-wide links
  * remain, the session still has every skill they deliver. A launch that REQUIRES a skill asks
  * `undeliveredSkillProblem` next, so it is refused rather than started without that skill.
  *
@@ -157,8 +196,24 @@ export function prepareSessionSkills(
     // The real path: the harness compares the folder it is handed with the trust record above.
     const root = realpathSync(bundle.root);
     const skills = bundle.manifest.skills;
-    if (delivery.kind === "launch-args") return { args: delivery.args(root), directory: null, skills, problems };
-    if (delivery.kind === "sdk-option" || delivery.kind === "home-overlay") return { args: [], directory: root, skills, problems };
+    const spec = HARNESS_CAPABILITIES[agent].sessionSkills!;
+    switch (delivery.kind) {
+      case "launch-args":
+        return { ...NOTHING, args: delivery.args(root), skills, problems };
+      case "sdk-option":
+        return { ...NOTHING, directory: root, skills, problems };
+      case "app-server-roots":
+        return { ...NOTHING, directory: join(root, ...spec.layout.skills), skills, problems };
+      case "home-overlay":
+        // Named by the harness's capability: Codex's private home is built here, from the bundle
+        // root itself; Gemini CLI's is built by its launch, which is handed the bundle root.
+        switch (delivery.overlay) {
+          case "codex-home":
+            return { ...NOTHING, env: prepareCodexSessionHome(root), skills, problems };
+          case "gemini-cli-home":
+            return { ...NOTHING, directory: root, skills, problems };
+        }
+    }
     // A runtime shape this phase does not launch: nothing carries the folder, so it must not stay.
     discardSessionBundle(bundle.key);
     return { ...NOTHING, problems };
@@ -191,10 +246,85 @@ export function undeliveredSkillProblem(
   deps: DeliveryDeps = defaultDeliveryDeps,
 ): string | null {
   if (required.length === 0 || !sessionDelivery(agent, deps)) return null;
+  return missingSkillsProblem(agent, launch, required);
+}
+
+/** The refusal itself, once session delivery is known to hold for this launch. */
+function missingSkillsProblem(agent: AgentType, launch: SessionSkillsLaunch, required: readonly string[]): string | null {
   const missing = required.filter((id) => !launch.skills.includes(id) && !globalLinkDelivers(agent, id));
   if (missing.length === 0) return null;
   const why = launch.problems.length > 0 ? ` (${launch.problems.join("; ")})` : "";
   return `This ${agent} launch requires the ${missing.join(", ")} skill${missing.length === 1 ? "" : "s"}, `
     + `but its session skill folder could not be delivered${why} and no global link provides `
     + `${missing.length === 1 ? "it" : "them"}.`;
+}
+
+/**
+ * An embedded runtime refused the folder `prepareSessionSkills` handed it, so the session starts
+ * without it. Discards that bundle, so neither the live required-skill gate nor a later toggle
+ * treats its skills as delivered, and answers what `undeliveredSkillProblem` would have answered
+ * had the launch carried no folder: why a launch that requires one of those skills must not
+ * start, or null when it may.
+ *
+ * Not asked again whether session delivery holds: a folder was handed over, so it held when this
+ * launch passed its gate, and turning the preview off since must not let the launch start
+ * without a skill it requires.
+ *
+ * With the global links retired, a refused folder would leave the session with no skills at all.
+ * So the first refusal marks the harness (`sessionRefused`), which makes `globalDelivery` hold for
+ * it again: the reconcile that follows writes its global links back before the session's thread
+ * opens, and the operator is told once in the attention inbox. The required-skill answer is then
+ * taken with those links in place.
+ */
+export function refusedSessionSkills(
+  agent: AgentType,
+  sessionId: string,
+  reason: string,
+  required: readonly string[],
+): string | null {
+  try {
+    discardEmbeddedSessionBundle(sessionId);
+  } catch (err) {
+    console.error("[skills] couldn't discard the refused session skill folder:", err);
+  }
+  keepGlobalLinksAfterRefusal(agent, reason);
+  if (required.length === 0) return null;
+  return missingSkillsProblem(agent, { ...NOTHING, problems: [reason] }, required);
+}
+
+/**
+ * Reconcile so a refused harness's global links are written back. Every problem the pass reports
+ * is logged, and the answer is whether it completed cleanly, so a failed restoration stays owed.
+ */
+function restoreGlobalLinks(): boolean {
+  try {
+    const { problems } = reconcileSkills();
+    for (const problem of problems) {
+      console.error(`[skills] writing the global skill links back after a refused session folder: ${problem}`);
+    }
+    return problems.length === 0;
+  } catch (err) {
+    console.error("[skills] couldn't write the global skill links back after a refused session folder:", err);
+    return false;
+  }
+}
+
+/**
+ * The first refusal from a harness whose global links were retired: mark it, put its links back,
+ * and tell the operator. A later refusal, or one while the links are still written, changes
+ * nothing, unless the earlier restoration did not complete: then it tries the reconcile again.
+ */
+function keepGlobalLinksAfterRefusal(agent: AgentType, reason: string): void {
+  const retired = !globalDelivery(agent);
+  const first = markSessionSkillsRefused(agent) && retired;
+  if (!first && !owesGlobalLinkRestoration(agent)) return;
+  settleGlobalLinkRestoration(agent, restoreGlobalLinks());
+  if (!first) return;
+  const spec = HARNESS_CAPABILITIES[agent].skills;
+  if (!spec) return;
+  try {
+    raiseSessionSkillsRefusedNotice(AGENT_IDENTITY[agent].label, skillsDirFor(spec), reason);
+  } catch (err) {
+    console.error("[skills] couldn't raise the refused session folder notice:", err);
+  }
 }

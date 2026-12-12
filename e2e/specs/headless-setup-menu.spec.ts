@@ -15,7 +15,7 @@ const PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"';
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // Read when a test starts, not when the file is imported: a bare `playwright test --list` loads every spec
 // without a build, and `dist/mod` only exists after one.
-const builtModVersion = (): string => (JSON.parse(readFileSync(join(repoRoot, "dist", "mod", "mission-control", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
+const builtModVersion = (): string => (JSON.parse(readFileSync(join(repoRoot, "dist", "mod", "mission-controller", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
 
 const scratch = tempDir("mission-e2e-headless-setup-");
 const claude = createFakeClaude();

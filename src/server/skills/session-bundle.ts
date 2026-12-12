@@ -18,7 +18,7 @@ import type { SessionSkillsSpec } from "@shared/harness-capabilities.ts";
 import { stateDir } from "@shared/harness-runtime.mjs";
 import type { SkillsConfig } from "@shared/protocol.ts";
 import { SKILL_DIR_PREFIXES, missionSkillDirName, skillIdFromDirName } from "@shared/skills.ts";
-import type { AgentType } from "@shared/types.ts";
+import type { AgentType, Session } from "@shared/types.ts";
 import { readCatalog, skillSourceDir, type Catalog } from "./catalog.ts";
 import { desiredSkillIds, skillsDirFor } from "./reconcile.ts";
 
@@ -103,6 +103,21 @@ let sessionLive: (sessionId: string) => boolean = () => true;
 
 export function setSessionBundleLiveness(read: (sessionId: string) => boolean): void {
   sessionLive = read;
+}
+
+/** What the global cleanup needs to know about one session the registry holds. */
+export type BundleSessionView = Pick<Session, "id" | "agent" | "runtime" | "state">;
+
+/**
+ * The sessions the registry holds. A process that registers nothing (a test, a tool) knows of no
+ * session, so none holds back the global cleanup. Null while the daemon is starting and discovery
+ * has not yet said which sessions survived the restart: a session it has not seen may still read
+ * the links, so the cleanup holds every folder until the first pass reports.
+ */
+let liveSessions: (() => readonly BundleSessionView[]) | null = () => [];
+
+export function setSessionBundleSessions(read: (() => readonly BundleSessionView[]) | null): void {
+  liveSessions = read;
 }
 
 function ownerLive(manifest: SessionBundleManifest, now: number): boolean {
@@ -240,13 +255,23 @@ function readManifest(dir: string): SessionBundleManifest | null {
  * non-empty one, so a replacement moves the old copy aside first and removes it after; for
  * that instant the skill is absent, never partial.
  */
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function publishSkill(dir: string, skillsDir: string, id: string): void {
   const staging = join(dir, STAGING);
   mkdirSync(staging, { recursive: true, mode: 0o700 });
   const fresh = join(staging, `${id}-${randomUUID()}`);
   cpSync(skillSourceDir(id), fresh, { recursive: true, dereference: true, errorOnExist: true });
   const live = join(skillsDir, missionSkillDirName(id));
-  const retired = existsSync(live) ? join(staging, `retired-${id}-${randomUUID()}`) : null;
+  // A link of the operator's under this name (`lstat`, so a dangling one too) gives way to the copy.
+  const retired = present(live) ? join(staging, `retired-${id}-${randomUUID()}`) : null;
   if (retired) renameSync(live, retired);
   renameSync(fresh, live);
   if (retired) rmSync(retired, { recursive: true, force: true });
@@ -256,6 +281,12 @@ export interface BundleWriteResult {
   /** Whether any skill was added, replaced or removed. */
   changed: boolean;
   problems: string[];
+  /**
+   * Whether a folder too recent to be an abandoned partial write had no readable manifest, so it
+   * could not be brought up to date. Not a problem on its own (the sweep removes it once its
+   * grace ends), but the global cleanup must not count on it holding its skills.
+   */
+  unsettled?: boolean;
 }
 
 /**
@@ -279,9 +310,12 @@ function writeBundleSkills(
 
   for (const name of readdirSync(skillsDir)) {
     const id = skillIdFromDirName(name);
-    // Nothing but our own copies is ever written here; anything else is left alone.
+    // Nothing but our own copies is ever written here; anything else is left alone. That includes
+    // a link: our copies are real folders, and a harness whose private home is this folder
+    // (Codex's `CODEX_HOME`) links the operator's own skills beside them, under any name.
     if (id === null) continue;
     if (include.has(id)) continue;
+    if (lstatSync(join(skillsDir, name)).isSymbolicLink()) continue;
     rmSync(join(skillsDir, name), { recursive: true, force: true });
     changed = true;
   }
@@ -416,6 +450,7 @@ export function updateLiveBundles(config: SkillsConfig, catalog: Catalog, genera
   for (const { key, dir, manifest } of listBundles()) {
     if (!manifest) {
       if (abandoned(dir, now)) remove(key, dir);
+      else out.unsettled = true;
       continue;
     }
     if (!ownerLive(manifest, now)) {
@@ -459,6 +494,15 @@ export function discardSessionBundle(key: string): void {
   removeBundle(key, join(sessionSkillsRoot(), key));
 }
 
+/**
+ * Discard the bundle an embedded session was launched with, for a runtime that refused it after
+ * `prepareSessionSkills` had already handed it over. Keyed the way that launch keyed it.
+ */
+export function discardEmbeddedSessionBundle(sessionId: string): void {
+  const key = keyFor({ kind: "session", sessionId });
+  if (!key.startsWith("launch-")) discardSessionBundle(key);
+}
+
 /** Remove every bundle whose owner has gone. Run at daemon start and after a session leaves. */
 export function sweepSessionBundles(now = Date.now()): string[] {
   const removed: string[] = [];
@@ -476,6 +520,7 @@ export function sweepSessionBundles(now = Date.now()): string[] {
  */
 export function releaseSessionBundles(sessionId: string, now = Date.now()): void {
   boundSessions.delete(sessionId);
+  missionLaunched.delete(sessionId);
   for (const { key, dir, manifest } of listBundles()) {
     if (manifest?.owner.kind === "session" && manifest.owner.sessionId === sessionId && !sessionLive(sessionId)) {
       removeBundle(key, dir);
@@ -486,6 +531,12 @@ export function releaseSessionBundles(sessionId: string, now = Date.now()): void
 
 // ---- Session lookup ----------------------------------------------------------------------
 
+/**
+ * Terminal sessions seen beneath a Mission Control launch home, with or without a bundle: what
+ * tells a session Mission Control started from one the operator started in a pane of their own.
+ * Filled on every first sighting, so it needs no persistence across a restart.
+ */
+const missionLaunched = new Set<string>();
 /** Terminal sessions seen beneath a bundle's launch home: session id -> bundle key. */
 const boundSessions = new Map<string, string>();
 /** Launch home -> bundle key, for terminal bundles this process made or has read. */
@@ -507,6 +558,7 @@ function forgetKey(key: string): void {
  */
 export function bindSessionBundleSighting(launchHome: string | null | undefined, sessionId: string): void {
   if (!launchHome) return;
+  missionLaunched.add(sessionId);
   let key = launchHomes.get(launchHome);
   if (!key) {
     const found = listBundles().find(({ manifest }) =>
@@ -532,9 +584,32 @@ export function sessionBundleFor(session: { id: string }): SessionBundleManifest
   return null;
 }
 
+/**
+ * Running sessions Mission Control started that load our skills from `folder`'s links alone: no
+ * folder of their own, because they launched before the session-scoped-skills preview was on, or
+ * on a runtime or a trust answer that gave them none. A running session cannot be handed a folder,
+ * so removing those links would take its skills away; the cleanup keeps them until it ends.
+ * Sessions the operator started outside Mission Control are not counted: losing the links is
+ * what the cleanup is for. Null when the running sessions are not known yet.
+ */
+export function sessionsOnlyOnGlobalLinks(folder: string): string[] | null {
+  if (liveSessions === null) return null;
+  const target = resolve(folder);
+  const out: string[] = [];
+  for (const session of liveSessions()) {
+    if (session.state === "exited") continue;
+    if (session.runtime !== "sdk" && !missionLaunched.has(session.id)) continue;
+    if (!globalSkillFoldersReadBy(session.agent).some((read) => resolve(read) === target)) continue;
+    if (sessionBundleFor(session) === null) out.push(session.id);
+  }
+  return out;
+}
+
 /** For tests: forget every in-memory tie and retiring folder. */
 export function resetSessionBundleState(): void {
   boundSessions.clear();
+  missionLaunched.clear();
+  liveSessions = () => [];
   launchHomes.clear();
   retiring.clear();
   sessionLive = () => true;

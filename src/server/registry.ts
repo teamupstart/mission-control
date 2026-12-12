@@ -4,7 +4,7 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
@@ -22,6 +22,7 @@ import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.
 import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
+import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
@@ -139,7 +140,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -188,7 +189,7 @@ import {
   reduceHookSubagents,
   type HookSubagentState,
 } from "./harness/hook-subagents.ts";
-import type { HookSpec } from "./harness/types.ts";
+import type { HookSpec, SdkTurnFailure } from "./harness/types.ts";
 // Who typed a given user turn, reserved at delivery by every non-human sender. Read here so
 // a packet this daemon typed is never captured as the human's Goal - see
 // `isDaemonAuthoredPrompt`. The CONSUMING reader: one delivery buys one suppression, so the
@@ -309,6 +310,8 @@ import {
   taskWorkEpisodeForTask,
   taskAutomaticCleanupSummaries,
   taskResidentRestartSummaries,
+  systemResidentTaskIds,
+  withSystemResidentMark,
   taskSessionClosureForSession,
   getTaskSessionClosure,
   listTaskSessionClosures,
@@ -397,6 +400,8 @@ import {
   workEpisodePromptIdentities,
   getInspectorPr as getInspectorPrRow,
   readCarriedMergeLanding,
+  loadIntentStopAsking,
+  loadIntentStopAskingTaskIds,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -451,11 +456,20 @@ export interface SessionCompacted {
   sessionId: string;
 }
 
+/** A driver-run session's turn ended. See `Registry.onDriverTurnDone`. */
+export interface DriverTurnDone {
+  sessionId: string;
+  /** Why the provider ended it early, or null for an ordinary end. */
+  failure: SdkTurnFailure | null;
+}
+
 /** One pending turn's bytes positively reached the agent. See `Registry.onTurnDelivered`. */
 export interface TurnDelivered {
   sessionId: string;
   /** The `pending_turns` row id returned by `submit()`. */
   turnId: string;
+  /** The operator's own words, when a person wrote the turn rather than the daemon. */
+  humanText?: string;
   deliveredAt: number;
   /** For a spoken message, the work-cycle generation observed at handoff. */
   spoken?: { generation: number };
@@ -1029,6 +1043,34 @@ export interface IntentChangeInput {
   operatorConfirmed?: boolean;
 }
 
+/**
+ * What a clicked intent change asks of the workflow runs in progress (contract C3, phase 3): the
+ * conversation, the Goal about to be written with the steering notes written beside it, and who
+ * made the change. The writer builds each run's adoption before the transaction opens.
+ */
+export interface IntentAdoptionRequest {
+  sessionId: string;
+  noteKey: string;
+  goal: SessionGoal;
+  steering: WorkflowSteeringNote[];
+  actor: IntentActor;
+  surface: IntentSurface | null;
+  now: number;
+}
+
+/**
+ * Adoptions built for one clicked change. `persist` runs inside the change's `persist()`, after
+ * its log row is written and given that row's id; a failure there rolls the intent change back.
+ * `publish` runs after the commit.
+ */
+export interface PreparedIntentAdoptions {
+  persist(changeId: number | null): void;
+  publish(): void;
+}
+
+/** The workflow manager's builder of run adoptions (`Registry.setIntentAdoptionWriter`). */
+export type IntentAdoptionWriter = (request: IntentAdoptionRequest) => PreparedIntentAdoptions | null;
+
 /** A Goal write built but not yet written. `persist()` answers the log row it wrote, if any. */
 export interface PreparedIntentChange {
   goal: SessionGoal;
@@ -1350,6 +1392,8 @@ export class Registry extends EventEmitter {
   private notes = new Map<string, SessionNote>();
   /** Session goals, keyed by the SAME note key - a sibling record, not part of the note. */
   private goals = new Map<string, SessionGoal>();
+  /** The one extension of an intent change's `persist()` (contract C3): run adoptions, phase 3. */
+  private intentAdoptionWriter: IntentAdoptionWriter | null = null;
   /**
    * Foreman invites, keyed by the SAME note key. In memory like notes/goals because
    * `foremanInviteFor` runs per session per ~1.5s sweep, and a per-sweep SELECT is the
@@ -2068,10 +2112,16 @@ export class Registry extends EventEmitter {
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
+    const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
     this.emitEvent({ type: "feature_flags", config });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
+      for (const id of sessions) this.refreshPendingCount(id);
+    }
+    // An intent card holds only while the preview is on: recount the sessions that have one.
+    if (intentWasOn !== resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, config)) {
+      const sessions = new Set(this.pendingReviews().filter(isIntentProposalReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
     }
     if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
@@ -2148,6 +2198,16 @@ export class Registry extends EventEmitter {
 
   emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_confirm_focus" | "voice_card_remove" }>): void {
     if (featureEnabled(VOICE_FLAG)) this.emitEvent(event);
+  }
+
+  /** Copilot's `copilot_show` (C9), only while its flag is on. Never replayed: a reconnect carries none. */
+  emitCopilotShow(event: Extract<ServerEvent, { type: "copilot_show" }>): void {
+    if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent(event);
+  }
+
+  /** Copilot's pending tip changed (`copilot_tip`, C9), only while its flag is on. Never replayed. */
+  emitCopilotTip(tip: import("@shared/copilot.ts").CopilotPendingTip | null): void {
+    if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent({ type: "copilot_tip", tip });
   }
 
   emitVoiceCard(card: VoiceCard): void {
@@ -2824,6 +2884,17 @@ export class Registry extends EventEmitter {
   onCompacted(fn: (e: SessionCompacted) => void): () => void {
     this.on("session_compacted", fn);
     return () => this.off("session_compacted", fn);
+  }
+
+  /**
+   * A driver-run session's turn ended, with the failure its provider reported, if any. Internal,
+   * like `onCompacted`: a resident's model fallback relaunches on an `exhausted` one, and an
+   * ordinary end tells it the last human message was answered (`src/server/residents/fallback.ts`).
+   * Listeners must not throw.
+   */
+  onDriverTurnDone(fn: (e: DriverTurnDone) => void): () => void {
+    this.on("driver_turn_done", fn);
+    return () => this.off("driver_turn_done", fn);
   }
 
   /** Internal Inspector-to-workflow wakeup. This is deliberately not browser SSE. */
@@ -4299,6 +4370,9 @@ export class Registry extends EventEmitter {
           this.applyWorkCycleOnly(s, "turn_completed", now, now);
         }
         this.recordDriverTurnUsage(s, evt.usage, now, evt.usageSnapshot);
+        // After the idle transition above, so a listener that relaunches the session's work
+        // elsewhere reads it idle. Nothing else changes: an exhausted turn ends like any other.
+        this.emit("driver_turn_done", { sessionId: id, failure: evt.failure ?? null } satisfies DriverTurnDone);
         return;
       case "rate_limits":
         this.recordRateLimits(evt.rateLimits);
@@ -8178,10 +8252,13 @@ export class Registry extends EventEmitter {
   lineSummaryNow(now = Date.now(), fleetCost = this.fleetCostNow(now)): LineSummary {
     const sources = getTaskSourcesConfig().sources;
     const status = new Map(taskSourceStatuses(sources).map((s) => [s.sourceId, s]));
+    // Copilot, the system resident, runs out of sight, so the strip leaves its sessions and tasks
+    // out, live or ended, just as the dashboard's fleet surfaces do (`Task.systemResident`).
+    const hidden = new Set([...this.tasks.values()].filter((task) => task.systemResident).map((task) => task.id));
     return foldLineSummary({
       now,
-      sessions: [...this.sessions.values()],
-      tasks: [...this.tasks.values()],
+      sessions: [...this.sessions.values()].filter((session) => !(session.task && hidden.has(session.task.id))),
+      tasks: [...this.tasks.values()].filter((task) => !hidden.has(task.id)),
       backlogPlan: getBacklogPlan(),
       schedules: [...this.schedules.values()],
       taskSources: sources.map((source) => ({ source, status: status.get(source.id) })),
@@ -8691,7 +8768,8 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)) n++;
+      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)
+        && !isInactiveIntentProposal(this, r)) n++;
     return n;
   }
 
@@ -8714,7 +8792,8 @@ export class Registry extends EventEmitter {
    */
   completionHeldByQuestion(session: Pick<Session, "id" | "task">): boolean {
     if (session.task?.kind === "resident") return false;
-    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review) && !isInactiveGoalAmendment(this, review));
+    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review)
+      && !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review));
   }
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
@@ -8846,7 +8925,9 @@ export class Registry extends EventEmitter {
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
     if (!this.sessions.get(sessionId)?.pendingReviews) return false;
-    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment);
+    // A daemon-filed card (a Goal amendment or an intent card) waits in no call: its session keeps working.
+    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment
+      && !isIntentProposalReview(review));
   }
 
   /**
@@ -9333,8 +9414,12 @@ export class Registry extends EventEmitter {
     // Re-derived on every resident write rather than trusted from the caller. A writer that
     // built its row from a copy taken before Restart ended the run would otherwise broadcast it
     // without the record, and the replaced session would silently lose its Complete offer.
+    // The system mark likewise: from the task's durable run, so it holds after the run ends.
     const published: Task = written.kind === "resident"
-      ? { ...written, residentRestart: taskResidentRestartSummaries([written.id]).get(written.id) ?? null }
+      ? withSystemResidentMark(
+        { ...written, residentRestart: taskResidentRestartSummaries([written.id]).get(written.id) ?? null },
+        systemResidentTaskIds(),
+      )
       : written;
     const previous = this.tasks.get(published.id);
     const workUnitId = this.publishedWorkUnitId(published, previous);
@@ -9731,6 +9816,8 @@ export class Registry extends EventEmitter {
           // Present only while the task has one, so every other card's payload is unchanged. A
           // practice name ordinary work kept from before the reservation is not one it answers to.
           ...(callSign ? { callSign } : {}),
+          // Present only while the task stopped intent prompts, for the Intent tab to reread.
+          ...(this.intentStopAskingGranted(t.id) ? { intentStopAsking: true as const } : {}),
         }
       : null;
   }
@@ -12291,6 +12378,70 @@ export class Registry extends EventEmitter {
     return next ? { accepted: true, goal: next } : null;
   }
 
+  /**
+   * A Keep on an intent card (docs/plans/editable-intent, plan section 4a): no objective change, so
+   * no change-log row. For a classifier card, its instruction is recorded as one steering note
+   * through the single-note writer the refiner uses for a steer verdict, resolving that revision
+   * and leaving later instructions queued. Every Keep the operator makes stamps the
+   * operator-confirmed fields. Built, not written: the card's answer persists it with its own row.
+   */
+  prepareIntentKeep(
+    id: string,
+    keep: { steering: WorkflowSteeringNote | null; rationale: string; operatorConfirmed: boolean },
+    now = Date.now(),
+  ): PreparedIntentChange | null {
+    const goal = this.getGoal(id);
+    if (!goal) return null;
+    const note = keep.steering;
+    return this.prepareIntentChange(id, {
+      patch: note
+        ? {
+            relationship: "steer",
+            rationale: note.rationale,
+            resolvedPromptRevision: Math.max(goal.resolvedPromptRevision, note.revision),
+            pendingPrompts: goal.pendingPrompts.filter((p) => p.revision !== note.revision),
+            contextPolicy: null,
+            contextPending: null,
+          }
+        : { rationale: keep.rationale },
+      // No objective moves, so none of these reach the log; they name the write for the type.
+      origin: "proposal_accepted",
+      actor: "human",
+      operatorConfirmed: keep.operatorConfirmed,
+      ...(note ? { steering: note } : {}),
+    }, now);
+  }
+
+  /**
+   * Tasks with a stop-asking grant, read from the database on first use and kept in step by
+   * `refreshIntentStopAsking`, so a task summary can carry the flag without a query on every
+   * re-emit of the card.
+   */
+  private intentStopAskingTasks: Set<string> | null = null;
+
+  private intentStopAskingGranted(taskId: string): boolean {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    return this.intentStopAskingTasks.has(taskId);
+  }
+
+  /**
+   * A task's stop-asking grant changed (the Intent tab switch, `mctl`, or a card's checkbox):
+   * re-read it after the commit and republish the task's sessions, so an open Intent tab rereads.
+   */
+  refreshIntentStopAsking(taskId: string): void {
+    this.intentStopAskingTasks ??= new Set(loadIntentStopAskingTaskIds());
+    if (loadIntentStopAsking(taskId).enabled) this.intentStopAskingTasks.add(taskId);
+    else this.intentStopAskingTasks.delete(taskId);
+    for (const s of this.sessions.values()) {
+      if (s.task?.id === taskId) this.resyncSessionTask(s.id);
+    }
+  }
+
+  /** The conversation's active intent card, or null (`openIntentProposal`). */
+  openIntentProposal(noteKey: string): ReturnType<typeof openIntentProposal> {
+    return openIntentProposal(this, noteKey);
+  }
+
   getGoalSteering(id: string, resolvedRevision: number): WorkflowSteeringNote[] {
     const session = this.sessions.get(id);
     return session ? readSessionGoalSteering(noteKeyFor(session), resolvedRevision) : [];
@@ -12368,6 +12519,20 @@ export class Registry extends EventEmitter {
           createdAt: now,
         }
       : null;
+    // A clicked change that alters the text reaches every run in progress of the conversation
+    // (contract C3). Built here, before the transaction, from the Goal about to be written; a
+    // relayed amendment is excluded, because none is filed once a bound workflow has started.
+    const adoptions = change && change.clicked && input.origin !== "relayed_amendment" && this.intentAdoptionWriter
+      ? this.intentAdoptionWriter({
+          sessionId: s.id,
+          noteKey: key,
+          goal,
+          steering: input.steering === undefined ? [] : Array.isArray(input.steering) ? input.steering : [input.steering],
+          actor: input.actor,
+          surface: change.surface,
+          now,
+        })
+      : null;
     return {
       goal,
       change,
@@ -12376,14 +12541,31 @@ export class Registry extends EventEmitter {
         inSessionGoalTransaction(() => {
           writeGoalRow(goal, input.steering);
           if (change) written = insertSessionIntentChange(change);
+          adoptions?.persist((written as SessionIntentChange | null)?.id ?? null);
         });
         return written;
       },
       publish: () => {
         this.goals.set(key, goal);
-        this.syncSessionsForGoal(key);
+        // The adoptions are already committed: a session listener that throws must not keep the
+        // runs that adopted them from being published.
+        try {
+          this.syncSessionsForGoal(key);
+        } finally {
+          adoptions?.publish();
+        }
       },
     };
+  }
+
+  /**
+   * Register the builder of run adoptions for clicked intent changes (contract C3). The workflow
+   * manager registers one when it starts; nothing else does. With `release`, clear it only while it
+   * is still the one registered, so a stopped manager cannot remove its successor's.
+   */
+  setIntentAdoptionWriter(writer: IntentAdoptionWriter, release = false): void {
+    if (!release) this.intentAdoptionWriter = writer;
+    else if (this.intentAdoptionWriter === writer) this.intentAdoptionWriter = null;
   }
 
   /** Prepare, persist and publish one Goal write in a single call (contract C2). */

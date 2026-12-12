@@ -14,6 +14,8 @@ import {
   inboxSplitTabCounts,
   initialQuestionFocusId,
   initialSplitKey,
+  inboxStepDelta,
+  type InboxStepKeyEvent,
   entryHoldsReport,
   nextSplitSelection,
   reportSyncKey,
@@ -530,4 +532,54 @@ test("a Did not start row is listed under All only, titled by its reason, and an
   assert.equal(initialSplitKey(entries, null, null), "review:q-1", "untargeted, the top row");
   assert.equal(initialSplitKey(entries, null, null, { focusEntryKey: row.key }), row.key);
   assert.equal(initialSplitKey(entries, null, null, { focusEntryKey: "launch-failure:gone" }), "review:q-1", "a key no longer listed falls back");
+});
+
+/** A target that answers `closest` from a list of selector fragments it sits inside. */
+function within(...inside: string[]): InboxStepKeyEvent["target"] {
+  return { closest: (selector) => (inside.find((part) => selector.includes(part)) ? { part: inside } : null) };
+}
+const OWN = { own: true };
+function press(key: string, over: Partial<InboxStepKeyEvent> = {}, scrolls = false): number {
+  return inboxStepDelta(
+    { key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, defaultPrevented: false, target: within(), ...over },
+    { ownList: OWN, inScrollRegion: () => scrolls },
+  );
+}
+
+test("the arrows step the list like J and K, from the tabs, the list and the pane alike", () => {
+  assert.equal(press("ArrowDown"), 1);
+  assert.equal(press("ArrowUp"), -1);
+  assert.equal(press("j"), 1);
+  assert.equal(press("K"), -1);
+  const ownRow: InboxStepKeyEvent["target"] = { closest: (selector) => (selector.includes("[role='listbox']") ? OWN : null) };
+  assert.equal(press("ArrowDown", { target: ownRow }), 1, "a row inside the inbox's own listbox still steps");
+  assert.equal(press("ArrowDown", { target: null }), 1);
+});
+
+test("other keys, and Left and Right, are not steps, so the tablist keeps its own arrows", () => {
+  for (const key of ["ArrowLeft", "ArrowRight", "Enter", "Home", "End", "PageDown", " ", "x"]) {
+    assert.equal(press(key), 0, key);
+  }
+});
+
+test("no step is taken while typing, or with a modifier held", () => {
+  assert.equal(press("ArrowDown", { target: within("textarea") }), 0, "a text field");
+  assert.equal(press("ArrowUp", { target: within("contenteditable") }), 0, "a contenteditable");
+  assert.equal(press("j", { target: within("input") }), 0);
+  for (const modifier of ["metaKey", "ctrlKey", "altKey"] as const) {
+    assert.equal(press("ArrowDown", { [modifier]: true }), 0, modifier);
+    assert.equal(press("j", { [modifier]: true }), 0, modifier);
+  }
+  assert.equal(press("ArrowDown", { shiftKey: true }), 0, "Shift extends a selection");
+  assert.equal(press("J", { shiftKey: true }), 1, "J is typed with Shift");
+});
+
+test("the arrows leave a control that handled them, a widget that owns them and a scrolling code block", () => {
+  assert.equal(press("ArrowDown", { defaultPrevented: true }), 0);
+  for (const role of ["[role='listbox']", "[role='menu']", "[role='radiogroup']", "[role='combobox']", "[role='slider']"]) {
+    const other: InboxStepKeyEvent["target"] = { closest: (selector) => (selector.includes(role) ? { other: true } : null) };
+    assert.equal(press("ArrowDown", { target: other }), 0, role);
+  }
+  assert.equal(press("ArrowUp", {}, true), 0, "a focused region that scrolls");
+  assert.equal(press("k", {}, true), -1, "K is not an arrow, so a scrolling region does not stop it");
 });

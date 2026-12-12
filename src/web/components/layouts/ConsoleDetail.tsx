@@ -25,6 +25,7 @@ import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
 import { ShapingChip } from "../ShapingChip.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
 import { IntentView } from "../IntentView.tsx";
+import { isIntentProposalReview } from "@shared/intent.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SessionWorkflowsPane } from "../SessionWorkflowsPane.tsx";
@@ -240,6 +241,7 @@ export function ConsoleDetail({
   onBack?: () => void;
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("conversation");
+  const actionFeedbackRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // The Intent tab counts as a Foreman visit: the intent is the contract Foreman judges.
     return featureVisit("reader", `${session.id}:${tab}`, tab === "queue" ? "queues" : tab === "workflows" ? "workflow" : tab === "scouts" ? "archives" : tab === "intent" ? "foreman" : tab);
@@ -545,9 +547,15 @@ export function ConsoleDetail({
     () => unreadAgentReplies(view.fileCommentThreads ?? [], session.id),
     [session.id, view.fileCommentThreads],
   );
+  // The open intent card for this session, if any: the Intent tab's pip, and the card its banner opens.
+  const intentProposalOpen = useMemo(
+    () => view.reviews.some((r) => r.sessionId === session.id && r.status === "pending" && isIntentProposalReview(r)),
+    [session.id, view.reviews],
+  );
   const tabs = useMemo(
-    () => detailTabs({ queueCount, fileReplyCount, editableIntent }).filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
-    [editableIntent, fileReplyCount, queueCount, session.task],
+    () => detailTabs({ queueCount, fileReplyCount, editableIntent, intentProposalOpen })
+      .filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
+    [editableIntent, fileReplyCount, intentProposalOpen, queueCount, session.task],
   );
   const tabLabel = tabs.find((t) => t.id === tab)?.label ?? "Detail";
 
@@ -1087,7 +1095,17 @@ export function ConsoleDetail({
 
         {tab === "intent" && editableIntent && (
           <div ref={paneRef} className="detail-pane">
-            <IntentView key={session.id} sessionId={session.id} refreshStamp={intentRefreshStamp(session.goal)} />
+            <IntentView
+              key={session.id}
+              sessionId={session.id}
+              // A card opening or closing rereads the tab too: its banner and switch come from the read.
+              // So does a run starting, moving, finishing or adopting an intent (from any client): the
+              // run banners and their Behind state come from it as well.
+              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}:${
+                (workflowRuns ?? []).map((run) => `${run.id}=${run.status}@${run.round}#${run.intentAdoptionSequence ?? 0}`).join(",")}`}
+              onOpenReview={(reviewId) => view.onOpenReviews(session.id, reviewId)}
+              onOpenRun={view.onOpenWorkflowRun ? (runId) => view.onOpenWorkflowRun?.(runId) : undefined}
+            />
           </div>
         )}
 
@@ -1143,6 +1161,7 @@ export function ConsoleDetail({
         )}
       </div>
 
+      {live && <div ref={actionFeedbackRef} />}
       <footer className="detail-foot">
         {/* No ModePicker here: it leads the header cluster now. Keeping a copy in both
             places would be exactly the duplication this band was tightened to remove. */}
@@ -1161,6 +1180,7 @@ export function ConsoleDetail({
         {live && (
           <ActionBar
             session={session}
+            feedbackTarget={actionFeedbackRef}
             hasReply={hasReply || inboxReplyBox}
             onToggleQueue={() => setTab((t) => (t === "queue" ? "conversation" : "queue"))}
             onFocusReply={() => focusReply()}

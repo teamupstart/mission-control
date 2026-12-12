@@ -125,6 +125,29 @@ test("an entry that requires an integration is shown only while that integration
   }
 });
 
+test("an entry's kind and mode annotations are data on the parsed entry, read from the end in any order", () => {
+  const markdown = (entries: string[]) => ["# Example tour", "", "## Steps", "<!-- stage: steps -->", "", "Do this.", "", ...entries, ""].join("\n");
+  const details = (entries: string[], requirements = { "ai-conductor": true }) =>
+    parseTourContent("example", markdown(entries), requirements).stages.steps!.details;
+  assert.deepEqual(details([
+    "- **Say:** hello <!-- kind: speech -->",
+    "- **Release:** the key <!-- mode: push-to-talk --> <!-- kind: action -->",
+    "- **Plain:** no annotation",
+    "- **Pipeline:** run it <!-- kind: action --> <!-- requires: ai-conductor -->",
+  ]), [
+    { label: "Say", description: "hello", kind: "speech" },
+    { label: "Release", description: "the key", kind: "action", mode: "push-to-talk" },
+    { label: "Plain", description: "no annotation" },
+    { label: "Pipeline", description: "run it", kind: "action" },
+  ]);
+  // `requires` still hides the entry, whatever else it carries.
+  assert.deepEqual(details(["- **Pipeline:** run it <!-- kind: action --> <!-- requires: ai-conductor -->"], { "ai-conductor": false }), undefined);
+  // Mistakes are refused, never rendered as a guess.
+  assert.throws(() => details(["- **Say:** hi <!-- kind: shout -->"]), /unknown kind shout/);
+  assert.throws(() => details(["- **Say:** hi <!-- colour: red -->"]), /unknown annotation colour/);
+  assert.throws(() => details(["- **Say:** hi <!-- kind: speech --> <!-- kind: action -->"]), /repeats the kind annotation/);
+});
+
 test("the shipped tour follows the Conductor switch: the Pipeline kind is authored, shown only when on", () => {
   const source = TOUR_CONTENT_SOURCES.find((entry) => entry.slug === "see-work")!;
   assert.match(source.markdown, /- \*\*Pipeline:\*\* .*<!-- requires: ai-conductor -->/, "the copy stays authored");

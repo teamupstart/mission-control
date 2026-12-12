@@ -162,9 +162,15 @@ if (recordDir) {
       listedEnvironmentMatches: process.env.E2E_LISTED_TOKEN === "synthetic-profile-credential",
       unlistedEnvironmentAbsent: process.env.E2E_UNLISTED_TOKEN === undefined,
       workUnitId: process.env.WORK_UNIT_ID ?? null,
+      // The home it was started with: a session-scoped skills launch names its private one.
+      codexHome: process.env.CODEX_HOME ?? null,
+      codexSqliteHome: process.env.CODEX_SQLITE_HOME ?? null,
     }, null, 2),
   );
 }
+
+/** Set once this app-server has opened a thread, so a later call can say what preceded it. */
+let threadOpened = false;
 
 function recordResumePhase(phase) {
   if (!recordDir) return;
@@ -1028,7 +1034,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       return;
     }
+    case "skills/extraRoots/set":
+      // A session's private skill folder, added as a skill root. Recorded with whether a thread
+      // was already open: the driver must add it before `thread/start` or `thread/resume`.
+      if (recordDir) {
+        writeFileSync(
+          join(recordDir, "codex", `skills-extra-roots-${Date.now()}-${process.pid}.json`),
+          JSON.stringify({ extraRoots: params?.extraRoots ?? null, threadOpened, codexHome: process.env.CODEX_HOME ?? null }, null, 2),
+        );
+      }
+      respond(id, {});
+      return;
     case "thread/start":
+      threadOpened = true;
       if (recordDir && configuredResidentMcp) {
         writeFileSync(join(recordDir, "codex", `resident-mcp-${process.pid}.json`), JSON.stringify(configuredResidentMcp));
       }
@@ -1050,6 +1068,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       return;
     case "thread/resume": {
+      threadOpened = true;
       recordResumePhase("started");
       const finishResume = () => {
         respond(id, {

@@ -359,7 +359,7 @@ test("Reports settings quotes a migrated muted resident reference name", async (
   const card = inbox.getByRole("article", { name: "Report: Reviewed" });
   // The only row is selected, and the pane opens a selected report on its own.
   await expect(card.getByRole("button", { name: "Reviewed", exact: true })).toHaveAttribute("aria-expanded", "true");
-  await expect(card.locator(".agent-report-meta strong")).toHaveText('"Sage"');
+  await expect(card.locator(".inbox-head-facts .cs-mark")).toHaveText('Call sign "Sage"');
   await expect(card.locator(".vh-foot")).toHaveText('Say "Sage", mark read or "Sage", mute reports.');
   await expect(card.locator(".vh-foot q")).toHaveCount(0);
   await shoot(card, "quoted-report-author");

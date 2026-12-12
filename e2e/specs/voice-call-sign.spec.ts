@@ -167,11 +167,11 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
     if (!(await inbox.isVisible())) await button.click({ timeout: 3000 });
     await expect(inbox).toBeVisible({ timeout: 3000 });
   }).toPass({ timeout: 45_000 });
-  // The row header keeps the task's title and draws the quoted call sign beside it, in the board
-  // card's badge; the card below leaves the name to that header.
+  // The row header keeps the task's title on its own line and draws the quoted call sign first on
+  // the line below it; the card below leaves the name to that header.
   const head = inbox.locator("section.inbox-reviews .inbox-head");
   await expect(head.locator("strong")).toHaveText(session.task!.title);
-  await expect(head.locator(".cs-mark.cs-badge")).toHaveText('Call sign "Alice"');
+  await expect(head.locator(".inbox-head-facts .cs-mark.cs-inline")).toHaveText('Call sign "Alice"');
   await expect(inbox.locator("section.review .review-head .review-agent")).toHaveCount(0);
   await shoot(inbox, "06-question-card-names-alice");
 
@@ -469,13 +469,14 @@ test("a resident's question in the split inbox is named by its profile name in i
   }).toPass({ timeout: 45_000 });
   await expectContentClearsBorder(inbox);
 
-  // The list row: the profile name in the resident's colour, then the quoted reference name pill.
-  const meta = inbox.getByRole("option").filter({ hasText: LINTER }).locator(".inbox-split-row-meta");
+  // The list row: the quoted reference name chip, then the profile name in the resident's colour.
+  const meta = inbox.getByRole("option").filter({ hasText: LINTER }).locator(".inbox-split-row-subject");
   await expect(meta.locator("strong.agent-name-resident")).toHaveText("Dependency Steward");
   await expect(meta.locator("strong.agent-name-resident")).toHaveAttribute("style", /--resident:\s*var\(--resident-violet\)/);
-  await expect(meta.locator(".cs-mark.cs-rail")).toHaveText('Call sign "Scout"');
+  await expect(meta.locator(".cs-mark.cs-chip")).toHaveText('Call sign "Scout"');
 
-  // The pane header: the same, in the board card's badge, with no name repeated on the card.
+  // The pane header: the profile name on its own line, the quoted reference name first on the line
+  // below, with no name repeated on the card.
   await inbox.getByRole("option").filter({ hasText: LINTER }).click();
   const head = inbox.getByRole("region", { name: "Selected item" }).locator("section.inbox-reviews .inbox-head");
   const name = head.locator("strong");
@@ -490,10 +491,10 @@ test("a resident's question in the split inbox is named by its profile name in i
     probe.remove();
     return violet !== getComputedStyle(el.parentElement!).color && getComputedStyle(el).color === violet;
   })).toBe(true);
-  const badge = head.locator(".cs-mark.cs-badge");
+  const badge = head.locator(".inbox-head-facts > .cs-mark.cs-inline");
   await expect(badge).toHaveText('Call sign "Scout"');
-  // Adjacent: the badge is the element right after the name.
-  expect(await name.evaluate((el) => el.nextElementSibling?.classList.contains("cs-badge"))).toBe(true);
+  // The call sign leads the line under the name.
+  expect(await badge.evaluate((el) => el.parentElement?.firstElementChild === el)).toBe(true);
   await expect(inbox.locator("section.review .review-head .review-agent")).toHaveCount(0);
   await shoot(inbox, "13-split-inbox-resident-reference-name");
 
@@ -530,9 +531,9 @@ test("the split inbox names a question's agent by its title with the quoted call
   await expectContentClearsBorder(inbox);
 
   const row = inbox.getByRole("option").filter({ hasText: LINTER });
-  const meta = row.locator(".inbox-split-row-meta");
+  const meta = row.locator(".inbox-split-row-subject");
   await expect(meta.locator("strong")).toHaveText(title);
-  const pill = meta.locator(".cs-mark.cs-rail");
+  const pill = meta.locator(".cs-mark.cs-chip");
   await expect(pill).toHaveText('Call sign "Granite"');
   // The title gives way, the pill does not: the pill sits wholly inside the row.
   const [rowBox, pillBox] = [await meta.boundingBox(), await pill.boundingBox()];
@@ -542,16 +543,16 @@ test("the split inbox names a question's agent by its title with the quoted call
   await row.click();
   const head = inbox.getByRole("region", { name: "Selected item" }).locator("section.inbox-reviews .inbox-head");
   await expect(head.locator("strong")).toHaveText(title);
-  await expect(head.locator(".cs-mark.cs-badge")).toHaveText('Call sign "Granite"');
+  await expect(head.locator(".inbox-head-facts .cs-mark.cs-inline")).toHaveText('Call sign "Granite"');
   await expect(inbox.locator("section.review .review-head .review-agent")).toHaveCount(0);
   await expect(inbox.getByRole("button", { name: `Dismiss ${title} from the inbox` })).toBeVisible();
   await shoot(inbox, "10-split-inbox-title-and-call-sign");
 
   // Narrow: below 800 px the list and the pane stack. At 480 px the pane header still draws the
-  // badge inside the card, and back in the list the title gives way while the pill stays whole.
+  // call sign inside the card, and back in the list the title gives way while the chip stays whole.
   await page.setViewportSize({ width: 480, height: 1000 });
-  await expect(head.locator(".cs-mark.cs-badge")).toBeVisible();
-  const [headBox, badgeBox] = [await head.boundingBox(), await head.locator(".cs-mark.cs-badge").boundingBox()];
+  await expect(head.locator(".cs-mark.cs-inline")).toBeVisible();
+  const [headBox, badgeBox] = [await head.boundingBox(), await head.locator(".cs-mark.cs-inline").boundingBox()];
   expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(headBox!.x + headBox!.width + 0.5);
   await shoot(inbox, "11-split-inbox-narrow-pane");
   await inbox.getByRole("button", { name: "‹ Inbox" }).click();

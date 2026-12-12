@@ -16,6 +16,7 @@ import { settingsFailure } from "../src/shared/settings-mcp.ts";
 import { SHAPING_LIMIT_RANGES } from "../src/shared/shaping.ts";
 import { missionSkillDirName } from "../src/shared/skills.ts";
 import { SKINS } from "../src/shared/skins.ts";
+import { VOICE_CONFIG_DEFAULTS } from "../src/shared/voice.ts";
 import { JiraConfigSchema, TaskSourcesConfigSchema } from "../src/shared/task-source.ts";
 import {
   TRANSCRIPT_WORD_LIMIT, VOICE_INPUT_DEVICE_BUILT_IN, VOICE_LISTENER_ID_HEADER, VOICE_LISTENER_PROTOCOL_VERSION, type VoiceConfig,
@@ -298,7 +299,10 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   assert.ok(piTool);
 
   const definitions = (await claude.listTools()).tools;
-  assert.deepEqual(definitions.map(tool => tool.name).sort(), [...MISSION_MCP_TOOLS].sort());
+  // An ordinary session's server lists every declared tool but Copilot's restricted-only ones.
+  const { MISSION_MCP_RESTRICTED_ONLY_TOOLS } = await import("../src/shared/mission-mcp-calls.ts");
+  assert.deepEqual(definitions.map(tool => tool.name).sort(),
+    MISSION_MCP_TOOLS.filter(tool => !(MISSION_MCP_RESTRICTED_ONLY_TOOLS as readonly string[]).includes(tool)).sort());
   const definition = definitions.find(tool => tool.name === "mission_settings")!;
   assert.deepEqual(definition.inputSchema, piTool.parameters);
   assert.deepEqual(Object.keys(definition.inputSchema.properties ?? {}).sort(),
@@ -340,9 +344,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last: set_schedule_enabled and archive_schedule).
+      // Changes only when a tool is added to or removed from the stdio surface (last: copilot_show).
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "4b78e196a96eb845c100c3ab74dfa8384180bb151547ddd44e6fdc6f9d4012c1");
+        "21aee260e2d5501ad5e115781fb0c3a39f0164e29d4a32f7874775216ee46afb");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -547,6 +551,35 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.deepEqual(getVoiceConfig(), { ...before, heardLog: false });
     } finally {
       setVoiceConfig({ heardLog: true });
+    }
+  });
+
+  await t.test("custom words are offered with their preview as one versioned list replacement", async () => {
+    const key = "voice.customWords";
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-custom-words", enabled: false });
+    await call(claude, { ...get, key }, "unknown_key");
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-custom-words", enabled: true });
+    try {
+      const found = await call(claude, { operation: "find", query: "custom words" }) as { matches: Array<{ key: string }> };
+      assert.ok(found.matches.some(match => match.key === key));
+      const read = await call(claude, { ...get, key });
+      assert.ok(read.ok && read.operation === "get" && read.version);
+      assert.deepEqual(read.value, []);
+      const next = [{ word: "MySQL", heardAs: ["my sequel"], boost: "strong" }];
+      await call(claude, { ...set, key, expectedVersion: read.version, value: [{ word: "Kansas", heardAs: ["cancel"], boost: "normal" }] },
+        "invalid_value");
+      assert.deepEqual(await call(claude, { ...set, key, expectedVersion: read.version, value: next }), { ok: true, operation: "set", key, value: next });
+      assert.deepEqual(getVoiceConfig().customWords, next);
+      // A dashboard edit to another voice setting moves the revision: a version read just before
+      // it, and current until then, is refused afterwards.
+      const fresh = await call(claude, { ...get, key });
+      assert.ok(fresh.ok && fresh.operation === "get" && fresh.version);
+      setVoiceConfig({ endOfSpeechMs: 1000 });
+      await call(claude, { ...set, key, expectedVersion: fresh.version, value: [] }, "stale_version");
+      assert.deepEqual(getVoiceConfig().customWords, next);
+    } finally {
+      setVoiceConfig({ customWords: [], endOfSpeechMs: VOICE_CONFIG_DEFAULTS.endOfSpeechMs });
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-custom-words", enabled: false });
     }
   });
 
@@ -1208,11 +1241,32 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.deepEqual(await call(claude, { ...set, key, value: "merge" }), { ok: true, operation: "set", key, value: "merge" });
   });
 
+  await t.test("the global skills switch is offered with the session-scoped-skills preview and only the operator changes it", async () => {
+    const key = "skills.globalInstall";
+    applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: false });
+    try {
+      await call(claude, { ...get, key }, "unknown_key");
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: true });
+    }
+    const found = await call(claude, { operation: "find", query: "Also install for sessions Mission Control didn't start" }) as {
+      matches: Array<{ key: string; access: string }>;
+    };
+    assert.ok(found.matches.some(match => match.key === key && match.access === "protected"), "find lists the switch as protected");
+    await call(claude, { ...get, key }, "protected", "Manage this setting in Settings > Skills.");
+    await call(claude, { ...set, key, value: true }, "protected", "Manage this setting in Settings > Skills.");
+    assert.equal(getSkillsConfig().globalInstall, false);
+  });
+
   await t.test("Skills enablement and catalog choices reconcile links and retain other preferences", async t => {
     const catalog = join(home, "fixture-skills-catalog");
     const previousCatalog = process.env.MISSION_SKILLS_DIR;
     process.env.MISSION_SKILLS_DIR = catalog;
+    // The machine-wide links this asserts are written only while the session-scoped-skills
+    // preview is off (or its global switch is on); `skills-global-cleanup.test.ts` covers it on.
+    applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: false });
     t.after(() => {
+      applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: true });
       if (previousCatalog === undefined) delete process.env.MISSION_SKILLS_DIR;
       else process.env.MISSION_SKILLS_DIR = previousCatalog;
     });

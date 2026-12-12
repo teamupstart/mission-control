@@ -1,15 +1,16 @@
 import type { Hono } from "hono";
 import { ScheduleNextIterationRequestSchema } from "@shared/protocol.ts";
-import { taskHasRepository } from "@shared/task.ts";
-import { RESIDENT_RESTART_PAUSE_REASON, ResidentRestartRequestSchema, residentRestartRequestId } from "@shared/residents.ts";
+import { RESIDENT_RESTART_PAUSE_REASON, ResidentRestartRequestSchema, isSystemResident, residentRestartRequestId } from "@shared/residents.ts";
+import type { CopilotSupervisor } from "../copilot/supervisor.ts";
 import { parseBody } from "../http-body.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import { checkToken } from "../auth.ts";
 import { sessionControlCaller, sessionControlCallerRefusal } from "../session-control.ts";
 import type { Registry } from "../registry.ts";
-import type { ResidentManager } from "./manager.ts";
+import { SYSTEM_RESIDENT_LAUNCH_REFUSAL, type ResidentManager } from "./manager.ts";
 import type { ResidentLoop } from "./loop.ts";
 import { ResidentLoopRefusal, liveRun } from "./loop-store.ts";
+import { residentReplacementRequest } from "./recovery.ts";
 import { getAvailableResidentProfile, getResidentRun, residentRunIdentityByRequest } from "./store.ts";
 import { ProposeResidentInstructionChangesSchema } from "@shared/resident-instructions.ts";
 import type { ResidentInstructionChanges } from "./instruction-changes.ts";
@@ -65,6 +66,8 @@ export function registerResidentInstructionRoutes(app: Hono, deps: {
 
 export function registerResidentLoopRoutes(app: Hono, deps: {
   registry: Registry; loop: ResidentLoop; residents: ResidentManager;
+  /** Restarts a system resident's run; absent, such a run cannot be restarted here. */
+  copilot?: Pick<CopilotSupervisor, "restartSystemResident">;
 }): void {
   app.post("/mcp/residents/schedule-next-iteration", async (c) => {
     const refused = (error: string) => c.json({ code: "not_recorded", error }, 409);
@@ -91,17 +94,24 @@ export function registerResidentLoopRoutes(app: Hono, deps: {
           if (!body.ok) return body.res;
           const stored = getResidentRun(id);
           if (!stored) throw new ResidentLoopRefusal("No such resident.");
+          if (isSystemResident(stored.run)) {
+            // Mission Control owns a system resident's runs: its supervisor ends this one,
+            // completes its task and launches the current revision, never this route.
+            if (sessionControlCallerRefusal(c) !== null) throw new ResidentLoopRefusal("Only the operator can restart this resident.");
+            if (!deps.copilot) throw new ResidentLoopRefusal(SYSTEM_RESIDENT_LAUNCH_REFUSAL);
+            liveRun(id);
+            const restarted = await deps.copilot.restartSystemResident(stored.run.profileId, "restart", {
+              runId: id,
+              ...(body.data.expectedRevision !== undefined ? { expectedRevision: body.data.expectedRevision } : {}),
+            });
+            if (!restarted.ok) throw new ResidentLoopRefusal(restarted.error);
+            return c.json({ ok: true });
+          }
           const task = deps.registry.getTask(stored.run.taskId);
           if (!task) throw new ResidentLoopRefusal("The original task is unavailable.");
           // The replacement keeps the replaced run's whole repository set: its primary and every
           // repository attached beside it.
-          const repository = taskHasRepository(task);
-          const request = {
-            repoRoot: repository ? task.repoRoot : null,
-            ...(repository && task.extraRepos.length > 0 ? { additionalRepoRoots: task.extraRepos.map((entry) => entry.repoRoot) } : {}),
-            instructions: stored.run.runInstructions,
-            requestId: residentRestartRequestId(id),
-          };
+          const request = residentReplacementRequest(task, stored.run, residentRestartRequestId(id));
           if (residentRunIdentityByRequest(request.requestId)) {
             const replay = await deps.residents.launch(stored.run.profileId, request);
             return "result" in replay ? c.json(replay.result, replay.status) : c.json({ error: replay.error }, replay.status);

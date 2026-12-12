@@ -1,5 +1,5 @@
 import { ConsoleSwitch } from "./settings-console.tsx";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChordCapture } from "../lib/useChordCapture.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
@@ -60,6 +60,9 @@ import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
 import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { VoiceCustomWords, type CustomWordDraft } from "./VoiceCustomWords.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 
 /**
  * The heard log's switch and Clear log, above Recently heard. On by default: the operator asked
@@ -462,7 +465,40 @@ function FasterRoutingGroup({ state, keys, children }: {
   );
 }
 
-function MuteHotkey({ state, voice }: { state: VoiceConfigState; voice: VoiceState | null }) {
+/**
+ * Settings > Voice's Listening mode control. Voice practice draws this same row on its first step,
+ * so switching to Push-to-talk there is the setting itself, not a copy of it.
+ */
+export function ListeningModeRow({ state }: { state: VoiceConfigState }) {
+  const { config, update } = state;
+  const dedicated = config?.listeningMode === "push-to-talk";
+  return (
+    <div className="kb-row" data-anchor="voice/listening-mode">
+      <div className="kb-row-text">
+        <label className="kb-row-label" htmlFor="voice-listening-mode">Listening mode</label>
+        <span className="kb-row-desc">{dedicated
+          ? "Hold the hotkey to open the microphone. Release it to finish speaking."
+          : "Listen for spoken names while Voice is unmuted."}</span>
+      </div>
+      <div className="kb-row-controls">
+        <Tooltip label="Choose when Voice opens the microphone">
+          <select className="settings-select" id="voice-listening-mode" disabled={!config}
+            value={config?.listeningMode ?? VOICE_CONFIG_DEFAULTS.listeningMode}
+            onChange={event => void update({ listeningMode: event.target.value === "push-to-talk" ? "push-to-talk" : "always-on" })}>
+            <option value="always-on">Always-on</option>
+            <option value="push-to-talk">Push-to-talk</option>
+          </select>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Settings > Voice's hotkey row: the Push-to-talk hotkey in that mode, the Mute hotkey otherwise.
+ * Voice practice's first step draws it too, to bind the key before practising.
+ */
+export function MuteHotkey({ state, voice }: { state: VoiceConfigState; voice: VoiceState | null }) {
   const dedicated = state.config?.listeningMode === "push-to-talk";
   const hotkeyLabel = dedicated ? "Push-to-talk hotkey" : "Mute hotkey";
   const [recordingLabel, setRecordingLabel] = useState<string | null>(null);
@@ -601,6 +637,20 @@ export function VoiceSettingsPanel({
     if (jumpRequestId === null || jumpRequestId === selection.seen) return;
     setSelection((current) => ({ tab: jumpTab ?? current.tab, seen: jumpRequestId }));
   }, [jumpRequestId, jumpTab, selection.seen]);
+  const customWords = useFeatureFlag(VOICE_CUSTOM_WORDS_FLAG);
+  // Fix a word in Recently heard opens a new custom word, prefilled, on Names & routing.
+  // The group clears the draft once it has opened it, so returning to the tab does not open it
+  // again; the request count lives here because the group remounts with its tab.
+  const [wordDraft, setWordDraft] = useState<CustomWordDraft | null>(null);
+  const wordRequests = useRef(0);
+  const fixWord = (heardAs: string): void => {
+    wordRequests.current += 1;
+    setWordDraft({ heardAs, request: wordRequests.current });
+    setSelection((current) => ({ ...current, tab: "routing" }));
+  };
+  const draftOpened = useCallback((request: number): void => {
+    setWordDraft((current) => (current?.request === request ? null : current));
+  }, []);
   const tabRefs = useRef(new Map<VoiceSettingsTabId, HTMLButtonElement>());
   const choose = (next: VoiceSettingsTabId, focus = false): void => {
     setSelection((current) => ({ ...current, tab: next }));
@@ -617,24 +667,7 @@ export function VoiceSettingsPanel({
   const listening = <>
     <div className="settings-group" role="group" aria-labelledby="voice-microphone-heading">
       <p className="settings-group-label" id="voice-microphone-heading">Microphone</p>
-      <div className="kb-row" data-anchor="voice/listening-mode">
-        <div className="kb-row-text">
-          <label className="kb-row-label" htmlFor="voice-listening-mode">Listening mode</label>
-          <span className="kb-row-desc">{dedicated
-            ? "Hold the hotkey to open the microphone. Release it to finish speaking."
-            : "Listen for spoken names while Voice is unmuted."}</span>
-        </div>
-        <div className="kb-row-controls">
-          <Tooltip label="Choose when Voice opens the microphone">
-            <select className="settings-select" id="voice-listening-mode" disabled={!config}
-              value={config?.listeningMode ?? VOICE_CONFIG_DEFAULTS.listeningMode}
-              onChange={event => void update({ listeningMode: event.target.value === "push-to-talk" ? "push-to-talk" : "always-on" })}>
-              <option value="always-on">Always-on</option>
-              <option value="push-to-talk">Push-to-talk</option>
-            </select>
-          </Tooltip>
-        </div>
-      </div>
+      <ListeningModeRow state={state} />
       <div className="kb-row" data-anchor="voice/input-device">
         <div className="kb-row-text">
           <span className="kb-row-label">Input device</span>
@@ -785,6 +818,7 @@ export function VoiceSettingsPanel({
       </div>
     </FasterRoutingGroup>
     <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} tasks={tasks} />
+    {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} onDraftOpened={draftOpened} />}
   </>;
 
   const replies = <>
@@ -875,7 +909,7 @@ export function VoiceSettingsPanel({
     heard: <>
       <HeardLogSetting state={state} />
       <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
-      <RecentlyHeard roster={voice?.roster ?? []} />
+      <RecentlyHeard roster={voice?.roster ?? []} onFixWord={customWords ? fixWord : undefined} />
     </>,
   };
 

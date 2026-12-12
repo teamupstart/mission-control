@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -25,6 +25,7 @@ import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts"
 import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -696,6 +697,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("derived-status"),
   },
   {
+    id: "voice-custom-words",
+    label: "Custom words",
+    description: "Words voice mishears and how to write them, applied to dictation, routed messages and the live preview.",
+    category: "voice",
+    anchor: "voice/custom-words",
+    keywords: ["vocabulary", "misheard", "spelling", "replace", "heard as", "jargon", "boost", "import", "export", "try a word"],
+    kind: "jump",
+    featureFlag: VOICE_CUSTOM_WORDS_FLAG,
+    backup: backupDomains("voice"),
+  },
+  {
     id: "voice-confirmation",
     label: "Confirmation card",
     description: "Choose where routed voice messages appear.",
@@ -936,6 +948,20 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["skill", "slash command", "symlink", "master"],
     kind: "toggle",
     backup: backupDomains("skills"),
+  },
+  {
+    id: "skills-global-install",
+    label: "Also install for sessions Mission Control didn't start",
+    description: "Link the skill set into every harness's global skills folder, so sessions you start yourself load it too.",
+    category: "skills",
+    anchor: "skills/global-install",
+    keywords: ["skill", "global", "symlink", "machine-wide", "every session", "outside", "hand-started", "~/.claude/skills"],
+    kind: "toggle",
+    // A jump, not a flip: turning it on writes into the operator's home folders and reaches
+    // sessions this app never launched, so the copy naming those folders must be on screen.
+    risky: true,
+    backup: backupDomains("skills"),
+    featureFlag: SESSION_SCOPED_SKILLS_FLAG_ID,
   },
   {
     id: "skills-plan-storage", label: "Plan storage",

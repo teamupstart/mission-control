@@ -182,6 +182,16 @@ function enrollManagedEpisode(s: Session, bound: Task | undefined, capability: (
 export function managedDeparture(sessionId: string): void {
   openDb().prepare("UPDATE managed_episodes SET state='recoverable' WHERE session_id=? AND state='live' AND refusal IS NULL").run(sessionId);
 }
+/**
+ * Claim a recoverable episode for an in-place SDK reopen by the daemon itself. The claim is the
+ * episode going back to `live`, which takes it out of history's Resume and Complete. It fails if
+ * an operator action already owns the episode. A reopen that does not adopt hands it back with
+ * `managedDeparture`, and a reopen that adopts is enrolled as this same live episode.
+ */
+export function claimEpisodeInPlaceReopen(id: string): boolean {
+  return !!openDb().prepare(`UPDATE managed_episodes SET state='live' WHERE id=? AND state='recoverable'
+    AND receipt IS NULL AND disposition IS NULL AND refusal IS NULL`).run(id).changes;
+}
 export function confirmManagedShutdown(id: string, sessionId: string): void {
   inTransaction(() => {
     const now = Date.now();

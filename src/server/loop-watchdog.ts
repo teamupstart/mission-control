@@ -86,6 +86,11 @@ export interface LoopWatchdogOptions {
   debuggerAttachableForTest?: boolean;
   /** Test seam: the running worker throws or exits after this long. */
   workerFaultForTest?: { kind: "error" | "exit"; afterMs: number };
+  /**
+   * Test seam: how far, in microseconds, `process.hrtime` runs ahead of V8's profile clock, as it
+   * does on a Mac by every second it has slept since boot. Both threads' hrtime reads are shifted.
+   */
+  hrtimeAheadUsForTest?: number;
 }
 
 export interface LoopWatchdog {
@@ -157,13 +162,14 @@ export function startLoopWatchdog(options: LoopWatchdogOptions): LoopWatchdog {
     }
   };
 
+  const hrtimeAheadNs = BigInt(options.hrtimeAheadUsForTest ?? 0) * 1000n;
   const heartbeat = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT * HEARTBEAT_SLOTS);
   const beat = new BigInt64Array(heartbeat);
   let lastTick = performance.now();
   const heartbeatTimer = setInterval(() => {
     // The time first, then the counter: a worker that sees the new beat also sees when it fired.
     const next = Atomics.load(beat, 0) + 1n;
-    Atomics.store(beat, heartbeatTimeSlot(next), process.hrtime.bigint());
+    Atomics.store(beat, heartbeatTimeSlot(next), process.hrtime.bigint() + hrtimeAheadNs);
     Atomics.store(beat, 0, next);
     const now = performance.now();
     const blockedMs = Math.round(now - lastTick - LOOP_WATCHDOG_HEARTBEAT_MS);
@@ -205,6 +211,7 @@ export function startLoopWatchdog(options: LoopWatchdogOptions): LoopWatchdog {
       stdoutLineState: STDOUT_LINE_STATE,
       inspectorFault: options.inspectorFaultForTest,
       workerFault: options.workerFaultForTest,
+      hrtimeAheadUs: options.hrtimeAheadUsForTest,
       // Read on the main thread, which owns the inspector server; a worker cannot see it.
       debuggerAttachable: options.debuggerAttachableForTest ?? inspectorUrl() !== undefined,
     };

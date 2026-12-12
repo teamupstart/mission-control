@@ -1630,7 +1630,7 @@ export class TaskManager {
       cancelAbandonedPreparations();
       for (const episode of activeManagedEpisodes()) {
         if (episode.state === "live" && !this.registry.getSession(episode.sessionId) &&
-            !this.supervisor?.handleFor(episode.sessionId)) managedDeparture(episode.sessionId);
+            !this.supervisor?.handleFor(episode.sessionId) && !this.supervisor?.reopening(episode.sessionId)) managedDeparture(episode.sessionId);
       }
       for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
       this.reconcileMergedTasks();

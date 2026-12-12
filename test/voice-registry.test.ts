@@ -47,7 +47,7 @@ function run(profileId: string, taskId: string, createdAt = 1): ResidentRunSumma
     id: `run-${taskId}`, profileId, profileRevision: 1, taskId, launchState: "launched", personaName: null,
     compaction: { betweenIterations: true, nativeBackstop: false },
     loopState: "waiting", iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null,
-    pauseReason: null, wakeReason: null, runRequestedAt: null,
+    pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallback: null,
     settings: profile(profileId, { name: "pinned" }).settings, createdAt,
   };
 }

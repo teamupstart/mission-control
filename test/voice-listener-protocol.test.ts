@@ -19,6 +19,7 @@ import {
   VOICE_RELEASE_REVISION_HEADER, VOICE_RELEASE_TIME_HEADER, VoiceShellReportSchema,
 } from "../src/shared/voice.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 import { VoiceNameRegistry, wireVoiceNameEvents } from "../src/server/voice/names.ts";
 import { Registry } from "../src/server/registry.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -246,6 +247,31 @@ test("sherpa skips a blank decode and posts speech from the next file segment", 
   });
   assert.deepEqual(decoded, [blank, speech]);
   assert.deepEqual(posts, ["check the build"]);
+});
+
+test("sherpa says it boosts custom words and decodes each segment with the directive's vocabulary", async t => {
+  voiceStateStore.reset();
+  setVoiceConfig({ muted: false, backend: "sherpa-onnx" });
+  const customWords = [{ word: "kubectl", heardAs: ["cube control"], boost: "strong" as const }];
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: true });
+  setVoiceConfig({ customWords });
+  t.after(() => {
+    setVoiceConfig({ customWords: [] });
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: false });
+  });
+  let boosts: unknown;
+  const client = new ListenerClient("http://localhost", tokenPath(), async (url, init) => {
+    if (new URL(url).pathname === "/voice/listener/hello") boosts = JSON.parse(String(init.body)).boostsVocabulary;
+    return app.request(url, init);
+  });
+  const decoded: unknown[] = [];
+  await playRecording(client, () => Object.assign([{ samples: Float32Array.of(1) }].values(), { exhausted: false }),
+    async (_segment, _roster, vocabulary) => {
+      decoded.push(vocabulary);
+      return { text: "restart kubectl", tokens: [], timestamps: [], durations: [] };
+    });
+  assert.equal(boosts, true);
+  assert.deepEqual(decoded, [customWords]);
 });
 
 test("a supervised direct grant survives a directive before heartbeat renewal and is revoked on supervisor exit", async t => {

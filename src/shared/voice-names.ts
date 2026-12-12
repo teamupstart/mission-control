@@ -88,6 +88,11 @@ export interface SpokenName {
   /** The harness that runs it, which later chooses the model the router asks. */
   agent: AgentType;
   state: SpokenNameState;
+  /**
+   * A voice practice agent Mission Control created (`isVoicePracticeTask`). Its focused question
+   * takes an answer without a name: the router reads this, and so does the inbox card's hint.
+   */
+  practice?: true;
 }
 
 /** Render the delimiter once, including for names saved with their own surrounding quotes. */

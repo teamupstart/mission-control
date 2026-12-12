@@ -22,7 +22,7 @@ export function residentMode(loop: { enabled?: boolean } | null | undefined): (t
 
 /**
  * The mode chip every resident surface wears beside the name: the profile rail, Dispatch, the
- * drawer and dock cards, the dock's profile list and the Console band. A run's chip reads its
+ * drawer and dock cards and the Console band. The Profiles list omits it so Launch stays on the row. A run's chip reads its
  * pinned revision, so it says what the run does, whatever the profile says now.
  */
 export function ResidentModeChip({ loop }: { loop: { enabled?: boolean } | null | undefined }): React.JSX.Element {

@@ -130,6 +130,15 @@ const CAPACITY_TURN = "E2E_CLAUDE_AT_CAPACITY";
 const CAPACITY_ERROR =
   "API Error: Repeated 529 Overloaded errors. The API is at capacity - this is usually temporary. Try again in a moment.";
 let authenticationExpired = false;
+/**
+ * Ends its turn the way Claude Code does when the account's plan window is spent: an assistant
+ * frame tagged `rate_limit` carrying the usage-limit sentence, then an error `result` whose
+ * `terminal_reason` is `blocking_limit`. Every later prompt in the same process is refused the
+ * same way, as the real CLI keeps refusing until the window resets.
+ */
+const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
+const USAGE_LIMIT_ERROR = "You've hit your usage limit · resets 3pm (UTC)";
+let usageLimitReached = false;
 
 // An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
 // for default launches, but preserve a pinned model so browser specs can exercise the
@@ -757,6 +766,25 @@ function headlessAnswer(prompt) {
       confidence: 0.95,
     });
   }
+  // Foreman's verifier judging the intent itself out of date (docs/plans/editable-intent, phase 4),
+  // for a session whose objective carries the marker. The key is only answered when the prompt asks
+  // for it, which it does with the editable-intent preview on. The draft call for the mismatch card
+  // answers with a fixed replacement, so a spec can find it in the card's box.
+  if (prompt.startsWith("You are Foreman, verifying one unit of work") && prompt.includes("E2E_INTENT_STALE")) {
+    const asked = prompt.includes("## Intent review (policy from Mission Control - NOT evidence)");
+    return JSON.stringify({
+      complete: false,
+      summary: "The parser is built, but the operator now wants the lexer",
+      gaps: [{ id: "lexer-missing", severity: "blocking", kind: "incomplete", path: "src/lexer.ts",
+        detail: "No `Lexer` exists yet", fix: "Build the lexer" }],
+      resolved: [],
+      confidence: 0.9,
+      ...(asked ? { intentStale: { reason: "The operator asked for the lexer after the intent was written." } } : {}),
+    });
+  }
+  if (prompt.startsWith("You are Foreman, drafting a replacement") && prompt.includes("E2E_INTENT_STALE")) {
+    return JSON.stringify({ proposedIntent: "E2E_INTENT_STALE build the lexer instead of the parser" });
+  }
   if (
     prompt.includes(SLOW_WORKFLOW_CONTEXT)
     && prompt.includes("Compact workflow intent without rewriting it.")
@@ -929,6 +957,16 @@ function headlessAnswer(prompt) {
       const current = prompt.match(/## Current durable objective\n([\s\S]*?)\n\n## /)?.[1]?.trim() || "Complete the e2e task";
       return JSON.stringify({ relationship: "steer", objective: current, goal: current,
         focus: "Keep going", reason: "The human steered without changing the deliverable" });
+    }
+    // A replacement: the objective is the text after the marker. In a judged session (Foreman
+    // invited, or a workflow bound) with the editable-intent preview on, this opens an intent
+    // card instead of moving the intent; under the task's stop-asking grant it applies with no
+    // click (docs/plans/editable-intent, phase 2).
+    if (objective.includes("E2E_INTENT_REPLACE")) {
+      const replaced = objective.slice(objective.indexOf("E2E_INTENT_REPLACE") + "E2E_INTENT_REPLACE".length).trim()
+        || "Replace the e2e task";
+      return JSON.stringify({ relationship: "replace", objective: replaced, goal: replaced,
+        focus: replaced, reason: "The human replaced the deliverable" });
     }
     // A pick between offered options, misread as an amendment whose objective does not keep
     // the current one as its prefix: the shape that used to latch a session's goal for good.
@@ -1179,6 +1217,8 @@ emit({ type: "system", subtype: "init", session_id: SESSION_ID, model: MODEL });
 function replyTo(prompt) {
   const publish = /^Publish (\S+) as a Claude artifact\./.exec(prompt);
   if (publish) return publishReply(publish[1]);
+  // Copilot's console spec: an answer carrying an in-app link, which must navigate in place.
+  if (prompt.includes(COPILOT_LINK_TURN)) return "Open [Voice settings](#/settings/voice?anchor=voice%2Fmode) to choose how voice listens.";
   return `Mock reply to: ${prompt}`;
 }
 
@@ -1701,6 +1741,26 @@ function answer(prompts, record = {}) {
   emit({ type: "result", subtype: "success", session_id: SESSION_ID, ...turnUsage() });
 }
 
+function answerUsageLimit() {
+  appendTurn("assistant", [{ type: "text", text: USAGE_LIMIT_ERROR }]);
+  emit({
+    type: "assistant",
+    session_id: SESSION_ID,
+    parent_tool_use_id: null,
+    error: "rate_limit",
+    message: { role: "assistant", content: [{ type: "text", text: USAGE_LIMIT_ERROR }] },
+  });
+  emit({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    terminal_reason: "blocking_limit",
+    result: USAGE_LIMIT_ERROR,
+    session_id: SESSION_ID,
+    ...turnUsage(),
+  });
+}
+
 function answerCapacityFailure() {
   appendTurn("assistant", [{ type: "text", text: CAPACITY_ERROR }]);
   emit({
@@ -2031,6 +2091,31 @@ async function withMissionMcp(work) {
   } finally {
     child.stdin.end();
   }
+}
+
+/**
+ * Copilot's console specs: a turn that calls `copilot_show` through the real Mission Control MCP
+ * server, with the JSON after the marker as its arguments, and answers with what it returned.
+ */
+const COPILOT_SHOW_TURN = "E2E_COPILOT_SHOW";
+const COPILOT_LINK_TURN = "E2E_COPILOT_LINK";
+/** Copilot's memory specs: a turn that records what the person learned through `copilot_record_learning`. */
+const COPILOT_RECORD_TURN = "E2E_COPILOT_RECORD";
+async function runCopilotRecord(prompt) {
+  const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_RECORD_TURN) + COPILOT_RECORD_TURN.length).trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name: "copilot_record_learning", arguments: args });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `copilot_record_learning answered: ${text}`;
+  });
+}
+async function runCopilotShow(prompt) {
+  const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_SHOW_TURN) + COPILOT_SHOW_TURN.length).trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name: "copilot_show", arguments: args });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `copilot_show answered: ${text}`;
+  });
 }
 
 /** A conversation delegates work through the real MCP server without a model call. */
@@ -2409,6 +2494,11 @@ rl.on("line", (line) => {
       answerCapacityFailure();
       return;
     }
+    if (prompt === USAGE_LIMIT_TURN) usageLimitReached = true;
+    if (usageLimitReached) {
+      answerUsageLimit();
+      return;
+    }
 
     // A message that arrives while a turn is open is ABSORBED BY THAT TURN, and the turn
     // still ends with exactly one `result`. That is what Claude Code does - it attaches the
@@ -2459,6 +2549,14 @@ rl.on("line", (line) => {
     // card stays "working" until the archive exists, exactly as a real one would.
     if (prompt.includes(SCOUT_MARKER) || prompt === SCOUT_SUBMIT_STAGED || prompt.includes("E2E_REPORT_")) {
       beginScoutTurn(prompt);
+      return;
+    }
+    if (prompt.includes(COPILOT_SHOW_TURN)) {
+      beginHeldTurn(runCopilotShow(prompt));
+      return;
+    }
+    if (prompt.includes(COPILOT_RECORD_TURN)) {
+      beginHeldTurn(runCopilotRecord(prompt));
       return;
     }
 

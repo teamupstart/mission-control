@@ -12,10 +12,15 @@ import { liveSessionBundles } from "./session-bundle.ts";
 type HomeOverlay = Extract<SessionSkillsDelivery, { kind: "home-overlay" }>["overlay"];
 
 function refreshOverlay(overlay: HomeOverlay, launchHome: string, root: string): void {
-  // One mechanism today. A second one becomes a case here, named by its harness's capability.
+  // Named by the harness's capability; a new overlay becomes a case here.
   switch (overlay) {
     case "gemini-cli-home":
       refreshGeminiOverlaySkills(launchHome, root);
+      return;
+    case "codex-home":
+      // The private `CODEX_HOME` is the bundle root itself, and its `skills` folder holds the
+      // copies the bundle update has already rewritten in place; the operator's own skills are
+      // linked again at the session's next resume (`harness/codex/session-home.ts`).
       return;
   }
 }

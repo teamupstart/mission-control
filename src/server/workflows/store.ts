@@ -22,6 +22,7 @@ import { publishWorkflowMutation, type WorkflowMutation } from "./mutations.ts";
 import { type RecoverStaleInspectorGrant, WorkflowPersonaReviewInputSchema } from "@shared/protocol.ts";
 import type { WorkflowPersonaReviewInput } from "@shared/workflow.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
+import { INTENT_SURFACES, isIntentActor, type IntentActor, type IntentSurface } from "@shared/intent.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { repositoryCaptureNeedsSpace, projectWorkflowRecovery } from "./recovery.ts";
@@ -187,6 +188,8 @@ import type {
   WorkflowRun,
   WorkflowRunCriteria,
   WorkflowRunDetail,
+  WorkflowRunIntentAdoption,
+  WorkflowRunIntentSnapshot,
   WorkflowRunPage,
   WorkflowRunSummary,
   WorkflowSubmissionEvidenceImages,
@@ -459,6 +462,8 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          -- reader has to know that '' means "ask the session", and so a run whose session
          -- has gone still names the repository it reviewed.
          COALESCE(NULLIF(b.repo_root, ''), b.session_repo_root) AS run_repo_root,
+         (SELECT MAX(a.sequence) FROM workflow_run_intent_adoptions a WHERE a.run_id = r.id)
+           AS intent_adoption_sequence,
          d.id AS workflow_id, d.name AS workflow_name, v.version AS workflow_version,
          COALESCE((
            SELECT MAX(s.round) FROM workflow_submissions s WHERE s.run_id = r.id
@@ -928,6 +933,21 @@ function intentProvenanceJson(
     ),
     provenance,
   };
+}
+
+/**
+ * Whether a snapshot could be stored and read back as a run's intent: the check an intent
+ * adoption makes before the intent change's transaction opens, so a snapshot over the read path's
+ * budget leaves that run behind instead of refusing the operator's change.
+ */
+export function storableRunIntent(id: string, intent: WorkflowRunIntentInput): boolean {
+  try {
+    frozenIntentJson(id, intent);
+    return true;
+  } catch (error) {
+    diagnose(error);
+    return false;
+  }
 }
 
 function frozenIntentJson(id: string, intent: WorkflowRunIntentInput): string {
@@ -1521,6 +1541,13 @@ const WorkflowRunRowSchema = WorkflowRunMetadataRowSchema.extend({
   intent_json: nullableText.optional().default(null),
   run_criteria_json: nullableText.optional().default(null),
   intent_provenance_json: nullableText.optional().default(null),
+  // The newest row of `workflow_run_intent_adoptions`, joined by `WorkflowStore.withIntentAdoption`.
+  adopted_intent_json: nullableText.optional().default(null),
+  adopted_criteria_json: nullableText.optional().default(null),
+  adoption_sequence: nullableInteger.optional().default(null),
+  adoption_objective_version: nullableInteger.optional().default(null),
+  adoption_after_round: nullableInteger.optional().default(null),
+  adoption_created_at: nullableInteger.optional().default(null),
 });
 
 /** Node ids an operator disabled for one run. Bounded by the graph's own node ceiling. */
@@ -1581,7 +1608,23 @@ export function parseWorkflowRunRow(value: unknown): WorkflowRun {
       PERSONA_DIRECTIVES_JSON_BYTES,
     ) ?? [],
     checkBudgetEpochRound: row.check_budget_epoch_round ?? null,
-    ...readRunIntent(row.id, row.intent_json ?? null, row.run_criteria_json ?? null),
+    /*
+     * The newest intent the operator applied to the run, when there is one (editable intent,
+     * phase 3); the intent it was created with otherwise. The creation columns stay write-once, so
+     * an adoption is read in their place rather than written over them, through the same tolerant
+     * reader: an adopted pair that does not agree is `unreadable`, exactly as a created one is.
+     */
+    ...(row.adoption_sequence !== null
+      ? {
+          ...readRunIntent(row.id, row.adopted_intent_json ?? null, row.adopted_criteria_json ?? null),
+          intentAdoption: {
+            sequence: row.adoption_sequence,
+            objectiveVersion: row.adoption_objective_version ?? 0,
+            afterRound: row.adoption_after_round ?? 0,
+            createdAt: row.adoption_created_at ?? 0,
+          },
+        }
+      : readRunIntent(row.id, row.intent_json ?? null, row.run_criteria_json ?? null)),
     intentProvenance: readRunIntentProvenance(row.id, row.intent_provenance_json ?? null),
     completedAt: row.completed_at,
     evidencePrunedAt: row.evidence_pruned_at ?? null,
@@ -5671,10 +5714,135 @@ export class WorkflowStore {
     try { return parseRunMetadata(row); } catch (error) { diagnose(error); return null; }
   }
 
+  /**
+   * Join a run row with its newest intent adoption, so `parseWorkflowRunRow` reads the adopted
+   * intent and criteria in place of the creation columns (editable intent, phase 3). A row with no
+   * adoption comes back untouched, so such a run parses exactly as it did before adoptions existed.
+   */
+  private withIntentAdoption(row: unknown, round?: number): unknown {
+    const id = row && typeof row === "object" ? (row as { id?: unknown }).id : undefined;
+    if (typeof id !== "string") return row;
+    const adoption = this.db.prepare(
+      `SELECT intent_json AS adopted_intent_json, criteria_json AS adopted_criteria_json,
+              sequence AS adoption_sequence, objective_version AS adoption_objective_version,
+              after_round AS adoption_after_round, created_at AS adoption_created_at
+         FROM workflow_run_intent_adoptions WHERE run_id = ? AND after_round < ?
+        ORDER BY sequence DESC LIMIT 1`,
+    ).get(id, round ?? Number.MAX_SAFE_INTEGER);
+    return adoption ? { ...(row as object), ...adoption } : row;
+  }
+
+  /**
+   * A run as one round reviews it (editable intent, phase 3): its intent is the newest adoption
+   * written before that round was reserved, or the one it was created with. Every capture of a
+   * round reads this, so a continuation segment captured after an adoption still judges the intent
+   * its round began with, and the adoption applies from the next round on.
+   */
+  /**
+   * A run as one intent basis reads it: `sequence` 0 is the intent it was created with, a later
+   * sequence that adoption. What a round's criteria are frozen onto and checked against.
+   */
+  private getRunAtBasis(id: string, sequence: number): WorkflowRun | null {
+    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    if (!row) return null;
+    const adoption = sequence > 0 ? this.db.prepare(
+      `SELECT intent_json AS adopted_intent_json, criteria_json AS adopted_criteria_json,
+              sequence AS adoption_sequence, objective_version AS adoption_objective_version,
+              after_round AS adoption_after_round, created_at AS adoption_created_at
+         FROM workflow_run_intent_adoptions WHERE run_id = ? AND sequence = ?`,
+    ).get(id, sequence) : undefined;
+    if (sequence > 0 && !adoption) return null;
+    return parseWorkflowRunRow(adoption ? { ...(row as object), ...adoption } : row);
+  }
+
+  getRunForRound(id: string, round: number): WorkflowRun | null {
+    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    if (!row) return null;
+    try { return parseWorkflowRunRow(this.withIntentAdoption(row, round)); } catch (error) { diagnose(error); return null; }
+  }
+
+  /** Every later intent the operator applied to a run, oldest first. */
+  listRunIntentAdoptions(runId: string): WorkflowRunIntentAdoption[] {
+    const rows = this.db.prepare(
+      `SELECT sequence, objective_version, change_id, actor, surface, after_round, created_at
+         FROM workflow_run_intent_adoptions WHERE run_id = ? ORDER BY sequence ASC`,
+    ).all(runId) as Array<{
+      sequence: number; objective_version: number; change_id: number | null; actor: string;
+      surface: string | null; after_round: number; created_at: number;
+    }>;
+    return rows.map((row) => ({
+      sequence: Number(row.sequence),
+      objectiveVersion: Number(row.objective_version),
+      changeId: row.change_id === null ? null : Number(row.change_id),
+      actor: isIntentActor(row.actor) ? row.actor : "daemon",
+      surface: (INTENT_SURFACES as readonly string[]).includes(row.surface ?? "") ? row.surface as IntentSurface : null,
+      afterRound: Number(row.after_round),
+      createdAt: Number(row.created_at),
+    }));
+  }
+
+  /**
+   * Append one intent adoption to a run in progress (editable intent, phase 3).
+   *
+   * Refuses a run that has finished and one whose intent state is not `frozen`: a run created
+   * before freezing keeps reading the live intent, and one whose basis cannot be read has nothing an
+   * adoption could replace honestly. The sequence is the next in the run, `after_round` is the run's
+   * newest round, and the snapshot is validated through the same serializer the creation column
+   * uses, so an adoption that could not be read back is refused here rather than blocking the run
+   * later. Joins a transaction that is already open, so the intent change that caused it commits or
+   * rolls back with it.
+   */
+  adoptRunIntent(runId: string, input: {
+    intent: WorkflowRunIntentSnapshot;
+    changeId: number | null;
+    actor: IntentActor;
+    surface: IntentSurface | null;
+  }, now = Date.now()):
+    | { ok: true; adoption: WorkflowRunIntentAdoption }
+    | { ok: false; reason: "missing" | "finished" | "not_frozen" } {
+    const intentJson = frozenIntentJson(runId, input.intent);
+    return transaction(this.db, () => {
+      const run = this.getRun(runId);
+      if (!run) return { ok: false as const, reason: "missing" as const };
+      if (!workflowRunIsOpen(run.status)) return { ok: false as const, reason: "finished" as const };
+      if (run.intentState !== "frozen" || !run.intent) return { ok: false as const, reason: "not_frozen" as const };
+      const last = this.db.prepare(
+        `SELECT COALESCE(MAX(sequence), 0) AS sequence FROM workflow_run_intent_adoptions WHERE run_id = ?`,
+      ).get(runId) as { sequence: number };
+      const round = this.db.prepare(
+        `SELECT COALESCE(MAX(round), 0) AS round FROM workflow_submissions WHERE run_id = ?`,
+      ).get(runId) as { round: number };
+      const adoption: WorkflowRunIntentAdoption = {
+        sequence: Number(last.sequence) + 1,
+        objectiveVersion: input.intent.intentSource?.objectiveVersion ?? 0,
+        changeId: input.changeId,
+        actor: input.actor,
+        surface: input.surface,
+        afterRound: Number(round.round),
+        createdAt: now,
+      };
+      this.db.prepare(
+        `INSERT INTO workflow_run_intent_adoptions
+           (run_id, sequence, intent_json, criteria_json, objective_version, change_id, actor, surface, after_round, created_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+      ).run(runId, adoption.sequence, intentJson, adoption.objectiveVersion, adoption.changeId,
+        adoption.actor, adoption.surface, adoption.afterRound, now);
+      this.appendEvent(runId, "intent_adopted", {
+        sequence: adoption.sequence,
+        objectiveVersion: adoption.objectiveVersion,
+        changeId: adoption.changeId,
+        actor: adoption.actor,
+        surface: adoption.surface,
+        afterRound: adoption.afterRound,
+      }, now);
+      return { ok: true as const, adoption };
+    });
+  }
+
   getRun(id: string): WorkflowRun | null {
     const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
     if (!row) return null;
-    try { return parseWorkflowRunRow(row); } catch (error) { diagnose(error); return null; }
+    try { return parseWorkflowRunRow(this.withIntentAdoption(row)); } catch (error) { diagnose(error); return null; }
   }
 
   activeRunForBinding(bindingId: string): WorkflowRun | null {
@@ -5683,7 +5851,7 @@ export class WorkflowStore {
         WHERE binding_id = ? AND status NOT IN ('completed', 'cancelled', 'failed')
         ORDER BY started_at DESC LIMIT 1`,
     ).get(bindingId);
-    return row ? parseWorkflowRunRow(row) : null;
+    return row ? parseWorkflowRunRow(this.withIntentAdoption(row)) : null;
   }
 
   /** The action and its accepted continuation are durable even when the author finishes later. */
@@ -5781,7 +5949,7 @@ export class WorkflowStore {
     const row = this.db.prepare(
       `SELECT * FROM workflow_runs WHERE binding_id = ? ORDER BY started_at DESC, id DESC LIMIT 1`,
     ).get(bindingId);
-    return row ? parseWorkflowRunRow(row) : null;
+    return row ? parseWorkflowRunRow(this.withIntentAdoption(row)) : null;
   }
 
   /**
@@ -5798,7 +5966,7 @@ export class WorkflowStore {
         ORDER BY started_at DESC, id DESC`,
     ).all(prKey, JSON.stringify(prKey)) as unknown[];
     return rows.flatMap((row) => {
-      try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+      try { return [parseWorkflowRunRow(this.withIntentAdoption(row))]; } catch (error) { diagnose(error); return []; }
     });
   }
 
@@ -5817,7 +5985,7 @@ export class WorkflowStore {
         ORDER BY r.started_at DESC, r.id DESC`,
     ).all(prKey) as unknown[];
     return rows.flatMap((row) => {
-      try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+      try { return [parseWorkflowRunRow(this.withIntentAdoption(row))]; } catch (error) { diagnose(error); return []; }
     });
   }
 
@@ -5930,7 +6098,7 @@ export class WorkflowStore {
   listRuns(): WorkflowRun[] {
     const rows = this.db.prepare("SELECT * FROM workflow_runs ORDER BY updated_at DESC").all();
     return rows.flatMap(row => {
-      try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+      try { return [parseWorkflowRunRow(this.withIntentAdoption(row))]; } catch (error) { diagnose(error); return []; }
     });
   }
 
@@ -6148,6 +6316,10 @@ export class WorkflowStore {
         // session reviews.
         ...(typeof row.run_repo_root === "string" && row.run_repo_root
           ? { repoRoot: row.run_repo_root }
+          : {}),
+        // Spread too: absent is a run no intent was applied to, which is nearly every run.
+        ...(row.intent_adoption_sequence != null
+          ? { intentAdoptionSequence: Number(row.intent_adoption_sequence) }
           : {}),
         status: run.status,
         phase: run.currentPhase,
@@ -8454,7 +8626,12 @@ export class WorkflowStore {
    * Validated on write for the reason `frozenIntentJson` is: criteria that store fine and
    * fail to parse would silently return every later submission to per-submission compaction.
    */
-  freezeRunCriteria(id: string, criteria: WorkflowRunCriteria): WorkflowRunCriteria | null {
+  freezeRunCriteria(
+    id: string,
+    criteria: WorkflowRunCriteria,
+    /** The intent basis the criteria were compacted from (`getRunForRound`); its newest when absent. */
+    adoptionSequence?: number,
+  ): WorkflowRunCriteria | null {
     const payload = durableRunJson(
       id,
       "run_criteria_json",
@@ -8473,7 +8650,7 @@ export class WorkflowStore {
        * no ask to distil them from and would become the mixed row `readRunIntent` refuses; a
        * run whose ask cannot be read has no basis to check them against.
        */
-      const run = this.getRun(id);
+      const run = adoptionSequence === undefined ? this.getRun(id) : this.getRunAtBasis(id, adoptionSequence);
       if (!run || run.intentState !== "frozen" || !run.intent) {
         throw new WorkflowRowError(
           "workflow_runs",
@@ -8488,11 +8665,21 @@ export class WorkflowStore {
           "run_criteria_json: criteria were distilled from different intent than this run froze",
         );
       }
-      this.db.prepare(
-        `UPDATE workflow_runs SET run_criteria_json = ?
-          WHERE id = ? AND run_criteria_json IS NULL`,
-      ).run(payload, id);
-      return this.getRun(id)?.criteria ?? null;
+      // Criteria belong to the intent basis they were compacted from, under the same
+      // compare-and-set: an adoption's own row, or the creation column for a round that began
+      // before any adoption. A round keeps them even when a newer intent was applied meanwhile.
+      if (run.intentAdoption) {
+        this.db.prepare(
+          `UPDATE workflow_run_intent_adoptions SET criteria_json = ?
+            WHERE run_id = ? AND sequence = ? AND criteria_json IS NULL`,
+        ).run(payload, id, run.intentAdoption.sequence);
+      } else {
+        this.db.prepare(
+          `UPDATE workflow_runs SET run_criteria_json = ?
+            WHERE id = ? AND run_criteria_json IS NULL`,
+        ).run(payload, id);
+      }
+      return (adoptionSequence === undefined ? this.getRun(id) : this.getRunAtBasis(id, adoptionSequence))?.criteria ?? null;
     });
   }
 
@@ -8503,9 +8690,12 @@ export class WorkflowStore {
     classifications: Array<{ criterionId: string; fulfilledByAction: "pull_request" | null }>;
     submissionId: string;
     now: number;
+    /** The intent basis the criteria belong to; the run's newest when absent. */
+    adoptionSequence?: number;
   }): WorkflowRunCriteria | null {
     return transaction(this.db, () => {
-      const run = this.getRun(input.runId);
+      const run = input.adoptionSequence === undefined
+        ? this.getRun(input.runId) : this.getRunAtBasis(input.runId, input.adoptionSequence);
       if (!run?.criteria || run.intentState !== "frozen") return null;
       const stable = (criteria: WorkflowRunCriteria) => ({ ...criteria,
         canonicalCriteria: criteria.canonicalCriteria.map(({ fulfilledByAction: _timing, ...criterion }) => criterion),
@@ -8525,8 +8715,13 @@ export class WorkflowStore {
         canonicalCriteria: run.criteria.canonicalCriteria.map((criterion) => criterion.fulfilledByAction !== undefined
           ? criterion : { ...criterion, fulfilledByAction: assignments.get(criterion.id) }),
       });
-      this.db.prepare("UPDATE workflow_runs SET run_criteria_json = ? WHERE id = ?")
-        .run(durableRunJson(run.id, "run_criteria_json", criteria), run.id);
+      const payload = durableRunJson(run.id, "run_criteria_json", criteria);
+      if (run.intentAdoption) {
+        this.db.prepare("UPDATE workflow_run_intent_adoptions SET criteria_json = ? WHERE run_id = ? AND sequence = ?")
+          .run(payload, run.id, run.intentAdoption.sequence);
+      } else {
+        this.db.prepare("UPDATE workflow_runs SET run_criteria_json = ? WHERE id = ?").run(payload, run.id);
+      }
       this.appendEvent(run.id, "criterion_fulfillment_classified", {
         submissionId: input.submissionId,
         classifications: input.classifications,
@@ -10725,6 +10920,11 @@ export class WorkflowStore {
               SELECT MAX(json_extract(payload_json, '$.round')) FROM workflow_events
               WHERE run_id = s.run_id AND event_kind = 'submission_created'
                 AND json_extract(payload_json, '$.freshPublishedReview') = 1
+            ), 0)
+            -- An intent the operator applied to the run (editable intent, phase 3) earns every
+            -- judge a fresh run: no pass from the round in progress then, or earlier, stands.
+            AND s.round > COALESCE((
+              SELECT MAX(after_round) FROM workflow_run_intent_adoptions WHERE run_id = s.run_id
             ), 0)
             AND a.state = 'completed' AND a.persona_snapshot_json IS NOT NULL
             AND a.runner_id IS NOT NULL
@@ -13070,7 +13270,7 @@ export class WorkflowStore {
           )`,
     ).all() as unknown[]).reduce<number>((count, row) => {
       try {
-        return inspectorGateState(parseWorkflowRunRow(row)) ? count + 1 : count;
+        return inspectorGateState(parseWorkflowRunRow(this.withIntentAdoption(row))) ? count + 1 : count;
       } catch (error) {
         diagnose(error);
         return count;

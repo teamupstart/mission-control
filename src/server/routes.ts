@@ -19,12 +19,18 @@ import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/pro
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { editIntent } from "./intent/edit.ts";
 import { readSessionIntent } from "./intent/read.ts";
+import { INTENT_PROPOSAL_REFUSALS, proposeSessionIntent, sessionIntentView } from "./intent/proposals.ts";
+import { setIntentStopAsking } from "./intent/stop-asking.ts";
+import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
+import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
-import { isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
+import { copilotToolGate } from "./copilot/tool-gate.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -40,7 +46,8 @@ import type { PauseManager } from "./pause/manager.ts";
 import { registerPauseRoutes } from "./pause/routes.ts";
 import { HibernationManager } from "./hibernation/manager.ts";
 import { registerHibernationRoutes } from "./hibernation/routes.ts";
-import { getAvailableResidentProfile as stateProfile } from "./residents/store.ts";
+import { getAvailableResidentProfile as stateProfile, liveSystemResidentRunId } from "./residents/store.ts";
+import { isSystemResident } from "@shared/residents.ts";
 import { InvalidTaskCursorError, readTaskPage, taskReadSnapshot } from "./mcp-task-reads.ts";
 import {
   CreateResidentMcpServerSchema,
@@ -55,11 +62,14 @@ import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from ".
 import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
+import type { CopilotSupervisor } from "./copilot/supervisor.ts";
+import type { CopilotMemory } from "./copilot/memory.ts";
+import type { ResidentProfileOverrides } from "@shared/resident-overrides.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
-import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, setStackAwaitReplacement } from "./db.ts";
+import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, isStoredIntentCard, setStackAwaitReplacement } from "./db.ts";
 import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStackStanding } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
@@ -247,7 +257,12 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
+  IntentAdoptSchema,
   IntentEditSchema,
+  IntentStopAskingSchema,
+  FileIntentMismatchSchema,
+  McpIntentProposeSchema,
+  McpIntentReadSchema,
   SnoozeReviewSchema,
   ArchiveScheduleSchema,
   DeleteScheduleSchema,
@@ -257,6 +272,8 @@ import {
   UpdateResidentProfileSchema,
   ArchiveResidentProfileSchema,
   ResetResidentStateSchema,
+  PutResidentProfileOverridesSchema,
+  ResetResidentProfileOverridesSchema,
   LaunchResidentRequestSchema,
   RunScheduleNowSchema,
   ScheduleHistoryQuerySchema,
@@ -689,9 +706,11 @@ import {
 } from "./repo-index.ts";
 import { repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
 import { publishSettingsStatus } from "./settings-status.ts";
+import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
-import { applySkillsConfig, getSkillsConfig, skillsConfigProblem } from "./skills/config.ts";
+import { applySkillsConfig, getSkillsConfig, installedSkillsDirs, skillsConfigProblem } from "./skills/config.ts";
+import { skillDeliveryRows } from "./skills/delivery.ts";
 import { PlanContextInputSchema, SavePlanInputSchema, ReadPlanInputSchema, PlanCatalogCursorSchema, PLAN_CONTENT_LIMITS } from "@shared/managed-plans.ts";
 import { planAuthority, sessionPlanAuthorities } from "./plans/authority.ts";
 import { planContext, savePlan, readPlanRevision, readPlanFile, listPlans, authorizePlan, PlanStoreError } from "./plans/store.ts";
@@ -816,6 +835,7 @@ import type {
   WorkflowRuntimeMutation,
   WorkflowValidationMutation,
 } from "./workflows/manager.ts";
+import { IntentProposalOpenError } from "./workflows/manager.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
   WORKFLOW_EVIDENCE_COVERAGE_LIMITS,
@@ -1448,6 +1468,10 @@ export interface RouteDeps {
    */
   residents?: ResidentManager;
   residentLoop?: ResidentLoop;
+  /** Keeps the system resident (Copilot) running; absent in builds and tests without one. */
+  copilot?: CopilotSupervisor;
+  /** Copilot's learner record and tip engine (Phase 4); absent in builds and tests without one. */
+  copilotMemory?: CopilotMemory;
   ensembles?: EnsembleManager;
   /**
    * The owner of embedded (SDK-runtime) sessions.
@@ -1597,6 +1621,8 @@ export const ROUTE_DEP_NAMES = [
   "schedules",
   "residents",
   "residentLoop",
+  "copilot",
+  "copilotMemory",
   "ensembles",
   "sdkSessions",
   "recovery",
@@ -2046,6 +2072,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   };
   app.use("/api/*", requireLoopback);
   app.use("/events", requireLoopback);
+  // Copilot may call only its own Mission MCP tools (C2), whatever route a tool reaches. Before
+  // every route, so no handler runs for a refused call.
+  app.use("*", copilotToolGate(registry));
 
   // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
   registerHomeDispatchRoutes(app, deps, requireLoopback);
@@ -3698,6 +3727,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.recordOperatorDecision(runId, parsed.data);
     return result.ok ? c.json(result.value, result.idempotent ? 200 : 201) : workflowRuntimeFailure(c, result);
   });
+  // **Apply to this run** (docs/plans/editable-intent, plan section 6): adopt the conversation's
+  // current intent into a run in progress that is behind. The operator's alone (contract C9); `mctl`
+  // has its own door under `/dispatch`. A desktop click armed for the run's session labels the
+  // adoption `desktop`; without one it is recorded as `browser` (contract C7).
+  app.post("/api/workflow-runs/:id/adopt-intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can apply an intent to a workflow run." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, IntentAdoptSchema);
+    if (!parsed.ok) return parsed.res;
+    const runId = c.req.param("id");
+    const run = manager.store.getRun(runId);
+    const sessionId = run ? manager.store.getBinding(run.bindingId)?.sessionId ?? null : null;
+    const click = parsed.data.intentClick;
+    const desktop = !!click && !!sessionId && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: click, enabled: true, sessionId, intentClick: true,
+    });
+    const result = manager.adoptIntent(runId, parsed.data.expectedObjectiveVersion,
+      { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ adoption: result.adoption, run: result.run })
+      : c.json({ error: result.error }, result.status);
+  });
   app.post("/api/workflow-runs/:id/resubmit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -3926,7 +3978,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (error) {
       return c.json({
         error: error instanceof Error ? error.message : String(error),
-        code: "workflow_completion_not_claimed",
+        code: error instanceof IntentProposalOpenError ? error.code : "workflow_completion_not_claimed",
+        ...(error instanceof IntentProposalOpenError ? { reviewId: error.reviewId } : {}),
       }, 409);
     }
   });
@@ -5442,6 +5495,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!body) return c.json({ error: "invalid json" }, 400);
     const parsed = HookIngestSchema.safeParse({ ...(body as object), event: c.req.param("event") });
     if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
+    // A Codex session running with its private skills home reports its rollout through that
+    // home's `sessions` link. Spelled as the operator's home spells it, the path is the one
+    // discovery and a session without that home report, so the hook matches its session.
+    parsed.data.transcriptPath = operatorPathFromCodexSessionHome(parsed.data.transcriptPath) ?? null;
     // Asked BEFORE the event is applied, and the ordering is the whole point: a refused prompt
     // must leave no trace of a turn. Applying first would mark the card `working` and open a
     // work cycle for a generation that is about to be refused, which is a lie the board would
@@ -5963,6 +6020,39 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
     return c.json(outcome);
+  });
+
+  // `get_intent` (docs/plans/editable-intent, plan section 4b): the calling session's own intent.
+  // Answers with the preview off too, so the tool can say so rather than fail.
+  app.post("/mcp/intent/read", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpIntentReadSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return c.json({ error: INTENT_PROPOSAL_REFUSALS.off }, 404);
+    return c.json(sessionIntentView(registry, session));
+  });
+
+  // `propose_intent_change`: the calling session proposes a new intent, as a card for the operator,
+  // or applied at once under the task's stop-asking grant (plan section 4b). The proposer is the
+  // session its signed Registry credential names, never the body's `env` or `sessionId`, which any
+  // holder of the machine token can write: a proposal can change intent, so a body naming another
+  // session is refused rather than retargeted.
+  app.post("/mcp/intent/propose", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpIntentProposeSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd, proposedIntent, reason } = parsed.data;
+    const callerId = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    if (!callerId) return c.json({ error: "Only a live session Mission Control registered can propose its own intent." }, 403);
+    const named = registry.findSessionByEnv(env, sessionId, cwd);
+    if (named && named.id !== callerId) return c.json({ error: "A session can only propose its own intent." }, 403);
+    const session = registry.getSession(callerId);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    const result = proposeSessionIntent(registry, reviews, session, proposedIntent, reason);
+    return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);
   });
 
   app.post("/mcp/questions/list", async (c) => {
@@ -6668,7 +6758,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       && await (authorizeSessionControl ?? sessionControlAuthorization())({
         requestId: click, enabled: true, sessionId: review.sessionId, goalAmendmentReviewId: id,
       }));
-    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified });
+    // An intent card: the operator's alone (contract C9), and a desktop click armed for its session
+    // labels the answer `desktop` (contract C7). Read only for an intent card, so no other answer
+    // spends a click.
+    const intentCard = !!review && isIntentProposalReview(review);
+    const intentClick = intentCard ? parsed.data.intentClick : undefined;
+    const intent = {
+      operator: intentCard && isIntentOperator(c),
+      surface: (intentClick && review && await (authorizeSessionControl ?? sessionControlAuthorization())({
+        requestId: intentClick, enabled: true, sessionId: review.sessionId, intentClick: true,
+      }) ? "desktop" : "browser") as IntentSurface,
+    };
+    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified, intent });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
@@ -8306,6 +8407,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // With the editable intent on, an operator's accept also records that the operator confirmed
     // this version of the intent (`SessionGoal.operatorConfirmedAt`).
     const confirmed = featureEnabled(EDITABLE_INTENT_FLAG_ID) && isIntentOperator(c);
+    // While an intent card is open for the conversation, the card is where that decision is made.
+    const acceptingSession = registry.getSession(c.req.param("id"));
+    const card = acceptingSession ? registry.openIntentProposal(noteKeyFor(acceptingSession)) : null;
+    if (card) {
+      return c.json({ error: "An intent card is open for this session. Answer it in the inbox.", reviewId: card.reviewId }, 409);
+    }
     const result = registry.acceptGoalObjective(c.req.param("id"), Date.now(), confirmed);
     if (!result) return c.json({ error: "no goal for this session" }, 404);
     if (!result.accepted) {
@@ -8351,6 +8458,42 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok
       ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
       : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
+  });
+
+  // A task's stop-asking grant (plan section 5): the Intent tab's switch. The operator's alone
+  // (contract C9); `mctl` has its own door under `/dispatch`. `sessionId` names the conversation
+  // whose History records it, and a desktop click armed for that session labels it (contract C7).
+  app.put("/api/tasks/:id/intent-stop-asking", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can change whether intent changes are asked about." }, 403);
+    const parsed = await parseBody(c, IntentStopAskingSchema);
+    if (!parsed.ok) return parsed.res;
+    const { enabled, sessionId, intentClick } = parsed.data;
+    const desktop = !!intentClick && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: intentClick, enabled: true, sessionId, intentClick: true,
+    });
+    const result = setIntentStopAsking(registry, c.req.param("id"), sessionId, enabled,
+      { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ stopAsking: result.stopAsking, change: result.change })
+      : c.json({ error: result.error }, result.status);
+  });
+
+  // Foreman's mismatch card (docs/plans/editable-intent, plan section 4c). The worker never opens
+  // SQLite, so it reads the current episode's mismatch state and files its card here. Foreman's own
+  // client only (contract C9), and only for a session Foreman is invited into.
+  app.get("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman reads an intent mismatch." }, 403);
+    const result = readIntentMismatch(registry, c.req.param("id"));
+    return result.kind === "ok" ? c.json(result.read) : c.json({ error: result.error }, result.status);
+  });
+  app.post("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman files an intent mismatch." }, 403);
+    const parsed = await parseBody(c, FileIntentMismatchSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = fileIntentMismatch(registry, reviews, c.req.param("id"), parsed.data);
+    return result.kind === "filed"
+      ? c.json({ reviewId: result.reviewId }, 201)
+      : c.json({ error: result.error, ...(result.state ? { state: result.state } : {}) }, result.status);
   });
 
   // Re-attach an orphaned queue onto this live session. Always an explicit click:
@@ -8642,6 +8785,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const catalog = readCatalog();
     return {
       enabled: cfg.enabled,
+      globalInstall: cfg.globalInstall,
+      delivery: skillDeliveryRows(),
       commitPlanHtml: cfg.commitPlanHtml,
       alwaysDraftPr: cfg.alwaysDraftPr,
       planStorage: cfg.planStorage,
@@ -8652,7 +8797,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while
       // the sessions had none of them.
-      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog)].filter((p): p is string => p !== null),
+      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog, installedSkillsDirs(cfg))].filter((p): p is string => p !== null),
     };
   };
 
@@ -9959,7 +10104,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
-  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1;
+  // An intent card is answered in a dashboard text box by the operator, never by voice.
+  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isStoredIntentCard(q);
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
   registerCallHoldRoutes(app);
@@ -10507,6 +10653,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
   registerOutcomeLedgerRoutes(app);
 
+  // ---- Copilot ----
+
+  // The read-only docs lookup behind `copilot_search_docs` and `copilot_read_doc`, behind the
+  // `copilot` preview. See `docs/copilot.md#looking-things-up`.
+  registerCopilotDocsRoutes(app, registry);
+  // `copilot_show`: open a screen, point at an element or start a tour on the person's dashboard,
+  // and the windows' reports back. See `docs/copilot.md#showing-you-around`.
+  registerCopilotShowRoutes(app, registry);
+  // What Copilot remembers about the person, its tips and the one read of their progress.
+  // See `docs/copilot.md#memory`.
+  registerCopilotMemoryRoutes(app, registry, deps.copilotMemory);
+
   // ---- achievements ----
 
   // Behind the `achievements` preview. The operator's alone: agents see nothing about achievements,
@@ -10738,7 +10896,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, task: filed });
   }
 
-  if (residents && residentLoop) registerResidentLoopRoutes(app, { registry, loop: residentLoop, residents });
+  if (residents && residentLoop) registerResidentLoopRoutes(app, { registry, loop: residentLoop, residents, copilot: deps.copilot });
   if (residentInstructions) registerResidentInstructionRoutes(app, { registry, changes: residentInstructions });
   app.get("/api/residents/skills", (c) => c.json(residentSkillIndex()));
   app.put("/api/residents/skill-sources", async (c) => {
@@ -10855,8 +11013,74 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, ResetResidentStateSchema);
     if (!parsed.ok) return parsed.res;
-    try { await residents.resetState(c.req.param("id")); return c.json({ ok: true }); }
+    // While Copilot is on, its reset completes the live run (if any, as after launch failures stop
+    // it), clears the folder and launches again (C6). With it off the state is only cleared. Every
+    // other resident's reset is refused while a run is live.
+    const id = c.req.param("id");
+    const profile = registry.listResidentProfiles().find((candidate) => candidate.id === id);
+    if (profile && isSystemResident(profile) && deps.copilot && (deps.copilot.status().enabled || liveSystemResidentRunId(id))) {
+      if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can reset this resident's state." }, 403);
+      const reset = await deps.copilot.restartSystemResident(id, "reset", { resetState: true });
+      deps.copilotMemory?.cleared();
+      return reset.ok ? c.json({ ok: true }) : c.json({ error: reset.error }, 409);
+    }
+    try {
+      await residents.resetState(id);
+      if (profile && isSystemResident(profile)) deps.copilotMemory?.cleared();
+      return c.json({ ok: true });
+    }
     catch (error) { return c.json({ error: error instanceof Error ? error.message : "State reset failed" }, 409); }
+  });
+
+  // A system resident's overrides on its shipped defaults (C5). Operator only: an agent, a tool
+  // or a foreign origin never customizes Copilot. A change restarts Copilot when it is next idle.
+  app.get("/api/residents/profiles/:id/overrides", (c) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    const view = residents.profileOverrides(c.req.param("id"));
+    return view ? c.json(view) : c.json({ error: "No system resident has this id" }, 404);
+  });
+  const overridesWrite = (
+    c: Context,
+    expected: { expectedRevision: number; expectedOverridesRevision?: number | undefined },
+    overrides: ResidentProfileOverrides | null,
+  ) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can customize this resident." }, 403);
+    const id = c.req.param("id")!;
+    const result = residents.writeProfileOverrides(id, expected.expectedRevision, overrides, expected.expectedOverridesRevision);
+    if (!result.ok) return c.json({ error: result.error, ...(result.profile ? { profile: result.profile } : {}) }, result.status);
+    if (result.changed) deps.copilot?.profileChanged();
+    // Copilot's own settings apply live: the wake time re-arms its wake, and tips are decided again.
+    const live = liveSystemResidentRunId(id);
+    if (live) deps.residentLoop?.rearm(live);
+    deps.copilotMemory?.settingsChanged();
+    return c.json(residents.profileOverrides(id));
+  };
+  app.put("/api/residents/profiles/:id/overrides", async (c) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    const parsed = await parseBody(c, PutResidentProfileOverridesSchema);
+    if (!parsed.ok) return parsed.res;
+    return overridesWrite(c, parsed.data, parsed.data.overrides);
+  });
+  app.delete("/api/residents/profiles/:id/overrides", async (c) => {
+    if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+    const parsed = await parseBody(c, ResetResidentProfileOverridesSchema);
+    if (!parsed.ok) return parsed.res;
+    return overridesWrite(c, parsed.data, null);
+  });
+  app.get("/api/copilot/status", (c) => {
+    if (!deps.copilot) return c.json({ error: "Copilot supervision is unavailable" }, 503);
+    return c.json(deps.copilot.status());
+  });
+  // The console's Try again: a fresh start after the supervisor stopped relaunching, when there
+  // is no live run to restart through the resident controls. Operator only, like those controls.
+  app.post("/api/copilot/restart", async (c) => {
+    if (!deps.copilot) return c.json({ error: "Copilot supervision is unavailable" }, 503);
+    const refusal = sessionControlCallerRefusal(c);
+    if (refusal !== null) return c.json({ error: "Only a dashboard window can restart Copilot." }, 403);
+    const status = deps.copilot.status();
+    const result = await deps.copilot.restartSystemResident(status.profileId, "restart");
+    return result.ok ? c.json(deps.copilot.status()) : c.json({ error: result.error }, 409);
   });
 
   app.post("/api/residents/profiles", async (c) => {

@@ -47,6 +47,7 @@ import { SPEAKER_VOICE_IDS, speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG } from "
 import { useSpeaker } from "../components/SpeakerToggle.tsx";
 import { residentAccentStyle } from "./marker.ts";
 import { McpAllSourcesConfirm } from "./McpAllSourcesConfirm.tsx";
+import { ResidentFallbackFields } from "./ResidentFallbackFields.tsx";
 import { RESIDENT_MODES } from "./ResidentModeChip.tsx";
 import { residentMcpRefTarget, residentMcpSelectable, useResidentMcpCatalog } from "./mcp-catalog.ts";
 
@@ -298,7 +299,10 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
   const levels = capabilitiesFor(agent).effort?.levels ?? [];
   const [pendingHarness, setPendingHarness] = useState<ResidentAgent | null>(null);
   // A preview harness is offered only while its flag is on, but a saved choice stays listed.
-  const harnesses = useOfferedResidentAgents([agent]);
+  // A system resident runs only on a harness that can withhold its built-in tools; a saved
+  // choice stays listed, as above, so the daemon's refusal can name it.
+  const harnesses = useOfferedResidentAgents([agent])
+    .filter((id) => id === agent || draft.identity.system !== true || capabilitiesFor(id).builtinToolAllowlist);
   const pendingSources = pendingHarness && capabilitiesFor(pendingHarness).mcpSelection?.allNativeSources;
   const chooseHarness = (next: ResidentAgent): void => {
     if (next === agent) return;
@@ -310,7 +314,7 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
       changeHarness(next, "pinned");
     }
   };
-  return (
+  return (<>
     <div className="resident-fields resident-fields-row">
       <label className="field">
         <span className="field-label">Harness</span>
@@ -380,7 +384,14 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
         />
       )}
     </div>
-  );
+    {/* A system resident has no fallback: one must run on another harness, and only a harness
+        that can withhold its built-in tools may run a system resident. */}
+    {draft.identity.system !== true && <ResidentFallbackFields draft={draft} disabled={disabled}
+      onChange={(fallback) => {
+        const { fallback: _previous, ...execution } = draft.execution;
+        update("execution", fallback ? { ...execution, fallback } : execution);
+      }} />}
+  </>);
 }
 
 function WorkspaceSection({ draft, update, disabled }: ResidentEditorSectionProps): React.JSX.Element {

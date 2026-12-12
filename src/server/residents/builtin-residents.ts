@@ -45,9 +45,54 @@ type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "
   identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName">;
   /** The slug of the shipped Persona (`personas/<slug>.md`) that is this built-in's role. */
   persona?: string;
+  /**
+   * A system resident (C1): the daemon launches and relaunches it, the operator customizes it
+   * through overrides, and it stays off the drawer, the dock and the Board. Written into the
+   * revision's identity, where `isSystemResident` reads it; no request can set it.
+   */
+  system?: true;
 };
 
+/**
+ * Copilot's daily wake (`docs/copilot.md#the-daily-wake`). A wake only suggests: Mission Control
+ * refuses every tool that speaks, shows or acts on a wake turn, and lets `copilot_record_learning`
+ * record only the `pendingTip` rewrite. When no tip is pending there is nothing to rewrite, so the
+ * wake records nothing.
+ */
+export const COPILOT_WAKE_PROMPT = [
+  "This is your daily wake. You may only suggest: do not speak, show, change or create anything.",
+  "1. Call copilot_get_learner. If pendingTip is null, reply with one short line saying there is nothing to suggest today, and end the turn.",
+  "2. Otherwise call copilot_get_achievements (it may be refused; carry on without it) and read featuresUsed, the lessons and the preferences.",
+  "3. Call copilot_record_learning with kind pendingTip, the pending tip's ruleId, and text: one personalized suggestion of at most 280 characters, about the same feature as the pending tip, that fits what the person already uses and their teaching level. Do not repeat anything that is learned or dismissed.",
+  "4. Reply with one short line saying the suggestion is ready, and end the turn.",
+].join("\n");
+
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
+  copilot: {
+    // Mission Control's guide (`docs/copilot.md`). Its role is the Copilot Persona, and the
+    // knowledge digest follows it in the standing instructions (`launch.ts`).
+    persona: "copilot",
+    identity: { referenceName: "Copilot" },
+    system: true,
+    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "medium" },
+    // No connectors and no other MCP servers by default (R2.11): only Mission Control's own,
+    // which a gate narrows to Copilot's tool list.
+    mcp: { nativeSources: "pinned", inheritDefaults: false, selected: [] },
+    // At most one wake a day: the delay bounds are not overridable, so this clamp holds.
+    loop: {
+      enabled: true,
+      prompt: COPILOT_WAKE_PROMPT,
+      delaySeconds: 86_400,
+      minDelaySeconds: 86_400,
+      maxDelaySeconds: 172_800,
+      spendCapUsd: 10,
+      iterationCap: 200,
+    },
+    // The daily wake comes inside these active hours; a message from you is never held.
+    schedule: { enabled: true, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00", timeZone: null },
+    // Launched by the supervisor, never by a desktop click, so no grant could exist anyway.
+    authority: { controlOtherSessions: false, inspectOtherSessions: false },
+  },
   "bug-fix-inspector": {
     identity: { referenceName: "Bugfix" },
     mcp: { nativeSources: "pinned" },
@@ -101,7 +146,7 @@ export function builtinResidentsFrom(
   }
   return Object.entries(settings)
     .sort(([a], [b]) => a.localeCompare(b, "en-US"))
-    .map(([slug, { persona: personaSlug, identity, ...rest }]) => {
+    .map(([slug, { persona: personaSlug, identity, system, ...rest }]) => {
       const document = documents.get(slug);
       if (personaSlug !== undefined && document !== undefined) {
         throw new Error(`built-in resident ${slug} names the Persona ${personaSlug} and also has residents/${slug}.md; choose one`);
@@ -109,14 +154,16 @@ export function builtinResidentsFrom(
       const role = personaSlug === undefined
         ? fromDocument(slug, document)
         : fromPersona(slug, personaSlug, personas);
+      const settings = NewResidentProfileSettingsSchema.parse({
+        ...rest,
+        identity: { ...identity, name: role.name, description: role.description },
+        persona: { personaId: role.personaId },
+        instructions: { markdown: role.instructions },
+      });
+      // After the parse: the request schema strips `system`, which only a shipped entry states.
       return {
         id: builtinResidentProfileId(slug),
-        settings: NewResidentProfileSettingsSchema.parse({
-          ...rest,
-          identity: { ...identity, name: role.name, description: role.description },
-          persona: { personaId: role.personaId },
-          instructions: { markdown: role.instructions },
-        }),
+        settings: system ? { ...settings, identity: { ...settings.identity, system: true } } : settings,
       };
     });
 }

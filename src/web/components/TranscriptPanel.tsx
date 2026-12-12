@@ -345,6 +345,7 @@ export function TranscriptPanel({
   files,
   registerFind,
   resetNonce = 0,
+  compact,
   ref,
 }: {
   /**
@@ -358,6 +359,13 @@ export function TranscriptPanel({
    */
   session: Session;
   canSend: boolean;
+  /**
+   * Embedded chrome, for a panel that lives inside another surface (the Copilot console): the
+   * chat rendering whatever view the session would otherwise open in, so no terminal titlebar or
+   * status line, no Observed activity rail beside the log, and `placeholder` in the reply box.
+   * Absent everywhere else, which keeps every session view exactly as it was.
+   */
+  compact?: { placeholder: string };
   /**
    * Whether the session is parked on an option menu right now.
    *
@@ -728,11 +736,16 @@ export function TranscriptPanel({
    * that is the whole design: a second conversation implementation is how the two would
    * drift apart on the next fix that only landed in one of them.
    */
-  const { view } = useSessionConversationView(sessionId);
+  const { view: chosenView } = useSessionConversationView(sessionId);
+  // Embedded, the conversation is always the chat log: a terminal frame inside a console is
+  // chrome on chrome, and its titlebar names a session the console already names.
+  const view = compact ? "chat" : chosenView;
   const terminal = view === "terminal";
-  const replyPrompt = terminal
-    ? "Send the next instruction to this process…"
-    : "Reply to this session…  (Enter to send, Shift+Enter for newline, drop or paste images)";
+  const replyPrompt = compact
+    ? compact.placeholder
+    : terminal
+      ? "Send the next instruction to this process…"
+      : "Reply to this session…  (Enter to send, Shift+Enter for newline, drop or paste images)";
   const composerVoiceHint = canSend && !dialogOpen ? voiceHint : null;
   // The prompt's `~/leaf`, not the whole checkout: a worktree path is 60 characters of
   // pool bookkeeping and the strip directly above already prints it in full. `promptPath`
@@ -1676,6 +1689,8 @@ export function TranscriptPanel({
             that gives the rail its 244px column, and the container query that stacks it
             under the log at narrow widths flips THIS element's direction. Nested inside
             the wrapper the rail would sit above the conversation at every width. */}
+        {/* The Copilot console's compact log has no activity rail; find still gets its rail. */}
+        {(find || !compact) && (<>
         {find ? (
           <ConversationFindRail
             query={find.query}
@@ -1708,6 +1723,7 @@ export function TranscriptPanel({
             subagents={railAgents}
           />
         )}
+        </>)}
       </div>
 
       {/* Between the split and the composer, as a sibling of both: inside `.find-split` it

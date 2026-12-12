@@ -194,7 +194,11 @@ export function ResidentProfileEditor({
   const changeHarness = (agent: ResidentAgent, nativeSources: ResidentMcpNativeSources): void =>
     editDraft((current) => ({
       ...current,
-      execution: { agent, model: null, effort: null },
+      // A fallback on the harness now chosen would be refused; any other fallback is kept.
+      execution: {
+        agent, model: null, effort: null,
+        ...(current.execution.fallback && current.execution.fallback.agent !== agent && { fallback: current.execution.fallback }),
+      },
       mcp: { ...current.mcp, nativeSources },
     }));
 

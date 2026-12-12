@@ -30,8 +30,9 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent.
-  assert.equal(dispatch.length, 17);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
+  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent.
+  assert.equal(dispatch.length, 19);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -157,9 +158,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // schema error (no new route).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
-  // Editable intent adds GET and PUT /api/sessions/:id/intent, which answer 404 with
-  // `editable-intent` off. Its fleet-wide list adds GET /api/intent-changes, which answers 404
-  // with `editable-intent` off.
+  // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
+  // /api/tasks/:id/intent-stop-asking, which answer 404 with `editable-intent` off, and the session
+  // tools' POST /mcp/intent/read and POST /mcp/intent/propose, which answer 401 without a token.
+  // Its fleet-wide list adds GET /api/intent-changes, which answers 404 with `editable-intent` off.
   // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
   // which answer 404 with Voice off.
   // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
@@ -170,10 +172,27 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // with Voice off.
   // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
   // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
+  // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
+  // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
+  // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
+  // Copilot's docs lookup adds POST /mcp/copilot/docs/search and POST /mcp/copilot/docs/read,
+  // which answer 404 with `copilot` off.
+  // The bundled setup skill adds a `setup` entry to GET /api/skills's skill list (no new route).
+  // Copilot as a system resident adds GET, PUT and DELETE /api/residents/profiles/:id/overrides
+  // and GET /api/copilot/status, which answer 503 with no resident service or supervisor.
+  // The Copilot console adds POST /api/copilot/restart, which answers 503 with no supervisor, and
+  // copilot_show's POST /mcp/copilot/show and POST /api/copilot/show/:requestId, which answer 404
+  // with `copilot` off; GET /api/ui/config's default body adds the console's `copilot` layout.
+  // Copilot's memory adds GET /api/copilot/learner, POST /api/copilot/feature-use, POST
+  // /api/copilot/learner/forget, POST /api/copilot/tips/:ruleId and the MCP routes POST
+  // /mcp/copilot/learning, POST /mcp/copilot/learning/read and POST /mcp/copilot/progress, which
+  // answer 404 with `copilot` off.
+  // Session-scoped skills Phase 4 adds `globalInstall` and `delivery` (null with the preview off)
+  // to GET /api/skills's body (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 566);
+  assert.equal(others.length, 588);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "b1235f2612988cf86a252034431670e16f45350b5df4c9e2f1cc4ef91e584f0f");
+    "9614d4bfde74b3ade1a52dd7159eeb0eeb1e117c539357477a053e9903100441");
 });
 
 function sourceFiles(dir: string): string[] {

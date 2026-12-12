@@ -113,7 +113,8 @@ export function devPaths(repoRoot) {
     tokenFile: join(stateHome, "token"),
     // Where this daemon writes the telemetry `env` block, in place of the operator's own
     // ~/.claude/settings.json. Skills and the Pi extension already stay in the state home
-    // whenever MISSION_HOME is set (`skillsDirFor`).
+    // whenever MISSION_HOME names a home other than the default state dir (`skillsDirFor`),
+    // which this checkout-local one always is.
     claudeSettings: join(stateHome, "claude-settings.json"),
     pluginDir: join(repoRoot, "dist", "modv2", "mission-controller"),
     // One run per checkout: held from before the scratch state is touched until this process exits.

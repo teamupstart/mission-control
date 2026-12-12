@@ -434,6 +434,11 @@ restores the prior mission choice, including None; an explicit after-work edit c
 restoration. Ship keeps the mission's own choice, which starts on None (see
 [Recurring missions](recurring-missions.md#the-after-work-handoff)).
 
+## Task kinds
+
+The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
+other kinds change what the agent is told and what counts as finished.
+
 **document** writes or maintains repository documentation and produces a reviewable diff.
 It is available in Dispatch, backlog, Recurring Missions, and task sources, with per-kind
 harness/model defaults in [Settings > Models](models.md#task-kinds). Its default
@@ -547,6 +552,8 @@ Recurring Missions resolve the same per-kind dispatch default when they create a
 task of a kind those surfaces support without naming a Workflow.
 Internal Ensemble member and replacement tasks opt out because an Ensemble's optional
 Workflow belongs only at its final N-to-one handoff.
+
+## Repository, title and backlog details
 
 The repo picker is a **searchable index of your workspace** - the daemon scans the directories
 listed in the **Repositories** family of **Settings → Setup**, seeded with `~/workspace`, `~/code`, `~/dev`, and

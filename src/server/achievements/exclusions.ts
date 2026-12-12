@@ -50,6 +50,23 @@ export const TOUR_DEMO_SESSIONS_SQL = `${LIVE_TOUR_DEMO_SESSIONS_SQL}
 `;
 
 /**
+ * SQL that is true when the `ensemble_runs` row aliased `alias` is NOT a tour's own work: no
+ * member's or attempt's task is labelled `tour-demo`, and no attempt ran in a tour's session. An
+ * ensemble names no task of its own, so its members and attempts are what tie it to a tour. The
+ * alias is always a literal in source, never input.
+ */
+export function notTourDemoEnsembleSql(alias: string): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM ensemble_members em JOIN tasks et ON et.id = em.task_id
+      WHERE em.run_id = ${alias}.id AND NOT ${notTourDemoTaskSql("et")}
+    UNION ALL SELECT 1 FROM ensemble_attempts ea JOIN tasks et ON et.id = ea.task_id
+      WHERE ea.run_id = ${alias}.id AND NOT ${notTourDemoTaskSql("et")}
+    UNION ALL SELECT 1 FROM ensemble_attempts ea
+      WHERE ea.run_id = ${alias}.id AND ea.session_id IN (${TOUR_DEMO_SESSIONS_SQL})
+  )`;
+}
+
+/**
  * Remember every tour session the task rows name now, so a tour's records stay excluded after an
  * operator deletes its task (which removes the task's bindings but keeps its reviews). Every
  * evaluation pass calls it before it reads, so a session is remembered from the first read that

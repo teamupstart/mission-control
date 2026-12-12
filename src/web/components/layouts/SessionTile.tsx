@@ -63,6 +63,7 @@ import { PipelinePhaseMeter } from "../../pipelines/PipelinePhaseMeter.tsx";
 import type { WorkflowDisclosureHandle } from "./types.ts";
 import { useIsTourTask, useTourTaskTargetRef } from "../../tour/target-context.tsx";
 import { ResidentChip } from "../../residents/ResidentChip.tsx";
+import { ResidentFallbackChip } from "../../residents/ResidentFallbackChip.tsx";
 import {
   residentAccentStyle,
   residentActionName,
@@ -527,6 +528,7 @@ export function SessionTile({
 
       {/* The menu's popover is portalled, and React still bubbles a portal's clicks through
           this tree, so without the stop every menu action would also open the session. */}
+      <ResidentFallbackChip fallback={resident?.fallback} />
       {resident?.loop && <span className="resident-card-loop">
         <ResidentLoopStatusLine loop={resident.loop} session={session} />
         <span className="resident-card-loop-menu" role="presentation" onClick={(event) => event.stopPropagation()}>

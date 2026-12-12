@@ -256,9 +256,8 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   await expect(step).toContainText("an on-call one is standing by, with Open and Talk to it");
   // The drawer lists Agent Shepherd's profile to launch, and the tour launched nothing.
   await expect(drawer(page).getByRole("button", { name: /Launch/ }).first()).toBeVisible();
-  // Its profiles wear the chip the copy names: Agent Shepherd on a loop, Sidekick on call.
-  await expect(drawer(page).getByLabel("Mode: Keeps working on a loop").first()).toBeVisible();
-  await expect(drawer(page).getByLabel("Mode: Wakes only when I talk to it").first()).toBeVisible();
+  // The profiles list carries no mode chip, so each row keeps its Launch beside the name.
+  await expect(drawer(page).locator(".residents-pop-profiles .resident-mode-chip")).toHaveCount(0);
   await shoot(page, "residents-tour-sidebar");
 
   // Back puts away the drawer the tour opened, and Next opens it again.

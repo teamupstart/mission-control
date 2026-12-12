@@ -492,7 +492,8 @@ test("a refused Mute says why on the card and leaves the report listed; a refuse
   await expect(row.getByRole("alert")).toHaveText(muteRefusal);
   // Nothing was muted: the row, its report, its Mute control and both figures stay.
   await expect(row.getByRole("button", { name: `Mute ${name}'s reports` })).toBeVisible();
-  await expect(row).toContainText("1 to read");
+  await expect(row.getByRole("article", { name: /^Report: Release branch is green, from / })).toBeVisible();
+  await expect(inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: "Release branch is green" })).toHaveCount(1);
   await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
   expect(await mutes()).toEqual([]);
   expect((await report(daemon, posted.id)).readAt).toBeNull();

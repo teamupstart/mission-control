@@ -1,4 +1,5 @@
 import { followUpTitle, replyRefusal, replyTarget, reportAgeText, reportAuthorLabel, type ReplyTarget, type ReportAuthor } from "@shared/reports.ts";
+import { STORED_AUTHOR_NAME_FALLBACK } from "@shared/display-name.ts";
 import type { PendingTurn } from "@shared/types.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -223,7 +224,7 @@ function secure<T>(work: (d: ReturnType<typeof openDb>) => T): T {
 }
 
 function author(row: Row): ReportAuthor {
-  const fallback = row.author_name ?? "Agent";
+  const fallback = row.author_name ?? STORED_AUTHOR_NAME_FALLBACK;
   const spoken = row.author_spoken_name;
   return {
     key: row.speaker_key ?? `session:${row.session_id}`,
@@ -814,7 +815,7 @@ export class ReplyManager {
       .get(sourceKey) as { author_name: string | null; author_spoken_name: string | null } | undefined;
     if (!latest) return null;
     openDb().prepare("INSERT INTO reply_mutes (source_key, author_name, muted_at) VALUES (?, ?, ?) ON CONFLICT(source_key) DO NOTHING")
-      .run(sourceKey, latest.author_spoken_name ?? latest.author_name ?? "Agent", this.now());
+      .run(sourceKey, latest.author_spoken_name ?? latest.author_name ?? STORED_AUTHOR_NAME_FALLBACK, this.now());
     const mutes = this.listMutes();
     this.registry.setReplyMutes(mutes);
     return mutes.find(mute => mute.sourceKey === sourceKey) ?? null;

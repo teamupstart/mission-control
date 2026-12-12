@@ -479,10 +479,12 @@ test("a standalone relaunch keeps its feedback and retry ID while another card o
   await expect(relaunch).toBeEnabled();
   await captureCard(card, "standalone-relaunch-returned");
   await relaunch.click();
-  await expect(card).toContainText("Relaunch requested.");
+  // The accepted retry closes the stopped card at once, with the same request ID as the refused attempt.
+  await expect(relaunch).toHaveCount(0);
+  await expect(card).toHaveCount(0);
   expect(launches).toHaveLength(2);
   expect(launches[1]).toBe(launches[0]);
-  // Leave the successful feedback behind a different card without returning to it.
+  // Nothing of the closed card comes back behind a newer one.
   await say(daemon, "Marlowe, check a different release");
   await expect(card).toContainText("check a different release");
   await page.clock.fastForward(61_000);
@@ -490,7 +492,7 @@ test("a standalone relaunch keeps its feedback and retry ID while another card o
   await expect(page.getByRole("combobox", { name: "Voice message" })).toHaveCount(0, { timeout: 3000 });
 });
 
-test("an accepted resident relaunch keeps its retry ID across dashboard and standalone routes", async ({ dashboard: page, daemon }) => {
+test("a resident relaunch whose reply is lost stays busy across dashboard and standalone routes, then clears once the resident runs", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
@@ -501,9 +503,10 @@ test("an accepted resident relaunch keeps its retry ID across dashboard and stan
   await page.route("**/api/residents/profiles/*/launch", async route => {
     attempts.push(route.request().postDataJSON().requestId);
     if (attempts.length > 1) return route.continue();
+    // The launch reaches the daemon only after the route changes below, so the card is still there to check.
+    await release.promise;
     const result = await route.fetch();
     accepted.resolve(result.status());
-    await release.promise;
     await route.fulfill({ status: 503, json: { error: "The launch reply was lost" } });
   });
   await say(daemon, "Marlowe, check the build");
@@ -512,26 +515,24 @@ test("an accepted resident relaunch keeps its retry ID across dashboard and stan
   const relaunch = card.getByRole("button", { name: "Relaunch Marlowe" });
   await relaunch.click();
   try {
-    const status = await accepted.promise;
-    expect(status).toBeGreaterThanOrEqual(200);
-    expect(status).toBeLessThan(300);
     for (const placement of ["pill", "popover"]) {
       await page.goto(daemon.baseURL + "/#/voice/" + placement);
       await expect(page.locator(".voice-standalone")).toBeVisible();
       await expect(relaunch).toBeDisabled({ timeout: 2000 });
     }
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await expect(page.locator(".app")).toBeVisible();
+    await expect(relaunch).toBeDisabled({ timeout: 2000 });
   } finally {
     release.resolve();
   }
-  await expect(card).toContainText("The launch reply was lost");
-  await page.goto(daemon.baseURL + "/#/fleet");
-  await expect(page.locator(".app")).toBeVisible();
-  await expect(card).toContainText("The launch reply was lost");
-  await captureCard(card, "relaunch-retry-after-route-changes");
-  await relaunch.click();
-  await expect(card).toContainText("Relaunch requested.");
-  expect(attempts).toHaveLength(2);
-  expect(attempts[1]).toBe(attempts[0]);
+  const status = await accepted.promise;
+  expect(status).toBeGreaterThanOrEqual(200);
+  expect(status).toBeLessThan(300);
+  // The daemon started Marlowe even though the reply was lost: once the roster shows it running, the card
+  // has nothing left to offer and clears itself, with no retry needed.
+  await expect(card).toHaveCount(0, { timeout: 30_000 });
+  expect(attempts).toHaveLength(1);
 });
 
 test("disabled voice links open Fleet and disabling voice closes an active standalone route", async ({ dashboard: page, daemon }) => {

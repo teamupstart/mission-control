@@ -293,8 +293,9 @@ test("run detail statement count is constant as submission history grows", () =>
   assert.equal(detail?.receipts.length, 20);
   assert.equal(many.statements.count, one.statements.count);
   // Readiness overrides and the refused-completion claim are each a separate append-only
-  // ledger read behind one bounded query. Current Command artifacts add one batched run read.
+  // ledger read behind one bounded query. Current Command artifacts add one batched run read, and
+  // the run's newest intent adoption (editable intent, phase 3) is one keyed read beside its row.
   // Keep the important contract here: detail cost stays
   // constant as immutable submission history grows, which the equality above is what proves.
-  assert.ok(many.statements.count <= 19, `detail used ${many.statements.count} statements`);
+  assert.ok(many.statements.count <= 20, `detail used ${many.statements.count} statements`);
 });

@@ -254,6 +254,8 @@ test("Alpha updates turns the Inbox on through Enable all with no choice of its 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await row.click();
   await expect(row).toHaveAccessibleName("Inbox in the title bar: off");
+  // The row shows the choice before the daemon has stored it, so wait for the write to land.
+  await expect.poll(async () => (await api<Flags>(daemon, "/api/feature-flags")).config.overrides["inbox-title-bar"]).toBe(false);
   const stored = (await api<Flags>(daemon, "/api/feature-flags")).config;
   expect(stored.enableAll).toBe(true);
   expect(stored.overrides["inbox-title-bar"]).toBe(false);

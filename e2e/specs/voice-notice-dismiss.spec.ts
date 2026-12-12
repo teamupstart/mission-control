@@ -1,12 +1,13 @@
 import type { Locator, Page } from "@playwright/test";
+import type { Session } from "../../src/shared/types.ts";
 import type { HeardEntry } from "../../src/shared/voice-routing.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { captureCard, holdToTalk, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
-import { beListener, postAsListener } from "../fixtures/voice.ts";
+import { beListener, postAsListener, say } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
-// Every voice card that only reports a status dismisses on a click (docs/voice.md),
-// "Not sent" notices included; a card that still needs the operator ignores a click on its body.
+// Every voice card that only reports a status dismisses on a click (docs/voice.md), "Not sent" notices
+// and a stopped recipient's card included; a card that still needs the operator ignores a click on its body.
 
 const NO_RECIPIENTS = "Not sent. No recipients are running.";
 const WORDS = "Check how the title fits in the conversation window.";
@@ -165,3 +166,66 @@ for (const surface of ["pill", "popover"] as const) {
     }
   });
 }
+
+test("a finished session's card hides on a click, and Start a follow-up task opens the draft and closes it", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false } } })).ok()).toBe(true);
+  const steve = await runningAgent(page, daemon, "Steve");
+  expect((await page.request.post(daemon.baseURL + "/api/tasks/" + steve.task!.id + "/complete", { data: { outcome: "Done" } })).ok()).toBe(true);
+  await say(daemon, "Steve, check again");
+  const done = status(page, "Steve has finished");
+  await expect(done).toContainText("Completed sessions are not resumed.");
+  await page.mouse.move(0, 0);
+  await captureCard(done, "notice-finished-before-click");
+  // The operator's report: a click on the card's body hides it at once, well inside its reading interval.
+  await done.getByText("Completed sessions are not resumed.").click();
+  await expect(done).toHaveCount(0, { timeout: 2000 });
+
+  // The keyboard reaches the same dismissal through a named Dismiss control.
+  await say(daemon, "Steve, check again");
+  await expect(done.getByRole("button", { name: "Dismiss: Steve has finished" })).toHaveAccessibleDescription("Dismiss this confirmation");
+  await expect(done).toHaveCSS("cursor", "pointer");
+  // The button runs its own action: the follow-up draft opens on Steve's repository, then the card goes.
+  await done.getByRole("button", { name: "Start a follow-up task" }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expect(dialog.getByPlaceholder("search repos or type a path…")).toHaveValue(daemon.repo);
+  await expect(done).toHaveCount(0);
+});
+
+test("a stopped resident's card hides on a click, keeps a refused Relaunch's reason, and clears when the resident runs again", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false } } })).ok()).toBe(true);
+  const created = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
+    identity: { name: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" } } } });
+  expect(created.ok(), await created.text()).toBe(true);
+  const profile = await created.json() as { id: string };
+  const stopped = status(page, "Marlowe isn't running");
+  const relaunch = stopped.getByRole("button", { name: "Relaunch Marlowe" });
+
+  // A click on the body hides it at once, well inside its reading interval.
+  await say(daemon, "Marlowe, check the build");
+  await expect(stopped).toContainText("Relaunch, then say it again.");
+  await page.mouse.move(0, 0);
+  await captureCard(stopped, "notice-stopped-resident-before-click");
+  await stopped.getByText("Relaunch, then say it again.").click();
+  await expect(stopped).toHaveCount(0, { timeout: 2000 });
+
+  // The button keeps its own click: a refused relaunch keeps the card with its reason, ready to retry.
+  // (voice-outcome-cards.spec.ts covers the accepted relaunch that closes it.)
+  await page.route("**/api/residents/profiles/*/launch", route => route.fulfill({ status: 503, json: { error: "Try the launch again" } }));
+  await page.clock.install();
+  await say(daemon, "Marlowe, check the build");
+  await expect(stopped.getByRole("button", { name: "Dismiss: Marlowe isn't running" })).toHaveCount(1);
+  await relaunch.click();
+  await expect(stopped).toContainText("Try the launch again");
+  await expect(relaunch).toBeEnabled();
+  await page.mouse.move(0, 0);
+  await captureCard(stopped, "notice-stopped-resident-relaunch-refused");
+
+  // However the resident starts again, its card has nothing left to say and clears itself.
+  const launched = await page.request.post(daemon.baseURL + "/api/residents/profiles/" + profile.id + "/launch",
+    { data: { repoRoot: daemon.repo, requestId: "relaunch-elsewhere" } });
+  expect(launched.ok(), await launched.text()).toBe(true);
+  await expect(stopped).toHaveCount(0, { timeout: 30_000 });
+  expect(((await (await page.request.get(daemon.baseURL + "/api/sessions")).json()) as Session[]).some(session => session.task?.kind === "resident")).toBe(true);
+});

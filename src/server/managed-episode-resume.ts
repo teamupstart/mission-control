@@ -27,7 +27,7 @@ export async function resumeManagedEpisode(id: string, input: LaunchSessionTermi
   if (!e || e.refusal) return {ok: false as const, missing: true, error: "Unknown managed episode"};
   const unavailable = () => !registry.sessionsObserved() || registry.sessionList().some(s =>
     s.id === e.sessionId || (s.agent === e.source.agent && s.agentSessionId === e.source.agentSessionId)) ||
-    !!transferForSource(e.sessionId) || !!sdkSessions?.handleFor(e.sessionId);
+    !!transferForSource(e.sessionId) || !!sdkSessions?.handleFor(e.sessionId) || !!sdkSessions?.reopening(e.sessionId);
   try {
     validateEpisodeResume(e);
     if (input.payload !== "agent") throw new Error("History resume requires an agent terminal");

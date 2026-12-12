@@ -13,7 +13,7 @@ import { residentAwakeAt, residentSleepingUntil } from "@shared/resident-schedul
 import {
   ResidentLoopRefusal, beginResidentCompaction, claimResidentWake, claimedIteration, clearResidentRunRequest, completeResidentCompaction,
   completeResidentGeneration, humanResidentTurn, liveRun, markResidentCompacted, paceResident, pauseResident, pruneResidentLoop,
-  recordResidentCompactionFailure, requestResidentRun, residentClaims, residentGuardrail, residentRestatementOwed, residentWakeTextFor,
+  recordResidentCompactionFailure, requestResidentRun, residentCompactionRetryPending, residentClaims, residentGuardrail, residentRestatementOwed, residentWakeTextFor,
   releaseResidentReviewPause, residentOwedRestatementEpoch, resumeResident, retryResidentCompaction, settleIdleResidentCompaction,
   settleResidentClaim, settleResidentRestatement, type ResidentIteration,
 } from "./loop-store.ts";
@@ -28,6 +28,17 @@ interface LoopDeps {
   refreshSession: (session: Session) => void;
   now?: () => number;
   messages?: (session: Session) => SessionMessages | null;
+  /**
+   * When a run's due wake actually fires, before its active hours apply: a system resident's daily
+   * wake time (`copilotDailyWakeAt`). Absent, or undefined for a run, the wake fires when due.
+   */
+  wakeAt?: (run: ResidentRun, dueAt: number, now: number) => number | undefined;
+  /**
+   * At a scheduled wake of a run on its model fallback, move it back to its primary instead of
+   * waking it, when the primary is available again (`ResidentFallback.returnAtWake`). True when
+   * it moved: the new run takes the wake. `stillIdle` re-checks the idle moment after any await.
+   */
+  returnToPrimary?: (run: ResidentRun, stillIdle: () => boolean) => Promise<boolean>;
 }
 
 /** The daemon's only resident-turn owner. All decisions re-read the durable pinned run. */
@@ -190,13 +201,21 @@ export class ResidentLoop {
     // Outside its active hours the resident sleeps: the wake stays due, and fires when the next
     // window opens. Nothing durable changes, so turning the feature off sends it on time.
     const now = this.now();
-    const fireAt = residentSleepingUntil(current.settings.schedule, current.nextWakeAt, now) ?? current.nextWakeAt;
+    // A compaction retry keeps its own backoff: only an ordinary wake moves to a chosen time.
+    const due = (residentCompactionRetryPending(id) ? undefined : this.deps.wakeAt?.(current, current.nextWakeAt, now)) ?? current.nextWakeAt;
+    const fireAt = residentSleepingUntil(current.settings.schedule, due, now) ?? due;
     const timer = setTimeout(() => {
       this.timers.delete(id);
       void this.wake(id, "loop");
     }, Math.max(0, Math.min(2_147_483_647, fireAt - now)));
     timer.unref();
     this.timers.set(id, timer);
+  }
+  /** Arm a run's wake again from what is stored now: its wake time changed. */
+  rearm(id: string): void {
+    if (this.stopped) return;
+    this.cancelTimer(id);
+    this.enqueue(id);
   }
   pause(id: string, reason = RESIDENT_OPERATOR_PAUSE_REASON): void {
     liveRun(id);
@@ -309,6 +328,19 @@ export class ResidentLoop {
     this.deps.refreshSession(session);
     session = this.session(run);
     if (!session || this.held(run, session, trigger)) return;
+    // A run on its fallback returns to its primary at a scheduled wake, at this idle moment, when
+    // the primary can take it back; the new run's opening turn is the wake. Never on Run now.
+    if (trigger === "loop" && run.executionSlot === "fallback" && this.deps.returnToPrimary) {
+      // The caps first, as for any wake: a return's opening turn is this wake, and a capped chain
+      // pauses here rather than launching it.
+      const capped = residentGuardrail(run, this.now());
+      if (capped) { this.pause(id, capped); return; }
+      const current = session;
+      if (await this.deps.returnToPrimary(run, () => this.blocker(run, current) === null)) return;
+      run = liveRun(id);
+      session = this.session(run);
+      if (!session || this.held(run, session, trigger)) return;
+    }
     // This delivery is the queued Run now. Spend it before anything that awaits, so a failed
     // compaction's backoff is not overtaken by the same request on the next observation.
     // A human turn that takes over during an await below gets priority, not the request: it

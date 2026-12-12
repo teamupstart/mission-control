@@ -23,7 +23,9 @@ const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ACHIEVEMENT_SOURCES } = await import("../src/server/achievements/sources/index.ts");
 const { RECORD_SOURCES } = await import("../src/server/achievements/sources/records.ts");
-const { ACHIEVEMENTS, LEVELS } = await import("../src/shared/achievements.ts");
+const { ACHIEVEMENTS, LEVELS, computeLevel } = await import("../src/shared/achievements.ts");
+const { allStationsAnswered, crossRepositoryShipped, ALL_STATIONS_WINDOW_MS } = await import("../src/server/achievements/sources/record-queries.ts");
+const { bindWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
 const { ACHIEVEMENTS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 type Tracker = ReturnType<typeof startAchievementTracker>;
@@ -35,8 +37,9 @@ const FIXTURE_TABLES = [
   "tasks", "task_work_episode_bindings", "historical_task_work_episode_bindings", "work_episode_prs",
   "work_episode_sibling_prs", "session_work_episodes", "reviews", "managed_plan_reviews", "reports",
   "operator_request_deliveries", "workflow_definitions", "workflow_versions", "workflow_runs", "workflow_bindings",
-  "ensemble_runs", "mission_schedules", "resident_profiles", "inspector_prs", "archive_capture_jobs", "resident_runs",
-  "pending_turns", "spoken_outbox_ids", "session_spoken_turns", "session_work_cycles",
+  "ensemble_attempts", "ensemble_members", "ensemble_runs", "mission_schedules", "resident_profiles", "inspector_prs",
+  "archive_capture_jobs", "resident_runs", "pending_turns", "spoken_outbox_ids", "session_spoken_turns", "session_work_cycles",
+  "task_repos",
 ];
 
 const trackers: Tracker[] = [];
@@ -102,6 +105,65 @@ function report(values: Record<string, string | number | null>): void {
 
 function delivery(channel: "voice" | "typed", sessionId = "s-voice"): void {
   insert("operator_request_deliveries", { request_id: `request-${++serial}`, session_id: sessionId, channel, delivered_at: 1_000 });
+}
+
+interface StationOptions {
+  /** When the run started and ended; it starts long before and never ends by default. */
+  createdAt?: number;
+  endedAt?: number | null;
+  /** Whether the resident answered (`final_record_id`). */
+  answered?: boolean;
+  channel?: "voice" | "typed";
+  /** The resident's task is a tour's own (`tour-demo`), so its session is a tour session. */
+  tour?: boolean;
+  /** Staged for a written reply under this receipt and caller, not yet answered. */
+  staged?: { identity: string; receipt: string };
+}
+
+/**
+ * One message delivered to a resident run of `profile` at `at`: the run, its task and session,
+ * and the delivery. Returns the delivery's request id.
+ */
+function station(profile: string, at: number, options: StationOptions = {}): string {
+  const n = ++serial;
+  const runId = `run-${n}`;
+  const sessionId = `s-resident-${n}`;
+  const taskId = task("resident", options.tour ? { labels: ["tour-demo"] } : {});
+  openDb().prepare("UPDATE tasks SET session_id = ? WHERE id = ?").run(sessionId, taskId);
+  insert("resident_runs", {
+    id: runId, profile_id: profile, profile_revision: 1, task_id: taskId, launch_request_id: `launch-${n}`, launch_input: "{}",
+    launch_state: "launched", persona_snapshot: "{}", created_at: options.createdAt ?? 1, ended_at: options.endedAt ?? null,
+  });
+  const requestId = `request-${n}`;
+  insert("operator_request_deliveries", {
+    request_id: requestId, session_id: sessionId, resident_run_id: runId, channel: options.channel ?? "voice", delivered_at: at,
+    final_record_id: options.answered === false || options.staged ? null : `record-${n}`,
+    caller_identity: options.staged?.identity ?? null, receipt: options.staged?.receipt ?? null, staged_at: options.staged ? at : null,
+  });
+  return requestId;
+}
+
+const MINUTE = 60_000;
+
+/**
+ * A task with a primary repository and one secondary repository per `secondaries` entry: `true`
+ * merged, `false` open, `null` no pull request opened there. The primary's pull request is
+ * merged when `primaryMerged`.
+ */
+function crossRepoTask(primaryMerged: boolean, secondaries: Array<boolean | null>, options: TaskOptions = {}): string {
+  const taskId = task("ship", options);
+  binding(taskId, `https://github.com/acme/app/pull/${++serial}`, primaryMerged ? 2_000 : null);
+  secondaries.forEach((merged, position) => {
+    const repoRoot = `/repo-${taskId}-${position}`;
+    insert("task_repos", { task_id: taskId, repo_root: repoRoot, position });
+    if (merged === null) return;
+    insert("work_episode_prs", {
+      episode_id: `episode-${taskId}`, repo_root: repoRoot, session_id: `session-${taskId}`, task_id: taskId,
+      pr_url: `https://github.com/acme/lib-${position}/pull/${++serial}`, pr_state: merged ? "merged" : "open",
+      merged_at: merged ? 2_000 : null, updated_at: 1_000,
+    });
+  });
+  return taskId;
 }
 
 /** A workflow, its published version and one run of it. */
@@ -222,6 +284,31 @@ const CASES: RecordCase[] = [
     announce: ACTIVITY,
   },
   {
+    key: "all-stations",
+    nearMiss() {
+      // Each scenario on its own hour, so no two can combine into three in 15 minutes.
+      const hour = (n: number) => n * 60 * MINUTE;
+      // Three profiles, but one never answered.
+      station("p-a", hour(1)); station("p-b", hour(1) + MINUTE); station("p-c", hour(1) + 2 * MINUTE, { answered: false });
+      // Three answered, but only two profiles.
+      station("p-a", hour(2)); station("p-b", hour(2) + MINUTE); station("p-b", hour(2) + 2 * MINUTE);
+      // Three profiles, 15 minutes and 1 ms apart.
+      station("p-a", hour(3)); station("p-b", hour(3) + MINUTE); station("p-c", hour(3) + ALL_STATIONS_WINDOW_MS + 1);
+      // Three profiles, but one run ended before the latest delivery.
+      station("p-a", hour(4), { endedAt: hour(4) + MINUTE }); station("p-b", hour(4) + MINUTE); station("p-c", hour(4) + 2 * MINUTE);
+      // Three profiles, but one message was typed.
+      station("p-a", hour(5)); station("p-b", hour(5) + MINUTE); station("p-c", hour(5) + 2 * MINUTE, { channel: "typed" });
+      // Three profiles, but one is a tour's own session.
+      station("p-a", hour(6)); station("p-b", hour(6) + MINUTE); station("p-c", hour(6) + 2 * MINUTE, { tour: true });
+    },
+    // Exactly 15 minutes from first to last, built-in profiles included.
+    earn() {
+      const at = 100 * 60 * MINUTE;
+      station("builtin:agent-shepherd", at); station("p-own", at + 7 * MINUTE); station("builtin:pr-watch", at + ALL_STATIONS_WINDOW_MS);
+    },
+    announce: ACTIVITY,
+  },
+  {
     key: "workflow-author",
     nearMiss() {
       workflowRun("builtin-workflow:no-mistakes-review", "completed");
@@ -232,7 +319,15 @@ const CASES: RecordCase[] = [
   },
   {
     key: "ensemble-conductor",
-    nearMiss() { insert("ensemble_runs", { id: "ens-failed", source_key: "k-1", status: "failed", created_at: 1_000, updated_at: 2_000 }); },
+    nearMiss() {
+      insert("ensemble_runs", { id: "ens-failed", source_key: "k-1", status: "failed", created_at: 1_000, updated_at: 2_000 });
+      // A completed ensemble a guided tour ran: its member's task is the tour's own.
+      insert("ensemble_runs", { id: "ens-tour", source_key: "k-3", status: "completed", created_at: 1_000, updated_at: 2_000 });
+      insert("ensemble_members", {
+        id: "m-tour", run_id: "ens-tour", role_key: "a", role_label: "A", ordinal: 0, wave: 0,
+        task_id: task("ship", { labels: ["tour-demo"] }), status: "done", created_at: 1_000, updated_at: 1_000,
+      });
+    },
     earn() { insert("ensemble_runs", { id: "ens-done", source_key: "k-2", status: "completed", created_at: 1_000, updated_at: 2_000 }); },
     announce: { type: "ensemble_upsert", ensemble: { id: "ens-done", status: "completed" } },
   },
@@ -309,6 +404,24 @@ const CASES: RecordCase[] = [
       assert.equal(markWorkEpisodeSiblingPrMerged("https://github.com/acme/app/pull/21", 5_000, 5_000).length, 1);
     },
     announce: null,
+  },
+  {
+    key: "cross-repository-ship",
+    nearMiss() {
+      crossRepoTask(true, [false]); // a secondary pull request still open
+      crossRepoTask(false, [true]); // the primary not merged
+      crossRepoTask(true, [true, null]); // a secondary repository that never opened one
+      crossRepoTask(true, [true], { labels: ["tour-demo"] }); // a tour's own work
+      binding(task("ship"), "https://github.com/acme/app/pull/90"); // one repository only
+    },
+    earn() { crossRepoTask(true, [true, true]); },
+    earnLive() {
+      // The last secondary pull request merges through the real stamp, which notes activity.
+      const taskId = crossRepoTask(true, [true, false]);
+      const row = openDb().prepare("SELECT pr_url FROM work_episode_prs WHERE task_id = ? AND merged_at IS NULL").get(taskId) as { pr_url: string };
+      assert.equal(markWorkEpisodeMerged(`session-${taskId}`, `episode-${taskId}`, row.pr_url, 5_000), true);
+    },
+    announce: { type: "task_upsert", task: { id: "t", status: "done", source: null } },
   },
   {
     key: "plan-to-production",
@@ -450,6 +563,108 @@ test("a seeded history reports every record-backed unlock through GET /api/achie
   const backfill = view.batches.filter((batch) => batch.kind === "backfill");
   assert.equal(backfill.length, 1, "one backfill pass is one batch");
   assert.ok(recordKeys.every((key) => backfill[0]!.keys.includes(key)));
+});
+
+test("All stations reads the window back from the latest of three, and needs every run open at that moment", () => {
+  const db = openDb();
+  const base = 500 * 60 * MINUTE;
+  // 0, 10 and 20 minutes: three profiles, but no three of them within 15 minutes.
+  station("p-a", base); station("p-b", base + 10 * MINUTE); station("p-c", base + 20 * MINUTE);
+  assert.equal(allStationsAnswered(db), false);
+  // A second message to p-a at 14 minutes makes 10, 14 and 20 a qualifying three.
+  station("p-a", base + 14 * MINUTE);
+  assert.equal(allStationsAnswered(db), true);
+
+  reset();
+  // A run that ended exactly at the latest delivery was not open then; a millisecond later it was.
+  station("p-a", base, { endedAt: base + 5 * MINUTE }); station("p-b", base + MINUTE); station("p-c", base + 5 * MINUTE);
+  assert.equal(allStationsAnswered(db), false);
+  reset();
+  station("p-a", base, { endedAt: base + 5 * MINUTE + 1 }); station("p-b", base + MINUTE); station("p-c", base + 5 * MINUTE);
+  assert.equal(allStationsAnswered(db), true);
+
+  reset();
+  // A run that started only after the latest delivery was not open at it.
+  station("p-a", base, { createdAt: base + 6 * MINUTE }); station("p-b", base + MINUTE); station("p-c", base + 5 * MINUTE);
+  assert.equal(allStationsAnswered(db), false);
+
+  reset();
+  // Three at one moment count, in whatever order they were written.
+  station("p-c", base); station("p-a", base); station("p-b", base);
+  assert.equal(allStationsAnswered(db), true);
+
+  reset();
+  // Two runs of one profile are one station, however many messages they answered.
+  station("p-a", base); station("p-a", base + MINUTE); station("p-b", base + 2 * MINUTE); station("p-b", base + 3 * MINUTE);
+  assert.equal(allStationsAnswered(db), false);
+});
+
+test("Cross-repository ship reads the primary's merge as merged-task outcomes do, a pull request the agent created included", () => {
+  const db = openDb();
+  /** A merged pull request the task's agent created, recorded only as a sibling. */
+  const created = (taskId: string, prUrl: string, inCheckoutRepo: number | null) => insert("work_episode_sibling_prs", {
+    episode_id: `episode-${taskId}`, pr_url: prUrl, session_id: `session-${taskId}`, task_id: taskId, in_checkout_repo: inCheckoutRepo,
+    pr_state: "merged", merged_at: 2_000, recorded_at: 1_000, updated_at: 2_000,
+  });
+  // The primary's binding never saw the merge; a merged pull request the agent created in a
+  // secondary repository, or one known to be outside the primary checkout, is not the primary's.
+  const secondaryOnly = crossRepoTask(false, [true]);
+  const secondaryUrl = (openDb().prepare("SELECT pr_url FROM work_episode_prs WHERE task_id = ?").get(secondaryOnly) as { pr_url: string }).pr_url;
+  created(secondaryOnly, secondaryUrl.replace(/\/\d+$/, "/999"), null);
+  created(crossRepoTask(false, [true]), "https://github.com/acme/elsewhere/pull/5", 0);
+  assert.equal(crossRepositoryShipped(db), false);
+  // The primary's pull request merged as one the agent created in the primary checkout: it counts.
+  created(crossRepoTask(false, [true]), "https://github.com/acme/app/pull/700", 1);
+  assert.equal(crossRepositoryShipped(db), true);
+});
+
+test("All stations unlocks live when the third resident's written reply is bound to the spoken request", (t) => {
+  const at = 900 * 60 * MINUTE;
+  station("p-a", at); station("p-b", at + MINUTE);
+  const pending = station("p-c", at + 2 * MINUTE, { staged: { identity: "conversation-c", receipt: "receipt-c" } });
+  const { tracker } = harness(t);
+  assert.equal(unlock("all-stations"), undefined, "the third resident has not answered yet");
+  // The resident's native final carries the receipt: `settleFinal` stamps `final_record_id` and
+  // notes activity, which is the only signal; no registry event is fired here.
+  const message = { id: "native-final-c", role: "assistant" as const, text: "Done.", tools: [], ts: at, writtenReplyReceipt: "receipt-c" };
+  assert.equal(bindWrittenReply("conversation-c", message, pending), pending);
+  assert.equal((openDb().prepare("SELECT final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(pending) as { final_record_id: string }).final_record_id, "native-final-c");
+  tracker.flush();
+  assert.equal(unlock("all-stations"), "live");
+});
+
+test("a level 4 user whose history already meets every Maestro gate reaches level 5 in the new sources' backfill batch", (t) => {
+  // Levels 1 to 4 and Ensembles run · 5 were earned and celebrated before this release, and every
+  // source that existed then has backfilled.
+  const earlier = [...LEVELS[1]!.gates, ...LEVELS[2]!.gates, ...LEVELS[3]!.gates, ...LEVELS[4]!.gates, "ensembles-run:1", "ensembles-run:5"];
+  assert.equal(computeLevel(earlier), 4);
+  insert("achievement_batches", { id: "seed", kind: "live", status: "celebrated", created_at: 1, level_before: 0, level_reached: 4 });
+  for (const key of earlier) insert("achievement_unlocks", { key, unlocked_at: 1, source: "live", batch_id: "seed" });
+  const added = ["records:all-stations", "records:cross-repository-ship", "outcomes:spoken-messages"];
+  const shipped = ACHIEVEMENT_SOURCES.map((source) => source.id).filter((id) => !added.includes(id));
+  insert("achievement_meta", { key: "backfilled_sources", value: JSON.stringify(shipped.sort()) });
+  insert("achievement_meta", { key: "first_enabled_at", value: "1" });
+  // The history that meets the three new gates.
+  const at = 1_000 * 60 * MINUTE;
+  station("p-a", at); station("p-b", at + MINUTE); station("p-c", at + 2 * MINUTE);
+  for (let i = 0; i < 497; i++) delivery("voice");
+  crossRepoTask(true, [true]);
+
+  const { announced } = harness(t, ACHIEVEMENT_SOURCES);
+  // Only the three new sources backfill; the older ones catch up live, in a batch of their own.
+  const batch = announced.find((entry) => entry.batch?.kind === "backfill")!.batch!;
+  assert.equal(batch.levelBefore, 4);
+  assert.equal(batch.levelReached, 5);
+  assert.deepEqual([...batch.keys].sort(), [
+    "all-stations", "cross-repository-ship", "spoken-messages:10", "spoken-messages:100", "spoken-messages:250",
+    "spoken-messages:50", "spoken-messages:500",
+  ]);
+  assert.equal(announced.at(-1)!.view.level, 5);
+  assert.equal(announced.at(-1)!.view.ladders["spoken-messages"], 500);
+  // Still pending, so the dashboard celebrates it: the live catch-up after it starts at level 5.
+  assert.deepEqual(announced.at(-1)!.view.batches.map((entry) => [entry.kind, entry.levelBefore, entry.levelReached]), [
+    ["backfill", 4, 5], ["live", 5, null],
+  ]);
 });
 
 test("Speak up unlocks live from a spoken turn's real delivery, and a typed one does nothing", (t) => {

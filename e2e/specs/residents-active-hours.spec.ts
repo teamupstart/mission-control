@@ -38,6 +38,8 @@ test("the Active hours card sits under the loop card, and the schedule chosen in
   await page.goto(`${daemon.baseURL}/#/residents`);
   await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button", { name: "New" }).click();
   const editor = page.getByRole("region", { name: "New resident profile" });
+  // A new profile starts on call, where active hours mean nothing: put it on a loop first.
+  await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
   const card = editor.getByRole("region", { name: "Active hours", exact: true });
   await expect(editor.getByRole("region", { name: "Loop and guardrails", exact: true })).toBeVisible();
   await expect(card).toBeVisible();
@@ -117,7 +119,7 @@ test("a running resident whose next wake falls outside its active hours reads as
   const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
   const opens = Date.now() + 3 * 3_600_000;
   const profile = await api<{ id: string }>(daemon, "/api/residents/profiles", {
-    settings: {
+    settings: { loop: { enabled: true },
       identity: { name: "Night Owl" },
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },
@@ -159,7 +161,7 @@ test("inside its window a resident whose next wake falls after the window closes
   // awake for the whole test, but its first wake, five minutes after the opening turn, is held.
   const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
   const profile = await api<{ id: string }>(daemon, "/api/residents/profiles", {
-    settings: {
+    settings: { loop: { enabled: true },
       identity: { name: "Late Shift" },
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },
@@ -195,7 +197,7 @@ test("outside its window a resident whose next wake is already due inside the ne
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },
       execution: { model: "claude-fable-5" },
-      loop: { delaySeconds: 12_600 },
+      loop: { enabled: true, delaySeconds: 12_600 },
       schedule: { enabled: true, days: [0, 1, 2, 3, 4, 5, 6], start: hhmm(opens), end: hhmm(opens + 3_600_000), timeZone: "UTC" },
     },
   });

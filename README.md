@@ -123,6 +123,12 @@ support make the board useful whether you are watching closely or returning afte
 Read more in [The Line and fleet UI](docs/ui.md) and
 [Attention, alerts, and Away mode](docs/attention-and-alerts.md).
 
+**Mission Control inside Claude Code (preview).** `node dist/cli/mctl.mjs setup` installs the v2
+Claude Code mod, `mission-controller`: the banner, inbox pane and launcher inside a Claude Code
+session. It is the only mod Mission Control ships. A tester who installed the older v1 mod
+(`mission-control`) runs the same command once: setup uninstalls v1 and installs v2, so exactly one
+mod remains, and running it again changes nothing. See [Claude-session control](docs/headless-mode.md).
+
 ## Every agent's desk
 
 Open any card to see the conversation, diff, files, review progress, and controls for that session.

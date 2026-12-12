@@ -10,9 +10,9 @@ export const owner = "P14" as const;
 export const implemented = true;
 
 /**
- * Turns on the preview flags headless mode needs: `headless-mode`, and the launcher
- * (`modv2-launcher`), so a new Claude Code session opens on the launcher menu, and the keyboard
- * shortcuts (`modv2-keys`). `--off` turns them all off.
+ * Turns on the preview flags the v2 mod needs: `headless-mode`, the launcher (`modv2-launcher`), so a
+ * new Claude Code session opens on the launcher menu, and the keyboard shortcuts (`modv2-keys`).
+ * `--off` turns them all off.
  */
 export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const deps = resolveDeps(options.deps);

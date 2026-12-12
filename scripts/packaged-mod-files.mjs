@@ -1,47 +1,44 @@
-// Puts back the v2 Claude Code mod files electron-builder drops from the packaged app.
+// Puts back the Claude Code mod files electron-builder drops from the packaged app.
 //
-// electron-builder removes every TypeScript declaration file from an app, whatever `files:` says:
-// its default exclusions (`excludedExts` in app-builder-lib's fileMatcher) are appended after the
-// configured patterns, so no include can win against them. The v2 mod's `plugin.json` names its
-// `$.state` contract as `types: "./types/index.d.ts"`, and `claude plugin validate` refuses a plugin
-// whose named types file is missing, so without this step the packaged v2 mod would not load.
+// electron-builder removes every `*.d.ts` file from an app, whatever `files:` says: its default
+// exclusions (`excludedExts` in app-builder-lib's fileMatcher) are appended after the configured
+// patterns, so no include can win against them. Each mod's `plugin.json` names its `$.state`
+// contract as `types: "./types/index.d.ts"`, and `claude plugin validate` refuses a plugin whose
+// named types file is missing, so without this step `mctl setup` cannot install the mod from the app.
 //
-// v2 is built into `dist/modv2/<plugin>/` (`npm run build:modv2`) and packed with the rest of `dist/`,
-// though nothing installs it yet. The files to restore are read from each built plugin's manifest,
-// never listed here. After copying, every such file must exist in the app, or packaging fails rather
-// than shipping a mod that will not load. The v1 mod under `dist/mod` is untouched.
+// The files to restore are read from the built marketplace, never listed here: every plugin the
+// marketplace names, and the `types` file its manifest names. After copying, every such file must
+// exist in the app, or packaging fails rather than shipping a mod that will not install.
 //
 // It runs as electron-builder's `afterPack` hook (electron-builder.yml), which runs before signing,
 // so the restored files are inside the signature. `scripts/package-distribution.mjs` replaces the
 // hook with its own and calls `restorePackagedModFiles` from it, so signed builds get it too.
-import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Each file a built v2 plugin's manifest names that the app must carry, relative to `dist/modv2`. */
+/** Each file a built mod's manifest names that the app must carry, relative to `dist/mod`. */
 export async function modManifestFiles(modRoot) {
-  if (!existsSync(modRoot)) return [];
+  const marketplace = JSON.parse(await readFile(join(modRoot, ".claude-plugin", "marketplace.json"), "utf8"));
   const files = [];
-  for (const entry of await readdir(modRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const manifestPath = join(modRoot, entry.name, ".claude-plugin", "plugin.json");
-    if (!existsSync(manifestPath)) continue;
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-    if (typeof manifest.types === "string") files.push(join(entry.name, manifest.types));
+  for (const plugin of marketplace.plugins ?? []) {
+    const pluginDir = join(modRoot, plugin.source);
+    const manifest = JSON.parse(await readFile(join(pluginDir, ".claude-plugin", "plugin.json"), "utf8"));
+    if (typeof manifest.types === "string") files.push(join(plugin.source, manifest.types));
   }
   return files;
 }
 
 /**
- * Copy each manifest-named v2 mod file from the build (`{sourceRoot}/dist/modv2`) into the packaged
- * app root (`<app>/Contents/Resources/app`), then fail if any is still missing there.
+ * Copy each manifest-named mod file from the build (`{sourceRoot}/dist/mod`) into the packaged app
+ * root (`<app>/Contents/Resources/app`), then fail if any is still missing there.
  */
 export async function restorePackagedModFiles(appRoot, sourceRoot = repoRoot) {
-  const builtMod = join(sourceRoot, "dist", "modv2");
-  const packagedMod = join(appRoot, "dist", "modv2");
+  const builtMod = join(sourceRoot, "dist", "mod");
+  const packagedMod = join(appRoot, "dist", "mod");
   const files = await modManifestFiles(builtMod);
   for (const file of files) {
     await mkdir(dirname(join(packagedMod, file)), { recursive: true });

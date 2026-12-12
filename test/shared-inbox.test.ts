@@ -309,7 +309,7 @@ function mkVoiceReply(id: string, speakerKey: string): VoiceReplyItem {
   return {
     id, sessionId: speakerKey.slice("session:".length), taskId: null, repository: null,
     author: { key: speakerKey, name: "Amber", residentProfileId: null }, voiceId: "supertonic-3/F1", channel: "voice",
-    text: "CI is green.", truncated: false, playable: true, filedAt: 5,
+    text: "CI is green.", truncated: false, playable: true, filedAt: 5, followUpTaskId: null,
   };
 }
 

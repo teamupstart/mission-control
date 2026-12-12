@@ -196,6 +196,12 @@ export interface ClaudeSdkQueryOptions {
   allowedTools?: string[];
   /** Tools removed from the session (`--disallowedTools`); the ask channel removes `AskUserQuestion`. */
   disallowedTools?: string[];
+  /**
+   * The built-in tools the session keeps (`--tools`); every other built-in is removed from the
+   * model. Absent keeps Claude Code's default set. MCP tools are not in this list: a system
+   * resident's are its pinned snapshot (`strictMcpConfig`) and the daemon gate.
+   */
+  tools?: string[];
   mcpServers?: Record<string, unknown>;
   /**
    * Only `mcpServers` - no user, local, project or plugin MCP configuration. Set for a resident

@@ -74,10 +74,164 @@ struct Recognizer {
                              configuration: config, vocabulary: vocabulary, directory: directory)
     }
 
-    func prime(_ roster: [String]) async throws -> VocabularyBoostingSession? {
-        guard let ctc, !roster.isEmpty else { return nil }
-        let terms = roster.map { CustomVocabularyTerm(text: $0) }
-        return try await VocabularyBoostingSession(vocabulary: CustomVocabularyContext(terms: terms), ctcModels: ctc)
+    /// Primes the roster for the opening address, and the custom words, one session per boost
+    /// level in use, for every word of every phrase. Nil without the CTC models or anything to prime.
+    func prime(_ roster: [String], words: [VocabularyWord] = []) async throws -> Boosting? {
+        guard let ctc, !(roster.isEmpty && words.isEmpty) else { return nil }
+        let address = roster.isEmpty ? nil : try await VocabularyBoostingSession(
+            vocabulary: CustomVocabularyContext(terms: roster.map { CustomVocabularyTerm(text: $0) }), ctcModels: ctc)
+        var sessions: [VocabularyBoostingSession] = []
+        // Strong first: where two levels propose overlapping words, the stronger one is kept.
+        for level in Self.boostLevels {
+            let terms = words.filter { Self.boostLevel($0.boost) == level }.map {
+                CustomVocabularyTerm(text: $0.word, aliases: $0.heardAs.isEmpty ? nil : $0.heardAs)
+            }
+            guard !terms.isEmpty else { continue }
+            sessions.append(try await VocabularyBoostingSession(vocabulary: CustomVocabularyContext(terms: terms), ctcModels: ctc,
+                                                                thresholds: Self.thresholds(for: level)))
+        }
+        return Boosting(address: address, words: sessions, roster: roster)
+    }
+
+    /// What a decode is primed with.
+    struct Boosting {
+        /// The roster, rescored over the opening window and applied only to the opening address.
+        let address: VocabularyBoostingSession?
+        /// The custom words, rescored over the whole phrase.
+        let words: [VocabularyBoostingSession]
+        let roster: [String]
+        /// The same priming for a phrase that cannot carry an address: a later phrase, or dictation.
+        var withoutAddress: Boosting? { words.isEmpty ? nil : Boosting(address: nil, words: words, roster: roster) }
+    }
+
+    static let boostLevels = ["strong", "normal", "gentle"]
+    static func boostLevel(_ boost: String) -> String { boostLevels.contains(boost) ? boost : "normal" }
+
+    /// Dictation-safe thresholds for each boost. FluidAudio's defaults (cbw 4.5, similarity about 0.5)
+    /// favor recall; here a custom word never wins on bias alone above Strong's small margin, and its
+    /// spelling must stay close to the heard words or a heard-as form. Normal is FluidAudio's own
+    /// dictation setting (cbw 0, similarity 0.7, #967).
+    static func thresholds(for boost: String) -> VocabularyBoostingSession.Thresholds {
+        switch boostLevel(boost) {
+        case "gentle": return .init(cbw: -1, minSimilarity: 0.8)
+        case "strong": return .init(cbw: 1, minSimilarity: 0.6)
+        default: return .init(cbw: 0, minSimilarity: 0.7)
+        }
+    }
+
+    /// Word-aligned token windows no longer than the model's window, so a phrase of any length is
+    /// rescored in full. A window always starts on a word's first token and holds at least one word.
+    static func rescoreWindows(_ tokens: [TokenTiming], maxSeconds: Double = ASRConstants.maxDurationSeconds) -> [Range<Int>] {
+        var windows: [Range<Int>] = []
+        var start = tokens.firstIndex { isWordBoundary($0.token) } ?? tokens.endIndex
+        while start < tokens.endIndex {
+            let origin = tokens[start].startTime
+            var end = start + 1
+            var cut: Int?
+            while end < tokens.endIndex {
+                if isWordBoundary(tokens[end].token) { cut = end }
+                if tokens[end].endTime - origin > maxSeconds { break }
+                end += 1
+            }
+            if end == tokens.endIndex { cut = end }
+            // A single word longer than the window is its own window, rescored with what fits; the
+            // next window starts at the following word, so later words keep their own audio.
+            let stop = cut ?? (tokens[end...].firstIndex { isWordBoundary($0.token) } ?? tokens.endIndex)
+            windows.append(start..<stop)
+            start = stop
+        }
+        return windows
+    }
+
+    /// One custom word the rescorer proposes for `range`, which it heard as `original`.
+    struct WordReplacement { let range: Range<Int>; let original: String; let word: String }
+
+    /// "cancel" and the focus verbs, as `VOICE_CUSTOM_WORD_GUARDS` derives them in `src/shared/voice-custom-words.ts`.
+    /// Built from the same verb constants the focus check reads, which `test/voice-custom-words.test.ts`
+    /// pins to `src/shared/voice-focus-verbs.ts`.
+    static let guardWords: Set<String> = Set(["cancel", focusVerb]).union(switchVerbs)
+    static func core<S: StringProtocol>(_ word: S) -> String {
+        word.trimmingCharacters(in: CharacterSet.alphanumerics.inverted).replacingOccurrences(of: "’", with: "'").lowercased()
+    }
+
+    /// Writes the custom words the rescorer proposed into the transcript, under the same guards the
+    /// daemon keeps: never over Cancel or a focus verb, the separator word or a roster name, never
+    /// inside the opening address, and only where the proposal names the words it replaces. The
+    /// word keeps its own spelling, and the heard words' outer punctuation.
+    static func applyCustomWords(_ proposals: [WordReplacement], roster: [String], separator: String?,
+                                 protecting protected: Range<Int>?, text: inout String, words: inout [TimedWord]) {
+        guard !proposals.isEmpty,
+              text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") == words.map(\.text).joined(separator: " ")
+        else { return }
+        let names = Set(roster.flatMap { $0.split(whereSeparator: { $0.isWhitespace }).map { core($0) } })
+        let blocked = guardWords.union(names).union(separator.map { [core($0)] } ?? [])
+        var accepted: [WordReplacement] = []
+        for proposal in proposals {
+            let range = proposal.range
+            guard !range.isEmpty, range.upperBound <= words.count,
+                  !(protected.map { $0.overlaps(range) } ?? false),
+                  !accepted.contains(where: { $0.range.overlaps(range) }),
+                  !range.contains(where: { blocked.contains(core(words[$0].text)) }) else { continue }
+            let heard = words[range].map { core($0.text) }.joined(separator: " ")
+            let original = proposal.original.split(whereSeparator: { $0.isWhitespace }).map { core($0) }.joined(separator: " ")
+            let target = proposal.word.split(whereSeparator: { $0.isWhitespace }).map { core($0) }.joined(separator: " ")
+            guard heard == original, heard != target else { continue }
+            accepted.append(proposal)
+        }
+        guard !accepted.isEmpty else { return }
+        for proposal in accepted.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
+            let range = proposal.range
+            let first = words[range.lowerBound].text, last = words[range.upperBound - 1].text
+            let lead = String(first.prefix { !$0.isLetter && !$0.isNumber })
+            let trail = String(last.reversed().prefix { !$0.isLetter && !$0.isNumber && !"+#".contains($0) }.reversed())
+            var spelling = proposal.word.split(separator: " ").map(String.init)
+            // A word with any capital is written as spelled; an all-lowercase one takes a capital only
+            // where the heard word had one, as `withHeardCase` does in src/shared/voice-custom-words.ts.
+            if proposal.word == proposal.word.lowercased(), let heardFirst = first.first(where: { $0.isLetter || $0.isNumber }),
+               heardFirst.isUppercase, let wordFirst = spelling[0].first {
+                spelling[0] = wordFirst.uppercased() + spelling[0].dropFirst()
+            }
+            spelling[0] = lead + spelling[0]
+            spelling[spelling.count - 1] += trail
+            var startMs = words[range.lowerBound].startMs
+            let endMs = words[range.upperBound - 1].endMs
+            let step = (endMs - startMs) / Double(spelling.count)
+            let replaced = spelling.enumerated().map { index, part in
+                let next = index == spelling.count - 1 ? endMs : min(endMs, startMs + step)
+                defer { startMs = next }
+                return TimedWord(text: part, startMs: startMs, endMs: next)
+            }
+            words.replaceSubrange(range, with: replaced)
+        }
+        text = words.map(\.text).joined(separator: " ")
+    }
+
+    /// Rescores every window of the phrase with each custom-word session and collects the proposals,
+    /// their word ranges counted over the whole phrase.
+    func customWordProposals(_ boosting: Boosting, tokens: [TokenTiming], samples: [Float]) async -> [WordReplacement] {
+        var proposals: [WordReplacement] = []
+        let windows = Self.rescoreWindows(tokens)
+        for session in boosting.words {
+            for window in windows {
+                let origin = tokens[window.lowerBound].startTime
+                let firstSample = min(samples.count, max(0, Int(origin * Double(ASRConstants.sampleRate))))
+                let shift = Double(firstSample) / Double(ASRConstants.sampleRate)
+                let local = tokens[window].map {
+                    TokenTiming(token: $0.token, tokenId: $0.tokenId, startTime: max(0, $0.startTime - shift),
+                                endTime: max(0, $0.endTime - shift), confidence: $0.confidence)
+                }
+                let audio = Array(samples[firstSample..<min(samples.count, firstSample + ASRConstants.maxModelSamples)])
+                let offset = buildWordTimings(from: Array(tokens[..<window.lowerBound])).count
+                let text = buildWordTimings(from: local).map(\.word).joined(separator: " ")
+                guard let output = await session.rescore(text: text, tokenTimings: local, audioSamples: audio) else { continue }
+                for replacement in output.replacements where replacement.shouldReplace {
+                    guard let range = replacement.wordRange, let word = replacement.replacementWord else { continue }
+                    proposals.append(WordReplacement(range: (range.lowerBound + offset)..<(range.upperBound + offset),
+                                                     original: replacement.originalWord, word: word))
+                }
+            }
+        }
+        return proposals
     }
 
     /// The spoken word without attached sentence and clause marks, compared the way the daemon
@@ -87,7 +241,7 @@ struct Recognizer {
         word.trimmingCharacters(in: separatorBoundary).replacingOccurrences(of: "’", with: "'").lowercased()
     }
 
-    /// The focus command's verbs, as `src/shared/voice-commands.ts` spells them: "focus" on its own,
+    /// The focus command's verbs, as `src/shared/voice-focus-verbs.ts` spells them: "focus" on its own,
     /// and "switch" or "swap" when one of the forms of "to" follows.
     static let focusVerb = "focus"
     static let switchVerbs: Set<String> = ["switch", "swap"]
@@ -169,26 +323,34 @@ struct Recognizer {
         words.replaceSubrange(range, with: corrected)
     }
 
-    func transcribe(_ segment: Segment, boosting: VocabularyBoostingSession?, separator: String? = nil,
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String? = nil,
                     onAddressSuggestion: ((String, Range<Int>) -> Void)? = nil) async throws -> Utterance? {
         var decoder = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
         let result = try await asr.transcribe(segment.samples, decoderState: &decoder)
         try Task.checkCancellation()
         let tokens = result.tokenTimings ?? []
-        // Only the opening address is eligible for vocabulary correction.
+        // Only the opening address is eligible for roster correction.
         // Bound the CTC pass independently of the length of the message.
         let addressSamples = ASRConstants.maxModelSamples
-        let boosted = await boosting?.rescore(text: result.text, tokenTimings: tokens.filter { $0.endTime <= ASRConstants.maxDurationSeconds },
-                                              audioSamples: Array(segment.samples.prefix(addressSamples)))
+        let boosted = await boosting?.address?.rescore(text: result.text,
+                                                       tokenTimings: tokens.filter { $0.endTime <= ASRConstants.maxDurationSeconds },
+                                                       audioSamples: Array(segment.samples.prefix(addressSamples)))
         var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         var words = buildWordTimings(from: tokens).map {
             TimedWord(text: $0.word, startMs: $0.startTime * 1000, endMs: $0.endTime * 1000)
         }
-        if let boosting, let address = boosted?.replacements.first(where: { $0.shouldReplace && $0.wordRange?.lowerBound == 0 }),
-           let range = address.wordRange, let name = address.replacementWord {
+        let address = boosted?.replacements.first(where: { $0.shouldReplace && $0.wordRange?.lowerBound == 0 })
+        // Custom words first, over the whole phrase but never inside the address the roster may correct.
+        if let boosting, !boosting.words.isEmpty {
+            let proposals = await customWordProposals(boosting, tokens: tokens, samples: segment.samples)
+            try Task.checkCancellation()
+            Self.applyCustomWords(proposals, roster: boosting.roster, separator: separator, protecting: address?.wordRange,
+                                  text: &text, words: &words)
+        }
+        if let boosting, let address, let range = address.wordRange, let name = address.replacementWord {
             onAddressSuggestion?(name, range)
-            Self.applyAddressCorrection(name, in: range, roster: boosting.vocabulary.terms.map(\.text), separator: separator,
+            Self.applyAddressCorrection(name, in: range, roster: boosting.roster, separator: separator,
                                         text: &text, words: &words)
         }
         return Utterance(text: text, words: words, capturedAt: segment.capturedAt)
@@ -196,7 +358,7 @@ struct Recognizer {
 }
 
 extension Recognizer: SegmentTranscriber {
-    func transcribe(_ segment: Segment, boosting: VocabularyBoostingSession?, separator: String?) async throws -> Utterance? {
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?) async throws -> Utterance? {
         try await transcribe(segment, boosting: boosting, separator: separator, onAddressSuggestion: nil)
     }
 }

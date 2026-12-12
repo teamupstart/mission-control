@@ -1,5 +1,13 @@
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
-import { useCallback, useContext, useEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState, type Ref } from "react";
+import {
+  dropsOperatorHandoffHold,
+  INTENT_MISMATCH_KEEP_LABEL,
+  INTENT_PROPOSAL_ACCEPT,
+  INTENT_PROPOSAL_DECISION,
+  INTENT_PROPOSAL_KEEP,
+  type IntentProposalDetails,
+} from "@shared/intent.ts";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -373,6 +381,19 @@ export function ReviewCard({
     </Tooltip>
   );
 
+  // An intent card has its own form: a box the operator edits, and Accept or Keep current intent.
+  if (review.intentProposal) {
+    return (
+      <IntentProposalCard
+        review={review}
+        details={review.intentProposal}
+        titleRef={titleRef}
+        checkoutPaths={checkoutPaths}
+        onOpenPath={onOpenPath}
+      />
+    );
+  }
+
   return (
     <section className={`review review-${review.kind}`} data-dialog-action-scope data-voice-kind={voicePlan ? "plan" : undefined} data-voice-id={voicePlan ? review.id : undefined} data-voice-session={review.sessionId} data-voice-question={drawnQuestion ? review.id : undefined} tabIndex={drawnQuestion ? -1 : undefined}>
       <div className="review-head">
@@ -567,7 +588,9 @@ export function ReviewCard({
           </Tooltip>
         </div>
       )}
-      {voiceQuestion && !pendingAnswer && <QuestionVoiceHint name={speaker} decision={decisions?.[0]} unnamed={cardFill} />}
+      {/* A practice agent's question takes the option alone even without the preview, as the router does. */}
+      {voiceQuestion && !pendingAnswer && <QuestionVoiceHint name={speaker} decision={decisions?.[0]}
+        unnamed={cardFill || !!speaker?.practice} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
       {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">
@@ -615,4 +638,222 @@ function QuestionStatus({
 
 function AmendmentField({ label, value }: { label: string; value: string }) {
   return <div><dt>{label}</dt><dd>{value}</dd></div>;
+}
+
+/**
+ * An intent card (docs/plans/editable-intent, phase 2): what caused it, the current intent
+ * read-only, and the proposed intent in a box the operator edits. **Accept** applies whatever is in
+ * the box; **Keep current intent** declines. The box and the stop-asking checkbox live in the
+ * review draft, so they survive a close or a reload. The click is armed for the desktop app in the
+ * handler itself, so the answer is logged `desktop` there and `browser` elsewhere.
+ *
+ * Every free-text section is Markdown written by a person or a model, so each renders through
+ * `QuestionBody`, the input review's own renderer: its headings, lists and code arrive as such,
+ * raw HTML in them stays inert text, and a checkout path still opens Files. The box holds the
+ * Markdown source the operator edits; **Preview** shows it rendered the same way.
+ */
+function IntentProposalCard({
+  review,
+  details,
+  titleRef,
+  checkoutPaths,
+  onOpenPath,
+}: {
+  review: ReviewItem;
+  details: IntentProposalDetails;
+  titleRef?: Ref<HTMLHeadingElement>;
+  checkoutPaths: ReadonlySet<string> | null;
+  onOpenPath?: OpenCheckoutPath;
+}): React.JSX.Element {
+  const [draft, updateDraft] = useReviewDraft(review.id);
+  const text = draft.intentText ?? details.proposed;
+  const stopAsking = draft.stopAskingIntent === true;
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const boxId = useId();
+  const liftsHold = dropsOperatorHandoffHold(details.currentIntent, text);
+  const trigger = details.source === "session" ? "The session's reason" : details.source === "foreman" ? "Foreman's reason" : "Your message";
+  // Foreman's mismatch card (phase 4): its gaps sit above the two intents, and Keep also sends them.
+  const foreman = details.source === "foreman";
+  const keepLabel = foreman ? INTENT_MISMATCH_KEEP_LABEL : "Keep current intent";
+
+  async function answer(choice: typeof INTENT_PROPOSAL_ACCEPT | typeof INTENT_PROPOSAL_KEEP): Promise<void> {
+    const requestId = crypto.randomUUID();
+    const clicked = authorizeSessionControl({ sessionId: review.sessionId, requestId, enabled: true, intentClick: true });
+    setBusy(true);
+    setErr(null);
+    const accept = choice === INTENT_PROPOSAL_ACCEPT;
+    const r = await api.resolveReview(
+      review.id,
+      "answer",
+      accept ? "Accept" : keepLabel,
+      [{ decisionId: INTENT_PROPOSAL_DECISION, selected: [choice], other: null }],
+      false,
+      undefined,
+      undefined,
+      undefined,
+      {
+        ...(accept ? { intentText: text.trim() } : {}),
+        ...(stopAsking && details.canStopAsking ? { stopAskingIntent: true } : {}),
+        ...(clicked ? { intentClick: requestId } : {}),
+      },
+    );
+    setBusy(false);
+    if (!r.ok) {
+      // No status means no answer came back (a timeout or a dropped connection), so the answer may
+      // have been recorded: the card closes on its own if it was. The draft stays for a retry.
+      setErr(r.status === undefined
+        ? `No answer came back (${(r.error ?? "no response").replace(/[.\s]+$/, "")}), so it may or may not have been recorded. If this card is still open, answer again.`
+        : r.error ?? "failed");
+      return;
+    }
+    clearReviewDraft(review.id);
+  }
+
+  return (
+    <section className="review review-input review-intent" data-dialog-action-scope>
+      <div className="review-head">
+        <span className="kind-tag kind-input">intent</span>
+        <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{review.title}</h3>
+      </div>
+      <div className="review-content intent-card">
+        {details.instruction && (
+          <div className="intent-card-field" role="group" aria-label={trigger}>
+            <span className="intent-card-label">{trigger}</span>
+            <QuestionBody className="intent-card-text intent-card-quote" text={details.instruction}
+              paths={checkoutPaths} onOpenPath={onOpenPath} />
+          </div>
+        )}
+        {foreman && (
+          <div className="intent-card-field" role="group" aria-label="Gaps Foreman found">
+            <span className="intent-card-label">Gaps Foreman found</span>
+            {details.gaps && details.gaps.length > 0
+              ? (
+                <ol className="intent-card-gaps">
+                  {details.gaps.map((gap, i) => (
+                    <li key={i}>
+                      <QuestionBody className="intent-card-gap" text={gap} paths={checkoutPaths} onOpenPath={onOpenPath} />
+                    </li>
+                  ))}
+                </ol>
+              )
+              : <p className="detail-empty">Foreman reported no specific gaps.</p>}
+          </div>
+        )}
+        <div className="intent-card-field" role="group" aria-label="Current intent">
+          <span className="intent-card-label">Current intent (version {details.objectiveVersion})</span>
+          {details.currentIntent
+            ? <QuestionBody className="intent-card-text intent-card-current" text={details.currentIntent}
+              paths={checkoutPaths} onOpenPath={onOpenPath} />
+            : <div className="intent-card-text intent-card-current"><p className="detail-empty">No intent yet.</p></div>}
+        </div>
+        <div className="intent-card-field">
+          <div className="intent-card-label-row">
+            {previewing
+              ? <span className="intent-card-label">Proposed intent</span>
+              : <label className="intent-card-label" htmlFor={boxId}>Proposed intent</label>}
+            <Tooltip label={previewing ? "Edit the text in the box again" : "Show the text in the box as it will read"}>
+              <button type="button" className="btn btn-ghost intent-card-mode" onClick={() => setPreviewing((on) => !on)}>
+                {previewing ? "Edit" : "Preview"}
+              </button>
+            </Tooltip>
+          </div>
+          {previewing ? (
+            <div role="group" aria-label="Proposed intent preview">
+              {text.trim()
+                ? <QuestionBody className="intent-card-text intent-card-preview" text={text}
+                  paths={checkoutPaths} onOpenPath={onOpenPath} />
+                : <div className="intent-card-text intent-card-preview"><p className="detail-empty">The box is empty.</p></div>}
+            </div>
+          ) : (
+            <textarea
+              id={boxId}
+              className="intent-editor-text"
+              value={text}
+              rows={8}
+              disabled={busy}
+              onChange={(e) => {
+                const next = e.target.value;
+                updateDraft((d) => ({ ...d, intentText: next }));
+              }}
+            />
+          )}
+          {details.alternatives.length > 0 && (
+            <div className="intent-card-alternatives">
+              <span className="intent-meta">Other wordings:</span>
+              {details.alternatives.map((alternative, index) => (
+                <Tooltip key={index} label={`Put this wording, from ${alternative.source === "session" ? "the session" : alternative.source}, in the box`}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={busy}
+                    onClick={() => updateDraft((d) => ({ ...d, intentText: alternative.text }))}
+                  >
+                    Use wording {index + 2}
+                  </button>
+                </Tooltip>
+              ))}
+              {draft.intentText !== undefined && draft.intentText !== details.proposed && (
+                <Tooltip label="Put the card's first proposed wording back in the box">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={busy}
+                    onClick={() => updateDraft((d) => ({ ...d, intentText: details.proposed }))}
+                  >
+                    Use wording 1
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          )}
+          {liftsHold && (
+            <p className="intent-warning" role="status">
+              This text drops the line &quot;Automatic handoff: operator only&quot;. Accepting it lifts
+              the hold, so the session can hand off without you.
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="review-actions intent-card-actions">
+        {details.canStopAsking && (
+          <label className="decisions-standing-approval">
+            <Tooltip label="Apply later intent changes for this task without asking; Foreman's mismatch cards still ask. Turn it off in the Intent tab">
+              <input
+                type="checkbox"
+                checked={stopAsking}
+                disabled={busy}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  updateDraft((d) => ({ ...d, stopAskingIntent: next }));
+                }}
+              />
+            </Tooltip>
+            <span>Stop asking about intent changes for this task</span>
+          </label>
+        )}
+        <span className="actions-spacer" />
+        <Tooltip label={foreman
+          ? "Leave the intent as it is and send the session these gaps once; Foreman will not ask again about this intent"
+          : "Leave the intent as it is; the message is recorded as steering"}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void answer(INTENT_PROPOSAL_KEEP)}>
+            {keepLabel}
+          </button>
+        </Tooltip>
+        <Tooltip label={text.trim() ? "Make the text in the box the session's intent" : "Write the intent first"}>
+          <button
+            type="button"
+            className="btn btn-send"
+            data-dialog-default
+            disabled={busy || !text.trim()}
+            onClick={() => void answer(INTENT_PROPOSAL_ACCEPT)}
+          >
+            Accept
+          </button>
+        </Tooltip>
+      </div>
+      {err && <p className="review-err" role="alert">{err}</p>}
+    </section>
+  );
 }

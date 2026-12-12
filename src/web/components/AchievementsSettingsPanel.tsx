@@ -31,7 +31,7 @@ export function AchievementsSettingsPanel({
   return (
     <section className="settings-section achievements-settings" aria-label="Achievements">
       <p className="settings-hint settings-blurb">
-        Goals to reach by using Mission Control, and your level from 0 to 4. Achievement data stays
+        Goals to reach by using Mission Control, and your level from 0 to 5. Achievement data stays
         on this machine and is never sent through telemetry. Agents are never told about
         achievements.
       </p>

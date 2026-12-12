@@ -1,6 +1,6 @@
 import { parseReviewEnvelope } from "@shared/review-message-envelope.ts";
 import { parseRequestLine } from "@shared/voice-direct-answers.ts";
-import { VOICE_PRACTICE_INTENT_PREFIX, type VoicePracticeRole } from "@shared/voice-practice.ts";
+import { practiceAnsweredText, VOICE_PRACTICE_INTENT_PREFIX, type VoicePracticeRole } from "@shared/voice-practice.ts";
 
 /**
  * What the voice practice agent says, kept apart from the protocol runner (`agent.ts`) so a
@@ -78,8 +78,8 @@ export function replyTo(words: string): { written: string; takeaway: string } {
 /** The question the agent files when asked, through the real `request_input` tool. */
 export const PRACTICE_QUESTION = {
   question: "Which colour should the practice button be?",
-  context: "This is a practice question from the voice practice agent. Answer it by voice: " +
-    "say the agent's name, then \"option B\". Nothing changes when you answer.",
+  context: "This is a practice question from the voice practice agent. With this question selected, " +
+    "say \"option B\", or choose Blue below and submit. Nothing changes when you answer.",
   options: [
     { label: "Red", detail: "Option A. Warm, and easy to spot." },
     { label: "Blue", detail: "Option B. Calm, and the one the practice asks you to say.", recommended: true },
@@ -92,8 +92,11 @@ export function answeredReply(answer: string): string {
   const lead = answer.lastIndexOf("Answered:");
   const selection = lead >= 0 ? answer.slice(lead) : answer;
   const picked = /\bblue\b/iu.test(selection) ? "Blue" : /\bred\b/iu.test(selection) ? "Red" : null;
-  return picked ? `Thanks, you picked ${picked}.` : "Thanks, I got your answer.";
+  return practiceAnsweredText(picked);
 }
+
+/** What the agent says once its question is filed and waits in the inbox. */
+export const PRACTICE_QUESTION_FILED = "I asked you a question. It's open in your inbox: say \"option B\", or choose Blue and submit.";
 
 /** The receipt line a `spoken_reply` result asks to be appended, if it asks for one. */
 export function receiptLine(toolText: string): string | null {

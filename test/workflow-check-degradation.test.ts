@@ -19,7 +19,7 @@ const home = realpathSync(tempDir("mission-check-degrade-"));
 process.env.HARNESS_HOME = home;
 
 const { openDb } = await import("../src/server/db.ts");
-const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, directoryIdentity, removeEntryAnchored, withRegistrationLock } =
+const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, directoryIdentity, isRecordedFile, removeEntryAnchored, withRegistrationLock } =
   await import("../src/server/workflows/check-lease.ts");
 const { CheckRuntime } = await import("../src/server/workflows/check-runtime.ts");
 const { provisionWorktree, verifyPinnedBase } =
@@ -879,12 +879,13 @@ for (const remnant of ["files Git checked out", "someone else's files"] as const
       // The incident: the killed removal took `.git`, and the checkout's own files remain.
       rmSync(join(path, ".git"));
     } else {
-      // The tree is gone and another directory stands at its path: the same tracked name,
-      // other content and inodes, and no `.git`.
-      rmSync(path, { recursive: true, force: true });
+      // Another directory, without `.git`, stands at its path with the same tracked name; the tree
+      // is deleted only once that directory's files exist, so none can be given its inode numbers.
+      renameSync(path, `${path}-gone`);
       mkdirSync(path);
       writeFileSync(join(path, "file.txt"), "someone else's\n");
       writeFileSync(join(path, "notes.txt"), "also theirs\n");
+      rmSync(`${path}-gone`, { recursive: true, force: true });
     }
     const before = readdirSync(path).sort();
     const contents = readFileSync(join(path, "file.txt"), "utf8");
@@ -917,6 +918,71 @@ for (const remnant of ["files Git checked out", "someone else's files"] as const
     assert.equal(leases.cleanupAttentionForNode(ref.submissionId, ref.nodeId), null);
   });
 }
+
+test("a pre-upgrade remnant whose file was given a checked-out file's freed inode number is not said to hold Git's checkout", async () => {
+  const { repo, head } = mkRepo("git-provider-repair-legacy-reused-inode");
+  let path = "";
+  let compared = false;
+  let keepsBirthTime = true;
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
+    const result = await runCommand(bin, args, options);
+    if (!args.includes("ls-files")) return result;
+    // The filesystem gave the deleted file.txt's inode number to the replacement's file.txt,
+    // which was born after git last recorded the deleted one, when birth times are kept.
+    compared = true;
+    const replacement = lstatSync(join(path, "file.txt"), { bigint: true });
+    keepsBirthTime = replacement.birthtimeNs > 0n;
+    const recordedNs = keepsBirthTime ? replacement.birthtimeNs - 1n : replacement.ctimeNs;
+    return {
+      ...result,
+      stdout: result.stdout
+        .replace(/ctime: \d+:\d+/, `ctime: ${recordedNs / 1_000_000_000n}:${recordedNs % 1_000_000_000n}`)
+        .replace(/dev: \d+(\s+)ino: \d+/, `dev: ${replacement.dev & 0xffffffffn}$1ino: ${replacement.ino & 0xffffffffn}`),
+    };
+  } });
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
+  const ref = attemptRef();
+  path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
+  asPreUpgradeRow(ref.attemptId);
+  rmSync(path, { recursive: true, force: true });
+  mkdirSync(path);
+  writeFileSync(join(path, "file.txt"), "someone else's\n");
+
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) }).reclaimLeaked();
+  assert.ok(compared, "the checkout was never compared");
+  assert.match(
+    leaseRows.get(ref.attemptId)?.attention ?? "",
+    keepsBirthTime
+      ? /none of its files is one Git checked out for this attempt, so it cannot be proven/
+      // Without birth times a reused inode cannot be told apart, so the inode alone decides.
+      : /it holds files Git checked out for this attempt, but the directory itself cannot be proven/,
+  );
+  assert.equal(readFileSync(join(path, "file.txt"), "utf8"), "someone else's\n");
+
+  rmSync(path, { recursive: true, force: true });
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) }).reclaimLeaked();
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
+
+test("a file is the one an index entry recorded only when born by its ctime, or by its inode where birth times are not kept", () => {
+  const recorded = { dev: 16777234n, ino: 629758241n, ctimeNs: 1796306404119112661n };
+  const file = { dev: recorded.dev, ino: recorded.ino, birthtimeNs: recorded.ctimeNs - 5n };
+  assert.equal(isRecordedFile(file, recorded), true);
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: recorded.ctimeNs }, recorded), true, "git stats in the tick it creates");
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: recorded.ctimeNs + 1n }, recorded), false, "a reused inode passed");
+  assert.equal(isRecordedFile({ ...file, ino: recorded.ino + 1n }, recorded), false);
+  assert.equal(isRecordedFile({ ...file, dev: recorded.dev + 1n }, recorded), false);
+  // A filesystem that keeps no birth time reads 0: the inode alone decides, as before.
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: 0n }, recorded), true);
+  assert.equal(isRecordedFile({ ...file, birthtimeNs: 0n, ino: recorded.ino + 1n }, recorded), false);
+  // The index keeps only the low 32 bits of device, inode and ctime seconds.
+  const wide = {
+    dev: recorded.dev + (1n << 32n),
+    ino: recorded.ino + (1n << 32n),
+    birthtimeNs: file.birthtimeNs + (1n << 32n) * 1_000_000_000n,
+  };
+  assert.equal(isRecordedFile(wide, recorded), true);
+});
 
 test("a replacement whose .git names this registration is never handed to git, across a restart", async () => {
   const { repo, head } = mkRepo("git-provider-repair-valid-pointer-retry");

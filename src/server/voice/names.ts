@@ -1,6 +1,6 @@
 import { residentMarkerColor, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
-import { activeReferenceName, heldPracticeCallSign, isReservedCallSign, voicePracticeRole } from "@shared/voice-practice.ts";
+import { activeReferenceName, heldPracticeCallSign, isReservedCallSign, isVoicePracticeTask, voicePracticeRole } from "@shared/voice-practice.ts";
 import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import { canonicalVoiceRoster } from "@shared/voice.ts";
 import {
@@ -177,6 +177,7 @@ export function computeVoiceRoster(inputs: VoiceRosterInputs): VoiceRosterResult
         colorId: null,
         agent: task.agent,
         state,
+        ...(isVoicePracticeTask(task) ? { practice: true as const } : {}),
       },
     });
   }

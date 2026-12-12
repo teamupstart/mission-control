@@ -64,6 +64,7 @@ async function authorProfile(page: Page, daemon: DaemonHandle): Promise<void> {
   const rail = page.getByRole("complementary", { name: "Resident profiles" });
   await rail.getByRole("button", { name: "New" }).click();
   const editor = page.getByRole("region", { name: "New resident profile" });
+  await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
   await editor.getByLabel("Name").fill(PROFILE);
   await editor.getByRole("combobox", { name: "Persona" }).selectOption({ label: `${PERSONA} · built-in` });
   await editor.getByLabel("Default repository").fill(daemon.repo);

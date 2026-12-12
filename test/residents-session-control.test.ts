@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, test } from "node:test";
+import { afterEach, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -821,6 +821,54 @@ test("a recorded grant is restored once per daemon run, however often sessions a
   registry.applyDiscovery([]);
   assert.equal(h.registry.sessionControlEnabled(sessionId), true);
   assert.equal(grantEvents(sessionId), before + 1, "later sweeps neither re-apply nor log it again");
+});
+
+/**
+ * The resident's runtime goes away while this daemon runs, and the ordinary eviction takes the live
+ * grant with it. With Managed session completion on, the episode keeps the task, and so the run,
+ * open while the resident is Recoverable. That is what recovery reopens, and what
+ * `residents-crash-recovery.spec.ts` drives end to end. This harness enrols no episode, so the
+ * eviction settles the task and ends the run, and both are put back as the episode would hold them.
+ */
+function loseRuntime(t: TestContext, h: Harness, run: { id: string; taskId: string }, sessionId: string): void {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  h.registry.applyDriverEvent(sessionId, { kind: "exited", reason: "driver ended", resumable: false });
+  t.mock.timers.tick(30_000);
+  t.mock.timers.reset();
+  assert.equal(h.registry.getSession(sessionId), undefined);
+  assert.equal(h.registry.sessionControlEnabled(sessionId), false);
+  openDb().prepare("UPDATE resident_runs SET ended_at = NULL WHERE id = ?").run(run.id);
+  h.registry.upsertTask({ ...h.registry.getTask(run.taskId)!, status: "running", sessionId });
+}
+
+for (const rewatched of [true, false]) {
+  test(`a session reopened in place after an unexpected exit ${rewatched ? "gets its recorded grant again" : "is not granted without the rewatch"}`, async (t) => {
+    const { run } = await grantedRun();
+    const { h, sessionId } = restart(run);
+    assert.equal(h.registry.sessionControlEnabled(sessionId), true);
+    const before = grantEvents(sessionId);
+    loseRuntime(t, h, run, sessionId);
+
+    // The reopen comes back as the same session and conversation; recovery then rewatches.
+    h.registry.registerSdkSession({ id: sessionId, name: "Triage Bot", agent: "claude", cwd: `/worktrees/${run.taskId}`,
+      agentSessionId: `native-${run.taskId}`, initialState: "idle" });
+    h.registry.upsertTask({ ...h.registry.getTask(run.taskId)!, status: "running", sessionId });
+    if (rewatched) h.residents.rewatchGrantForReopen(run.id);
+    assert.equal(h.registry.sessionControlEnabled(sessionId), rewatched,
+      rewatched ? "decided again on the reopened session's identity" : "a grant is restored once per daemon run unless rewatched");
+    assert.equal(grantEvents(sessionId), before + (rewatched ? 1 : 0));
+    assert.equal(h.asked.length, 0, "a reopen never asks for a new click");
+    assert.equal(residentRunControlRecorded(control(run.id)), true, "the record is kept for the next restart");
+  });
+}
+
+test("rewatching a grant before the reopened session is registered would forget it", async (t) => {
+  // Why recovery rewatches only AFTER the reopen: an absent session reads as gone.
+  const { run } = await grantedRun();
+  const { h, sessionId } = restart(run);
+  loseRuntime(t, h, run, sessionId);
+  h.residents.rewatchGrantForReopen(run.id);
+  assert.equal(residentRunControlRecorded(control(run.id)), false);
 });
 
 test("a consumed click a restart left unapplied is cleared, so a launch replay reads not granted rather than pending", async () => {

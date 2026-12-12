@@ -11,7 +11,7 @@ import type { SpokenName } from "../../src/shared/voice-names.ts";
 const SENTENCE = "Steve, check the build, and Homer, review the PR";
 
 async function stoppedResident(page: Page, daemon: DaemonHandle, name: string) {
-  const created = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+  const created = await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
     identity: { name, description: "Reviews pull requests" }, persona: { personaId: "builtin:code-risk-reviewer" },
   } } });
   expect(created.ok(), await created.text()).toBe(true);

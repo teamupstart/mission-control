@@ -73,9 +73,33 @@ test("a schema 127 database gains the answer level columns, and its deliveries r
             PRAGMA user_version = 127`);
     assert.ok(!columns(d, "operator_request_deliveries").includes("answer_level"));
     upgradeDatabaseToCurrentSchema(d);
-    assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 128);
+    assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 128, "schema 128 added the answer level");
     assert.ok(columns(d, "operator_request_deliveries").includes("answer_level") && columns(d, "pending_turns").includes("answer_level"));
     assert.deepEqual({ ...d.prepare("SELECT answer_policy, answer_level FROM operator_request_deliveries WHERE request_id = 'req-127'").get() as object },
       { answer_policy: "questions", answer_level: null });
+  } finally { d.close(); }
+});
+
+// Schema 129 (`voice-inbox-replies`, Phase 4): a database written at 128 gains the nullable follow-up
+// task and reply request on each Reply. A Reply filed before keeps every field and names neither.
+test("a schema 128 database gains a Reply's follow-up task and reply request, and its Replies keep their fields", () => {
+  const d = new DatabaseSync(join(home, "reply-answers.db"));
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`DROP INDEX idx_voice_replies_follow_up; DROP INDEX idx_voice_replies_reply_request;
+            ALTER TABLE voice_replies DROP COLUMN follow_up_task_id;
+            ALTER TABLE voice_replies DROP COLUMN reply_request_id;
+            INSERT INTO voice_replies (request_id, session_id, state, staged_at, confirmed_at, filed_at, written_text)
+              VALUES ('filed-128', 's-1', 'filed', 5, 6, 7, 'CI passed.');
+            PRAGMA user_version = 128`);
+    assert.ok(!columns(d, "voice_replies").includes("follow_up_task_id"));
+    upgradeDatabaseToCurrentSchema(d);
+    assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 129, "schema 129 added the Reply answer columns");
+    assert.ok(columns(d, "voice_replies").includes("follow_up_task_id") && columns(d, "voice_replies").includes("reply_request_id"));
+    assert.ok(exists(d, "idx_voice_replies_follow_up") && exists(d, "idx_voice_replies_reply_request"));
+    assert.deepEqual({ ...d.prepare("SELECT state, filed_at, written_text, follow_up_task_id, reply_request_id FROM voice_replies").get() as object },
+      { state: "filed", filed_at: 7, written_text: "CI passed.", follow_up_task_id: null, reply_request_id: null });
   } finally { d.close(); }
 });

@@ -26,7 +26,7 @@ export interface AchievementsModelContext {
   flags: FeatureFlagsConfig;
   /** Whether the pipeline integration is offered (`CONDUCTOR_INTEGRATION_ENABLED`). */
   pipelineIntegration: boolean;
-  /** Whether the `voice` preview is on, which picks Call sign's and Speak up's how-to. */
+  /** Whether the `voice` preview is on, which picks the voice achievements' how-to. */
   voice: boolean;
   now: number;
 }
@@ -130,9 +130,9 @@ const GROUP_ORDER: readonly AchievementGroup[] = ["first-time", "discovery", "cr
 export const LADDERS_BLURB = "Counts of real outcomes. Automation counts here. Every tier is its own unlock.";
 
 export const TRACK_CAPTION =
-  "Levels 1 to 4 follow Steve Yegge's levels 5 to 8, the levels about coding agents. A level needs every achievement listed under it.";
+  "Levels 1 to 4 follow Steve Yegge's levels 5 to 8, the levels about coding agents, and level 5 goes beyond them. A level needs every achievement listed under it.";
 
-export const TOP_LEVEL_CAPTION = "The highest level for now; more may come if Yegge's later levels fit.";
+export const TOP_LEVEL_CAPTION = "The highest level for now; more may come in a later release.";
 
 /** How recent a live unlock reads as "Just now" rather than its day. */
 export const JUST_NOW_MS = 10 * 60_000;
@@ -197,8 +197,21 @@ function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-/** One gate of a level, read against what is unlocked and each ladder's value. */
-export function gateModel(key: string, unlocked: ReadonlySet<string>, ladders: Readonly<Record<string, number>>): GateModel {
+/** How to unlock a one-off: its voice-first how-to while the `voice` preview is off, when it has one. */
+export function achievementHow(def: AchievementDef, voice: boolean): string {
+  return !voice && def.howWithoutVoice ? def.howWithoutVoice : def.how;
+}
+
+/**
+ * One gate of a level, read against what is unlocked and each ladder's value. `voice` is whether
+ * the `voice` preview is on, which picks a voice gate's how-to.
+ */
+export function gateModel(
+  key: string,
+  unlocked: ReadonlySet<string>,
+  ladders: Readonly<Record<string, number>>,
+  voice: boolean,
+): GateModel {
   const tier = parseTierKey(key);
   const ladder = tier ? ladderById(tier.ladderId) ?? null : null;
   if (tier && ladder) {
@@ -220,24 +233,29 @@ export function gateModel(key: string, unlocked: ReadonlySet<string>, ladders: R
     label: def?.name ?? key,
     done: unlocked.has(key),
     progress: null,
-    how: def?.how ?? "",
+    how: def ? achievementHow(def, voice) : "",
     achievement: def,
     ladder: null,
   };
 }
 
-/** The five stations, each with its gates, against the current level. */
-export function stationModels(level: number, unlocked: ReadonlySet<string>, ladders: Readonly<Record<string, number>>): StationModel[] {
+/** One station per level, each with its gates, against the current level. */
+export function stationModels(
+  level: number,
+  unlocked: ReadonlySet<string>,
+  ladders: Readonly<Record<string, number>>,
+  voice: boolean,
+): StationModel[] {
   return LEVELS.map((def) => ({
     level: def,
     state: def.level < level ? "done" : def.level === level ? "current" : def.level === level + 1 ? "next" : "future",
-    gates: def.gates.map((key) => gateModel(key, unlocked, ladders)),
+    gates: def.gates.map((key) => gateModel(key, unlocked, ladders, voice)),
   }));
 }
 
 /**
  * How far the track's rail is filled, as a percent between the first and last station: each
- * level earned is a quarter, plus the share of the next level's gates already met, a ladder gate
+ * level earned is an equal share, plus the share of the next level's gates already met, a ladder gate
  * counting its partial progress toward its tier.
  */
 export function railFill(level: number, stations: readonly StationModel[]): number {
@@ -259,11 +277,10 @@ export function achievementsModel(view: AchievementsView, context: AchievementsM
   const groups = GROUP_ORDER.map((id): AchievementGroupModel => {
     const items = available.filter((def) => def.group === id).map((def): AchievementItemModel => {
       const unlock = unlocks.get(def.id) ?? null;
-      const how = !context.voice && def.howWithoutVoice ? def.howWithoutVoice : def.how;
       return {
         def,
         unlock,
-        text: unlock ? def.did : how,
+        text: unlock ? def.did : achievementHow(def, context.voice),
         when: unlockWhen(unlock, view.firstEnabledAt, context.now),
         featureTag: featureTag(def),
       };
@@ -281,7 +298,7 @@ export function achievementsModel(view: AchievementsView, context: AchievementsM
   const tiersEarned = LADDERS.reduce(
     (sum, ladder) => sum + ladder.tiers.filter((threshold) => unlocked.has(unlockKey(ladder.id, threshold))).length, 0);
 
-  const stations = stationModels(view.level, unlocked, view.ladders);
+  const stations = stationModels(view.level, unlocked, view.ladders, context.voice);
   const oneOffsEarned = groups.reduce((sum, group) => sum + group.earned, 0);
   return {
     level: view.level,

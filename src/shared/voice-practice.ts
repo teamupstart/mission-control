@@ -121,6 +121,22 @@ export function isVoicePracticeTask(task: Pick<Task, "labels" | "title" | "inten
   return !!task && task.labels.includes(TOUR_DEMO_LABEL) && voicePracticeRole(task) !== null;
 }
 
+/**
+ * What the practice agent writes once its question is answered, by voice or in the inbox: the
+ * scripted player writes it (`answeredReply`), and the practice page reads it to pass the
+ * question step, whichever way the answer went.
+ */
+export function practiceAnsweredText(picked: string | null): string {
+  return picked ? `Thanks, you picked ${picked}.` : "Thanks, I got your answer.";
+}
+
+const PRACTICE_ANSWERED = /^Thanks, (?:you picked [\p{L}]+|I got your answer)\.$/u;
+
+/** Whether a written reply is the practice agent's thanks for an answer (`practiceAnsweredText`). */
+export function isPracticeAnsweredText(text: string): boolean {
+  return PRACTICE_ANSWERED.test(text.trim());
+}
+
 /** The most a typed practice line may carry: a spoken message's length, not a document's. */
 export const VOICE_PRACTICE_TYPED_MAX = 500;
 

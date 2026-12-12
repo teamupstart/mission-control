@@ -98,7 +98,8 @@ test("Cmd+Enter moves on to the row below, Send reply wraps to the top, and the 
   const pane = inbox.getByRole("region", { name: "Selected item" });
   const rows = list.getByRole("option");
   await expect(rows).toHaveCount(4);
-  const order = (await rows.allInnerTexts()).map((text) => text.split("\n")[0]!.trim());
+  // Each row's item (the question, the report title) is its second line, under the session's name.
+  const order = (await rows.locator(".inbox-split-row-item").allInnerTexts()).map((text) => text.trim());
   const [linter, warnings, firstReport, lastReport] = order as [string, string, string, string];
   expect([linter, warnings]).toEqual(["Which linter should this repo use?", "Should CI fail on warnings?"]);
   const row = (title: string) => list.getByRole("option", { name: new RegExp(title.replace(/[?.]/g, "\\$&")) });

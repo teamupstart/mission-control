@@ -10,6 +10,7 @@ import {
   countsFromTodayLine,
   gatingProgress,
   levelEarned,
+  levelEyebrow,
   levelSentence,
   listJoin,
   ribbonEyebrow,
@@ -156,6 +157,38 @@ test("a summary batch absorbs the live batches pending with it", () => {
   assert.equal(merged.levelReached, 1);
   assert.equal(mergeCelebration([batch({ kind: "back-on", keys: ["first-chat"] })])!.summary!.kind, "back-on");
   assert.equal(mergeCelebration([]), null);
+});
+
+test("Maestro, beyond Yegge's levels, reads as Beyond Yegge 8, never as a Yegge number", () => {
+  assert.equal(levelEyebrow(4), "Level 4 · Yegge level 8");
+  assert.equal(levelEyebrow(5), "Level 5 · Beyond Yegge 8");
+  assert.equal(levelEyebrow(0), "Level 0", "nobody reaches level 0, so it names no Yegge level");
+  assert.equal(
+    levelSentence(5),
+    "You earned Ensembles run · 5, All stations, Spoken messages · 500 and Cross-repository ship: conducting ensembles and residents by voice, across repositories.",
+  );
+  assert.equal(backfillHeadline(7, 5), "You've already earned 7 achievements and reached level 5, Maestro.");
+  // Its voice gate tells a level 4 user what is left when one of the others arrives.
+  assert.equal(
+    gatingProgress("cross-repository-ship", new Set(["ensembles-run:5"]), 4),
+    "That's 2 of 4 for Maestro; All stations and Spoken messages · 500 are still needed.",
+  );
+});
+
+test("a level 4 user whose history meets every Maestro gate sees one summary that names level 5", () => {
+  // The new sources backfill into their own batch; the older sources' live catch-up follows it.
+  const backfill = batch({ kind: "backfill", keys: ["all-stations", "cross-repository-ship", "spoken-messages:500"], levelBefore: 4, levelReached: 5 });
+  const live = batch({ keys: ["first-resident"], levelBefore: 5 });
+  const merged = mergeCelebration([backfill, live])!;
+  assert.equal(merged.kind, "summary");
+  assert.equal(merged.levelBefore, 4);
+  assert.equal(merged.levelReached, 5);
+  assert.deepEqual(merged.summary, { kind: "backfill", keys: ["all-stations", "cross-repository-ship", "spoken-messages:500"] });
+  assert.equal(backfillHeadline(merged.summary!.keys.length, merged.levelReached!), "You've already earned 3 achievements and reached level 5, Maestro.");
+  // Live alone, the same rise is the level-up dialog.
+  const levelUp = mergeCelebration([batch({ keys: ["cross-repository-ship"], levelBefore: 4, levelReached: 5 })])!;
+  assert.equal(levelUp.kind, "level-up");
+  assert.equal(levelUp.levelReached, 5);
 });
 
 const SPEAKING = { mode: "listening", speech: { job: { id: "j", purpose: "reply", state: "speaking", cardId: null } } } as unknown as VoiceState;

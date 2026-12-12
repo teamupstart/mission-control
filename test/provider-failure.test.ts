@@ -4,8 +4,41 @@ import {
   claudeProviderFailure,
   isProviderCapacityMessage,
   isTokenExhaustion,
+  isUsageExhaustion,
   ProviderFailure,
 } from "../src/server/llm/provider-failure.ts";
+
+test("usage exhaustion is the account half of token exhaustion, read from one phrase list", () => {
+  const usage = [
+    "You've hit your usage limit · resets 3pm",
+    "You've hit your limit · resets 3pm",
+    "Claude AI usage limit reached|1760000000",
+    "5-hour limit reached ∙ resets 11pm",
+    "Weekly limit reached",
+    "You're out of extra usage",
+    "Your organization has reached its spend limit",
+    "You exceeded your current quota, please check your plan and billing details.",
+    "insufficient_quota",
+  ];
+  for (const message of usage) {
+    assert.equal(isUsageExhaustion(message), true, message);
+    assert.equal(isTokenExhaustion(message), true, `${message} also fails a one-shot call`);
+    assert.equal(new ProviderFailure(message).kind, "token_exhausted", message);
+  }
+  const context = ["prompt is too long", "This model's maximum context length was exceeded", "prompt_too_long"];
+  for (const message of context) {
+    assert.equal(isTokenExhaustion(message), true, message);
+    assert.equal(isUsageExhaustion(message), false, `${message} is one conversation's problem, not the account's`);
+  }
+  assert.equal(isUsageExhaustion("Usage limit reached", "prompt_too_long"), false, "a context code wins over the wording");
+  assert.equal(isTokenExhaustion("request rejected", "budget_exhausted"), true);
+  assert.equal(isUsageExhaustion("request rejected", "budget_exhausted"), true);
+  // The API's capacity notice names the usage limit only to say it is not the cause.
+  const capacity = "We are temporarily limiting requests (not your usage limit)";
+  assert.equal(isUsageExhaustion(capacity), false);
+  assert.equal(isTokenExhaustion(capacity), false);
+  assert.equal(isProviderCapacityMessage(capacity), true);
+});
 
 test("only explicit token exhaustion bypasses provider backoff", () => {
   assert.equal(new ProviderFailure("rate limit exceeded", "api_error").kind, "retryable");

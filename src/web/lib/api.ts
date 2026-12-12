@@ -1,6 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
-import type { IntentNoticeStatus, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
+import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -1251,6 +1251,61 @@ async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResul
   }
 }
 
+/** What the stop-asking switch answered: the grant as it now stands, or the refusal. */
+export type SetIntentStopAskingResult =
+  | { ok: true; stopAsking: IntentStopAsking }
+  | { ok: false; error: string; status?: number };
+
+async function setIntentStopAsking(
+  taskId: string,
+  body: { enabled: boolean; sessionId: string; intentClick?: string },
+): Promise<SetIntentStopAskingResult> {
+  try {
+    const res = await actionFetch(`/api/tasks/${encodeURIComponent(taskId)}/intent-stop-asking`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; stopAsking?: IntentStopAsking };
+    if (!res.ok || !data.stopAsking) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, stopAsking: data.stopAsking };
+  } catch (err) {
+    // No answer may still have committed: the switch rereads the setting after every attempt.
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return { ok: false, error: `${unanswered.error}, so the setting may or may not have changed` };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What **Apply to this run** answered: the adoption's intent version, or the refusal. */
+export type AdoptRunIntentResult =
+  | { ok: true; objectiveVersion: number }
+  | { ok: false; error: string; status?: number };
+
+/** POST **Apply to this run** (`editable-intent`, phase 3). Its own fetch for `editIntent`'s reason. */
+async function adoptRunIntent(
+  runId: string,
+  body: { expectedObjectiveVersion: number; intentClick?: string },
+): Promise<AdoptRunIntentResult> {
+  try {
+    const res = await actionFetch(`/api/workflow-runs/${encodeURIComponent(runId)}/adopt-intent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; adoption?: { objectiveVersion: number } };
+    if (!res.ok || !data.adoption) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, objectiveVersion: data.adoption.objectiveVersion };
+  } catch (err) {
+    // No answer may still have committed: the Intent tab rereads the runs after every attempt.
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return { ok: false, error: `${unanswered.error}, so the intent may or may not have been applied` };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /**
  * The newest repository list this window has received, with when the daemon's scan behind it
  * started. Null before the first list lands, and again after the indexed directories change:
@@ -1697,7 +1752,7 @@ export async function fetchQueue(
 
 /** The newest turns of a session's conversation, or null on a failed read. */
 export const fetchTranscriptTail = (id: string, signal?: AbortSignal) =>
-  fetchJsonWithSignal<{ messages?: TranscriptMessage[] }>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal);
+  fetchJsonWithSignal<{ messages?: TranscriptMessage[]; truncated?: boolean }>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal);
 
 /**
  * The page of turns immediately before a byte offset - the conversation panel's
@@ -2456,6 +2511,14 @@ export const api = {
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
   /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
   markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
+  replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
+  /**
+   * Start a Reply's follow-up task, or dispatch the one an earlier press created. A failure after
+   * the task was created still names it (`taskId`).
+   */
+  followUpVoiceReply: (id: string, text: string) =>
+    post<ActionResult & { taskId?: string | null }>(`/api/voice/replies/${encodeURIComponent(id)}/follow-up`, { text }),
   /** Speak a Reply's stored spoken version in its recorded voice. Never clears it. */
   playVoiceReply: (id: string) => post<ActionResult & { id?: string; reason?: string }>(`/api/voice/replies/${encodeURIComponent(id)}/play`),
   /** Why Play cannot speak this Reply now, or null when it can. */
@@ -2522,9 +2585,14 @@ export const api = {
     voiceSubmitId?: string,
     workflowDecisionRequestId?: string,
     goalAmendmentClick?: string,
+    /** An intent card's answer: the box's text, the stop-asking checkbox and a desktop click id. */
+    intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
   ) =>
     post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
-      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick }),
+      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent },
+      // An intent card's answer is bounded like the Intent tab's writes, so a stalled request
+      // gives its buttons back instead of leaving them disabled.
+      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : undefined),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -3050,6 +3118,20 @@ export const api = {
     }),
   /** Replace or revert the session's intent, as the operator. Never throws. */
   editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
+  adoptRunIntent: (runId: string, body: { expectedObjectiveVersion: number; intentClick?: string }) =>
+    adoptRunIntent(runId, body),
+  /**
+   * Turn a task's stop-asking grant on or off (`editable-intent`), recorded in `sessionId`'s
+   * History. `intentClick` is a desktop click armed for that session. Never throws.
+   */
+  setIntentStopAsking: (taskId: string, body: { enabled: boolean; sessionId: string; intentClick?: string }) =>
+    setIntentStopAsking(taskId, body),
+  /**
+   * The fleet-wide Intent changes list: the newest changes applied without the operator's click,
+   * other than opening seeds, across every session. Null when `editable-intent` is off or the
+   * read failed.
+   */
+  intentChanges: () => fetchJson<IntentChangesRead>("/api/intent-changes"),
 
   /**
    * The answers this session's human gave, oldest first - the durable half of the

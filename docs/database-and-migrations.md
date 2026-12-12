@@ -32,6 +32,12 @@ recorded during the gap.
 For a run reattached before the boundary was stored, the reader uses the latest
 `binding_reattached` event time. Answers at that timestamp lack proof they followed the move.
 
+`workflow_run_intent_adoptions` (schema 132) is append-only. Each row is a later intent the
+operator applied to a run in progress, numbered within the run. The run reads its newest row
+instead of `workflow_runs.intent_json`, which stays write-once. Only a row's `criteria_json` is
+written later, once, by the first round that compacts it. Rows go with their run. See
+[a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
+
 `reviews.workflow_decision_verified` (schema 107) records whether the desktop verified
 the operator's answer. The daemon writes it with the review resolution. Existing answers
 have no verified attribution under this mechanism.

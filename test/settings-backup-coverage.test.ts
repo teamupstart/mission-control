@@ -269,6 +269,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     inputDevice: "setting",
     decisionProvider: "setting",
     backend: "setting",
+    customWords: "setting",
   });
 });
 

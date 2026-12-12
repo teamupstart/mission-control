@@ -5,6 +5,7 @@ import {
   revertableIntentChange,
   type SessionIntentChange,
   type SessionIntentRead,
+  type SessionIntentRun,
 } from "@shared/intent.ts";
 import { lineDiff } from "@shared/line-diff.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
@@ -27,10 +28,16 @@ import { Tooltip } from "./Tooltip.tsx";
 export function IntentView({
   sessionId,
   refreshStamp,
+  onOpenReview,
+  onOpenRun,
 }: {
   sessionId: string;
-  /** Changes whenever the Goal's version or revisions move, so the tab rereads. */
+  /** Changes whenever the Goal's version or revisions move, a card opens or closes, or a run moves, so the tab rereads. */
   refreshStamp: string;
+  /** Open the review modal on an intent card (the banner's button). */
+  onOpenReview?: (reviewId: string) => void;
+  /** Open a workflow run on the Runs page (a run banner's link). */
+  onOpenRun?: (runId: string) => void;
 }): React.JSX.Element {
   const { read, failed, reload, apply } = useSessionIntent(sessionId, refreshStamp);
 
@@ -59,7 +66,7 @@ export function IntentView({
       </div>
     );
   }
-  return <IntentDocument sessionId={sessionId} read={read} reload={reload} apply={apply} />;
+  return <IntentDocument sessionId={sessionId} read={read} reload={reload} apply={apply} onOpenReview={onOpenReview} onOpenRun={onOpenRun} />;
 }
 
 /** What an open Edit box was started from. */
@@ -134,13 +141,17 @@ function IntentDocument({
   read,
   reload,
   apply,
+  onOpenReview,
+  onOpenRun,
 }: {
   sessionId: string;
   read: SessionIntentRead;
   reload: () => void;
   apply: (goal: SessionGoal, change: SessionIntentChange | null) => void;
+  onOpenReview?: (reviewId: string) => void;
+  onOpenRun?: (runId: string) => void;
 }): React.JSX.Element {
-  const { goal, history, opening, steering } = read;
+  const { goal, history, opening, steering, proposal } = read;
   // The version and text the open Edit box was started from, or null while it is closed. An edit
   // is checked against this version, not the newest read, so a change that lands while the
   // operator types is refused as stale instead of being silently overwritten. `changeId` is the
@@ -222,9 +233,32 @@ function IntentDocument({
 
   const resolving = goal.resolvedPromptRevision < goal.promptRevision;
   const paused = resolving || goal.relationship === "unclear";
+  // An open card is the operator's decision on the waiting instruction, so the card answers it
+  // and the plain accept is not offered beside it (the server refuses it with 409 too).
+  const cardOpen = proposal !== null;
 
   return (
     <div className="intent-view">
+      {proposal && (
+        <div className="intent-proposal-banner" role="status">
+          <span>
+            A proposed change to this intent is waiting for you.{" "}
+            {proposal.source === "session"
+              ? "The session proposed it."
+              : proposal.source === "foreman"
+                ? "Foreman found the work and the intent do not match."
+                : "It came from your last instruction."}{" "}
+            Automatic wrap-up waits until you answer it.
+          </span>
+          {onOpenReview && (
+            <Tooltip label="Open the intent card to accept the proposed intent or keep the current one">
+              <button type="button" className="btn btn-send" onClick={() => onOpenReview(proposal.reviewId)}>
+                Open the intent card
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      )}
       <section className="intent-doc" aria-label="Intent">
         <header className="intent-doc-head">
           <span className="intent-kicker">Intent</span>
@@ -272,7 +306,7 @@ function IntentDocument({
             <Markdown breaks>{goal.objective}</Markdown>
           </div>
         )}
-        {paused && (
+        {paused && !cardOpen && (
           <div className="intent-reconciling">
             <span>
               {resolving
@@ -298,6 +332,26 @@ function IntentDocument({
           </p>
         )}
       </section>
+
+      {(read.runs ?? []).length > 0 && (
+        <IntentRuns
+          sessionId={sessionId}
+          runs={read.runs}
+          objectiveVersion={goal.objectiveVersion}
+          reload={reload}
+          onOpenRun={onOpenRun}
+        />
+      )}
+
+      {read.stopAsking.taskId !== null && (
+        <IntentStopAskingSwitch
+          sessionId={sessionId}
+          taskId={read.stopAsking.taskId}
+          enabled={read.stopAsking.enabled}
+          read={read}
+          reload={reload}
+        />
+      )}
 
       <IntentHistory
         history={history}
@@ -334,6 +388,181 @@ function IntentDocument({
         )}
       </section>
     </div>
+  );
+}
+
+/**
+ * The conversation's live workflow runs and the intent version each reviews (phase 3). A change you
+ * click reaches every run at its next round; one applied without your click leaves the run behind,
+ * and **Apply to this run** adopts it then. The decisions a run's snapshot holds are shown read-only.
+ */
+function IntentRuns({
+  sessionId,
+  runs,
+  objectiveVersion,
+  reload,
+  onOpenRun,
+}: {
+  sessionId: string;
+  runs: SessionIntentRun[];
+  objectiveVersion: number;
+  reload: () => void;
+  onOpenRun?: (runId: string) => void;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function apply(runId: string): Promise<void> {
+    const requestId = crypto.randomUUID();
+    const clicked = authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
+    setBusy(runId);
+    setError(null);
+    const res = await api.adoptRunIntent(runId, {
+      expectedObjectiveVersion: objectiveVersion,
+      ...(clicked ? { intentClick: requestId } : {}),
+    });
+    setBusy(null);
+    reload();
+    if (!res.ok) setError(`The intent was not applied: ${res.error.replace(/[.\s]+$/, "")}.`);
+  }
+  return (
+    <section className="intent-section intent-runs" aria-label="Workflow runs">
+      <h3 className="intent-section-title">Workflow runs</h3>
+      {runs.map((run) => (
+        <div key={run.runId} className={`intent-run-banner${run.behind ? " intent-run-behind" : ""}`} role="status">
+          <div className="intent-run-line">
+            <span className="intent-run-text">
+              {intentRunSentence(run)}
+            </span>
+            {run.canApply && (
+              <Tooltip label="Judge this run's next round against the current intent. Every judge runs again">
+                <button type="button" className="btn btn-send" disabled={busy !== null} onClick={() => void apply(run.runId)}>
+                  {busy === run.runId ? "Applying…" : "Apply to this run"}
+                </button>
+              </Tooltip>
+            )}
+            {onOpenRun && (
+              <Tooltip label="Open this run on the Runs page">
+                <button type="button" className="btn" onClick={() => onOpenRun(run.runId)}>Open run</button>
+              </Tooltip>
+            )}
+          </div>
+          {run.decisions.length > 0 && (
+            <details className="intent-run-decisions">
+              <Tooltip label="Show the decisions this run's intent snapshot holds">
+                <summary>
+                  Decisions on record ({run.decisions.length})
+                </summary>
+              </Tooltip>
+              <ol>
+                {run.decisions.map((decision) => (
+                  <li key={`${decision.source.kind}:${decision.source.id}`}>
+                    <p className="intent-quote">{decision.decision}</p>
+                    {decision.rationale && <span className="intent-meta">{decision.rationale}</span>}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+        </div>
+      ))}
+      {error && (
+        <p className="wf-error intent-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** What one run banner says about the intent its next round is judged against. */
+function intentRunSentence(run: SessionIntentRun): string {
+  const name = run.workflowName;
+  if (run.intentState === "unreadable") {
+    return `${name}'s frozen intent cannot be read, so it is not reviewing the current intent and cannot adopt it. Start a new run.`;
+  }
+  if (!run.frozen) return `${name} was created before intents were frozen. It reads the current intent at each round.`;
+  const reviewing = run.reviewingVersion === null ? "the intent it started with" : `version ${run.reviewingVersion}`;
+  const adopted = run.adoptions > 0 ? ` You applied ${run.adoptions === 1 ? "one later intent" : `${run.adoptions} later intents`} to it.` : "";
+  if (!run.behind) return `${name} reviews ${reviewing}, the current intent.${adopted}`;
+  return `${name} reviews ${reviewing}, behind version ${run.liveVersion}. It keeps reviewing ${reviewing} until you apply the current intent to it.${adopted}`;
+}
+
+/**
+ * The task's stop-asking switch: on, an instruction that replaces the intent applies with no
+ * card, and a session's proposal applies too, each tagged **no click**. Turning it on is the
+ * operator's click (armed like an edit); turning it off needs no click, since it only asks more.
+ */
+function IntentStopAskingSwitch({
+  sessionId,
+  taskId,
+  enabled,
+  read,
+  reload,
+}: {
+  sessionId: string;
+  taskId: string;
+  enabled: boolean;
+  /** The read `enabled` came from: a new one after the write answered is authoritative. */
+  read: SessionIntentRead;
+  reload: () => void;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // What the operator just chose, shown until the reread agrees, so the switch moves on the click
+  // rather than snapping back while the request and the reread are in flight.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  // Set once the write has answered: the next read is the authority even when it disagrees (an
+  // operator elsewhere turned it back), so the choice is dropped rather than shown forever.
+  const awaitingReread = useRef(false);
+  useEffect(() => {
+    if (chosen === enabled) setChosen(null);
+  }, [chosen, enabled]);
+  useEffect(() => {
+    if (!awaitingReread.current) return;
+    awaitingReread.current = false;
+    setChosen(null);
+  }, [read]);
+  const shown = chosen ?? enabled;
+  async function toggle(next: boolean): Promise<void> {
+    const requestId = crypto.randomUUID();
+    const clicked = authorizeSessionControl({ sessionId, requestId, enabled: true, intentClick: true });
+    setBusy(true);
+    setError(null);
+    setChosen(next);
+    const res = await api.setIntentStopAsking(taskId, {
+      enabled: next,
+      sessionId,
+      ...(clicked ? { intentClick: requestId } : {}),
+    });
+    setBusy(false);
+    awaitingReread.current = true;
+    reload();
+    if (!res.ok || res.stopAsking.enabled !== next) setChosen(null);
+    if (!res.ok) {
+      setError(`The setting was not changed: ${res.error.replace(/[.\s]+$/, "")}.`);
+    }
+  }
+  return (
+    <section className="intent-section intent-stop-asking" aria-label="Stop asking">
+      <Tooltip label="When on, a new instruction that replaces the intent applies without a card, and so does a session's proposal">
+        <label className="intent-switch">
+          <input
+            type="checkbox"
+            role="switch"
+            aria-checked={shown}
+            checked={shown}
+            disabled={busy}
+            onChange={(event) => void toggle(event.target.checked)}
+          />
+          <span>Stop asking about intent changes for this task</span>
+        </label>
+      </Tooltip>
+      {error && (
+        <p className="wf-error intent-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -426,7 +655,7 @@ function IntentEditor({
 }
 
 /** Who made a change, in History's words. */
-function actorLabel(change: SessionIntentChange): string {
+export function actorLabel(change: SessionIntentChange): string {
   if (change.actor === "human") return change.surface ? `you, ${change.surface}` : "you";
   if (change.actor === "mctl") return "mctl";
   if (change.actor === "classifier") return "the classifier";
@@ -509,7 +738,8 @@ function IntentHistory({
   );
 }
 
-function IntentDiff({ before, after }: { before: string; after: string }): React.JSX.Element {
+/** The line diff History and the fleet-wide Intent changes list both draw. */
+export function IntentDiff({ before, after }: { before: string; after: string }): React.JSX.Element {
   return (
     <pre className="intent-diff" aria-label="Changes">
       {lineDiff(before, after).map((row, index) => (

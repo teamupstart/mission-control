@@ -75,7 +75,7 @@ test("a resident's card keeps its call sign as the title and adds its profile na
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await enableVoice(daemon);
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: PROFILE, description: "Cuts the weekly release", referenceName: CALL_SIGN },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "violet", label: "CAP" },
@@ -183,7 +183,7 @@ test("Expanding chip opens on keyboard focus, cuts a long profile name off insid
   await enableVoice(daemon);
   const longName = "Release Train Conductor for the Mobile, Desktop and Web Platforms";
   const callSign = "Nightingale";
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: longName, description: "Runs the release train", referenceName: callSign },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "amber", label: "RTC" },
@@ -254,12 +254,12 @@ test("a resident with no call sign, or one whose call sign is its profile name, 
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await enableVoice(daemon);
-  const uncalled = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const uncalled = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Harbor Watch", description: "Watches the harbor" },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "teal", label: "HBW" },
   } });
-  const same = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const same = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Sage", description: "Keeps the notes", referenceName: "sage" },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "rose", label: "SGE" },
@@ -311,7 +311,7 @@ test("the settings preview and the board agree: neither style adds a name while 
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await enableVoice(daemon);
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: PROFILE, description: "Cuts the weekly release", referenceName: CALL_SIGN },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "violet", label: "CAP" },

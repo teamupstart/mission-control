@@ -129,6 +129,12 @@ export interface PendingTurnSubmitResult {
 
 interface PendingTurnDeps {
   unseenReports: (session: Session) => string | null;
+  /**
+   * Text the daemon puts ahead of an operator's own words as the turn is claimed: a loop-off
+   * resident's standing task, restated after a compaction (`ResidentLoop.prefaceHumanTurn`).
+   * The operator's words stay `operatorWords`, so goal capture and the journal record only them.
+   */
+  prefaceTurn: (session: Session, turnId: string) => string | null;
   now: () => number;
   id: () => string;
   inject: typeof injectPrompt;
@@ -339,6 +345,7 @@ export class PendingTurnManager {
   ) {
     this.deps = {
       unseenReports: deps.unseenReports ?? (() => null),
+      prefaceTurn: deps.prefaceTurn ?? (() => null),
       now: deps.now ?? Date.now,
       id: deps.id ?? randomUUID,
       inject: deps.inject ?? injectPrompt,
@@ -1189,13 +1196,18 @@ export class PendingTurnManager {
         unseenReports: this.deps.unseenReports(session),
       }));
       if (!turn) return;
-      if (turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) {
+      const operatorRequest = turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG);
+      if (operatorRequest) {
         turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy, turn.answerLevel) };
       }
+      // A daemon turn or a review answer is never prefaced: a review envelope must stay the turn's
+      // first line. An owed restatement rides on the operator's next message instead.
+      const preface = daemonAuthorOf(turn) || isReviewMessageTurn(turn) ? null : this.deps.prefaceTurn(session, turn.id);
+      if (preface !== null) turn = { ...turn, operatorWords: turn.operatorWords ?? turn.spokenWords ?? turn.text, text: `${preface}\n\n${turn.text}` };
       this.registry.refreshPendingTurns(key);
       try {
         if (next.action === "interrupt") await this.interruptAndWait(session, turn);
-        if (turn.operatorWords !== undefined) {
+        if (operatorRequest) {
           const transcript = this.deps.messagesFor(session);
           const snapshot = transcript?.read.snapshot?.(transcript.path);
           anchorOperatorRequest(turn.id, turn.revision, snapshot?.fileId ?? null, snapshot?.size ?? 0, injectionFingerprint(turn.text));
@@ -2050,6 +2062,7 @@ export class PendingTurnManager {
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,
+      ...(!author && { humanText: turn.operatorWords ?? turn.spokenWords ?? turn.text }),
       ...(turn.spokenWords !== undefined && { spoken: { generation } }),
     });
   }

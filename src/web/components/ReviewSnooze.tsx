@@ -23,7 +23,9 @@ import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { ReviewDeliveryNote, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useAgentName } from "../lib/agent-names.ts";
-import { AgentName, InboxActionButton } from "./AgentName.tsx";
+import { InboxActionButton } from "./AgentName.tsx";
+import { InboxHead } from "./InboxHead.tsx";
+import { useSessionSubject } from "../lib/inbox-subject.ts";
 import type { SnoozedStuckRow } from "@shared/inbox/index.ts";
 import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
@@ -298,16 +300,15 @@ function AnswerNowButton({ busy, onClick }: { busy: boolean; onClick: () => void
 /** One snoozed question in the attention inbox's Snoozed section. */
 export function SnoozedInboxRow({ review, session }: { review: ReviewItem; session: Session }): React.JSX.Element {
   const { busy, err, wake } = useWake(review.id);
-  const name = useAgentName(session);
+  const subject = useSessionSubject(session);
   return (
     <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${review.title}`}>
-      <div className="inbox-head">
-        <AgentDot agent={session.agent} />
-        <AgentName view={name} />
-        <span className="inbox-spacer" />
-        {review.snooze && <SnoozeWhen until={review.snooze.until} />}
-        <AnswerNowButton busy={busy} onClick={wake} />
-      </div>
+      <InboxHead
+        subject={subject}
+        lead={<AgentDot agent={session.agent} />}
+        facts={["Snoozed question", review.snooze && <SnoozeWhen key="when" until={review.snooze.until} />]}
+        actions={<AnswerNowButton busy={busy} onClick={wake} />}
+      />
       <p className="inbox-line inbox-snoozed-question">{review.title}</p>
       {review.snooze && (
         <p className="inbox-line">Meanwhile: {lowerFirst(snoozeMeanwhileLabel(review, review.snooze))}</p>
@@ -334,6 +335,7 @@ export function SnoozedStuckInboxRow({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const name = useAgentName(row.session);
+  const subject = useSessionSubject(row.session);
   const rule = STUCK_RULE_LABELS[row.stall.kind];
   const showNow = onShowNow && (() => {
     setBusy(true);
@@ -345,13 +347,11 @@ export function SnoozedStuckInboxRow({
   });
   return (
     <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} is stuck`}>
-      <div className="inbox-head">
-        <AgentDot agent={row.session.agent} />
-        <AgentName view={name} />
-        <span className="inbox-meta">{rule}</span>
-        <span className="inbox-spacer" />
-        <SnoozeWhen until={row.until} />
-        {showNow && (
+      <InboxHead
+        subject={subject}
+        lead={<AgentDot agent={row.session.agent} />}
+        facts={["Snoozed", rule, <SnoozeWhen key="when" until={row.until} />]}
+        actions={showNow && (
           <InboxActionButton
             action="show-now"
             name={name.name}
@@ -361,7 +361,7 @@ export function SnoozedStuckInboxRow({
             onClick={showNow}
           />
         )}
-      </div>
+      />
       <p className="inbox-line">{row.stall.reason}</p>
       {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
     </section>

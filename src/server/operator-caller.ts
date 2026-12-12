@@ -22,3 +22,12 @@ export function reviewOperatorActor(c: Context): ReviewActor | null {
 export function isIntentOperator(c: Context): boolean {
   return reviewOperatorActor(c) === "human" && c.req.header(OPERATION_ACTOR_HEADER) !== "foreman";
 }
+
+/**
+ * Whether the request is the Foreman worker's own (docs/plans/editable-intent, contract C9): it
+ * labels its operations `foreman` and carries none of an agent's marks. Foreman's mismatch read and
+ * filing accept only this caller.
+ */
+export function isForemanCaller(c: Context): boolean {
+  return reviewOperatorActor(c) === "human" && c.req.header(OPERATION_ACTOR_HEADER) === "foreman";
+}

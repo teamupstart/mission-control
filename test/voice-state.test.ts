@@ -3,6 +3,7 @@ import { fixtureSupervisorEnv, fixtureVoiceSupervisor } from "./helpers/voice-su
 // clock - a hello and a shell report lapsing, a refused protocol version, and capabilities.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 import assert from "node:assert/strict";
 import test, { before, type TestContext } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -96,6 +97,7 @@ test("the config schema holds every contract A field with its default", () => {
     inputDevice: "built-in",
     decisionProvider: null,
     backend: "auto",
+    customWords: [],
   });
   // A stored row from before a field existed gains it with its default.
   assert.equal(VoiceConfigSchema.parse({ muted: true }).cancelWindow.seconds, 4);
@@ -998,6 +1000,38 @@ test("the first-preview hold reaches an Always-on directive only with its flag, 
   assert.equal("firstPreviewVoicedMs" in again, false);
   assert.equal(again.captureRevision, off.captureRevision);
   assert.deepEqual({ ...again, revision: off.revision }, off, "turning it off restores the flag-off directive");
+});
+
+test("custom words reach only a listener that boosts them, with their preview on, as a live edit of the same capture", t => {
+  const speechDirectory = tempDir("custom-words-");
+  t.after(() => rmSync(speechDirectory, { recursive: true, force: true }));
+  const customWords = [{ word: "kubectl", heardAs: ["cube control"], boost: "strong" as const }];
+  const h = harness({ speechDirectory, config: { customWords } });
+  t.after(() => h.store.reset());
+  h.store.acceptHello(listenerId, { ...HELLO, boostsVocabulary: true });
+  const off = h.store.directive();
+  assert.ok(off.capture && off.captureRevision);
+  assert.equal("vocabulary" in off, false, "preview off: the directive is exactly what it was before custom words");
+
+  h.flags.add(VOICE_CUSTOM_WORDS_FLAG);
+  const on = h.store.directive();
+  assert.deepEqual(on.vocabulary, customWords);
+  assert.notEqual(on.revision, off.revision, "the listener's long poll wakes");
+  assert.equal(on.captureRevision, off.captureRevision, "and keeps the open microphone's grant");
+  assert.equal(h.store.directive(), on, "an unchanged list reissues the same directive");
+
+  const edited = [...customWords, { word: "MySQL", heardAs: ["my sequel"], boost: "gentle" as const }];
+  h.setConfig({ customWords: edited });
+  const next = h.store.directive();
+  assert.deepEqual(next.vocabulary, edited);
+  assert.equal(next.captureRevision, off.captureRevision);
+
+  h.setConfig({ customWords: [] });
+  assert.equal("vocabulary" in h.store.directive(), false, "an empty list sends nothing");
+  h.setConfig({ customWords });
+  // A listener whose hello does not say it boosts, like an older one, gets the directive it always got.
+  h.store.acceptHello(listenerId, HELLO);
+  assert.equal("vocabulary" in h.store.directive(), false);
 });
 
 test("a Push-to-talk hold never carries the first-preview hold", t => {

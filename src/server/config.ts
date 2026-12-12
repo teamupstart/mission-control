@@ -181,6 +181,16 @@ export function mcpServerPath(): string {
 }
 
 /**
+ * Copilot's docs index (`dist/copilot/docs-index.json`, C7), written by
+ * `scripts/copilot-knowledge.ts` because `docs/` is not in the packaged app. Resolved here beside
+ * `mcpServerPath()` for the bundling reason that function documents, and overridable
+ * (`MISSION_COPILOT_DOCS_INDEX`) so a test reads a fixture index without a build.
+ */
+export function copilotDocsIndexPath(): string {
+  return envVar("COPILOT_DOCS_INDEX") ?? fileURLToPath(new URL("../../dist/copilot/docs-index.json", import.meta.url));
+}
+
+/**
  * The bundled voice practice agent (`dist/server/voice-practice-agent.mjs`): the scripted
  * player the Agent SDK runtime starts in place of `claude` for a practice task. Here beside
  * `mcpServerPath()` for the same bundling reason, and overridable as it is

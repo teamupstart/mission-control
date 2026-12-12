@@ -147,6 +147,22 @@ test("the two-minute limit, the undelivered part of a split, and the ordering by
   assert.ok(!behind.ok && behind.refusal.rule === "resend-delivered");
 });
 
+test("a part counting down to a recipient who cannot receive it is not in flight: it is resent as not running", () => {
+  const counting = heard("counting", 2000, { parts: [part("check the build", "pending", "Nova")] });
+  const refusal = refused(counting);
+  assert.ok(refusal.rule === "resend-in-flight" && refusal.state === "pending");
+  const lost = resendSource([command, counting], command, START, new Set(["counting"]));
+  assert.ok(lost.ok && lost.source.id === "counting");
+  assert.deepEqual(lost.part, { words: "check the build", recipient: "Nova", outcome: "not-running" });
+  // Only the named entry's countdown is judged lost, and the stored message is not changed.
+  assert.equal(counting.message!.parts[0]!.outcome, "pending");
+  assert.equal(resendSource([command, counting], command, START, new Set(["other"])).ok, false);
+  // The usual rules still apply after it: a lost countdown older than two minutes is too old.
+  const old = heard("old", VOICE_RESEND_MAX_AGE_MS + 1000, { parts: [part("check the build", "pending", "Nova")] });
+  const expired = resendSource([command, old], command, START, new Set(["old"]));
+  assert.ok(!expired.ok && expired.refusal.rule === "resend-expired");
+});
+
 test("every refusal says why, and the provenance line says what became of the words first", () => {
   const source = heard("s", 1000);
   const text = (refusal: ResendRefusal, recipient: string | null = "Luna") => resendRefusalText(refusal, recipient, NOW);
@@ -317,6 +333,41 @@ test("the resend card always counts down, cancel stops it, and every cancel or f
   assert.equal(env.card(retry).state, "not-running");
   assert.equal(env.entry(source).resentBy, undefined);
   assert.equal(env.card(await env.say("send that to Luna")).state, "pending");
+});
+
+test("a resend said while a message to a stopped agent still counts down sends its words, and that card ends as not running", async t => {
+  for (const localHold of [false, true]) {
+    const env = routerWith({ prefixRecovery: true, roster: [agent("Steve"), agent("Luna"), agent("Nova", "not-running")] });
+    t.after(() => env.router.reset());
+    const source = await env.say("Nova, check the build", { localHold });
+    assert.equal(env.card(source).state, "pending", "the 30-second window is still counting down");
+    const command = await env.say("send that to Luna", { localHold });
+    const card = env.card(command);
+    assert.deepEqual([card.state, card.reason, card.parts[0]?.target?.name, card.parts[0]?.text], ["pending", "resend", "Luna", "check the build"]);
+    assert.deepEqual(card.resend && { ...card.resend, heardAt: 0 }, { sourceId: source, heardAt: 0, firstRecipient: "Nova", firstOutcome: "not-running" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    // Nova's card does not wait out its window: it ends now, as delivery would have ended it.
+    assert.deepEqual([env.card(source).state, env.card(source).detail], ["not-running", "Nova isn't running. Nothing was sent. Start a follow-up task."]);
+    assert.deepEqual([env.entry(source).outcome, env.entry(source).message?.parts[0]?.outcome], ["not-running", "not-running"]);
+    assert.deepEqual(env.entry(source).resentBy && { ...env.entry(source).resentBy!, at: 0 }, { id: command, recipient: "Luna", state: "pending", at: 0 });
+    assert.equal(env.delivered.length, 0, "nothing goes out before the resend card’s own countdown");
+    await env.router.sendNow(command);
+    assert.deepEqual(env.delivered.map(([name, text]) => [name, text]), [["Luna", "check the build"]]);
+    assert.equal(env.card(command).state, "queued");
+  }
+});
+
+test("a resend still waits for a countdown that can deliver: to a running agent, or to a hibernated task that wakes for it", async t => {
+  const env = routerWith({ roster: [agent("Steve"), agent("Luna"), agent("Ada", "hibernated")] });
+  t.after(() => env.router.reset());
+  for (const name of ["Steve", "Ada"]) {
+    const source = await env.say(name + ", check the build");
+    const command = await env.say("send that to Luna");
+    assert.equal(env.card(command).detail, `Still on its way. Your last message is counting down to ${name}. Say “cancel” first, then send it again.`, name);
+    assert.equal(env.card(source).state, "pending", name);
+    env.router.cancel(source);
+  }
+  assert.deepEqual(env.delivered, []);
 });
 
 test("a delivered resend is marked, a later recall frees it, and a recipient card cancelled or replaced without a pick frees it", async t => {

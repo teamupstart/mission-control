@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeProjectDir } from "../harness/claude/project-dir.ts";
 import {
-  answeredReply, asksForQuestion, greeting, practiceIdentity, PRACTICE_QUESTION, readPracticeTurn, receiptLine, replyTo,
+  answeredReply, asksForQuestion, greeting, practiceIdentity, PRACTICE_QUESTION, PRACTICE_QUESTION_FILED, readPracticeTurn, receiptLine, replyTo,
 } from "./agent-script.ts";
 
 type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown };
@@ -43,11 +43,13 @@ const transcriptPath = join(transcriptDir, `${SESSION_ID}.jsonl`);
 if (!existsSync(transcriptPath)) writeFileSync(transcriptPath, "");
 
 let record = readFileSync(transcriptPath, "utf8").split("\n").filter(line => line.trim()).length;
-function append(role: "user" | "assistant", content: string | Block[] | unknown[]): void {
+function append(role: "user" | "assistant", content: string | Block[] | unknown[], final = false): void {
   record += 1;
   appendFileSync(transcriptPath, `${JSON.stringify({
     type: role, uuid: `${role}-${record}-${SESSION_ID}`, sessionId: SESSION_ID, timestamp: new Date().toISOString(),
-    message: { role, content, ...(role === "assistant" ? { model: MODEL } : {}) },
+    // `end_turn` marks a turn's written final, as Claude writes it: without it the daemon's reply
+    // reader (`decodeClaudeRecord`) never settles the reply, so its spoken takeaway never plays.
+    message: { role, content, ...(role === "assistant" ? { model: MODEL } : {}), ...(final ? { stop_reason: "end_turn" } : {}) },
   })}\n`);
 }
 
@@ -55,9 +57,10 @@ function emit(frame: unknown): void {
   process.stdout.write(`${JSON.stringify(frame)}\n`);
 }
 
+/** Write the turn's final reply: every `say` ends its turn. */
 function say(text: string): void {
   const content: Block[] = [{ type: "text", text }];
-  append("assistant", content);
+  append("assistant", content, true);
   emit({ type: "assistant", session_id: SESSION_ID, message: { role: "assistant", content } });
 }
 
@@ -187,7 +190,7 @@ async function ask(): Promise<void> {
   }
   append("user", [{ type: "tool_result", tool_use_id: toolId, content: result }]);
   // A receipt means the answer arrives later as a message; anything else carries it now.
-  say(/\bnot answered\b/iu.test(result) ? "I asked you a question. Answer it by voice when you're ready." : answeredReply(result));
+  say(/\bnot answered\b/iu.test(result) ? PRACTICE_QUESTION_FILED : answeredReply(result));
 }
 
 async function play(prompt: string): Promise<void> {

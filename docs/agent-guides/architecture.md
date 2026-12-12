@@ -31,6 +31,17 @@ process exit, including crashes; orderly shutdown closes SQLite before releasing
 file and its metadata remain at the same path across restarts and upgrades and are not a state
 or database migration.
 
+The daemon's commits do not wait on the disk. `src/server/wal-checkpointer.ts` runs the writer at
+`synchronous=NORMAL`, so a commit only appends to the write-ahead log. A worker thread
+(`wal-checkpoint-worker.mjs`) makes PASSIVE checkpoint passes on its own connection and does the
+syncing. The writer's inline auto-checkpoint stays on only to bound the log's size. It is set to 64,000
+pages instead of 1,000, so an ordinary write burst ends long before it. It copies committed pages and writes
+no rows, so the daemon is still the only SQLite writer. A crash or kill of the process loses no
+commit. An OS crash or power loss can roll back commits since the last pass, which follows new
+writes within a second. If the worker cannot start or dies, the writer returns to SQLite's
+defaults and logs `[sqlite] checkpoint worker failed`. Orderly shutdown closes the worker's
+connection before the writer's.
+
 Electron requests shutdown over each owned utility's private message port and holds the shell
 open while Foreman and the daemon drain, bounded by the shared quit deadline. A utility timeout
 or failed message requests termination and awaits its exit; the overall deadline lets Electron

@@ -26,6 +26,7 @@ import { PNG_IMAGE, STATIC_GIF_IMAGE, writeImageDescriptor } from "./helpers/llm
 import { PERSONA_WORKLOAD_PROMPT_CHARS } from "../src/shared/repository-access.ts";
 import { REVIEW_LIMITS } from "../src/shared/review.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { freezeWorkflowRunIntent } from "../src/server/workflows/intent-fingerprint.ts";
 import type { HostSuspendClock } from "../src/server/host-suspend.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
@@ -2998,6 +2999,76 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
     }
   });
 }
+
+test("an intent applied to the run makes every judge run again, and reuse resumes after it", async () => {
+  // Editable intent, phase 3: a pass earned at or before the adoption's round never stands.
+  const id = "judge-passes-adoption";
+  const store = seedSubmission(id, disableGraph());
+  const runId = `run-${id}`;
+  const calls = { claude: 0, codex: 0 };
+  const options = {
+    concurrency: 3,
+    workflowPolicy: () => ({ ...checkPolicy(), skipPassedJudges: true }),
+    resolveExecution: passingExecution,
+    runnerFor: (runner: LlmRunnerId): LlmRunner => ({
+      ...passingRunner(runner),
+      async run() {
+        const count = ++calls[runner as keyof typeof calls];
+        const pass = runner === "claude" || count >= 3;
+        return JSON.stringify(pass
+          ? { verdict: "pass", summary: "Approved", approvalDetails: { reason: "Met", evidence: [] }, confidence: 1 }
+          : { verdict: "fail", summary: "Repair", requestedChanges: [{ basis: "substantive", title: "Fix", rationale: "Not met", evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }], confidence: 1 });
+      },
+    }),
+  };
+  let engine = new WorkflowEngine(store, () => {}, options);
+  try {
+    engine.start();
+    engine.activateSubmission(`submission-${id}`);
+    await waitFor(() => store.getRun(runId)?.status === "waiting_for_session");
+    const earned = store.latestAttemptForNode(`submission-${id}`, "p1")!;
+    assert.equal(earned.runner, "claude");
+    assert.ok(store.priorPassedJudge(runId, "p1", 2), "round 1's pass would stand without an adoption");
+
+    const adopted = store.adoptRunIntent(runId, {
+      intent: freezeWorkflowRunIntent({ ...FIXTURE_RUN_INTENT, rawGoal: "The intent the operator applied" }),
+      changeId: null, actor: "human", surface: "browser",
+    }, 15);
+    assert.equal(adopted.ok, true);
+    if (!adopted.ok) return;
+    assert.equal(adopted.adoption.afterRound, 1);
+    assert.equal(store.priorPassedJudge(runId, "p1", 2), null, "no pass from the round in progress at adoption stands");
+
+    let roundTwoPass = "";
+    for (const round of [2, 3]) {
+      await engine.stop();
+      engine = new WorkflowEngine(store, () => {}, options);
+      const repair = store.createRepairSubmission({
+        id: `submission-${id}-${round}`, runId, round,
+        triggerSource: "manual", triggerKey: `manual:${id}:${round}`,
+        context: {}, evidence: {}, now: 20 + round,
+      });
+      store.updateSubmissionCapture(repair.submission.id, {
+        context: workflowJson(context), evidence: workflowJson(context.evidence),
+        fingerprint: `changed-evidence-${round}`, status: "running",
+      }, 30 + round);
+      engine.start();
+      engine.activateSubmission(repair.submission.id);
+      await waitFor(() => store.getRun(runId)?.status === (round === 3 ? "completed" : "waiting_for_session"));
+      const attempt = store.latestAttemptForNode(repair.submission.id, "p1")!;
+      if (round === 2) {
+        assert.equal(attempt.runner, "claude", "every judge runs again in the round after an adoption");
+        roundTwoPass = attempt.id;
+      } else {
+        assert.equal(attempt.runner, null, "a pass earned after the adoption is reused");
+        assert.deepEqual(attempt.output, { outcome: "pass", reusedPassAttemptId: roundTwoPass });
+      }
+    }
+    assert.deepEqual(calls, { claude: 2, codex: 3 });
+  } finally {
+    await engine.stop();
+  }
+});
 
 for (const cause of ["policy change", "late operator answer"]) {
   test(`a ${cause} rechecks prior passes and the new verdict supersedes them`, async () => {

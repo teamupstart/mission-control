@@ -4706,3 +4706,73 @@ test("a frozen ask too short to be a contract is badged with the classifier's ow
   // shows one phrase and a screen reader gets the sentence explaining it.
   assert.match(html, new RegExp(`role="note" aria-label="${provenance.reason.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`));
 });
+
+/**
+ * Editable intent, phase 3: the Intent pane names the intent version each round was judged against,
+ * says when the run is behind its conversation's intent, offers **Apply to this run** only when the
+ * host can apply it, and lists every intent the operator applied. A run with neither currency nor
+ * adoptions renders exactly as before.
+ */
+const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+/** The run view under the `editable-intent` preview, on or off. */
+const renderIntent = (editableIntent: boolean, detail: WorkflowRunDetail, props: Record<string, unknown> = {}): string =>
+  renderToStaticMarkup(createElement(FeatureFlagsContext.Provider,
+    { value: { enableAll: false, overrides: { "editable-intent": editableIntent } } },
+    createElement(WorkflowRunView, { detail: withWorkflowRecovery(detail), onCancel: async () => {}, pane: "intent", ...props })));
+
+test("the Intent pane shows the version each round was judged against and offers Apply when the run is behind", () => {
+  const base = runningDetail();
+  const first = base.submissions[0]!;
+  const context = first.context as { [key: string]: WorkflowJson };
+  const judged = { ...base, submissions: [{ ...first, context: {
+    ...context, primaryGoal: {
+      ...(context.primaryGoal as { [key: string]: WorkflowJson }),
+      intentSource: { objectiveVersion: 2, promptRevision: 3, resolvedPromptRevision: 3, relationship: "replace" },
+    },
+  } }] } as WorkflowRunDetail;
+  const plain = renderIntent(true, judged);
+  assert.match(plain, /Judged against intent v2/);
+  assert.doesNotMatch(plain, /Intent versions|Apply to this run|Intent adoptions/);
+
+  const behind = {
+    ...judged,
+    run: { ...judged.run, status: "waiting_for_session" },
+    intentCurrency: { reviewingVersion: 2, liveVersion: 3, behind: true, canApply: true },
+    intentAdoptions: [
+      { sequence: 1, objectiveVersion: 2, changeId: 4, actor: "human", surface: "desktop", afterRound: 1, createdAt: 10 },
+      { sequence: 2, objectiveVersion: 2, changeId: null, actor: "mctl", surface: "mctl", afterRound: 2, createdAt: 20 },
+    ],
+  } as WorkflowRunDetail;
+  const read = renderIntent(true, behind);
+  assert.match(read, /aria-label="Intent versions"/);
+  assert.match(read, /Reviews intent v2/);
+  assert.match(read, /role="status"[^>]*>Behind: the intent is now v3/);
+  assert.match(read, /still reviews the earlier version/);
+  assert.doesNotMatch(read, /Apply to this run/, "a read-only host shows the versions without the button");
+  assert.match(read, /Intent adoptions/);
+  assert.match(read, /Intent v2 applied after round 1 by you, in the desktop app/);
+  assert.match(read, /Intent v2 applied after round 2 by mctl/);
+
+  const host = renderIntent(true, behind, { onApplyIntent: async () => {} });
+  assert.match(host, />Apply to this run</);
+  const finished = renderIntent(true, { ...behind, intentCurrency: { ...behind.intentCurrency!, canApply: false } },
+    { onApplyIntent: async () => {} });
+  assert.match(finished, /Behind: the intent is now v3/);
+  assert.doesNotMatch(finished, /Apply to this run/, "a run that cannot take the intent offers no button");
+
+  const current = renderIntent(true, { ...behind, intentCurrency: { reviewingVersion: 3, liveVersion: 3, behind: false, canApply: false } },
+    { onApplyIntent: async () => {} });
+  assert.match(current, /Reviews intent v3/);
+  assert.doesNotMatch(current, /Behind:|Apply to this run/);
+
+  // With the preview off the pane is as it was: no version chip and no Behind state, even when a
+  // stale payload carries currency. Adoptions already written stay listed, because they stay in force.
+  // The run carries its newest adoption, the version the "Reviews intent" chip would fall back to.
+  const adopted = { ...behind, run: { ...behind.run, intentAdoption: { sequence: 2, objectiveVersion: 2, afterRound: 2, createdAt: 20 } } } as WorkflowRunDetail;
+  assert.match(renderIntent(true, { ...adopted, intentCurrency: null }), /Reviews intent v2/);
+  const off = renderIntent(false, adopted, { onApplyIntent: async () => {} });
+  assert.doesNotMatch(off, /Judged against intent|Reviews intent|Behind:|Apply to this run|still reviews the earlier version/);
+  assert.match(off, /Intent v2 applied after round 1/);
+  const offPlain = renderIntent(false, judged);
+  assert.doesNotMatch(offPlain, /Judged against intent|Intent versions/);
+});

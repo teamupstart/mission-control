@@ -53,6 +53,7 @@ import {
   LOOP_STALL_REPORT_HEADROOM_BYTES,
   LOOP_STALL_TEMP_SUFFIX,
   profileAttributable,
+  profileClockOffsetUs,
   stallEndBound,
   StallTracker,
   formatFrame,
@@ -92,6 +93,12 @@ export interface LoopWatchdogWorkerData {
    */
   workerFault?: { kind: "error" | "exit"; afterMs: number };
   /**
+   * Test seam: microseconds added to every `process.hrtime` read, the heartbeat's included, to
+   * stand for a Mac's sleep since boot, which `process.hrtime` counts and V8's profile clock does
+   * not. Never set by the daemon.
+   */
+  hrtimeAheadUs?: number;
+  /**
    * The daemon has an inspector server open (`inspector.url()`), so another debugger can attach,
    * and its explicit pauses would be indistinguishable from the snapshot's. The snapshot is then
    * skipped, and the capture rests on the profile.
@@ -104,9 +111,11 @@ export interface LoopWatchdogWorkerData {
  * profile fails; `snapshot_slow`, where the snapshot answers only after three seconds, as it does
  * when the main thread is inside a long native call; or `resume_fail`, where the snapshot really
  * pauses the main thread and then its `Debugger.resume` fails; or `profile_start_slow`, where
- * `Profiler.start` is sent only after three seconds, as when a long native call delays it.
+ * `Profiler.start` is sent only after three seconds, as when a long native call delays it; or
+ * `clock_offset`, where the profiler clock's offset from `process.hrtime` cannot be measured.
  */
-export type InspectorFault = "session" | "snapshot" | "snapshot_slow" | "profile_stop" | "resume_fail" | "profile_start_slow";
+export type InspectorFault = "session" | "snapshot" | "snapshot_slow" | "profile_stop" | "resume_fail" | "profile_start_slow"
+  | "clock_offset";
 
 const SLOW_SNAPSHOT_FAULT_MS = 3_000;
 
@@ -215,6 +224,56 @@ interface PausedParams {
  */
 export function couldBeRequestedPause(params: { reason?: string; hitBreakpoints?: string[] }): boolean {
   return params.reason === "other" && (params.hitBreakpoints?.length ?? 0) === 0;
+}
+
+const hrNowUs = (): number => Number(process.hrtime.bigint() / 1000n);
+
+/**
+ * How far the profiler's clock runs ahead of `process.hrtime`'s right now, in microseconds, or
+ * `null` when it cannot be measured (see `profileClockOffsetUs` for why the two differ on a Mac
+ * that has slept). It starts and stops a profile on this worker's own isolate, each call between
+ * two `process.hrtime` reads: V8's clock is one per process, so the main isolate's profile reads
+ * the same one. A session connected to its own thread answers inside `post`, so this is
+ * synchronous and each bracket is as tight as its call.
+ */
+export function measureProfileClockOffsetUs(fault: InspectorFault | null = null, readHrUs: () => number = hrNowUs): number | null {
+  if (fault === "clock_offset") return null;
+  const session = new Session();
+  const post = (method: string): unknown => {
+    let answered = false;
+    let failure: Error | null = null;
+    let result: unknown;
+    session.post(method, (error, value) => {
+      answered = true;
+      failure = error;
+      result = value;
+    });
+    if (!answered) throw new Error(`${method} did not answer synchronously`);
+    if (failure) throw failure;
+    return result;
+  };
+  try {
+    session.connect();
+    post("Profiler.enable");
+    const beforeStartUs = readHrUs();
+    post("Profiler.start");
+    const afterStartUs = readHrUs();
+    const beforeStopUs = readHrUs();
+    const { profile } = post("Profiler.stop") as { profile: CpuProfile };
+    const afterStopUs = readHrUs();
+    return profileClockOffsetUs([
+      { profileUs: profile.startTime, hrBeforeUs: beforeStartUs, hrAfterUs: afterStartUs },
+      { profileUs: profile.endTime, hrBeforeUs: beforeStopUs, hrAfterUs: afterStopUs },
+    ]);
+  } catch {
+    return null;
+  } finally {
+    try {
+      session.disconnect();
+    } catch {
+      // Never connected: nothing to release.
+    }
+  }
 }
 
 /** The part of `inspector.Session` the sampler uses, so a test can stand in for the main isolate. */
@@ -442,6 +501,9 @@ class StallEpisode {
   private readonly reportDir: string;
   private readonly retention: { keep: number; maxBytes: number };
   private readonly sampler: MainThreadSampler | null;
+  private readonly inspectorFault: InspectorFault | null;
+  /** `process.hrtime` in microseconds, on the heartbeat's clock. */
+  private readonly hrUs: () => number;
   /** Settles once the profile is running (true) or could not start (false). */
   private readonly profiling: Promise<boolean>;
   private snapshotting: Promise<void> = Promise.resolve();
@@ -449,7 +511,7 @@ class StallEpisode {
   private profileStartedAt = 0;
   /** Whether the heartbeat was still unmoved when `Profiler.start` answered. */
   private profileStartedInStall = false;
-  /** `process.hrtime` (us) when `Profiler.start` answered, to check the profile's clock against. */
+  /** `process.hrtime` (us) when `Profiler.start` answered, to check the measured clock offset against. */
   private profileStartedAtHrUs = 0;
   private profileTimer: ReturnType<typeof setTimeout> | null = null;
   /** Why the newest write of the report failed; null once one succeeds. */
@@ -472,7 +534,10 @@ class StallEpisode {
       blockedMs, capture: capture ? "in_progress" : "rate_limited", profile: null, snapshot: null, error: null,
     };
     this.path = capture ? join(data.reportDir, loopStallReportName(startedAt, data.pid)) : null;
-    this.sampler = capture ? new MainThreadSampler(data.inspectorFault ?? null) : null;
+    this.inspectorFault = data.inspectorFault ?? null;
+    const hrtimeAheadUs = data.hrtimeAheadUs ?? 0;
+    this.hrUs = () => hrNowUs() + hrtimeAheadUs;
+    this.sampler = capture ? new MainThreadSampler(this.inspectorFault) : null;
     this.profiling = this.sampler ? this.begin(this.sampler, blockedMs) : Promise.resolve(false);
     this.write();
   }
@@ -520,7 +585,7 @@ class StallEpisode {
     // the start landed. `end()` lets a fresh snapshot settle that, because the main thread takes
     // the snapshot's pause after the start.
     this.profileStartedInStall = Atomics.load(this.heartbeat, 0) === this.beatAtStart;
-    this.profileStartedAtHrUs = Number(process.hrtime.bigint() / 1000n);
+    this.profileStartedAtHrUs = this.hrUs();
     this.report.profile = {
       path: null, startedAt: new Date(this.profileStartedAt).toISOString(), startLatencyMs, boundedToStall: true, samplesAfterStall: 0,
       durationMs: 0, samples: 0, jsSamples: 0, hottest: [], stale: false,
@@ -608,13 +673,22 @@ class StallEpisode {
    * idle time before it, so this is the end of the continuous busy period the watchdog measured.
    * Work that ran in that period after the call that caused it, before the loop reached its timers,
    * is part of the period and cannot be told apart from it.
+   *
+   * The beat's time is read on `process.hrtime`'s clock and the profile's samples on V8's, which
+   * differ by the machine's sleep since boot on macOS, so the offset between them is measured here,
+   * at stop time, and the beat is moved onto the profile's clock by it.
    */
   private stallEndUs(profile: CpuProfile): { untilUs: number | null; bounded: boolean } {
-    return stallEndBound({
+    const clockOffsetUs = measureProfileClockOffsetUs(this.inspectorFault, this.hrUs);
+    const bound = stallEndBound({
       beatAtStart: this.beatAtStart, readBeatNow: () => Atomics.load(this.heartbeat, 0),
-      profileStartUs: profile.startTime, startedAtHrUs: this.profileStartedAtHrUs,
+      profileStartUs: profile.startTime, startedAtHrUs: this.profileStartedAtHrUs, clockOffsetUs,
       readBeatTimeNs: (slot) => Atomics.load(this.heartbeat, slot),
     });
+    if (!bound.bounded && clockOffsetUs === null) {
+      this.noteError("profile: the profiler clock's offset from process.hrtime could not be measured");
+    }
+    return bound;
   }
 
   /** The heartbeat moved: finish the profile, close the session, write the final report. */

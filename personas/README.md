@@ -11,7 +11,9 @@ they reach the running app by different routes.
 `test-coverage-judge.md`, `test-evidence-auditor.md`, `root-cause-regression-judge.md`,
 `plan-consistency-judge.md`, `phase-dependencies-judge.md`, and `plan-feasibility-judge.md`
 are the built-in review roles. `sidekick.md` is the built-in **Sidekick** Persona, the default role
-of the built-in Sidekick resident (see [residents/README.md](../residents/README.md)). They are
+of the built-in Sidekick resident (see [residents/README.md](../residents/README.md)), and
+`copilot.md` is the **Copilot** Persona, the role of the built-in Copilot system resident (see
+[docs/copilot.md](../docs/copilot.md)). They are
 **compiled into the build**:
 `npm run personas` embeds their exact bytes in `src/server/workflows/builtin-personas.generated.ts`,
 which is the only copy that survives bundling and packaging. Edit the Markdown here and run the

@@ -61,8 +61,7 @@ async function refuseMountedTargets(root: string, targets: readonly string[], mo
   verb: "deleted" | "removed"): Promise<void> {
   if (!targets.length) return;
   const roots = [...new Set([resolve(root), await realpath(root)])];
-  const mounts = (await mountPoints()).flatMap((mount) => mount.startsWith(`${DARWIN_DATA_VOLUME}/`)
-    ? [mount, mount.slice(DARWIN_DATA_VOLUME.length)] : [mount]);
+  const mounts = withDataVolumeAliases(await mountPoints());
   for (const base of roots) {
     for (const target of targets) {
       const absolute = join(base, target);
@@ -72,6 +71,33 @@ async function refuseMountedTargets(root: string, targets: readonly string[], mo
       }
     }
   }
+}
+
+function withDataVolumeAliases(mounts: readonly string[]): string[] {
+  return mounts.flatMap((mount) => mount.startsWith(`${DARWIN_DATA_VOLUME}/`)
+    ? [mount, mount.slice(DARWIN_DATA_VOLUME.length)] : [mount]);
+}
+
+/**
+ * The first mount point at or below `root`, relative to it (`.` for the root itself), or null.
+ * Removing a whole slot (`git worktree remove`, `rm -rf`) crosses mount points, so an unattended
+ * removal asks this first. A root that does not exist holds no mount. Throws when the mount table
+ * cannot be read, so a caller removes nothing it could not check.
+ */
+export async function mountWithin(root: string, mountPoints: () => Promise<string[]> = systemMountPoints): Promise<string | null> {
+  let real: string;
+  try {
+    real = await realpath(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  const mounts = withDataVolumeAliases(await mountPoints());
+  for (const base of new Set([resolve(root), real])) {
+    const mounted = mounts.find((mount) => mount === base || mount.startsWith(`${base}/`));
+    if (mounted) return mounted === base ? "." : mounted.slice(base.length + 1);
+  }
+  return null;
 }
 
 /** The slot root itself must be a real directory, so no path below it resolves somewhere else. */

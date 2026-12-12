@@ -66,8 +66,8 @@ test("a push-to-talk hold with no call sign asks who it is for, or shows a not-s
     await hold(text);
     const notice = page.getByRole("status").filter({ hasText: "Not sent. No recipients are running." });
     await expect(notice).toContainText(text);
-    // The notice keeps the words on screen to copy, so the card is not one Dismiss button.
-    await expect(notice.getByRole("button", { name: /^Dismiss/ })).toHaveCount(0);
+    // The notice only reports a status, so it is one Dismiss button; its words stay selectable.
+    await expect(notice.getByRole("button", { name: "Dismiss: Not sent. No recipients are running." })).toHaveCount(1);
     await captureCard(notice, "unaddressed-hold-not-sent");
 
     await runningAgent(page, daemon, "Steve");

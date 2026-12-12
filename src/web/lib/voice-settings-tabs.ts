@@ -31,6 +31,7 @@ export const VOICE_SETTINGS_TABS = [
       "voice/key-openai",
       "voice/key-jev",
       "voice/roster",
+      "voice/custom-words",
     ],
   },
   {

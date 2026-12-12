@@ -316,7 +316,10 @@ export interface CpuProfile {
   samples?: number[];
   /** Microseconds between consecutive samples; the first is measured from `startTime`. */
   timeDeltas?: number[];
-  /** Microseconds, on the monotonic clock `process.hrtime` reads. */
+  /**
+   * Microseconds, on V8's monotonic clock. That is not `process.hrtime`'s clock on a Mac that has
+   * slept since boot: see `profileClockOffsetUs`.
+   */
   startTime: number;
   endTime: number;
 }
@@ -333,28 +336,75 @@ export function heartbeatTimeSlot(beat: bigint, ringSlots = HEARTBEAT_RING_SLOTS
   return 1 + Number(beat % BigInt(ringSlots));
 }
 
-/** How far the profile's start may sit from `process.hrtime` before their clocks are taken to differ. */
+/**
+ * How far the profile's start, moved onto `process.hrtime`'s clock with the measured offset, may
+ * sit from when `Profiler.start` answered before the reading is not trusted. It allows for the
+ * start's own latency, and refuses an offset that no longer holds - one that changed because the
+ * machine slept while the profile ran.
+ */
 export const CLOCK_AGREEMENT_US = 5_000_000;
 
+/** The widest range the clock offset may still be uncertain over and be used. */
+export const CLOCK_OFFSET_MAX_BRACKET_US = 20_000;
+
+/** A profiler timestamp, and the two `process.hrtime` reads (us) around the call that took it. */
+export interface ClockReading {
+  profileUs: number;
+  hrBeforeUs: number;
+  hrAfterUs: number;
+}
+
 /**
- * Where the stall ended, in the profile's microseconds: when the first heartbeat after it fired.
- * `untilUs: null, bounded: true` while the heartbeat has not moved, since every sample so far is
- * inside the stall. `bounded: false` when the end cannot be placed on the profile's clock - the
- * clocks disagree, or the ring no longer holds the first beat after the stall - and then the
- * profile cannot say which of its samples are the stall's.
+ * How far the profiler's clock runs ahead of `process.hrtime`'s, in microseconds. The two are not
+ * the same clock: on macOS V8 reads `mach_absolute_time`, which stops while the machine sleeps,
+ * and libuv reads `mach_continuous_time`, which does not, so they differ by every second the Mac
+ * has slept since boot. On Linux both read `CLOCK_MONOTONIC` and the offset is about zero.
+ *
+ * Each reading confines the offset to `[profileUs - hrAfterUs, profileUs - hrBeforeUs]`, wherever
+ * inside its call V8 took the timestamp; the offset is the middle of where all of them overlap.
+ * Several readings matter because one call can be slow: measured on macOS and Linux,
+ * `Profiler.start` takes 10-23 ms (it stamps `startTime` as it begins) while `Profiler.stop`
+ * takes 1-2 ms, so the profile's `endTime` narrows what its `startTime` alone could not. `null`
+ * when the readings are unusable: none, not finite, contradictory, or together still wider than
+ * `CLOCK_OFFSET_MAX_BRACKET_US`.
+ */
+export function profileClockOffsetUs(readings: readonly ClockReading[] | null): number | null {
+  if (!readings || readings.length === 0) return null;
+  let low = -Infinity;
+  let high = Infinity;
+  for (const { profileUs, hrBeforeUs, hrAfterUs } of readings) {
+    if (![profileUs, hrBeforeUs, hrAfterUs].every(Number.isFinite) || hrAfterUs < hrBeforeUs) return null;
+    low = Math.max(low, profileUs - hrAfterUs);
+    high = Math.min(high, profileUs - hrBeforeUs);
+  }
+  if (low > high || high - low > CLOCK_OFFSET_MAX_BRACKET_US) return null;
+  return Math.round((low + high) / 2);
+}
+
+/**
+ * Where the stall ended, in the profile's microseconds: when the first heartbeat after it fired,
+ * moved from `process.hrtime`'s clock onto the profile's by `clockOffsetUs` (see
+ * `profileClockOffsetUs`). `untilUs: null, bounded: true` while the heartbeat has not moved, since
+ * every sample so far is inside the stall. `bounded: false` when the end cannot be placed on the
+ * profile's clock - the offset could not be measured, it does not hold for this profile, or the
+ * ring no longer holds the first beat after the stall - and then the profile cannot say which of
+ * its samples are the stall's.
  */
 export function stallEndBound(input: {
   beatAtStart: bigint;
   readBeatNow: () => bigint;
   profileStartUs: number;
   startedAtHrUs: number;
+  clockOffsetUs: number | null;
   readBeatTimeNs: (slot: number) => bigint;
   ringSlots?: number;
 }): { untilUs: number | null; bounded: boolean } {
   const ringSlots = input.ringSlots ?? HEARTBEAT_RING_SLOTS;
   const beatNow = input.readBeatNow();
   if (beatNow === input.beatAtStart) return { untilUs: null, bounded: true };
-  if (Math.abs(input.profileStartUs - input.startedAtHrUs) > CLOCK_AGREEMENT_US) return { untilUs: null, bounded: false };
+  const offset = input.clockOffsetUs;
+  if (offset === null || !Number.isFinite(offset)) return { untilUs: null, bounded: false };
+  if (Math.abs(input.profileStartUs - offset - input.startedAtHrUs) > CLOCK_AGREEMENT_US) return { untilUs: null, bounded: false };
   const first = input.beatAtStart + 1n;
   const lapped = (now: bigint) => now - first >= BigInt(ringSlots);
   if (lapped(beatNow)) return { untilUs: null, bounded: false };
@@ -362,7 +412,7 @@ export function stallEndBound(input: {
   // The heartbeat may have lapped the ring while the slot was read, overwriting it with a later
   // beat's time: re-read the counter, and use the time only if the slot still held the first beat.
   if (lapped(input.readBeatNow())) return { untilUs: null, bounded: false };
-  return { untilUs: Number(timeNs / 1000n), bounded: true };
+  return { untilUs: Number(timeNs / 1000n) + offset, bounded: true };
 }
 
 /**

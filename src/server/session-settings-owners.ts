@@ -30,7 +30,8 @@ import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { ACHIEVEMENTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { COPILOT_CONSOLE_DOCKS, COPILOT_CONSOLE_SIZES } from "@shared/copilot-console.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { getCostConfig } from "./cost.ts";
@@ -55,6 +56,7 @@ const inspectorIsPrivate = () => getInspectorConfig().mode !== "live";
 const residentCardNamesEnabled = () => featureEnabled(RESIDENT_CARD_NAMES_FLAG_ID);
 const voiceEnabled = () => featureEnabled(VOICE_FLAG);
 const achievementsFlagOn = () => featureEnabled(ACHIEVEMENTS_FLAG_ID);
+const copilotFlagOn = () => featureEnabled(COPILOT_FLAG_ID);
 const serverTopbarContext = (): TopbarItemContext => ({
   flagOn: featureEnabled,
   achievementsEnabled: getUiConfig(false).achievementsEnabled,
@@ -161,6 +163,20 @@ const uiFields = [
   uiField("achievementsEnabled", "achievements-show", { label: "Show achievements", available: achievementsFlagOn }),
   uiField("achievementsChime", "achievements-chime", { label: "Achievements chime", available: achievementsFlagOn }),
   uiField("residentDrawerPinned", "dashboard-chrome", { label: "Pin the residents drawer" }),
+  // The Copilot console's side and size, offered while the `copilot` preview is on. A write
+  // replaces the one field and keeps the rest of the console's layout; a size drops a dragged height.
+  uiField("copilot.dock", "dashboard-chrome", {
+    label: "Copilot console dock side",
+    choices: choices(COPILOT_CONSOLE_DOCKS),
+    available: copilotFlagOn,
+    patch: (config, value) => ({ copilot: { ...config.copilot, dock: value as (typeof COPILOT_CONSOLE_DOCKS)[number] } }),
+  }),
+  uiField("copilot.size", "dashboard-chrome", {
+    label: "Copilot console size",
+    choices: choices(COPILOT_CONSOLE_SIZES),
+    available: copilotFlagOn,
+    patch: (config, value) => ({ copilot: { ...config.copilot, size: value as (typeof COPILOT_CONSOLE_SIZES)[number], heightPercent: null } }),
+  }),
   uiField("conversationRailCollapsed", "dashboard-chrome", { label: "Collapse the conversation rail" }),
   uiField("blockedFrameCollapsed", "dashboard-chrome", { label: "Collapse the blocked frame" }),
   uiField("sessionRailFolded", "dashboard-chrome", { label: "Fold the session rail" }),

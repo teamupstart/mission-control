@@ -1,6 +1,6 @@
 import { formatChord, parseChord } from "./keyboard-chords.ts";
 import { CARD_SHORTCUT_CHORDS } from "./card-shortcut-chords.ts";
-import { EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "./feature-flag-registry.ts";
+import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "./feature-flag-registry.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 
 export type ActionId =
@@ -46,7 +46,8 @@ export type ActionId =
   | "residentsDock"
   | "sessionRail"
   | "inbox"
-  | "sessionIntent";
+  | "sessionIntent"
+  | "copilotConsole";
 
 export interface ActionDef {
   id: ActionId;
@@ -204,6 +205,17 @@ export const ACTIONS: readonly ActionDef[] = [
     defaultBinding: "i",
     group: "global",
     featureFlag: INBOX_TITLE_BAR_FLAG_ID,
+  },
+  {
+    // `shift+c`: the bare `c` is Complete on a selected card. A toggle, like the Inbox's `i`,
+    // from every page, gated by the `copilot` preview. It stands down while typing, so a
+    // capital C still types in the console's own composer; Esc closes the console from there.
+    id: "copilotConsole",
+    label: "Open Copilot",
+    description: "Open or close the Copilot console, Mission Control's guide.",
+    defaultBinding: "shift+c",
+    group: "global",
+    featureFlag: COPILOT_FLAG_ID,
   },
   {
     id: "review",

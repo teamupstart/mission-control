@@ -293,7 +293,7 @@ test("a pinned resident's idle stall leaves the inbox for Idle's Stalled section
     instructions: { markdown: "Wait for your next scheduled inspection." },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { prompt: "Inspect again.", delaySeconds: 3600, minDelaySeconds: 1 },
+    loop: { enabled: true, prompt: "Inspect again.", delaySeconds: 3600, minDelaySeconds: 1 },
   } });
   expect(profile.settings.board.pin).toBe(true);
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, {

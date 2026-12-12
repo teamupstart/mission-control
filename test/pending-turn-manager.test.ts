@@ -92,7 +92,7 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 2_000):
 function sdkFixture(
   name: string,
   send: (text: string) => Promise<"started" | null>,
-  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean } = {},
+  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean; prefaceTurn?: (session: unknown, turnId: string) => string | null } = {},
 ) {
   const registry = new Registry();
   const id = `sdk:${name}`;
@@ -116,7 +116,7 @@ function sdkFixture(
         return send(turn.text);
       },
     },
-    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }) },
+    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }), ...(options.prefaceTurn && { prefaceTurn: options.prefaceTurn }) },
   );
   manager.start();
   return { registry, manager, id, key, calls };
@@ -4246,3 +4246,39 @@ for (const agent of ["claude", "codex", "pi"] as const) {
     });
   }
 }
+
+test("a call-mode review answer is never prefaced; the owed restatement waits for the operator's next message", async () => {
+  const asked: string[] = [];
+  const f = sdkFixture("preface-review", async () => "started", {
+    prefaceTurn: (_session, turnId) => { asked.push(turnId); return "## Your standing task, restated"; },
+  });
+  settledQuestion("call-preface", f.id, "human");
+  const text = "Mission Control review call-preface was answered after its MCP wait ended. Answered: biome";
+  const queued = f.manager.submitReviewContinuation("call-preface", f.id, text);
+  assert.equal(queued.ok && queued.pendingTurn?.id, "review-continuation:call-preface");
+  idle(f.registry, f.id);
+  await settles(() => (f.registry.getSession(f.id)?.pendingTurns.length ?? 1) === 0);
+  assert.deepEqual(f.calls, [text], "the review answer goes out exactly as written, its envelope first");
+  assert.deepEqual(asked, [], "no preface is even asked for a review turn");
+  f.manager.stop();
+  clearPendingTurns(f.key);
+});
+
+test("a preface the daemon owes is put ahead of the operator's words at claim, and only the words are theirs", async () => {
+  const prefaced: string[] = [];
+  const f = sdkFixture("preface", async () => "started", {
+    prefaceTurn: (_session, turnId) => { prefaced.push(turnId); return prefaced.length === 1 ? "## Your standing task, restated" : null; },
+  });
+  working(f.registry, f.id);
+  f.manager.submit(f.id, "What is blocking the release?");
+  f.manager.submit(f.id, "And the docs?");
+  idle(f.registry, f.id);
+  await tick();
+  assert.deepEqual(f.calls, ["## Your standing task, restated\n\nWhat is blocking the release?"]);
+  working(f.registry, f.id);
+  idle(f.registry, f.id);
+  await tick();
+  assert.equal(f.calls[1], "And the docs?", "a turn with nothing owed goes out as written");
+  assert.equal(prefaced.length, 2, "asked once per claimed turn");
+  f.manager.stop();
+});

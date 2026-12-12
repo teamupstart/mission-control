@@ -57,7 +57,7 @@ interface Delivery { request_id: string; channel: string; answer_policy: string 
 async function setupBugfix(page: Page, daemon: DaemonHandle): Promise<ResidentProfile> {
   await setupCards(page, daemon, 3);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
-  return await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  return await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Bug Fixer", referenceName: "Bugfix", description: "Inspects bug fixes" },
     persona: { personaId: "builtin:code-risk-reviewer" }, workspace: { defaultRepoRoot: daemon.repo },
   } });

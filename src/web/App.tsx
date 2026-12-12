@@ -16,11 +16,12 @@ import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicator
 import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
-import type { InboxReplyControls } from "./components/ReplyCard.tsx";
+import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
+import { LiveSessionsContext } from "./lib/inbox-subject.ts";
 import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
 import { NO_SPOKEN_NAMES, VoiceRosterContext } from "./lib/voice-roster.ts";
@@ -61,7 +62,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -226,11 +227,15 @@ import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
 import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
 import { ResidentsPage } from "./residents/ResidentsPage.tsx";
-import { isBuiltinResidentProfileId } from "@shared/residents.ts";
+import { isBuiltinResidentProfileId, isSystemResident } from "@shared/residents.ts";
+import { CopilotConsole, copilotAskNotRunning } from "./copilot/CopilotConsole.tsx";
+import { CopilotHighlight, showCopilotHighlight } from "./copilot/CopilotHighlight.tsx";
+import { reportCopilotShow, runCopilotShow, useCopilotShowEvents, waitForElement } from "./copilot/show.ts";
+import { dispatchCopilotLayout, dispatchCopilotSession, openCopilotConsole } from "./copilot/store.ts";
 import { pinnedResidentSessions, residentMarksBySession, residentMarkTitle, residentReplacementsBySession } from "./residents/marker.ts";
 import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesResidentDrawerFilter, residentDrawerEntries, residentDrawerGroups, residentEntryAmber } from "./residents/ResidentsDrawer.tsx";
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
-import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields } from "./residents/loop-presentation.ts";
+import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
 import { PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
@@ -415,14 +420,14 @@ export function App(): React.JSX.Element {
   // leisure; this is the shell asking one it is waiting on an answer to.
   const updateDialog = useUpdateDialog();
   const {
-    sessions,
+    sessions: streamSessions,
     restoringSessions,
     reviews,
     reports,
     reportMutes,
     voiceReplies,
     replyMutes,
-    tasks,
+    tasks: streamTasks,
     personas,
     sessionActions,
     workflowCommands,
@@ -468,6 +473,24 @@ export function App(): React.JSX.Element {
     sessionTransfers,
     latestSessionTransfer,
   } = useEventStream();
+  // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
+  // left out of every fleet surface - the Board, the counts, the inbox and its Did not start rows,
+  // the palette - and only the Residents page, which is handed `streamSessions`, draws its run.
+  // The mark is the task's own (`Task.systemResident`), so it outlives the run.
+  const systemResidentTaskIds = useMemo(
+    () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
+    [streamTasks],
+  );
+  const sessions = useMemo(
+    () => systemResidentTaskIds.size === 0
+      ? streamSessions
+      : streamSessions.filter((session) => !(session.task && systemResidentTaskIds.has(session.task.id))),
+    [streamSessions, systemResidentTaskIds],
+  );
+  const tasks = useMemo(
+    () => systemResidentTaskIds.size === 0 ? streamTasks : streamTasks.filter((task) => !systemResidentTaskIds.has(task.id)),
+    [streamTasks, systemResidentTaskIds],
+  );
   const [workflowDirty, setWorkflowDirty] = useState(false);
   const { route: requestedRoute, navigate, replace, pendingRoute, confirmPending, cancelPending } =
     useWorkflowRoute(workflowDirty);
@@ -612,15 +635,34 @@ export function App(): React.JSX.Element {
   // retirement removes.
   const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
   const editableIntent = resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, featureFlags);
+  // Copilot's console: its live run is the system resident's, and its session is found through
+  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface.
+  const copilotOn = resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
+  const copilotRun = useMemo(
+    () => copilotOn ? residentRuns.find((run) => isSystemResident(run)) ?? null : null,
+    [copilotOn, residentRuns],
+  );
+  const copilotSession = useMemo(() => {
+    if (!copilotRun) return null;
+    return streamSessions.find((session) => session.task?.id === copilotRun.taskId) ?? null;
+  }, [copilotRun, streamSessions]);
+  const copilotSessionIdRef = useRef<string | null>(null);
+  copilotSessionIdRef.current = copilotSession?.id ?? null;
   /** Open Inbox on one session's item: a session-targeted open (`initialSplitKey`). */
   const openInboxOn = useCallback((sessionId: string, reviewId?: string) => {
     setInbox({ focusSessionId: sessionId, sessionTargeted: true, ...(reviewId ? { focusItemId: reviewId } : {}) });
   }, []);
+  /** Close Inbox if it is still open on one session's item, as voice practice does once its question is answered. */
+  const closeInboxOn = useCallback((sessionId: string) => {
+    setInbox((current) => current?.focusSessionId === sessionId ? null : current);
+  }, []);
   /** Where a per-session entry point goes: Inbox on its item under the preview, else the review modal. */
   const openSessionAsks = useCallback((sessionId: string, reviewId?: string) => {
     if (inboxTitleBar) openInboxOn(sessionId, reviewId);
-    else setReviewSessionId(sessionId);
-  }, [inboxTitleBar, openInboxOn, setReviewSessionId]);
+    // The modal opens on the named item when there is one (an intent card's Review link), and on
+    // every pending ask for the session otherwise.
+    else setReviewRequest(reviewId ? { sessionId, questionId: reviewId } : { sessionId });
+  }, [inboxTitleBar, openInboxOn]);
   // The agent report open on screen in the inbox, if any. Held here rather than in a card so there
   // is one answer to "which report is open", which a later voice layer binds "reply" and "mark
   // read" to. Opening a report records that it was opened (once) and never marks it read.
@@ -713,16 +755,24 @@ export function App(): React.JSX.Element {
       },
     };
   }, [openReportId, recordReportOpened, refreshPinned]);
-  // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
-  // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
-  // re-renders the card alone; a send that is accepted clears it here.
   // The Replies section's controls. Which Reply is playing is the daemon's speech job, so every
   // window draws Stop on the same card; Play's disabled reason is asked again as voice state moves.
+  // Reply and follow-up follow the report card's rule, read from the live sessions and resident
+  // runs, and an accepted send clears the card's draft; the daemon removes the row from every window.
   const playingReplyJob = voice?.speech.job?.purpose === "reply" ? voice.speech.job : null;
   const replyControls = useMemo<InboxReplyControls>(() => {
     const result = (outcome: { ok: boolean; error?: string; reason?: string }, fallback: string) =>
       outcome.ok ? null : outcome.reason ?? outcome.error ?? fallback;
+    const sent = (reply: VoiceReplyItem, text: string, refused: string | null) => {
+      if (refused === null) clearReportDraft(replyDraftKey(reply), text);
+      return refused;
+    };
     return {
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      onReply: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
+      onFollowUp: async (reply: VoiceReplyItem, text: string) =>
+        sent(reply, text, result(await api.followUpVoiceReply(reply.id, text), "Could not start the follow-up task")),
       onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
       onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
         ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
@@ -735,7 +785,10 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
     };
-  }, [playingReplyJob, voice]);
+  }, [playingReplyJob, voice, sessions, residentRuns]);
+  // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
+  // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
+  // re-renders the card alone; a send that is accepted clears it here.
   const reportControls = useMemo<InboxReportControls>(() => ({
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
@@ -1026,6 +1079,15 @@ export function App(): React.JSX.Element {
     },
     [navigate],
   );
+  // `#/settings/<category>?anchor=<id>`: a link (Copilot's, or one a person kept) asks for one
+  // setting. Take it once as the same jump the in-app doors make, then drop it from the address
+  // so a reload or Back does not flash it again.
+  const routeAnchor = route.page === "settings" ? route.anchor : undefined;
+  useEffect(() => {
+    if (route.page !== "settings" || !routeAnchor) return;
+    setSettingsJump((previous) => ({ anchor: routeAnchor, nonce: (previous?.nonce ?? 0) + 1 }));
+    replace({ page: "settings", category: route.category });
+  }, [routeAnchor, route, replace]);
   const standalone = route.page === "voice-card";
   const desktopVoice = spokenNames && !standalone && !!window.missionDesktop?.isDesktop;
   const trayHistory = desktopVoice && !!window.missionDesktop?.onRecentlyHeard;
@@ -1703,9 +1765,11 @@ export function App(): React.JSX.Element {
       settingsBindings: paletteBindings,
       featureFlags,
       achievements: achievementsOn,
+      copilot: copilotOn,
     }),
     [
       achievementsOn,
+      copilotOn,
       featureFlags,
       paletteResidents,
       workflowSummaries,
@@ -2386,6 +2450,54 @@ export function App(): React.JSX.Element {
   }, [cancelPending, closeComplete, navigate, setLayout, setReviewSessionId, tourTargets]);
 
   /**
+   * The palette's Ask Copilot: open the console and send the question as the person's own
+   * message. With no live run (Copilot starting, restarting or stopped) there is no conversation to
+   * send it to, so the console opens on the supervisor's state with a notice that quotes the
+   * question back, rather than dropping it without a word. A failed send says so the same way.
+   */
+  const askCopilot = useCallback((query: string): void => {
+    openCopilotConsole();
+    const sessionId = copilotSessionIdRef.current;
+    if (!sessionId) {
+      dispatchCopilotSession({ type: "notice", text: copilotAskNotRunning(query) });
+      return;
+    }
+    // A refusal arrives as `{ ok: false }`, not a throw, so both are reported.
+    const refused = (): void => {
+      dispatchCopilotSession({ type: "notice", text: `Copilot couldn't take "${query}". Try again in a moment.` });
+    };
+    void api.injectPrompt(sessionId, query, true).then((result) => { if (!result.ok) refused(); }, refused);
+  }, []);
+
+  // `copilot_show`: Copilot asked this window to open a screen, point at something, or start a
+  // tour. Only the window that runs it reports, and the daemon takes the first report.
+  const copilotShowDepsRef = useRef<{
+    navigate: (hash: string) => boolean;
+    openSettingsAnchor: (category: SettingsCategoryId, anchor: string) => void;
+    startTour: (tour: TourId) => boolean;
+  } | null>(null);
+  useCopilotShowEvents(copilotOn && !standalone, (detail) => {
+    const deps = copilotShowDepsRef.current;
+    if (!deps) return;
+    void runCopilotShow(detail, {
+      openConsole: () => dispatchCopilotLayout({ type: "open" }),
+      notice: (text) => dispatchCopilotSession({ type: "notice", text }),
+      navigate: deps.navigate,
+      openSettingsAnchor: (category, anchor) => deps.openSettingsAnchor(category as SettingsCategoryId, anchor),
+      startTour: deps.startTour,
+      tourTarget: (id) => tourTargets.get(id as TourTargetId),
+      highlight: showCopilotHighlight,
+      waitFor: waitForElement,
+      report: reportCopilotShow,
+    });
+  });
+  copilotShowDepsRef.current = {
+    navigate: (hash) => navigate(parseMissionRoute(hash)),
+    openSettingsAnchor,
+    startTour: (tour) => startTour(tour),
+  };
+
+  /**
    * Perform one palette row.
    *
    * Every branch below hands off to an opener that already exists and is already used by a
@@ -2442,6 +2554,9 @@ export function App(): React.JSX.Element {
         case "open-resident":
           residentActionsRef.current.openDetail(target.sessionId);
           return;
+        case "ask-copilot":
+          askCopilot(target.query);
+          return;
         default: {
           // Exhaustiveness: a new target kind fails to compile here rather than silently
           // doing nothing when its row is pressed.
@@ -2459,6 +2574,7 @@ export function App(): React.JSX.Element {
       paletteBindings,
       startTour,
       openTourPicker,
+      askCopilot,
     ],
   );
   /**
@@ -2585,6 +2701,15 @@ export function App(): React.JSX.Element {
   );
   // The fleet as filtered at the last render, for a voice focus deciding whether its target shows.
   const voiceFocusFleet = useRef<readonly Session[]>([]);
+  /**
+   * Open a resident from the dock (Open, Talk to it). The dock serves Board placement, where the
+   * detail shows a session only while the fleet filter admits it, so a filter that hides the
+   * resident is cleared first, as a voice focus and an inbox deep link clear it.
+   */
+  const openSessionFromDock = useCallback((sessionId: string): void => {
+    if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
+    openSessionOnFleet(sessionId);
+  }, [openSessionOnFleet]);
   const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
     && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
@@ -2592,7 +2717,9 @@ export function App(): React.JSX.Element {
   useVoiceFocusRequests(voiceHints && connected && route.page !== "voice-card" ? voiceWindowId : undefined, {
     overlayOpen: () => overlays.anyOpen,
     session: (sessionId) => {
-      const session = sessions.find((s) => s.id === sessionId);
+      // Copilot is left out of `sessions`, so its session is looked up beside them.
+      const session = sessions.find((s) => s.id === sessionId)
+        ?? (copilotSession?.id === sessionId ? copilotSession : undefined);
       if (!session) return null;
       const block = messageBlockReason(session);
       return { canMessage: canMessage(session), blockReason: block ? composerUnavailableSentence(block) : null };
@@ -2607,6 +2734,12 @@ export function App(): React.JSX.Element {
       const shown = voiceFocusFleet.current.some((s) => s.id === sessionId) || (resident && residentsInDrawer);
       if (!shown) setFilter("");
       (resident ? openResidentDetail : openSessionOnFleet)(sessionId);
+    },
+    // "focus Copilot" opens the console on whatever page is showing (`runVoiceFocus`).
+    isCopilot: (sessionId) => copilotOn && copilotSession?.id === sessionId,
+    openCopilot: () => {
+      dispatchCopilotLayout({ type: "open" });
+      dispatchCopilotSession({ type: "read" });
     },
     requestComposerFocus: (sessionId, report) => requestComposerFocus(sessionId, Date.now(), report),
     reveal: (activate) => window.missionDesktop?.revealVoiceDashboard?.({ activate }),
@@ -3259,6 +3392,7 @@ export function App(): React.JSX.Element {
             residentFields.push(
               RESIDENT_LOOP_CONTROLS_LABEL,
               ...residentLoopActions(mark).map(({ label }) => label),
+              residentMarkOnCall(mark) ? "Talk to it" : null,
               residentLoopFeedback.get(mark.runId)?.error ?? null,
             );
           }
@@ -4636,6 +4770,17 @@ export function App(): React.JSX.Element {
         else setInbox({ focusSessionId: null });
         return;
       }
+      // Shift+C opens Copilot's console from every page (and closes it), standing down while
+      // typing, renaming or under an overlay. Opening puts the caret in Copilot's composer.
+      if (
+        copilotOn && chord === bindings.copilotConsole && route.page !== "voice-card"
+        && !typing && !renamingId && !overlaysRef.current.anyOpen
+      ) {
+        e.preventDefault();
+        if (uiConfig().copilot.open) dispatchCopilotLayout({ type: "close" });
+        else openCopilotConsole();
+        return;
+      }
       // ⌥1 … ⌥9 open live resident N's detail, from any page and in both placements, in the
       // order the drawer and the dock list them. Matched on the physical key (macOS turns
       // Option+digit into a symbol) and ignored while typing.
@@ -5253,7 +5398,7 @@ export function App(): React.JSX.Element {
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openInboxOn]);
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openInboxOn, copilotOn]);
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this
@@ -5509,6 +5654,7 @@ export function App(): React.JSX.Element {
       <HeldSessionsContext.Provider value={heldIds}>
       <PausedResidentsContext.Provider value={pausedResidents}>
       <ResidentNamesContext.Provider value={residentNames}>
+      <LiveSessionsContext.Provider value={sessions}>
       <VoiceWindowProvider enabled={spokenNames && !standalone} state={voice} acknowledgeVoiceMode={acknowledgeVoiceMode} openSetup={openVoiceSetup}>
       <VoiceAnswersContext.Provider value={voiceHints ? { planFormsByVoice: voice?.planFormsByVoice ?? true, answers: voiceAnswers, windowId: connected ? voiceWindowId : undefined } : null}>
       <VoiceRosterContext.Provider value={voiceRoster}>
@@ -5584,7 +5730,7 @@ export function App(): React.JSX.Element {
             profiles: residentProfiles,
             sessions,
             openRequest: residentsDockRequest,
-            onOpenSession: openSessionOnFleet,
+            onOpenSession: openSessionFromDock,
             onOpenLaunch: openResidentLaunch,
             onManage: () => navigate({ page: "residents" }),
             launcher: residentLauncher,
@@ -5793,7 +5939,7 @@ export function App(): React.JSX.Element {
           )}
           residents={route.page === "residents" ? (
             <ResidentsPage
-              sessions={sessions}
+              sessions={streamSessions}
               runs={residentRuns}
               profiles={residentProfiles}
               personas={personas}
@@ -5833,8 +5979,11 @@ export function App(): React.JSX.Element {
           voice-practice={route.page === "voice-practice" && spokenNames ? (
             <VoicePracticePage
               voice={voice}
-              voiceConfig={voiceConfig.config}
+              voiceSettings={voiceConfig}
               tasks={tasks}
+              questions={pendingReviews}
+              onOpenQuestion={openInboxOn}
+              onCloseQuestion={closeInboxOn}
               onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
               onExit={() => navigate({ page: "fleet" })}
             />
@@ -5888,6 +6037,11 @@ export function App(): React.JSX.Element {
               onBrowseTours={() => openTourPicker()}
               onStartTour={(tourId) => {
                 startTour(tourId, captureFocusBookmark(document.activeElement));
+              }}
+              // The Intent changes list's way into a session: the fleet, that session, its Intent tab.
+              onOpenSessionIntent={(sessionId) => {
+                focusSession(sessionId);
+                setIntentTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
               }}
               onOpenForemanProfile={() => navigate({
                 page: "library",
@@ -6417,6 +6571,7 @@ export function App(): React.JSX.Element {
                 workflowRunsBySession={workflowRunsBySession}
                 onClose={() => setWorkflowBindingTarget(null)}
                 onRun={openWorkflowRun}
+                onOpenReview={openSessionAsks}
               />
             </>
           )}
@@ -6452,6 +6607,18 @@ export function App(): React.JSX.Element {
           onShow={showLaunchFailure}
           onReport={setReportingLaunchFailure}
         />
+        {copilotOn && (
+          <>
+            <CopilotConsole
+              session={copilotSession}
+              run={copilotRun}
+              onOpenSettings={() => navigate(copilotRun
+                ? { page: "residents", profileId: copilotRun.profileId }
+                : { page: "residents" })}
+            />
+            <CopilotHighlight />
+          </>
+        )}
         <VoiceIndicator id="floating" />
         <VoiceIndicator id="status-line" />
         </>}
@@ -6497,6 +6664,7 @@ export function App(): React.JSX.Element {
       </VoiceRosterContext.Provider>
       </VoiceAnswersContext.Provider>
       </VoiceWindowProvider>
+      </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
       </PausedResidentsContext.Provider>
       </HeldSessionsContext.Provider>

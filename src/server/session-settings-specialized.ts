@@ -20,6 +20,7 @@ import {
 import { SpeechVoiceSchema, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
 import { settingsCategory, settingsCategoryAvailable } from "@shared/settings-registry.ts";
@@ -159,6 +160,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
     }),
     ...bindTypedSettings({
       schema: VoiceConfigPatchSchema, read: getVoiceConfig, changed,
+      // Composite replacements (`customWords`) state the revision they replace.
+      revision: () => appConfigRevision(APP_CONFIG_ENTRIES.voice),
       apply(patch) {
         if (patch.autoMuteDuringCalls === false) {
           throw new ProtectedSettingValue(controlMetadata("voice-auto-mute").destination);
@@ -229,6 +232,9 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       field("voice", "focusBringsForward", "voice-focus-bring-forward", { label: "Bring Mission Control forward" }),
       field("voice", "focusSpoken", "voice-focus-spoken", { label: "Say who you focused" }),
       field("voice", "heardLog", "voice-heard-log", { label: "Keep a log of what voice heard" }),
+      // The whole list replaces at once, against the voice config's revision, like the dashboard's write.
+      field("voice", "customWords", "voice-custom-words", { replacement: "composite",
+        available: () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_CUSTOM_WORDS_FLAG) }),
       field("voice", "backend", "setup-checks", {
         label: "Voice recognition backend", choices: choices(VOICE_BACKEND_CHOICES),
         available: () => featureEnabled(VOICE_FLAG) && !VOICE_BACKEND_CHOICES.some(value => value === process.env.MISSION_VOICE_BACKEND),

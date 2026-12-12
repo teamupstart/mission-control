@@ -125,14 +125,17 @@ import { stackPrInstruction } from "./stacking/lineage.ts";
 import { FULL_SHA } from "./workflows/commit-id.ts";
 import {
   kindMissionMcpRequirement,
+  intentMissionMcpTools,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
   withOperatorInputTools,
+  withSystemResidentTools,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
   type MissionMcpRequirement,
 } from "./mission-mcp.ts";
+import { isSystemResidentTask } from "./residents/store.ts";
 import { PLAN_HTML_SKILL_ID, PLAN_PHASED_SKILL_ID, isPlanTask } from "./plans/prompt.ts";
 import { planSkillsForAgent } from "./plans/skills.ts";
 import { grillAction, grillFirstForAgent, grillSkillId } from "./grill-first.ts";
@@ -142,7 +145,7 @@ import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type L
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -657,9 +660,16 @@ export class Dispatcher {
         throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const missionMcp = withOperatorInputTools(
-        kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence),
-        capabilitiesFor(task.agent).missionTools?.mechanism,
+      // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
+      // even if the preview is toggled while this launch provisions.
+      const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
+      // A system resident's requirement is its own tool list alone (C2), last so nothing is added after it.
+      const missionMcp = withSystemResidentTools(
+        withOperatorInputTools(
+          kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence, editableIntent),
+          capabilitiesFor(task.agent).missionTools?.mechanism,
+        ),
+        task.kind === "resident" && isSystemResidentTask(task.id),
       );
       // Which runtime this launch takes, resolved ONCE and read twice: the guard below and
       // the fork further down. Resolved before provisioning so the guard can refuse before
@@ -943,6 +953,7 @@ export class Dispatcher {
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           workflowEvidence,
           planDiscovery,
+          editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
           stackInstruction: stackPrInstruction(provisioned, undefined),
@@ -1092,7 +1103,9 @@ export class Dispatcher {
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
         const sessionSkillArgs = sessionSkills.args;
-        return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
+        // A harness delivering through its own private home (Codex's `CODEX_HOME`) is handed it
+        // here, on the same channel as every other launch-scoped variable.
+        return { stateHome, advisorEnv: { ...launchEnv, ...sessionSkills.env }, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
           ...advisorArgs,
@@ -2500,6 +2513,10 @@ export class Dispatcher {
       advisorModel,
       permissionMode: dispatchPermissionMode(task.agent),
       mcp,
+      // The intent tools a judged task's launch pre-approves while the preview is on, as the
+      // terminal launch's `--allowed-tools` does (`kindMissionMcpRequirement`).
+      // Decided with the requirement this launch already carries, so they cannot disagree.
+      preapprovedMissionTools: intentMissionMcpTools(task, missionMcp?.tools.includes("propose_intent_change") === true),
       residentMcp,
       extraDirs,
       requiredSkills,

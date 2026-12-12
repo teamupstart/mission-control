@@ -7,7 +7,7 @@ import { taskHasRepository } from "@shared/task.ts";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { z } from "zod";
-import type { ReviewItem, Session, TranscriptMessage } from "@shared/types.ts";
+import type { ReviewItem, Session, SessionGoal, TranscriptMessage } from "@shared/types.ts";
 import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import type {
   PersonaFeedbackSummary,
@@ -24,10 +24,12 @@ import type {
   WorkflowRunIntentSnapshot,
   WorkflowStandardsDocument,
   WorkflowSteeringContext,
+  WorkflowSteeringNote,
 } from "@shared/workflow.ts";
 import {
   WORKFLOW_EVIDENCE_PROOF_CLASSES,
   WORKFLOW_EXECUTION_LIMITS,
+  WORKFLOW_STEERING_LIMITS,
   classifyWorkflowCoverageCitation,
   normalizedWorkflowCriterionText as normalizedCriterionText,
   workflowCoverageCitationAllowsText,
@@ -48,6 +50,7 @@ import { computeSessionDiff, computeStackedDiff } from "../diff.ts";
 import { resolveStackDiffBase, type StackDiffBase } from "../stacking/diff-base.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { clipUtf8Bytes } from "../util/utf8.ts";
+import { clampPrompt } from "../util/prompt-text.ts";
 import { loadResolvedWorkflowReviews } from "../db.ts";
 import { sessionMessages, transcriptFor } from "../harness/index.ts";
 import type { TranscriptSource } from "../util/file-tail.ts";
@@ -1408,6 +1411,8 @@ function readLiveWorkflowIntent(
   contextTranscript: TranscriptMessage[],
   goal = registry.getGoal(session.id),
   excludeSteering = false,
+  /** Steering notes being written with `goal`, not yet stored (an intent adoption's snapshot). */
+  pendingSteering: readonly WorkflowSteeringNote[] = [],
 ): WorkflowSteeringContext & Pick<RawWorkflowContext, "primaryGoal" | "humanDecisions"> {
   return {
     primaryGoal: {
@@ -1430,7 +1435,7 @@ function readLiveWorkflowIntent(
       ...humanTranscriptDecisions(excludeSteering
         ? contextTranscript.filter((message) => !registry.isGoalSteering(
             session.id, goal?.resolvedPromptRevision ?? 0, message.text,
-          ))
+          ) && !pendingSteering.some((note) => note.instruction === clampPrompt(message.text.trim())))
         : contextTranscript),
     ]),
   };
@@ -1454,13 +1459,20 @@ export function readWorkflowIntentSnapshot(
   binding: WorkflowBinding,
   deliveredWorkflowAnchors: readonly DeliveredWorkflowTranscriptAnchor[] = [],
   now: number = Date.now(),
+  /**
+   * The Goal about to be written and the steering notes written with it, for an intent adoption
+   * built before the intent change commits (editable intent, phase 3). Absent at run creation,
+   * which reads the stored Goal as it always has.
+   */
+  next?: WorkflowIntentSnapshotOverride,
 ): WorkflowRunIntentSnapshot | null {
   const session = binding.sessionId ? registry.getSession(binding.sessionId) : undefined;
   if (!session || !compatibleSession(binding, session)) return null;
   const located = sessionMessages(session);
   const transcriptWindow = located?.read.window(located.path, 12, 68)
     ?? { messages: [], truncated: false, headCount: 0 };
-  const goal = registry.getGoal(session.id);
+  const goal = next ? next.goal : registry.getGoal(session.id);
+  const pending = next?.steering ?? [];
   const intent = readLiveWorkflowIntent(
     registry,
     binding,
@@ -1468,6 +1480,7 @@ export function readWorkflowIntentSnapshot(
     contextTranscriptFor(session, located, transcriptWindow.messages, deliveredWorkflowAnchors),
     goal,
     true,
+    pending,
   );
   // The objective and its provenance are a new-run contract, not a change to the live
   // compatibility path used by runs that predate intent snapshots.
@@ -1489,8 +1502,21 @@ export function readWorkflowIntentSnapshot(
     decisions: intent.humanDecisions,
     frozenAt: now,
   });
-  return withWorkflowSteering(snapshot, registry.getGoalSteering(session.id, goal?.resolvedPromptRevision ?? 0),
-    goal?.resolvedPromptRevision ?? 0);
+  const resolved = goal?.resolvedPromptRevision ?? 0;
+  const stored = registry.getGoalSteering(session.id, resolved);
+  const steering = pending.length
+    ? [...stored.filter((note) => !pending.some((p) => p.revision === note.revision)),
+        ...pending.filter((note) => note.revision <= resolved)]
+        .sort((a, b) => a.revision - b.revision)
+        .slice(-WORKFLOW_STEERING_LIMITS.count)
+    : stored;
+  return withWorkflowSteering(snapshot, steering, resolved);
+}
+
+/** The next Goal an intent adoption's snapshot is built from (`readWorkflowIntentSnapshot`). */
+export interface WorkflowIntentSnapshotOverride {
+  goal: SessionGoal;
+  steering?: readonly WorkflowSteeringNote[];
 }
 
 /** Spend only the space left by the existing intent, including JSON framing and provenance. */

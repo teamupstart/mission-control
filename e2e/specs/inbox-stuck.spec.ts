@@ -79,7 +79,7 @@ test("an idle resident between turns raises no stall while an unfinished task is
     instructions: { markdown: "Wait for your next scheduled inspection." },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { prompt: "Inspect again.", delaySeconds: 3600, minDelaySeconds: 1 },
+    loop: { enabled: true, prompt: "Inspect again.", delaySeconds: 3600, minDelaySeconds: 1 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, {
     repoRoot: daemon.repo, requestId: "inbox-resident-idle",

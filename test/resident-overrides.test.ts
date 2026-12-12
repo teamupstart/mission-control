@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  applyProfileOverrides,
+  compactProfileOverrides,
+  overriddenResidentFields,
+  resolveProfileOverrides,
+  residentOverridesFromDraft,
+  ResidentProfileOverridesSchema,
+} from "../src/shared/resident-overrides.ts";
+import { BUILTIN_RESIDENTS } from "../src/server/residents/builtin-residents.ts";
+import { COPILOT_PROFILE_ID } from "../src/server/copilot/supervisor.ts";
+
+// C5: overrides on a system resident's shipped defaults, as the Residents page computes them from
+// an edited draft and the daemon merges them. Pure: no database.
+
+const defaults = BUILTIN_RESIDENTS.find((builtin) => builtin.id === COPILOT_PROFILE_ID)!.settings;
+
+test("a draft's overrides hold only the fields that differ from the defaults", () => {
+  assert.deepEqual(residentOverridesFromDraft(defaults, defaults), {});
+  const draft = { ...defaults, loop: { ...defaults.loop, spendCapUsd: 3 } };
+  assert.deepEqual(residentOverridesFromDraft(defaults, draft), { loop: { spendCapUsd: 3 } });
+  // A field set back to its default is no longer an override.
+  assert.deepEqual(residentOverridesFromDraft(defaults, { ...draft, loop: { ...draft.loop, spendCapUsd: defaults.loop.spendCapUsd } }), {});
+  // An edit outside the overridable fields is not an override at all.
+  assert.deepEqual(residentOverridesFromDraft(defaults, { ...defaults, loop: { ...defaults.loop, prompt: "Do more." } }), {});
+});
+
+test("an effort edit stores the effort alone; a model edit stores its harness with it", () => {
+  assert.deepEqual(
+    residentOverridesFromDraft(defaults, { ...defaults, execution: { ...defaults.execution, effort: "high" } }),
+    { execution: { effort: "high" } },
+  );
+  assert.deepEqual(
+    residentOverridesFromDraft(defaults, { ...defaults, execution: { ...defaults.execution, model: "claude-haiku-5-5" } }),
+    { execution: { model: "claude-haiku-5-5", agent: "claude" } },
+  );
+});
+
+test("overrides merge field by field over the defaults, and the merged settings are validated", () => {
+  const merged = applyProfileOverrides(defaults, { loop: { spendCapUsd: 2 }, identity: { referenceName: "Guide" } });
+  assert.equal(merged.loop.spendCapUsd, 2);
+  assert.equal(merged.loop.delaySeconds, defaults.loop.delaySeconds);
+  assert.equal(merged.identity.referenceName, "Guide");
+  assert.equal(merged.identity.name, defaults.identity.name);
+  assert.equal(merged.identity.system, true);
+  assert.equal(resolveProfileOverrides(defaults, { loop: { delaySeconds: 60 } }).ok, false, "below the shipped minimum cadence");
+  assert.equal(resolveProfileOverrides(defaults, { loop: { spendCapUsd: 4 } }).ok, true);
+});
+
+test("the schema states only overridable fields and fills in no defaults", () => {
+  assert.deepEqual(ResidentProfileOverridesSchema.parse({ execution: { effort: "low" } }), { execution: { effort: "low" } });
+  for (const refused of [{ loop: { prompt: "x" } }, { loop: { minDelaySeconds: 60 } }, { persona: {} }, { workspace: {} }, { identity: { system: false } }]) {
+    assert.equal(ResidentProfileOverridesSchema.safeParse(refused).success, false, JSON.stringify(refused));
+  }
+  assert.deepEqual(compactProfileOverrides({ loop: {}, identity: { referenceName: "Guide" } }), { identity: { referenceName: "Guide" } });
+});
+
+test("the editor marks each overridden field", () => {
+  assert.deepEqual(
+    [...overriddenResidentFields({ loop: { spendCapUsd: 1, iterationCap: 5 }, execution: { model: "m", agent: "claude" } })].sort(),
+    ["execution.agent", "execution.model", "loop.iterationCap", "loop.spendCapUsd"],
+  );
+});

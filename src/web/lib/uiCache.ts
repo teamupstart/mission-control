@@ -14,6 +14,7 @@ import {
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
 import { VOICE_UI_DEFAULTS, VoiceUiConfigSchema } from "@shared/voice.ts";
+import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigSchema } from "@shared/copilot-console.ts";
 import type {
   ConversationView,
   LayoutMode,
@@ -178,6 +179,12 @@ function parseBlockedPlacement(raw: string | undefined): BlockedPlacement {
     : UI_CONFIG_DEFAULTS.blockedPlacement;
 }
 
+/** Read through the daemon's own schema, which reads each field leniently: a miss is the default. */
+function parseCachedCopilot(raw: unknown): UiConfig["copilot"] {
+  const parsed = CopilotConsoleConfigSchema.safeParse(raw ?? {});
+  return parsed.success ? parsed.data : { ...COPILOT_CONSOLE_DEFAULTS };
+}
+
 function parseCachedVoice(raw: unknown): UiConfig["voice"] {
   const parsed = VoiceUiConfigSchema.safeParse(raw ?? {});
   return parsed.success ? parsed.data : { ...VOICE_UI_DEFAULTS, indicators: [...VOICE_UI_DEFAULTS.indicators] };
@@ -294,6 +301,7 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // defaults for this field alone on a failure: a cached value this build cannot read (a newer
     // build's longer indicator list, say) must not throw away every other cached preference.
     voice: parseCachedVoice(raw?.voice),
+    copilot: parseCachedCopilot(raw?.copilot),
   };
 }
 

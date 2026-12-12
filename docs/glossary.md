@@ -75,6 +75,13 @@ A session's intent is its Goal's objective: the completion contract Foreman and 
 the work against. Every change to it is logged with who or what made it, and with the
 `editable-intent` preview the operator reads, edits and reverts it in the session's Intent tab.
 
+A **judged session** is one something decides is done: Foreman is invited, or a workflow is bound
+to its conversation. A **clicked change** to an intent is one the operator made, by an edit, a
+revert or an answer to an intent card, from the desktop app, the browser dashboard or `mctl`;
+every other change is unclicked and tagged **no click** in History. An
+[intent card](sessions.md#intent-cards-preview) is the inbox card that asks the operator before a
+judged session's intent is replaced.
+
 ## [Mission / recurring mission](recurring-missions.md)
 
 A mission is scheduled work. A recurring mission stores a schedule and policy that create

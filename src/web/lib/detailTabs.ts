@@ -51,6 +51,11 @@ export interface DetailTabInputs {
    * list at all, so the strip, the stepper and the keycaps all leave it out together.
    */
   editableIntent: boolean;
+  /**
+   * An intent card is open for this session (phase 2), so the Intent tab's pip shows 1 and a
+   * waiting card is visible without opening the inbox. Absent reads as none.
+   */
+  intentProposalOpen?: boolean;
 }
 
 /**
@@ -61,10 +66,10 @@ export interface DetailTabInputs {
  * while the flag is off. Workflows and Scouts follow Work queue, before the checkout's Diff
  * and Files.
  */
-export function detailTabs({ queueCount, fileReplyCount, editableIntent }: DetailTabInputs): DetailTab[] {
+export function detailTabs({ queueCount, fileReplyCount, editableIntent, intentProposalOpen = false }: DetailTabInputs): DetailTab[] {
   return [
     { id: "conversation", label: "Conversation", pip: 0, action: "conversation" },
-    ...(editableIntent ? [{ id: "intent", label: "Intent", pip: 0, action: "sessionIntent" } as const] : []),
+    ...(editableIntent ? [{ id: "intent", label: "Intent", pip: intentProposalOpen ? 1 : 0, action: "sessionIntent" } as const] : []),
     { id: "queue", label: "Work queue", pip: queueCount, action: "queue" },
     { id: "workflows", label: "Workflows", pip: 0, action: "sessionWorkflows" },
     { id: "scouts", label: "Scouts", pip: 0, action: "sessionScouts" },

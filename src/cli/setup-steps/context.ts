@@ -38,7 +38,7 @@ export interface SetupDeps {
   runCache?: {
     reading?: Promise<import("./checks.ts").HealthReading>;
     modCalls?: import("./types.ts").DoctorCheck;
-    installed?: { mod: import("./checks.ts").InstalledMod | null };
+    installed?: import("./checks.ts").InstalledListing;
   };
 }
 

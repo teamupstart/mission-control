@@ -101,6 +101,11 @@ export const MISSION_MCP_TOOLS = [
   "mission_settings",
   "report_awaiting",
   "clear_awaiting",
+  "get_intent",
+  "propose_intent_change",
+  "copilot_search_docs",
+  "copilot_read_doc",
+  "copilot_show",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
   // scrapes `registerTool("...")` out of the server and compares the two lists by value, and
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
@@ -169,6 +174,123 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
 };
 
 /**
+ * Copilot's Mission MCP tool list (C2 in `docs/plans/copilot/phased-plan.md`): the ONE statement
+ * of what a system resident may call. Entries are tool names, except a per-action tool
+ * (`MISSION_MCP_PER_ACTION_TOOLS`), which is listed once per allowed action as `<tool>:<action>`.
+ *
+ * Two things read it. The launch gives a system resident these tool names as its requirement,
+ * which only pre-approves them on the argv. And because the bundled server registers every tool
+ * for every session, the Copilot tool gate (`src/server/copilot/tool-gate.ts`) refuses any call
+ * from Copilot's session whose tag is not here: "not in the list" means refused, not absent.
+ *
+ * Append only. Phase 2 lists the Copilot-only lookups, the Read group (`mission_settings` find and
+ * get only) and the Loop group's `schedule_next_iteration`. Later phases append the tools they
+ * implement. The Never list in the source plan's section 5 is never added.
+ */
+export const COPILOT_MISSION_MCP_TOOLS = [
+  // Copilot-only lookups.
+  "copilot_search_docs",
+  "copilot_read_doc",
+  // Read.
+  "list_tasks",
+  "get_task",
+  "list_schedules",
+  "preview_schedule",
+  "list_open_questions",
+  "list_workflow_runs",
+  "get_workflow_run",
+  "read_workflow_command_output",
+  PLAN_CONTEXT_TOOL,
+  PLAN_READ_TOOL,
+  "get_pull_request_policy",
+  "get_resident_instructions",
+  "mission_settings:find",
+  "mission_settings:get",
+  // Loop.
+  "schedule_next_iteration",
+  // Show (Phase 3): open a screen, point at an element, or start a tour. Never on a wake turn.
+  "copilot_show",
+] as const satisfies readonly (MissionMcpTool | `${MissionMcpTool}:${string}`)[];
+
+/**
+ * The calls in `COPILOT_MISSION_MCP_TOOLS` a wake turn may not make (C10 in
+ * `docs/plans/copilot/phased-plan.md`): a daily wake only suggests, so it never moves, speaks to or
+ * acts on the person's dashboard. The Copilot tool gate refuses these with
+ * `copilot_wake_cannot_act` whenever `residentTurnOrigin` reads `wake`.
+ *
+ * A wake turn may call the Read and Loop groups, `copilot_search_docs`, `copilot_read_doc`, and,
+ * from Phase 4, the read-only tools that phase adds. Every other tool a phase
+ * appends to `COPILOT_MISSION_MCP_TOOLS` is appended here in the same change. Append only.
+ */
+export const COPILOT_WAKE_REFUSED_TOOLS = [
+  "copilot_show",
+] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
+
+/** Whether a call made under `tag` is refused on a wake turn. */
+export function copilotWakeRefused(tag: string | undefined | null): boolean {
+  return !!tag && (COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tag);
+}
+
+/** Whether Copilot may make a call made under `tag` (`missionMcpCallTag`). */
+export function copilotToolAllowed(tag: string | undefined | null): boolean {
+  return !!tag && (COPILOT_MISSION_MCP_TOOLS as readonly string[]).includes(tag);
+}
+
+/** The tool names in `COPILOT_MISSION_MCP_TOOLS`, for a launch requirement: actions are the gate's. */
+export function copilotRequirementTools(): readonly MissionMcpTool[] {
+  return [...new Set(COPILOT_MISSION_MCP_TOOLS.map((entry) => entry.split(":")[0] as MissionMcpTool))];
+}
+
+/**
+ * The requirement a resident task launches with: a system resident's is its own list alone, in
+ * place of the resident kind's, so nothing outside it is pre-approved. `systemResident` is whether
+ * the task's resident run belongs to a system resident; the caller reads that from the run, at
+ * launch and at every resume, so both agree.
+ */
+export function withSystemResidentTools(
+  requirement: MissionMcpRequirement | null,
+  systemResident: boolean,
+): MissionMcpRequirement | null {
+  return systemResident ? { tools: [...copilotRequirementTools()] } : requirement;
+}
+
+/**
+ * Which kinds something can judge (Foreman invited, or a workflow bound), and so which may be asked
+ * to propose an intent change (docs/plans/editable-intent, plan section 4b). A resident has no
+ * completion to judge. A `Record` so a new kind says which it is.
+ */
+export const KIND_CAN_BE_JUDGED: Record<TaskKind, boolean> = {
+  document: true,
+  ship: true,
+  bugfix: true,
+  scout: true,
+  plan: true,
+  pipeline: true,
+  chat: true,
+  resident: false,
+};
+
+/**
+ * The intent tools a launch pre-approves: only while `editable-intent` is on at launch, so every
+ * dispatch's argv is unchanged with the preview off, and only for a kind something can judge.
+ */
+export function intentMissionMcpTools(task: Pick<Task, "kind">, editableIntent: boolean): readonly MissionMcpTool[] {
+  return editableIntent && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_MCP_TOOLS : [];
+}
+
+const INTENT_MCP_TOOLS: readonly MissionMcpTool[] = ["get_intent", "propose_intent_change"];
+
+/**
+ * The complete Mission tools vocabulary, for a launch that has no subset ledger to carry (a resume
+ * of an SDK conversation, or a managed one with no task requirement). The intent tools join it only
+ * while `editable-intent` is on, so a preview-off resume pre-approves nothing a preview-off
+ * dispatch would not.
+ */
+export function missionMcpVocabulary(editableIntent: boolean): readonly MissionMcpTool[] {
+  return editableIntent ? MISSION_MCP_TOOLS : MISSION_MCP_TOOLS.filter((tool) => !INTENT_MCP_TOOLS.includes(tool));
+}
+
+/**
  * The Mission tools Grill me first needs, whatever the task's kind: the interview asks every
  * round with `request_plan_decisions`. THE one statement of that rule - a fresh launch reads it
  * through `kindMissionMcpRequirement`, and assigning to a live session asks that session's
@@ -195,13 +317,17 @@ export function kindMissionMcpRequirement(
   task: Pick<Task, "kind" | "workflowId" | "planInputs" | "grillFirst">,
   requested: MissionMcpRequirement | null,
   workflowEvidence = false,
+  /** `editable-intent` is on at launch: pre-approve the intent tools (`intentMissionMcpTools`). */
+  editableIntent = false,
 ): MissionMcpRequirement | null {
   const required = KIND_MISSION_MCP_TOOLS[task.kind];
   const grillFirst = grillFirstMissionMcpTools(task);
-  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length && grillFirst.length === 0) return requested;
+  const intent = intentMissionMcpTools(task, editableIntent);
+  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length && grillFirst.length === 0 && intent.length === 0) return requested;
   const tools = new Set<MissionMcpTool>(requested?.tools ?? []);
   for (const tool of required) tools.add(tool);
   for (const tool of grillFirst) tools.add(tool);
+  for (const tool of intent) tools.add(tool);
   if (workflowEvidence) tools.add(SUBMIT_WORKFLOW_EVIDENCE_TOOL);
   if (task.planInputs?.length) tools.add(PLAN_READ_TOOL);
   return { tools: [...tools] };

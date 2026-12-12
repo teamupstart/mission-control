@@ -48,7 +48,7 @@ function world(t: TestContext, over: Partial<LeftoverDeps> = {}) {
   mkdirSync(poolPath);
   const pool: WorktreePoolRow = {
     id: "pool-1", gitCommonDirectory: realpathSync(join(repo, ".git")), mainCheckoutRoot: repo, poolPath,
-    ordinalHighWater: 4, lastReconciledAt: null, reconciliationError: null, createdAt: 0, updatedAt: 0,
+    ordinalHighWater: 4, lastReconciledAt: null, reconciliationError: null, recentRebuilds: [], replacementsOwed: 0, createdAt: 0, updatedAt: 0,
   };
   const tasks: Task[] = [];
   const slots: WorktreeSlotRow[] = [];

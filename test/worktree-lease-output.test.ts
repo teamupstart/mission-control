@@ -117,7 +117,11 @@ test("an entry on another device is a state failure, with nothing deleted", asyn
   assert.equal(existsSync(join(root, ".yarn/cache/c.zip")), true);
 });
 
-test("a 150,000-file ignored tree is deleted whole, with no observation budget", { timeout: 300_000 }, async () => {
+// Building and deleting the tree is 150,000 file creations and as many unlinks, so its time
+// measures the disk's contention, not the deletion. It takes 38 s alone; full suites sharing
+// the disk took 96 s, 172 s, and once more than 300 s. The assertions are about completeness,
+// so the limit only has to catch a hang.
+test("a 150,000-file ignored tree is deleted whole, with no observation budget", { timeout: 900_000 }, async () => {
   const root = slot("lease-output-large-");
   const base = join(root, "node_modules");
   for (let directory = 0; directory < 300; directory++) {

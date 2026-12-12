@@ -13,7 +13,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { SkillsConfig } from "@shared/protocol.ts";
-import { envVar } from "@shared/harness-runtime.mjs";
+import { envVar, resolveStateDir } from "@shared/harness-runtime.mjs";
 import { CLAUDE_SKILLS, HARNESS_CAPABILITIES, harnessAvailable } from "@shared/harness-capabilities.ts";
 import type { SkillsSpec, ExtensionsSpec } from "@shared/harness-capabilities.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
@@ -62,15 +62,73 @@ import type { Catalog } from "./catalog.ts";
  * which is correct - a throwaway home has no business installing skills machine-wide.
  * The spec's `dirEnvVar` still wins over both, so a test (or an operator) that genuinely
  * wants a specific directory names it and gets it.
+ *
+ * An explicit home is isolated only when it is a DIFFERENT home, though, and a set variable
+ * is not evidence of that. The packaged app is launched with `MISSION_HOME` naming the default
+ * state dir: the installer's first launch and the migration launcher both run `open --env
+ * MISSION_HOME=<the state dir they validated>`, so the new process cannot land anywhere else,
+ * and an operator may export the same value themselves. That daemon's DB is the
+ * operator's real config, so the reason for scoping does not apply to it. Scoped anyway, it
+ * linked every skill into `~/.mission-control/claude-skills`, which Claude never reads, and the
+ * session bundle took those links as delivery and left every skill out. Workers saw only what
+ * an older build had left in `~/.claude/skills`. So the question is the one the scoping exists
+ * to answer, whether the config comes from the operator's own install, asked of the filesystem
+ * (`isDefaultStateHome`) rather than of whether a variable happens to be set.
  */
 export function skillsDirFor(spec: Pick<SkillsSpec, "dirEnvVar" | "homeDir" | "homeVariable" | "isolatedDirName">): string {
   const named = process.env[spec.dirEnvVar];
   if (named) return named;
   const home = envVar("HOME");
-  if (home) return join(home, spec.isolatedDirName);
+  if (home && !isDefaultStateHome(home)) return join(home, spec.isolatedDirName);
   // The harness's own home rule, so a moved home installs where the harness will look.
   const moved = spec.homeVariable ? configuredHome(process.env[spec.homeVariable]) : null;
   return join(moved ?? homedir(), ...spec.homeDir);
+}
+
+/**
+ * Whether an explicit state home is the one this account's daemon uses when nothing is set:
+ * `resolveStateDir` with no override, so a state dir still under an older name counts, and a
+ * stale older dir beside the current one does not.
+ *
+ * The filesystem decides, as in `sameDirectory`: one directory under two spellings (a trailing
+ * slash, a symlinked path, the `realpath` the installer passes) is one home. Unlike there, case
+ * is never folded. That guard folds it because a wrong "same" costs a refused test, but here a
+ * wrong "same" points an isolated daemon at the operator's real skills folders, which is the
+ * data loss this rule exists to prevent. When either path is absent the spellings must match
+ * exactly once symlinks are resolved. The daemon creates its state dir before it reconciles
+ * anything, so in practice both exist and the inode answers.
+ */
+function isDefaultStateHome(home: string): boolean {
+  const standard = resolveStateDir({}, homedir());
+  const explicitId = directoryIdentity(home);
+  const standardId = directoryIdentity(standard);
+  if (explicitId !== null && standardId !== null) return explicitId === standardId;
+  return canonical(home) === canonical(standard);
+}
+
+/**
+ * Folders an older build filled inside the operator's own state home, which this one only
+ * clears.
+ *
+ * Before `isDefaultStateHome`, a packaged daemon scoped itself to `<home>/claude-skills` and
+ * its siblings and kept a full link set there. Nothing reads those links, and once the daemon
+ * reconciles the real folders nothing would ever remove them either, so an uninstall could
+ * no longer reach them. Treated like a preview harness's folder while its flag is off: ours
+ * to clear, not to fill. A folder a `dirEnvVar` points the live reconcile at is left out, so
+ * an operator who pinned one keeps it.
+ */
+function retiredSkillsDirs(): string[] {
+  const home = envVar("HOME");
+  if (!home || !isDefaultStateHome(home)) return [];
+  const live = declaredSkillsDirs(() => true);
+  const retired = new Set<string>();
+  for (const agent of AGENT_TYPES) {
+    const spec = HARNESS_CAPABILITIES[agent].skills;
+    if (!spec) continue;
+    const dir = join(home, spec.isolatedDirName);
+    if (!live.some((active) => sameDirectory(active, dir))) retired.add(dir);
+  }
+  return [...retired];
 }
 
 /**
@@ -127,13 +185,17 @@ export function setPreviewHarnessGate(read: () => boolean): void {
  * `skillsDirs()` leaves a preview harness out while its flag is off, so a Mission Control
  * install never writes into `~/.gemini/skills` for an operator who has not opted in. This is
  * the wider set teardown needs: a link written while the flag was on is still ours to remove
- * after it is turned off.
+ * after it is turned off. The same goes for the folders an older build filled inside the
+ * operator's state home (`retiredSkillsDirs`).
  */
 export function allSkillsDirs(): string[] {
-  return declaredSkillsDirs(() => true);
+  return [...declaredSkillsDirs(() => true), ...retiredSkillsDirs()];
 }
 
-/** Directories a preview harness declares while its flag is off: ours to clear, not to fill. */
+/**
+ * Directories we hold links in but no longer fill: a preview harness's while its flag is off,
+ * and the retired folders inside the operator's state home. Ours to clear, not to fill.
+ */
 export function heldSkillsDirs(geminiEnabled = previewHarnessGate()): string[] {
   const active = new Set(skillsDirs(geminiEnabled));
   return allSkillsDirs().filter((dir) => !active.has(dir));
@@ -212,9 +274,13 @@ function canonical(path: string): string {
  *
  * `statSync` and not `lstatSync`: a symlink AT the path is a way of naming the directory
  * it points at, and naming it is what the guard is trying to catch.
+ *
+ * `bigint`, because an inode past `Number.MAX_SAFE_INTEGER` rounds as a number, and two
+ * different directories could then share one identity. `isDefaultStateHome` would take that
+ * for the default home and point an isolated daemon at the real skills folders.
  */
 function directoryIdentity(path: string): string | null {
-  const stat = statSync(path, { throwIfNoEntry: false });
+  const stat = statSync(path, { throwIfNoEntry: false, bigint: true });
   return stat ? `${stat.dev}:${stat.ino}` : null;
 }
 

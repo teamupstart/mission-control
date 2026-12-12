@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import { SESSION_SCOPED_SKILLS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // The generation watermark and the apply transaction. Real db, real filesystem: the
@@ -28,6 +29,7 @@ process.env.GEMINI_SKILLS_DIR = geminiSkills;
 process.env.FLEET_SKILLS_DIR = catalogDir;
 
 const { openDb, setAppConfig } = await import("../src/server/db.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { applySkillsConfig, getSkillsConfig, reconcileSkills, skillsConfigProblem } = await import(
   "../src/server/skills/config.ts"
 );
@@ -48,6 +50,8 @@ function writeSkill(id: string): void {
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");
+  // These cases exercise global link reconciliation and its reload generation.
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled: false }).ok, true);
   // Most existing cases exercise a saved legacy configuration. Fresh installs remove
   // this row explicitly, so default-on does not rewrite the meaning of these cases.
   setAppConfig(APP_CONFIG_ENTRIES.skills, { enabled: false, skills: {}, generation: 0, generationAt: 0 });

@@ -116,12 +116,12 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 
 /**
- * The one owner of the Session-scoped skills preview's id. While it is on, a Claude, Codex, Pi or
+ * The one owner of the Session-scoped skills flag's id. While it is on, a Claude, Codex, Pi or
  * Gemini CLI session Mission Control launches or resumes receives the enabled skills from its own
  * private folder (`src/server/skills/session-bundle.ts`). Mission Control's machine-wide links are
  * removed from the global skills folders of every harness with per-session delivery, unless the
  * Settings > Skills switch (`skills.globalInstall`) keeps them installed. See
- * `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ * `docs/skills-and-settings.md#session-scoped-skills`.
  */
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 
@@ -137,7 +137,7 @@ export const FEATURE_FLAGS = [
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
     description: "Give each Claude, Codex, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own. Mission Control stops installing them for every session on this machine unless Settings > Skills keeps them installed.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can change how skills reach sessions.",
     keywords: ["skills", "session", "claude", "codex", "pi", "gemini", "add-dir", "CODEX_HOME", "global", "private folder"],
   },

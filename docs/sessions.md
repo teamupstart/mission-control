@@ -1166,8 +1166,8 @@ draws its permission picker using Codex's native `/permissions` menu, while
 <kbd>⇧</kbd><kbd>Tab</kbd> still does nothing because Codex has no mode cycle to walk; its
 work-queue drawer is available once that session's launch-scoped hooks have reported, so
 [Foreman](foreman.md#foreman-auto-responder) can observe and drive it; and the
-[skills](skills-and-settings.md#skills-every-session-mixed-reload-behavior) catalog links a skill into each
-harness's own directory while nudging only the one that needs telling. Where the capability
+[skills catalog](skills-and-settings.md#skills) delivers enabled skills through a private
+folder for each session Mission Control starts or resumes. Where the capability
 *is* there the branch disappears entirely: a **reset** of a Codex checkout clears its
 context with the same `/clear` a Claude one gets, because Codex declares that command too.
 

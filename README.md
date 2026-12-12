@@ -257,11 +257,13 @@ confirmation stay with the operator. Turn off access in Trust to revoke it for r
 ## Mission Control skills
 
 On a new installation, Mission Control enables its shipped skills for Claude Code, Codex,
-and Pi, and for Gemini CLI while its preview flag is on. Settings → Skills shows the machine-wide selection and lets you switch off the
-whole catalog or individual skills. The Mockups rollout enables that row once for existing
-installations, preserving the master switch. Later opt-outs stay in force after updates.
+and Pi sessions it starts or resumes, and for Gemini CLI sessions while the Gemini preview
+is on. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
+**Also install for sessions Mission Control didn't start** to include sessions you start yourself.
+The Mockups rollout enables that row once for existing installations, preserving the master
+switch. Later opt-outs stay in force after updates.
 
-Read more in [Skills and settings](docs/skills-and-settings.md#skills-every-session-mixed-reload-behavior).
+Read more in [Skills and settings](docs/skills-and-settings.md#skills).
 
 ## Scouts and the archive
 

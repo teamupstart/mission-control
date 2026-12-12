@@ -33,6 +33,7 @@ const SCRIPTED_RECORD = join(home, "scripted-agy.jsonl");
 writeFileSync(SCRIPTED_AGY, `#!/usr/bin/env node
 import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 const argv = process.argv.slice(2);
 const log = (entry) => appendFileSync(process.env.SCRIPTED_RECORD, JSON.stringify(entry) + "\\n");
@@ -96,7 +97,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "initialize": return ok({ protocolVersion: 1, agentCapabilities: {} });
     case "session/new": return ok({ sessionId: "scripted-session", modes: { currentModeId: process.env.SCRIPTED_START_MODE || "default" }, models: { currentModelId: "gemini-4-neon-high", availableModels: [{ modelId: "gemini-4-neon-high" }] } });
     case "session/set_mode": return ok({});
-    case "session/close": return process.env.SCRIPTED_NO_CLOSE_ACK ? undefined : ok({});
+    case "session/close":
+      if (process.env.SCRIPTED_EXIT_ON_CLOSE) {
+        // Exit without acknowledging, while a descendant keeps the output pipe open.
+        spawn("sleep", ["3"], { stdio: ["ignore", "inherit", "ignore"] });
+        process.exit(0);
+      }
+      return process.env.SCRIPTED_NO_CLOSE_ACK ? undefined : ok({});
     case "session/prompt": return void prompt(frame.id, frame.params.sessionId, frame.params.prompt.map((b) => b.text).join(""));
     default: return send({ id: frame.id, error: { code: -32601, message: "Method not found" } });
   }
@@ -581,6 +588,11 @@ test("an agy that never acknowledges session/close still returns its answer, ins
   const { value } = await withScriptedAgy({ SCRIPTED_NO_CLOSE_ACK: "1" }, () => runner.run("plain", { timeoutMs: 20_000 }));
   assert.equal(value, "scripted answer");
   assert.ok(Date.now() - started < 12_000, `release waited ${Date.now() - started} ms on the missing close`);
+});
+
+test("agy exiting during the close, with its output held open, does not discard the answer", async () => {
+  const { value } = await withScriptedAgy({ SCRIPTED_EXIT_ON_CLOSE: "1" }, () => runner.run("plain", { timeoutMs: 20_000 }));
+  assert.equal(value, "scripted answer");
 });
 
 test("a session that does not start in default mode is moved to default before the prompt", async () => {

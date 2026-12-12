@@ -384,6 +384,9 @@ export async function runAgyOneShot(
 
   return await new Promise<string>((resolve, reject) => {
     let settled = false;
+    // Set once `session/prompt` has answered: from then on the reply is in hand, and agy exiting
+    // during the best-effort close is the end of the session, not a failure of the run.
+    let answered = false;
     /**
      * End the run: stop agy (gracefully, or at once with `kill`), wait for it to exit, delete
      * its state home, and only then settle. A caller never gets an answer while the process or
@@ -421,7 +424,7 @@ export async function runAgyOneShot(
     // the group could hold the pipe open forever. One that exits on its own gets a moment to
     // deliver its last frames (an error answer) before it is reported as an exit.
     child.on("exit", () => {
-      if (settled) return;
+      if (settled || answered) return;
       if (killedRuns.has(child)) {
         settle(() => reject(new Error(`agy exited ${exitDescription()}`)));
         return;
@@ -485,6 +488,7 @@ export async function runAgyOneShot(
         sessionId,
         prompt: [{ type: "text", text: prompt }],
       }, "session/prompt")) ?? {};
+      answered = true;
       const usage = agyPromptUsage(modelId, answer.usage);
       // Reported before any refusal below: a turn that answered nothing still spent.
       report(sessionId || randomUUID(), usage ? [usage] : []);

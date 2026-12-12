@@ -28,6 +28,7 @@ import { taskHasRepository } from "@shared/task.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import { reportBucket } from "@shared/session.ts";
+import { COPILOT_RELAUNCH_DELAY_MS, COPILOT_RETRY_DELAYS_MS } from "../copilot/supervisor.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { harnessFor } from "../harness/index.ts";
@@ -48,11 +49,16 @@ import type { ResidentLaunchOutcome } from "./manager.ts";
 export const RESIDENT_RETURN_CHECK_INTERVAL_MS = 3_600_000;
 /** How long a relaunch waits for the new run's session before giving up on re-sending a message. */
 const REQUEUE_SESSION_WAIT_MS = 120_000;
+/** Time for a relaunch, once due, to reach its session. */
+const SYSTEM_HANDOFF_LAUNCH_MARGIN_MS = 5 * 60_000;
 /**
  * How long a system resident's unanswered message waits for its supervisor's next run after a
- * move that did not launch: past the supervisor's longest retry delay (`COPILOT_RETRY_DELAYS_MS`).
+ * move that did not launch: past the supervisor's last scheduled attempt, the first relaunch's
+ * delay plus every retry delay after it, with time for that attempt to launch.
  */
-export const SYSTEM_HANDOFF_WAIT_MS = 20 * 60_000;
+export const SYSTEM_HANDOFF_WAIT_MS = COPILOT_RELAUNCH_DELAY_MS
+  + COPILOT_RETRY_DELAYS_MS.reduce((total, ms) => total + ms, 0)
+  + SYSTEM_HANDOFF_LAUNCH_MARGIN_MS;
 
 /** The executable Setup's presence row resolves for each resident harness. */
 const RESIDENT_EXECUTABLE = {

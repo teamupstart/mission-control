@@ -387,8 +387,8 @@ flag is on, and it answers two triggers: Claude Code is not usable at launch, or
 usage limit mid-run. Copilot's run then ends and a new one starts on the fallback, pinned to the
 same revision; the supervisor counts that move as neither a failure nor a relaunch, while a move
 whose launch fails counts as a failed launch and Copilot starts again. The message that turn
-never answered is sent to that next run once it launches; if none launches within 20 minutes, the
-daemon logs that it was not sent again. It returns to
+never answered is sent to that next run once it launches; if none launches by a few minutes after
+the supervisor's last scheduled attempt, the daemon logs that it was not sent again. It returns to
 Claude Code at its next wake once Claude is usable again.
 
 While Copilot runs on its fallback, the console's model chip reads **GPT-5.6 Terra (fallback)**, its

@@ -959,3 +959,9 @@ test("a move that does not launch hands Copilot's unanswered message to the next
   while (submitted.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(submitted, [{ sessionId: `sdk-${nextTask}`, text: "what is blocked right now?" }]);
 });
+
+test("the handoff of a failed move's message outlasts every relaunch the supervisor schedules", async () => {
+  const { SYSTEM_HANDOFF_WAIT_MS } = await import("../src/server/residents/fallback.ts");
+  const lastAttempt = COPILOT_RELAUNCH_DELAY_MS + COPILOT_RETRY_DELAYS_MS.reduce((total, ms) => total + ms, 0);
+  assert.ok(SYSTEM_HANDOFF_WAIT_MS > lastAttempt, `${SYSTEM_HANDOFF_WAIT_MS} must exceed ${lastAttempt}`);
+});

@@ -1,0 +1,211 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { withFactorySession, type FactorySession } from "../factory-sdk.ts";
+import { FactoryStartupError, factoryConnection } from "./startup.ts";
+import { injectionFingerprint } from "../injections.ts";
+import { EventStream } from "../sdk/event-stream.ts";
+import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage } from "../harness/types.ts";
+import { openFactoryTranscript } from "./transcript.ts";
+
+interface FactorySdkConfig {
+  enabled(): boolean;
+  stateDir: string;
+  binary?: string;
+}
+
+function validateLaunch(opts: SdkLaunchOptions): void {
+  if (opts.permissionMode !== null || opts.advisorModel != null
+    || opts.scriptedAgent || opts.namedEnvironment || opts.residentStateDir != null || opts.residentCompaction
+    || opts.builtinTools || opts.mcp || opts.residentMcp || opts.missionToolCaller || opts.missionToolsRequired
+    || opts.preapprovedMissionTools?.length || opts.extraDirs.length || opts.sessionSkillsDir != null
+    || opts.standingInstructions || opts.standingInstructionsPrompt) {
+    throw new Error("Unsupported Factory Droid launch options.");
+  }
+  if (opts.resume !== null && (!z.uuidv4().safeParse(opts.resume).success || opts.prompt)) {
+    throw new Error("Factory resume needs a native session ID and no initial prompt.");
+  }
+}
+
+// Supervisor stateHome is disposable and replaced on resume. Droid keeps native
+// history under HOME, so give each native UUID a private, durable directory.
+async function factoryHome(stateDir: string, id: string, fresh: boolean): Promise<string> {
+  const home = join(stateDir, `factory-droid-${id}`);
+  if (fresh) await mkdir(home, { mode: 0o700 });
+  const stat = await lstat(home);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
+    throw new Error("Factory Droid requires a private session home.");
+  }
+  return home;
+}
+
+interface ActiveTurn {
+  abort: AbortController;
+  accepted: Promise<"started">;
+  interrupt?: Promise<void>;
+}
+
+type Transcript = ReturnType<typeof openFactoryTranscript>;
+
+class FactoryDriver implements LaunchedSdkSession {
+  readonly events = new EventStream();
+  readonly recoveryProcessId: number | null;
+  acceptedPromptFingerprint: string | null = null;
+  readonly setPermissionMode = null;
+  readonly setModel = null;
+  readonly setEffort = null;
+  readonly clearContext = null;
+  private active: ActiveTurn | null = null;
+  private stopping = false;
+
+  constructor(
+    private readonly session: FactorySession,
+    private readonly transcript: Transcript,
+    private readonly release: () => void,
+    readonly runtimeClosed: Promise<void>,
+  ) {
+    this.recoveryProcessId = session.pid;
+    this.events.emit({
+      kind: "bound", agentSessionId: session.id, modelId: session.modelId,
+      transcriptPath: transcript.path, pid: session.pid,
+    });
+    session.signal.addEventListener("abort", release, { once: true });
+  }
+
+  async start(prompt: string): Promise<void> {
+    if (prompt) {
+      await this.send({ text: prompt });
+      this.acceptedPromptFingerprint = injectionFingerprint(prompt);
+    } else {
+      this.events.emit({ kind: "state", state: "idle", activity: null });
+    }
+  }
+
+  async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
+    if (this.stopping || this.session.signal.aborted) throw new Error("Factory Droid is closed.");
+    return this.active ? null : this.send(turn);
+  }
+
+  async send(turn: SdkTurn): Promise<"started"> {
+    if (this.stopping || this.session.signal.aborted) throw new Error("Factory Droid is closed.");
+    if (this.active) throw new Error("Factory Droid is busy.");
+    if (turn.images?.length || turn.clientMessageId !== undefined || !turn.text.trim()) {
+      throw new Error("Factory Droid requires a plain text turn.");
+    }
+
+    let accept!: (started: "started") => void;
+    let reject!: (error: Error) => void;
+    const accepted = new Promise<"started">((resolve, fail) => { accept = resolve; reject = fail; });
+    const current: ActiveTurn = { abort: new AbortController(), accepted };
+    this.active = current;
+    // Droid may stream text and even complete before the add_user_message
+    // response. Keep that text out of the transcript until acceptance is proven.
+    let early: Array<Parameters<Transcript["assistant"]>[0]> | null = [];
+    let bytes = 0;
+    let usage: SdkUsage | null = null;
+    void this.session.sendText(turn.text, {
+      signal: current.abort.signal,
+      onAccepted: () => {
+        accept("started");
+        this.events.emit({ kind: "state", state: "working", activity: null });
+        this.transcript.user(turn.text);
+        for (const delta of early ?? []) this.transcript.assistant(delta);
+        early = null;
+      },
+      onText: (delta) => {
+        if (!early) return this.transcript.assistant(delta);
+        bytes += Buffer.byteLength(delta.text) + Buffer.byteLength(delta.messageId) + 32;
+        if (bytes > 1024 * 1024) throw new Error("Factory sent too much text before acceptance.");
+        early.push(delta);
+      },
+      onUsage: (tokens) => {
+        usage = {
+          input: tokens.inputTokens, output: tokens.outputTokens, cacheRead: tokens.cacheReadTokens,
+          cacheWrite: tokens.cacheCreationTokens, reasoningOutput: tokens.thinkingTokens,
+          modelId: this.session.modelId, costUsd: null,
+        };
+      },
+    }).then(async (outcome) => {
+      // An interrupt's reply can trail the completion notification. Keep the
+      // transport reserved until both arrive, so the next turn cannot race it.
+      if (current.interrupt) await current.interrupt;
+      if (this.stopping || this.session.signal.aborted) return;
+      this.transcript.finish();
+      this.active = null;
+      this.events.emit({ kind: "turn_done", usage });
+      const activity = outcome === "failed" ? "Factory turn failed" : outcome === "interrupted" ? "Interrupted" : null;
+      this.events.emit({ kind: "state", state: "idle", activity });
+    }).catch(() => {
+      // Never manufacture turn_done after a lost connection. The supervisor
+      // needs the unfinished turn on restore. A prior acceptance stays valid.
+      reject(new Error("Factory did not acknowledge the message."));
+      this.release();
+    });
+    return accepted;
+  }
+
+  async interrupt(): Promise<void> {
+    const turn = this.active;
+    if (!turn || this.stopping) return;
+    await turn.accepted;
+    if (turn !== this.active || this.stopping) return;
+    turn.interrupt ??= this.session.interrupt();
+    await turn.interrupt;
+  }
+
+  async answer(): Promise<never> {
+    throw new Error("Factory Droid does not accept operator answers.");
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    this.active?.abort.abort();
+    this.release();
+    await this.runtimeClosed;
+  }
+
+  exited(): void {
+    let reason = this.stopping ? "Factory Droid stopped." : "Factory Droid ended unexpectedly.";
+    try {
+      this.transcript.close();
+    } catch {
+      reason = "Factory Droid exited and could not finish writing its transcript.";
+    }
+    this.events.emit({ kind: "exited", resumable: true, reason });
+    this.events.end();
+  }
+}
+
+/** Internal only. No harness registration or approval channel yet. */
+export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
+  return {
+    answersRequests: false,
+    async launch(opts) {
+      validateLaunch(opts);
+      const connection = await factoryConnection({ ...config, enabled: config.enabled() });
+      const id = opts.resume ?? randomUUID();
+      const home = await factoryHome(config.stateDir, id, opts.resume === null);
+
+      // withFactorySession owns cleanup. Its callback stays open while the
+      // handle is live, including idle time between turns.
+      return new Promise<LaunchedSdkSession>((resolve, reject) => {
+        let release!: () => void;
+        const done = new Promise<void>((finish) => { release = finish; });
+        let driver: FactoryDriver | undefined;
+        const runtimeClosed: Promise<void> = withFactorySession({
+          ...connection, home, cwd: opts.cwd, managedId: id, resumeId: opts.resume ?? undefined,
+          model: opts.model ?? undefined, reasoningEffort: opts.effort ?? undefined,
+          childOwner: opts.childOwner, traceContext: opts.traceContext, workUnitId: opts.workUnitId,
+        }, async (session) => {
+          driver = new FactoryDriver(session, openFactoryTranscript(home), release, runtimeClosed);
+          await driver.start(opts.prompt);
+          resolve(driver);
+          await done;
+        }).catch(() => {
+          reject(new FactoryStartupError("startup"));
+        }).finally(() => driver?.exited());
+      });
+    },
+  };
+}

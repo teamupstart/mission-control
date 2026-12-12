@@ -420,6 +420,8 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
           learner={learner}
           onOpenSettings={onOpenSettings}
           onOpenMemory={() => {
+            // Read the record again: Copilot may have recorded something since the last read.
+            refreshLearner();
             setPane("memory");
             if (effective.size === "peek") dispatch({ type: "size", size: "half" });
           }}
@@ -685,15 +687,21 @@ function CopilotMenu({ sheet, model, spend, learner, onOpenSettings, onOpenMemor
               <div role="group" aria-label="Teaching level" className="copilot-menu-group">
                 <div className="copilot-menu-note" role="presentation">Teaching level</div>
                 {COPILOT_TEACHING_LEVEL_CHOICES.map((choice) => (
-                  <button
+                  <Tooltip
                     key={choice}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={learner.settings.teachingLevel === choice}
-                    onClick={choose(() => onSettings({ teachingLevel: choice }))}
+                    label={choice === "automatic"
+                      ? "Set the level from your progress"
+                      : `Always answer at the ${COPILOT_TEACHING_LEVEL_LABELS[choice]} level`}
                   >
-                    {choice === "automatic" ? "Automatic" : COPILOT_TEACHING_LEVEL_LABELS[choice]}
-                  </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={learner.settings.teachingLevel === choice}
+                      onClick={choose(() => onSettings({ teachingLevel: choice }))}
+                    >
+                      {choice === "automatic" ? "Automatic" : COPILOT_TEACHING_LEVEL_LABELS[choice]}
+                    </button>
+                  </Tooltip>
                 ))}
               </div>
             </>

@@ -549,7 +549,8 @@ wins](dispatch-and-backlog.md#default-model).
 folder on terminal and embedded launches. This delivery is on by default. The global link
 column lists the folders each harness reads when global links are present, including when
 **Also install for sessions Mission Control didn't start** is on.
-[Session-scoped skills](skills-and-settings.md#session-scoped-skills)
+The [Session-scoped skills guide](skills-and-settings.md#session-scoped-skills) explains the
+feature flag and the global install switch.
 
 | Harness | Terminal | Agent SDK | Reads global links of | Measured |
 | --- | --- | --- | --- | --- |

@@ -1547,9 +1547,10 @@ function threadStartParams(config: LaunchConfig): ThreadStartParams {
  * beside the default ones, and its skills are listed under their frontmatter names.
  *
  * Fails OPEN, like the rest of session skill delivery: an app-server that refuses the call starts
- * without the folder and keeps whatever the machine-wide links deliver. The refusal is reported
- * through `refused` (`SdkLaunchOptions.sessionSkillsRefused`) before any thread opens, so the
- * caller stops counting the folder's skills as delivered; whatever that throws ends the launch.
+ * without the folder. The refusal is reported through `refused`
+ * (`SdkLaunchOptions.sessionSkillsRefused`) before any thread opens, so the caller stops counting
+ * the folder's skills as delivered and, when the global links were retired, writes them back and
+ * tells the operator (`refusedSessionSkills`); whatever that throws ends the launch.
  */
 async function addSessionSkillsRoot(
   client: AppServerClient,

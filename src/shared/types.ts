@@ -2255,6 +2255,15 @@ export interface SkillsView {
   grillFirstKinds: GrillFirstTaskKind[];
   /** The master switch. Off means nothing is symlinked, whatever the rows say. */
   enabled: boolean;
+  /** "Also install for sessions Mission Control didn't start" (`SkillsConfig.globalInstall`). */
+  globalInstall: boolean;
+  /**
+   * How each skill-loading harness gets the skills, while the `session-scoped-skills` preview is
+   * on; null while it is off, when the panel reads exactly as it did before the preview.
+   * `session`: Mission Control sessions get their own copies. `global`: the harness's machine-wide
+   * folder gets our links (the switch is on, or the harness has no per-session mechanism yet).
+   */
+  delivery: Array<{ agent: AgentType; session: boolean; global: boolean }> | null;
   skills: SkillRow[];
   /**
    * Live CLAUDE sessions that have yet to pick up the current symlink set - i.e.

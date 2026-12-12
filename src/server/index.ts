@@ -15,7 +15,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { CopilotSupervisor } from "./copilot/supervisor.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
@@ -124,11 +124,17 @@ import { keepAwakePreferenceStore } from "./keep-awake-preference.ts";
 import { getCostConfig, reconcileCostTelemetry, warnIfSessionAttributionDisabled } from "./cost.ts";
 import { refreshManagedMetricsPolicy } from "./environment/claude-managed.ts";
 import { reconcilePiExtension } from "./extensions/config.ts";
-import { reconcileSkills } from "./skills/config.ts";
+import { globalSkillRetirementWaitsOnSessions, reconcileSkills } from "./skills/config.ts";
+import { setGlobalSkillCleanupNoticeSink } from "./skills/cleanup-notice.ts";
 import { setPreviewHarnessGate } from "./skills/reconcile.ts";
 import { pendingPlanWriteWarnings } from "./plans/store.ts";
 import { startSkillsReloader } from "./skills/reload.ts";
-import { releaseSessionBundles, setSessionBundleLiveness, sweepSessionBundles } from "./skills/session-bundle.ts";
+import {
+  releaseSessionBundles,
+  setSessionBundleLiveness,
+  setSessionBundleSessions,
+  sweepSessionBundles,
+} from "./skills/session-bundle.ts";
 import { startTaskSourceSweeper } from "./task-sources/sweeper.ts";
 import {
   makeWritebackEnqueuer,
@@ -240,6 +246,9 @@ sweepUploads();
 // refused to start because of it would be worse than one running without a skill.
 // The reconciler leaves a preview harness's skills directory alone until it is told the flag.
 setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+// Terminal sessions outlive a restart, and none is known until discovery's first pass: until
+// then the global skill cleanup removes no folder's links (see `setSessionBundleSessions` below).
+setSessionBundleSessions(null);
 try {
   reconcileSkills();
 } catch (err) {
@@ -304,6 +313,7 @@ const stopLessonPublication = startLessonPublication();
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
 let copilotAvailable = featureEnabled(COPILOT_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
+let sessionScopedSkills = featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID);
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
 // `inbox-title-bar` preview is on, here or on the change below, so every window reads one answer.
 const seedInbox = () => {
@@ -325,14 +335,18 @@ const stopFeatureFlags = onFeatureFlagsChanged((config) => {
     registry.replaceResidentProfiles(listLiveResidentProfiles());
   }
   // A preview harness's skills directory joins the reconcile when its flag turns on and
-  // has our links taken back when it turns off.
+  // has our links taken back when it turns off. The session-scoped-skills preview moves which
+  // global folders get our links at all: on, a harness with per-session delivery has them
+  // removed (unless the global switch is on); off, they are written back.
   const gemini = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
-  if (gemini !== geminiAvailable) {
+  const scoped = featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID);
+  if (gemini !== geminiAvailable || scoped !== sessionScopedSkills) {
     geminiAvailable = gemini;
+    sessionScopedSkills = scoped;
     try {
       reconcileSkills();
     } catch (err) {
-      console.error("[skills] could not reconcile after the Gemini preview flag changed:", err);
+      console.error("[skills] could not reconcile after a skills preview flag changed:", err);
     }
   }
 });
@@ -971,6 +985,10 @@ const stopSkillsReloader = startSkillsReloader(registry);
 // eviction path. Folders whose owner is gone, from a crash or an earlier daemon, are swept once
 // the first discovery pass has said which sessions exist.
 setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
+// The global skill cleanup keeps a folder's links while a session Mission Control started reads
+// them with no folder of its own; once such a session leaves, the cleanup is tried again. The
+// session list is handed over only after discovery's first pass (below), so a startup pass can't
+// remove links a surviving session still reads.
 const stopSessionBundleRelease = registry.subscribe((event) => {
   if (event.type !== "session_remove") return;
   try {
@@ -978,12 +996,28 @@ const stopSessionBundleRelease = registry.subscribe((event) => {
   } catch (err) {
     console.error("[skills] could not release a session skill folder:", err);
   }
+  if (!globalSkillRetirementWaitsOnSessions()) return;
+  try {
+    reconcileSkills();
+  } catch (err) {
+    console.error("[skills] could not retry the global skill cleanup after a session left:", err);
+  }
 });
+let sessionBundleSessionsKnown = false;
 registry.onSessionsObserved(() => {
   try {
     sweepSessionBundles();
   } catch (err) {
     console.error("[skills] could not sweep session skill folders:", err);
+  }
+  if (sessionBundleSessionsKnown) return;
+  sessionBundleSessionsKnown = true;
+  setSessionBundleSessions(() => registry.sessionList());
+  if (!globalSkillRetirementWaitsOnSessions()) return;
+  try {
+    reconcileSkills();
+  } catch (err) {
+    console.error("[skills] could not run the global skill cleanup after discovery's first pass:", err);
   }
 });
 // Pulls work INTO the backlog from systems that already hold it. In the daemon because
@@ -1099,6 +1133,12 @@ fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId))
 // read to the registry now, so the first snapshot after a restart carries them. It reads session
 // events only to stamp how a new report is announced; a session leaving never clears a report.
 const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
+// The one-time "skills are no longer installed globally" notice (session-scoped-skills) is a
+// report Mission Control posts itself. A cleanup at startup, before this point, is raised now.
+setGlobalSkillCleanupNoticeSink((notice) => {
+  reports.postNotice(notice);
+  return true;
+});
 onArchivesPruned = (keys) => {
   void reports.reconcilePublishedArchives((key) => archives.archivePresent(key), keys).catch((error: unknown) => {
     console.warn("[mission-control] could not reconcile reports for pruned archives:", error);

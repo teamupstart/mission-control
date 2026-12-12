@@ -3,22 +3,12 @@ import { test, expect } from "../fixtures/test.ts";
 
 test.use({ daemonEnv: { MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js") } });
 
-test("Timed live runs is an operator preview that persists and updates peer windows", async ({ dashboard: page, context, daemon }) => {
+test("an untimed startup has no Timed live runs switch", async ({ dashboard: page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const peer = await context.newPage();
-  await peer.goto(page.url());
-  const toggle = page.getByRole("button", { name: /^Timed live runs:/ });
-  const peerToggle = peer.getByRole("button", { name: /^Timed live runs:/ });
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByText("Allow MISSION_LIVE_DURATION to limit new work, drain active work and shut down cleanly. Takes effect at daemon startup.")).toBeVisible();
-  await toggle.click();
-  await expect(peerToggle).toHaveAttribute("aria-pressed", "true");
-  await page.reload();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  const health = await fetch(`${daemon.baseURL}/api/health`).then(response => response.json());
-  expect(health.liveRun, "a flag change cannot install or reset an instance deadline").toBe("unbounded");
-  await peerToggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: /^Session-scoped skills:/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Timed live runs:/ })).toHaveCount(0);
+  const health = await page.request.get(`${daemon.baseURL}/api/health`);
+  expect((await health.json()).liveRun).toBe("unbounded");
 });
 
 test("dispatch during drain explains the refusal and can still save to backlog", async ({ dashboard: page, daemon }) => {
@@ -26,10 +16,6 @@ test("dispatch during drain explains the refusal and can still save to backlog",
   expect(installed.ok(), await installed.text()).toBe(true);
   const runtime = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { sessionRuntime: { pi: "sdk" } } });
   expect(runtime.ok(), await runtime.text()).toBe(true);
-  const flag = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "live-duration", enabled: true },
-  });
-  expect(flag.ok()).toBe(true);
   await daemon.shutdown();
   await daemon.restart({ MISSION_LIVE_DURATION: "12s" });
   const active = await page.request.post(`${daemon.baseURL}/api/tasks`, {

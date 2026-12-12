@@ -301,14 +301,13 @@ The daemon reads its environment once, when it starts, so a variable set or chan
 reaches shapers only after a restart. `GET /api/shaping` reports it as `unset` until then.
 
 
-## Timed live runs (preview)
+## Timed live runs
 
-Enable **Settings > Feature flags > Timed live runs**, then start the daemon with
-`MISSION_LIVE_DURATION=1h30m npm start`. The environment variable is read only at daemon
-startup. It accepts composed integer `h`, `m`, `s` units, such as `45s`, `90m`, `2h` or
-`1h30m`, from one second through 30 days. Invalid values, or a duration with the preview
-disabled, refuse startup. With no value, runs remain unbounded. This operational setting
-is process configuration, never a session-writable setting or a saved countdown.
+Start the daemon with `MISSION_LIVE_DURATION=1h30m npm start` to opt into a timed run.
+The daemon reads the environment variable at startup. It accepts composed integer `h`,
+`m`, `s` units, such as `45s`, `90m`, `2h` or `1h30m`, from one second through 30 days.
+An invalid value prevents startup. Leave the variable unset for an unbounded run.
+Only the operator can configure the duration through the process environment.
 When its daemon refuses a timed launch, the desktop shows the configuration error and
 leaves the daemon stopped. The exact reason is recorded in `daemon.log`.
 
@@ -335,8 +334,7 @@ Once those operations have settled, the daemon follows its existing clean
 shutdown path, including when idle at expiry. A standalone daemon exits 0. When the desktop app
 owns the daemon, the app quits after the daemon exits. There is no forced drain timeout.
 A task waiting for human input can therefore keep a run draining indefinitely. SIGINT,
-SIGTERM and desktop Quit retain their existing immediate shutdown behavior. Changing the
-preview during a run cannot extend or remove a deadline already installed at startup.
+SIGTERM and desktop Quit retain their existing immediate shutdown behavior.
 
 
 ## Shaper sign-in storage

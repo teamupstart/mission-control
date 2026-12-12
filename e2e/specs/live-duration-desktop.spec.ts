@@ -24,10 +24,6 @@ test("the desktop quits after a timed drain lets the active turn finish", async 
   expect(installed.ok(), await installed.text()).toBe(true);
   const runtime = await request.put(url("/api/harnesses/config"), { data: { sessionRuntime: { pi: "sdk" } } });
   expect(runtime.ok(), await runtime.text()).toBe(true);
-  const flag = await request.put(url("/api/feature-flags"), {
-    data: { kind: "flag", id: "live-duration", enabled: true },
-  });
-  expect(flag.ok(), await flag.text()).toBe(true);
   const layout = await request.put(url("/api/ui/config"), { data: { layout: "console" } });
   expect(layout.ok(), await layout.text()).toBe(true);
   await daemon.shutdown();
@@ -83,17 +79,17 @@ test("the desktop quits after a timed drain lets the active turn finish", async 
 
 test("the desktop reports a refused timed run and leaves its daemon stopped", async ({ daemon }) => {
   await daemon.shutdown();
-  const app = await launchTimedDesktop(daemon, "45s");
+  const app = await launchTimedDesktop(daemon, "invalid");
   const daemonLog = join(daemon.home, "daemon.log");
   try {
     const page = await app.firstWindow();
     await expect(page.getByRole("heading", { name: "Timed live run could not start" })).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole("alert")).toContainText("MISSION_LIVE_DURATION");
-    await expect(page.getByRole("alert")).toContainText("Timed live runs");
+    await expect(page.getByRole("alert")).toContainText("45s");
     await expect(page.getByRole("link", { name: "Retry now" })).toHaveCount(0);
     await expect.poll(() => readFile(daemonLog, "utf8")).toContain("mission-control-daemon stopped");
     const log = await readFile(daemonLog, "utf8");
-    expect(log).toContain("Enable the Timed live runs preview");
+    expect(log).toContain("MISSION_LIVE_DURATION must use h/m/s units");
     expect(log).not.toContain("restarting");
     if (process.env.MC_E2E_EVIDENCE === "1") {
       await page.screenshot({ path: test.info().outputPath("desktop-timed-start-refused.png") });

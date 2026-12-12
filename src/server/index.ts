@@ -17,7 +17,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, LIVE_DURATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { CopilotSupervisor } from "./copilot/supervisor.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
@@ -221,16 +221,11 @@ function refuseLiveDuration(error: unknown): never {
 }
 
 function liveDurationAtStartup(): number | undefined {
-  let duration: number | undefined;
   try {
-    duration = parseLiveDuration(process.env.MISSION_LIVE_DURATION);
+    return parseLiveDuration(process.env.MISSION_LIVE_DURATION);
   } catch (error) {
     refuseLiveDuration(error);
   }
-  if (duration !== undefined && !featureEnabled(LIVE_DURATION_FLAG_ID)) {
-    refuseLiveDuration(new Error("Enable the Timed live runs preview before configuring MISSION_LIVE_DURATION"));
-  }
-  return duration;
 }
 configureLiveRun(liveDurationAtStartup());
 

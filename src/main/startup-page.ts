@@ -23,7 +23,7 @@ const COPY: Record<StartupScreen, { title: string; description: string }> = {
   },
   "live-duration-refused": {
     title: "Timed live run could not start",
-    description: "Check daemon.log for the startup error. If Timed live runs is disabled, remove MISSION_LIVE_DURATION and reopen Mission Control to enable the preview. If the preview is enabled, set a valid duration such as 45s before reopening.",
+    description: "Check daemon.log for the startup error. Set MISSION_LIVE_DURATION to a valid duration such as 45s, or unset it for an untimed run. Then reopen Mission Control.",
   },
 };
 

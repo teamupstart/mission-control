@@ -43,8 +43,6 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
-export const LIVE_DURATION_FLAG_ID = "live-duration" as const;
-
 /**
  * The one owner of the resident model fallback preview's id. While it is on, a resident profile
  * may name a second harness, model and effort that a run moves to when its primary is unavailable
@@ -140,15 +138,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change how skills reach sessions.",
     keywords: ["skills", "session", "claude", "codex", "pi", "gemini", "add-dir", "CODEX_HOME", "global", "private folder"],
-  },
-  {
-    id: LIVE_DURATION_FLAG_ID,
-    label: "Timed live runs",
-    description: "Allow MISSION_LIVE_DURATION to limit new work, drain active work and shut down cleanly. Takes effect at daemon startup.",
-    stage: "preview",
-    optIn: true,
-    sessionSetting: "Only the operator can configure automatic daemon shutdown.",
-    keywords: ["duration", "deadline", "drain", "shutdown"],
   },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,

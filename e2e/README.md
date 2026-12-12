@@ -189,8 +189,8 @@ and a scripted Pi turn waiting for an answer. The window remains open through ex
 the test answers the question, it verifies the scripted reply was saved, the daemon logged
 its orderly shutdown, and the Electron process exited. Run under a desktop session or
 `xvfb-run` on Linux. Set `MC_E2E_EVIDENCE=1` to capture the window during drain.
-The same spec verifies that a timed launch with the preview disabled shows a startup
-error and leaves the owned daemon stopped.
+The same spec verifies that an invalid duration shows a startup error and leaves the
+owned daemon stopped.
 
 ### Accepting a desktop update during a workflow check
 

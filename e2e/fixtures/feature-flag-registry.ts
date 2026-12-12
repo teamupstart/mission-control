@@ -12,7 +12,6 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; the private builds that substitute it keep the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-export const LIVE_DURATION_FLAG_ID = "live-duration" as const;
 export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
 export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;

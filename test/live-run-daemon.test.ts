@@ -9,8 +9,7 @@ import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 
 const home = tempDir("mission-live-duration-");
 process.env.MISSION_HOME = home;
-const { openDb, closeDb, setAppConfig } = await import("../src/server/db.ts");
-const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
+const { openDb, closeDb } = await import("../src/server/db.ts");
 ensureNativeStateLockAddon();
 
 async function startTimedDaemon(t: TestContext, desktopOwned = false, duration = "2s") {
@@ -43,8 +42,6 @@ for (const desktopOwned of [false, true]) test(
   `an idle ${desktopOwned ? "desktop-owned" : "standalone"} daemon expires and releases SQLite and state ownership`,
   { timeout: 60_000 },
   async (t) => {
-    setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides: { "live-duration": true } });
-    closeDb();
     const { code, output } = await startTimedDaemon(t, desktopOwned);
     assert.equal(code, desktopOwned ? DAEMON_LIVE_DURATION_EXIT_CODE : 0, output);
     assert.match(output, /live duration expired; draining/);
@@ -57,23 +54,6 @@ for (const desktopOwned of [false, true]) test(
       closeDb();
       ownership.release();
     }
-  },
-);
-
-for (const { enableAll, desktopOwned } of [
-  { enableAll: false, desktopOwned: false },
-  { enableAll: true, desktopOwned: false },
-  { enableAll: true, desktopOwned: true },
-]) test(
-  `a configured duration refuses startup with the preview disabled (Enable all: ${enableAll}, desktop-owned: ${desktopOwned})`,
-  { timeout: 60_000 },
-  async (t) => {
-    setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll, overrides: {} });
-    closeDb();
-    const { code, output } = await startTimedDaemon(t, desktopOwned);
-    assert.equal(code, desktopOwned ? DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE : 1, output);
-    assert.match(output, /Enable the Timed live runs preview before configuring MISSION_LIVE_DURATION/);
-    assert.doesNotMatch(output, /\[mission-control\] listening on/);
   },
 );
 

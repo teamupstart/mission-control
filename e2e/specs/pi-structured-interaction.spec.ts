@@ -174,10 +174,6 @@ test("a Pi trust answer after expiry leaves the unstarted task in Backlog at the
   // The disposable tree exercises real cleanup without depending on a host-specific native occupancy probe.
   const worktrees = await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, { data: { enabled: false } });
   expect(worktrees.ok(), await worktrees.text()).toBe(true);
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "live-duration", enabled: true },
-  });
-  expect(flag.ok(), await flag.text()).toBe(true);
   await daemon.shutdown();
   await daemon.restart({ MISSION_LIVE_DURATION: "18s" });
   const title = "Run Pi after the next startup";

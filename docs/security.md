@@ -195,6 +195,18 @@ click for a resident profile whose pinned revision turns **Control other session
 surface and session-control tools cannot create one; a tool can only ask. Resetting or
 replacing that identity revokes it.
 
+Copilot, the built-in guide, never holds a session-control grant. Its supervisor launches it,
+never a desktop click, and its profile turns **Control other sessions** off. The daemon refuses
+every session-control tool from Copilot's session with `copilot_tool_not_allowed`, including
+`request_session_control`, so it cannot even ask. Copilot can still act on tasks, schedules and
+settings when you ask, but never on a daily wake. See [Acting for you](copilot.md#acting-for-you).
+On Claude Code its harness's own tools are removed. On its Codex fallback they stay, inside a
+read-only sandbox with no network and no approvals, which the launch checks before Copilot's first
+turn. A shell there can read the machine token but cannot reach the daemon with it. Codex's tools
+that reach outside a sandbox by design, such as the browser, computer use, apps, plugins and web
+search, start switched off and are checked off before the thread opens; one that starts anyway
+stops the session. See [Model fallback](copilot.md#model-fallback).
+
 The delegated session-control MCP read/action endpoints require both the machine token and the existing signed
 Registry session credential. A public session id, working directory, task credential, or
 machine token alone cannot select a controller. The daemon checks the current grant and

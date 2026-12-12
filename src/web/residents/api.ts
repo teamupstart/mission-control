@@ -14,7 +14,7 @@ import type {
   CopilotSettingsOverride,
   CopilotStatus,
 } from "@shared/copilot.ts";
-import { copilotSettingsOverride } from "@shared/resident-overrides.ts";
+import { copilotSettingsPatchOverrides } from "@shared/resident-overrides.ts";
 
 /** A refused profile write, carrying the current profile when the daemon sent one. */
 export class ResidentRequestError extends Error {
@@ -162,7 +162,7 @@ export function fetchCopilotLearner(): Promise<CopilotLearnerView> {
   return residentRequest("/api/copilot/learner", { method: "GET" });
 }
 /** Forget one row of What Copilot knows about you. */
-export function forgetCopilotMemory(kind: "lesson" | "tip" | "preference", id: string): Promise<{ ok: true }> {
+export function forgetCopilotMemory(kind: "lesson" | "tip" | "preference" | "connector", id: string): Promise<{ ok: true }> {
   return residentRequest("/api/copilot/learner/forget", { method: "POST", body: JSON.stringify({ kind, id }) });
 }
 /** The tip card's Show me, Not now and Don't suggest this. */
@@ -185,27 +185,16 @@ export function resetCopilotMemory(): Promise<{ ok: true }> {
 
 /**
  * Change Copilot's own settings from the console menu, through the overrides route (C5): `patch`
- * replaces the Copilot keys it names, and `dailyWake` sets the profile loop's on/off. Every other
- * override is kept.
+ * replaces the Copilot keys it names, and `dailyWakeOn` sets the profile loop's on/off. Every other
+ * override is kept. The merge is `copilotSettingsPatchOverrides`, the one Copilot's own
+ * `update_copilot_settings` writes through.
  */
 export async function updateCopilotSettings(patch: CopilotSettingsOverride & { dailyWakeOn?: boolean }): Promise<ResidentProfileOverridesView> {
   const view = await fetchResidentOverrides(COPILOT_PROFILE);
-  const { dailyWakeOn, ...settings } = patch;
-  const current = copilotSettingsOverride(view.overrides);
-  // `tips` and `dailyWake` are objects: a patch naming one field keeps the others (Quiet mode keeps perDay).
-  const merged: CopilotSettingsOverride = {
-    ...current,
-    ...settings,
-    ...(settings.tips ? { tips: { ...current.tips, ...settings.tips } } : {}),
-    ...(settings.dailyWake ? { dailyWake: { ...current.dailyWake, ...settings.dailyWake } } : {}),
-  };
-  const next: ResidentProfileOverrides = { ...view.overrides, ...copilotSettingsOverride(merged) };
-  if (dailyWakeOn !== undefined) {
-    const loop = { ...view.overrides.loop };
-    // On is the shipped default: stating it would only pin it.
-    if (dailyWakeOn === view.defaults.loop.enabled) delete loop.enabled;
-    else loop.enabled = dailyWakeOn;
-    next.loop = loop;
-  }
+  const { dailyWakeOn, dailyWake, ...settings } = patch;
+  const wake = dailyWakeOn !== undefined || dailyWake?.time !== undefined
+    ? { dailyWake: { ...(dailyWakeOn !== undefined ? { enabled: dailyWakeOn } : {}), ...(dailyWake?.time !== undefined ? { time: dailyWake.time } : {}) } }
+    : {};
+  const next = copilotSettingsPatchOverrides(view.overrides, view.defaults, { ...settings, ...wake });
   return saveResidentOverrides(COPILOT_PROFILE, view.revision, view.overridesRevision, next);
 }

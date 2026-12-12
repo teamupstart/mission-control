@@ -5,11 +5,13 @@ import {
 } from "@shared/settings-mcp.ts";
 import {
   McpArchiveScheduleSchema,
+  McpUpdateScheduleSchema,
   McpCreateScheduleSchema,
   McpSchedulePreviewSchema,
   McpSetScheduleEnabledSchema,
 } from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
+import { COPILOT_SETTINGS_PATCH_FIELDS } from "@shared/resident-overrides.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
 import {
@@ -972,6 +974,18 @@ server.registerTool("set_schedule_enabled", {
 }, async ({ scheduleId, enabled }) =>
   scheduleRequest(scheduleIdPath(scheduleId, "set-enabled"), "POST", { enabled }, "the mission was not changed"));
 
+server.registerTool("update_schedule", {
+  title: "Edit a recurring mission",
+  description: scheduleToolGuidance +
+    "Replace one live recurring mission's definition by scheduleId from list_schedules: its name, cadence, policies " +
+    "and task template, as the Missions page's edit does. Send the whole definition, starting from what list_schedules " +
+    "returned. Preview first with preview_schedule. Saved as a new revision; tasks already filed are unaffected, and " +
+    "whether it is paused is unchanged (set_schedule_enabled). Returns the updated schedule.",
+  inputSchema: McpUpdateScheduleSchema,
+}, async ({ scheduleId, ...definition }) => scheduleRequest(scheduleIdPath(scheduleId, "update"), "POST", {
+  ...definition, template: { ...definition.template, repoRoot: resolve(definition.template.repoRoot) },
+}, "the mission was not changed"));
+
 server.registerTool("archive_schedule", {
   title: "Archive a recurring mission",
   description: "Archive one recurring mission by scheduleId: its clock stops and it leaves list_schedules, but its run history " +
@@ -1877,10 +1891,11 @@ server.registerTool(
       "the person does not want (dismissed), with an optional short evidence note and the feature that shows it landed. " +
       "kind preference: set or clear a stated preference. kind tip: mark a tip's rule learned or dismissed. " +
       "kind pendingTip: rewrite the text of the tip pending for a rule into one personalized suggestion, at most " +
-      "280 characters; it never creates a tip. Never record message text, names or anything secret. On a wake, only " +
-      "pendingTip is accepted.",
+      "280 characters; it never creates a tip. kind connectorGrant: the person agreed, through request_input, to your " +
+      "first use of a connector; name it and the scope they allowed, and do not ask for it again. Never record message " +
+      "text, names or anything secret. On a wake, only pendingTip is accepted.",
     inputSchema: {
-      kind: z.enum(["lesson", "preference", "tip", "pendingTip"]).describe("What to record"),
+      kind: z.enum(["lesson", "preference", "tip", "pendingTip", "connectorGrant"]).describe("What to record"),
       state: z.enum(["taught", "learned", "dismissed"]).optional().describe("lesson: taught, learned or dismissed. tip: learned or dismissed"),
       topic: z.string().max(80).optional().describe("lesson: the topic, a few words"),
       evidence: z.string().max(120).optional().describe("lesson: what showed it, at most 120 characters, never quoted message text"),
@@ -1890,6 +1905,8 @@ server.registerTool(
       value: z.string().max(120).optional().describe("preference: the value to set"),
       ruleId: z.enum(COPILOT_TIP_RULE_IDS).optional().describe("tip and pendingTip: the tip's rule"),
       text: z.string().max(280).optional().describe("pendingTip: the personalized suggestion"),
+      connector: z.string().max(80).optional().describe("connectorGrant: the connector's name as your profile lists it"),
+      scope: z.string().max(120).optional().describe("connectorGrant: what the person allowed, in a few words"),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -1922,6 +1939,39 @@ server.registerTool(
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       return textResult(JSON.stringify(body, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot changing its own settings (docs/copilot.md#changing-its-own-settings): only its daily
+// wake, tips, teaching level and active hours. Copilot only, never on a wake turn. Saving restarts
+// Copilot on its new profile when the current turn ends.
+server.registerTool(
+  "update_copilot_settings",
+  {
+    title: "Change your own settings",
+    description:
+      "Change your own Copilot settings when the person asks: dailyWake (enabled, and time as HH:MM or null), " +
+      "tips (enabled, and perDay 1 or 2), teachingLevel (automatic, beginner, intermediate, advanced or expert) and " +
+      "activeHours (enabled, days 0-6 from Sunday, start and end as HH:MM, timeZone). Name only what changes. " +
+      "You cannot change your model, spend cap, connectors or instructions; tell the person to edit those in your " +
+      "profile on the Residents page. After it saves you restart on the new settings when this turn ends, in a new " +
+      "conversation, so say what you changed before you finish.",
+    // The route's own schema, so a value it would refuse (a time of 25:00) is refused here first.
+    inputSchema: COPILOT_SETTINGS_PATCH_FIELDS,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      const body = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+      const res = await http("/mcp/copilot/settings", "POST", body, true, AbortSignal.timeout(30_000));
+      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string; saved?: boolean };
+      // Saved but not restarted is still an error to report, never "not changed": the new settings are stored.
+      if (!res.ok && answer.saved) return textResult(`Saved, but not restarted (${res.status}): ${answer.error ?? "the restart could not be arranged"}`, true);
+      if (!res.ok) return textResult(`Not changed (${res.status}): ${answer.error ?? "unknown refusal"}`, true);
+      return textResult(answer.message ?? "Saved.");
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

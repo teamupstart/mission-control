@@ -110,6 +110,8 @@ export const MISSION_MCP_TOOLS = [
   "copilot_record_learning",
   "copilot_get_learner",
   "copilot_get_achievements",
+  "update_copilot_settings",
+  "update_schedule",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
   // scrapes `registerTool("...")` out of the server and compares the two lists by value, and
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
@@ -216,11 +218,49 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   "copilot_show",
   // Memory (Phase 4): read and record the learner record, and read the person's progress, the
   // one named exception to the rule that agents never see it (`docs/copilot.md#memory`). Declared
-  // once, as the tools only a restricted server offers.
+  // once, as the tools only a restricted server offers. Phase 5 appends `update_copilot_settings`.
   ...MISSION_MCP_RESTRICTED_ONLY_TOOLS,
   // Voice (Phase 4): answer a voice question aloud. Never on a wake turn.
   "spoken_reply",
+  // Self-edit (Phase 5): `update_copilot_settings`, Copilot changing its own four settings, is in
+  // the restricted-only spread above, so no other agent's server offers it. Never on a wake turn.
+  // Act (Phase 5): what Copilot does when the person asks, with no confirmation step. Never on a
+  // wake turn. `mission_settings:set` still needs Settings > Trust, as for any session.
+  "create_task",
+  "update_task",
+  "dispatch_task",
+  "cancel_task",
+  "delete_task",
+  "create_schedule",
+  "mission_settings:set",
+  "request_input",
+  "post_report",
+  "report_product_issue",
+  // Editing and cancelling a recurring mission: change its definition (`update_schedule`, in the
+  // restricted-only spread above), pause or resume it, or archive it.
+  "set_schedule_enabled",
+  "archive_schedule",
 ] as const satisfies readonly (MissionMcpTool | `${MissionMcpTool}:${string}`)[];
+
+/**
+ * Copilot's Act group (Phase 5, section 5 of `docs/plans/copilot/plan.md`): every call it may make
+ * only on a turn a human message started. One declaration, read by the wake-refused list below.
+ */
+export const COPILOT_ACT_TOOLS = [
+  "create_task",
+  "update_task",
+  "dispatch_task",
+  "cancel_task",
+  "delete_task",
+  "create_schedule",
+  "mission_settings:set",
+  "request_input",
+  "post_report",
+  "report_product_issue",
+  "update_schedule",
+  "set_schedule_enabled",
+  "archive_schedule",
+] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
 
 /**
  * The calls in `COPILOT_MISSION_MCP_TOOLS` a wake turn may not make (C10 in
@@ -237,6 +277,9 @@ export const COPILOT_WAKE_REFUSED_TOOLS = [
   "copilot_show",
   // Phase 4: a wake never speaks.
   "spoken_reply",
+  // Phase 5: a wake never changes Copilot's settings or restarts it, and never acts.
+  "update_copilot_settings",
+  ...COPILOT_ACT_TOOLS,
 ] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
 
 /** Whether a call made under `tag` is refused on a wake turn. */

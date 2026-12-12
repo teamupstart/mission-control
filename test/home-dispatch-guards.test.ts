@@ -187,14 +187,17 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // /api/copilot/learner/forget, POST /api/copilot/tips/:ruleId and the MCP routes POST
   // /mcp/copilot/learning, POST /mcp/copilot/learning/read and POST /mcp/copilot/progress, which
   // answer 404 with `copilot` off.
+  // Copilot acting adds POST /mcp/copilot/settings (update_copilot_settings), which answers 404
+  // with `copilot` off, and POST /mcp/schedules/:id/update (update_schedule), which answers 401
+  // without the machine token.
   // Session-scoped skills Phase 4 adds `globalInstall` and `delivery` (null with the preview off)
   // to GET /api/skills's body (no new route).
   // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
   // Repository field resolves to, for the editor's hint (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 588);
+  assert.equal(others.length, 590);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7fcdd5c3f1ede503c7e7e88ffebe54fd914e8db3ecfdac0fedd678511c2aa935");
+    "1ab405192c57f2144f3543b8a4471b387d048ffb078c74bae4088350ba5d6ee1");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -9,6 +9,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
+  CODEX_SYSTEM_SANDBOX_FEATURES_OFF,
   codexSdkSpec,
   commandApprovalPrompt,
   fileChangeSummary,
@@ -2850,6 +2851,144 @@ test("an accepted skill root is never reported as refused", async () => {
     sessionSkillsRefused: () => { refused += 1; },
   });
   assert.equal(refused, 0);
+  await handle.stop();
+  await drained;
+});
+
+// ---- a system resident on its fallback (Phase 5 of `docs/plans/copilot/`) ----
+
+/** A thread response reporting `sandbox` exactly as given. */
+function threadWithSandbox(sandbox: unknown) {
+  return { ...threadResponse(THREAD), approvalPolicy: "never", sandbox };
+}
+
+/** The effective configuration Codex reports once the sandbox flags applied, with `features` merged over it. */
+function sandboxedConfig(features: Record<string, unknown> = {}, webSearch: unknown = "disabled") {
+  const off = Object.fromEntries(CODEX_SYSTEM_SANDBOX_FEATURES_OFF.map((name) => [name, false]));
+  return { config: { developer_instructions: null, features: { ...off, ...features }, web_search: webSearch }, origins: {} };
+}
+
+/** Replies for a system sandbox whose thread opens read-only with no network. */
+function sandboxReplies(overrides: Record<string, unknown> = {}) {
+  const readOnly = threadWithSandbox({ type: "readOnly", networkAccess: false });
+  return defaultReplies({ "config/read": sandboxedConfig(), "thread/start": readOnly, "thread/resume": readOnly, ...overrides });
+}
+
+test("a system sandbox launch opens a read-only thread with approvals never, and every turn re-asserts them", async () => {
+  const server = new FakeServer(sandboxReplies());
+  // A permission mode alongside it is ignored: the system resident's posture is fixed.
+  const { handle, drained } = await launch(server, { systemSandbox: true, permissionMode: "fullAccess" });
+  assert.deepEqual(server.calls("thread/start")[0]?.params, {
+    cwd: "/work/repo",
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+    sandbox: "read-only",
+  });
+  const turn = server.calls("turn/start")[0]?.params as Record<string, unknown>;
+  assert.equal(turn.approvalPolicy, "never");
+  // No permission mode reaches it, whatever its sandbox.
+  await settle();
+  await assert.rejects(() => handle.setPermissionMode!("readOnly"), /sandbox and approvals are fixed/);
+  await handle.stop();
+  await drained;
+});
+
+test("a system sandbox resume re-asserts the posture on the resumed thread", async () => {
+  const server = new FakeServer(sandboxReplies());
+  const { handle, drained } = await launch(server, { systemSandbox: true, resume: THREAD.id, prompt: "" });
+  const resumed = server.calls("thread/resume")[0]?.params as Record<string, unknown>;
+  assert.equal(resumed.sandbox, "read-only");
+  assert.equal(resumed.approvalPolicy, "never");
+  await handle.stop();
+  await drained;
+});
+
+test("a system sandbox launch is refused when Codex reports any sandbox but read-only with no network", async () => {
+  for (const [reported, words] of [
+    [{ type: "readOnly", networkAccess: true }, /a read-only sandbox with network access/],
+    [{ type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }, /the workspaceWrite sandbox/],
+    [{ type: "dangerFullAccess" }, /the dangerFullAccess sandbox/],
+    [null, /no sandbox/],
+  ] as const) {
+    const server = new FakeServer(sandboxReplies({ "thread/start": threadWithSandbox(reported) }));
+    await assert.rejects(() => launch(server, { systemSandbox: true }), words);
+    // Refused before turn one: nothing ran in the wrong sandbox.
+    assert.equal(server.calls("turn/start").length, 0);
+  }
+});
+
+test("a system sandbox launch switches off every tool that reaches outside the sandbox, and only a system sandbox does", async () => {
+  const args: string[][] = [];
+  const { handle, drained } = await launch(new FakeServer(sandboxReplies()), { systemSandbox: true }, args);
+  const flags = args[0] ?? [];
+  for (const name of ["apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "multi_agent"]) {
+    assert.ok(flags.includes(`features.${name}=false`), `${name} is switched off`);
+  }
+  assert.ok(flags.includes('web_search="disabled"'));
+  await handle.stop();
+  await drained;
+
+  const ordinary: string[][] = [];
+  const other = await launch(new FakeServer(defaultReplies()), {}, ordinary);
+  assert.equal((ordinary[0] ?? []).some((flag) => flag.startsWith("features.") || flag.startsWith("web_search")), false);
+  await other.handle.stop();
+  await other.drained;
+});
+
+test("a system sandbox launch is refused before its thread opens when Codex keeps a tool outside the sandbox on", async () => {
+  for (const [config, words] of [
+    [sandboxedConfig({ computer_use: true }), /Codex kept computer_use on/],
+    [sandboxedConfig({ browser_use: undefined, in_app_browser: true }), /Codex kept browser_use, in_app_browser on/],
+    [sandboxedConfig({}, "live"), /Codex kept web search on/],
+    [{ config: { developer_instructions: null }, origins: {} }, /Codex kept apps, plugins/],
+  ] as const) {
+    const server = new FakeServer(sandboxReplies({ "config/read": config }));
+    await assert.rejects(() => launch(server, { systemSandbox: true }), words);
+    // Refused before any thread exists to offer the tool.
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("turn/start").length, 0);
+  }
+});
+
+test("a system sandbox stops its session when a tool outside the sandbox starts anyway, on any turn", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  const outside = [
+    [{ type: "mcpToolCall", id: "i1", server: "browser", tool: "click", status: "inProgress", arguments: {} }, /started the MCP server browser/],
+    [{ type: "dynamicToolCall", id: "i2", namespace: "computer", tool: "type", arguments: {}, status: "inProgress", contentItems: [] }, /started the tool computer\.type/],
+    [{ type: "webSearch", id: "i3", query: "x", action: null }, /started web search/],
+    [{ type: "collabAgentToolCall", id: "i4" }, /started a sub-agent/],
+  ] as const;
+  for (const [item, words] of outside) {
+    const server = new FakeServer(sandboxReplies());
+    const { events, drained } = await launch(server, { systemSandbox: true, mcp });
+    await settle();
+    server.notify("item/started", { threadId: THREAD.id, turnId: "turn-1", startedAtMs: 0, item });
+    await drained;
+    const exited = events.at(-1);
+    assert.equal(exited?.kind, "exited");
+    assert.match(exited?.kind === "exited" ? exited.reason : "", words);
+    assert.equal(server.calls("turn/interrupt").length, 1, "the running turn is interrupted");
+  }
+
+  // Inside the sandbox: Mission Control's own server and a shell command the sandbox holds.
+  const server = new FakeServer(sandboxReplies());
+  const { handle, events, drained } = await launch(server, { systemSandbox: true, mcp });
+  await settle();
+  server.notify("item/started", { threadId: THREAD.id, turnId: "turn-1", startedAtMs: 0, item: { type: "mcpToolCall", id: "m1", server: "mission-control", tool: "list_tasks", status: "inProgress", arguments: {} } });
+  server.notify("item/started", { threadId: THREAD.id, turnId: "turn-1", startedAtMs: 0, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/work/repo", processId: null, source: "agent", status: "inProgress", commandActions: [] } });
+  await settle();
+  assert.equal(events.some((e) => e.kind === "exited"), false, "the session keeps running");
+  await handle.stop();
+  await drained;
+});
+
+test("an ordinary Codex session is not stopped by a tool that reaches outside a sandbox", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  await settle();
+  server.notify("item/started", { threadId: THREAD.id, turnId: "turn-1", startedAtMs: 0, item: { type: "webSearch", id: "w1", query: "x", action: null } });
+  await settle();
+  assert.equal(events.some((e) => e.kind === "exited"), false);
   await handle.stop();
   await drained;
 });

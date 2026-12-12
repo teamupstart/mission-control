@@ -2109,6 +2109,25 @@ async function runCopilotRecord(prompt) {
     return `copilot_record_learning answered: ${text}`;
   });
 }
+/**
+ * Copilot acting for you (Phase 5): a person's turn that calls any Mission Control tool through
+ * the real MCP server, `{ "name": ..., "arguments": ... }` after the marker, and answers with what
+ * it returned. `E2E_COPILOT_SAY` answers with the text after it, so a spec can script a reply (the
+ * Sidekick hand-off) without a model call.
+ */
+const COPILOT_CALL_TURN = "E2E_COPILOT_CALL";
+const COPILOT_SAY_TURN = "E2E_COPILOT_SAY";
+/** Copilot's wake fixture: its instructions name a tool call it makes on a wake turn, which the daemon must refuse. */
+const COPILOT_WAKE_CALL = /^Fixture wake call: (.+)$/m;
+let copilotWakeCalled = false;
+async function runCopilotCall(json) {
+  const { name, arguments: args } = JSON.parse(json.trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name, arguments: args ?? {} });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `${name} answered: ${text}`;
+  });
+}
 async function runCopilotShow(prompt) {
   const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_SHOW_TURN) + COPILOT_SHOW_TURN.length).trim() || "{}");
   return withMissionMcp(async (request) => {
@@ -2557,6 +2576,21 @@ rl.on("line", (line) => {
     }
     if (prompt.includes(COPILOT_RECORD_TURN)) {
       beginHeldTurn(runCopilotRecord(prompt));
+      return;
+    }
+    if (prompt.includes(COPILOT_CALL_TURN)) {
+      beginHeldTurn(runCopilotCall(prompt.slice(prompt.indexOf(COPILOT_CALL_TURN) + COPILOT_CALL_TURN.length)));
+      return;
+    }
+    if (prompt.includes(COPILOT_SAY_TURN)) {
+      beginHeldTurn(Promise.resolve(prompt.slice(prompt.indexOf(COPILOT_SAY_TURN) + COPILOT_SAY_TURN.length).trim()));
+      return;
+    }
+    // The opening turn of a system resident's run, like a loop wake, is a wake: nobody asked.
+    const wakeCall = COPILOT_WAKE_CALL.exec(appendedSystemPrompt);
+    if (wakeCall && !copilotWakeCalled) {
+      copilotWakeCalled = true;
+      beginHeldTurn(runCopilotCall(wakeCall[1]));
       return;
     }
 

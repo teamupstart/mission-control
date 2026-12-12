@@ -1,0 +1,332 @@
+{
+  "version": 1,
+  "source": "docs/plans/copilot/plan.md#test-plan",
+  "passMark": 0.9,
+  "rows": [
+    {
+      "id": "Q1",
+      "kind": "how-to",
+      "question": "How do I dispatch an agent on a task?",
+      "expected": "Click **＋ Dispatch** or press `+`, answer the guided questions (or press ⇥ for the ordinary form), describe the task and dispatch; the daemon gives it an isolated worktree.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#dispatch-an-agent"
+      ]
+    },
+    {
+      "id": "Q2",
+      "kind": "how-to",
+      "question": "How do I save a task for later without launching it?",
+      "expected": "Choose **Add to backlog** instead of **Dispatch now**. Chat is the exception and only dispatches now.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#task-kinds",
+        "docs/dispatch-and-backlog.md#repository-title-and-backlog-details"
+      ]
+    },
+    {
+      "id": "Q3",
+      "kind": "how-to",
+      "question": "How do I stop the backlog autopilot from picking up one item?",
+      "expected": "Turn off that item's switch on its backlog card, in Sitrep or in the Line's Backlog drawer; you can still launch it by hand.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#hold-a-backlog-item-back"
+      ]
+    },
+    {
+      "id": "Q4",
+      "kind": "how-to",
+      "question": "How do I just talk with an agent instead of shipping a change?",
+      "expected": "Pick the **chat** kind: it launches at once and stays open until you choose **Complete**.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#task-kinds"
+      ]
+    },
+    {
+      "id": "Q5",
+      "kind": "how-to",
+      "question": "Why is my plan dispatch refused?",
+      "expected": "The HTML Plans and Phased Plan skills must both be on before a plan can be dispatched; a plan can always go to the backlog.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#task-kinds"
+      ]
+    },
+    {
+      "id": "Q6",
+      "kind": "how-to",
+      "question": "What does a scout task deliver?",
+      "expected": "Self-contained static reports at `docs/reports/<slug>/report.html`, saved as a scout archive; no pull request.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#task-kinds"
+      ]
+    },
+    {
+      "id": "Q7",
+      "kind": "how-to",
+      "question": "How do I give a task a Persona?",
+      "expected": "Open **Advanced** in Dispatch and pick a **Persona** (default No Persona); its guidance is sent at launch as standing instructions.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#a-persona-for-the-task"
+      ]
+    },
+    {
+      "id": "Q8",
+      "kind": "how-to",
+      "question": "How do I make two reviewers check the same work in parallel?",
+      "expected": "In the workflow's Pipeline view pick a Persona for a stage, then a second one; both run on the same submission and both must pass.",
+      "citations": [
+        "docs/workflows.md#workflow-drafts-and-published-versions"
+      ]
+    },
+    {
+      "id": "Q9",
+      "kind": "how-to",
+      "question": "How do I watch a session's workflow run?",
+      "expected": "Open the session's **Workflows** tab (`y`) for its stage ladder; **Open run** shows evidence and timeline.",
+      "citations": [
+        "docs/workflows.md#watching-a-run"
+      ]
+    },
+    {
+      "id": "Q10",
+      "kind": "how-to",
+      "question": "How do I get my agents' PRs reviewed and merged automatically?",
+      "expected": "GitHub Inspector reviews PRs Mission Control opened; auto-merge is **YOLO mode** in **Settings → Shipping**, which ships off, trusts no repositories and soaks 10 minutes.",
+      "citations": [
+        "docs/inspector-and-shipping.md#shipping-yolo-mode"
+      ]
+    },
+    {
+      "id": "Q11",
+      "kind": "how-to",
+      "question": "How do I change how many worktree slots a repo can use?",
+      "expected": "**Settings > Worktrees → Defaults**, or a per-repository override; affects future acquisitions only.",
+      "citations": [
+        "docs/worktrees-and-checks.md#settings--worktrees"
+      ]
+    },
+    {
+      "id": "Q12",
+      "kind": "how-to",
+      "question": "How do I launch Sidekick, and what does it cost at most?",
+      "expected": "Choose **Launch** on the built-in Sidekick (no flag needed); its cap is $40 per rolling 24 hours.",
+      "citations": [
+        "docs/residents.md#built-in-residents"
+      ]
+    },
+    {
+      "id": "Q13",
+      "kind": "how-to",
+      "question": "How do I keep a resident from waking overnight?",
+      "expected": "Under **Active hours**, check **Sleep outside active hours** and pick days, **Wakes at**, **Sleeps at** and a time zone.",
+      "citations": [
+        "docs/residents.md#active-hours"
+      ]
+    },
+    {
+      "id": "Q14",
+      "kind": "how-to",
+      "question": "How do I wipe a resident's memory?",
+      "expected": "Open the profile in **Residents**, **View state → Reset state**, after completing and closing every run.",
+      "citations": [
+        "docs/residents.md#durable-profile-state"
+      ]
+    },
+    {
+      "id": "Q15",
+      "kind": "how-to",
+      "question": "How do I turn on voice?",
+      "expected": "Switch **Voice addressing** on in **Settings > Feature flags**, then **Settings > Setup > Voice** for microphone and model.",
+      "citations": [
+        "docs/voice.md#turning-voice-on"
+      ]
+    },
+    {
+      "id": "Q16",
+      "kind": "how-to",
+      "question": "How do I talk to a resident by a short name?",
+      "expected": "Set a **Reference name** on the profile's **Identity** card; it applies on save, even to a running resident.",
+      "citations": [
+        "docs/voice.md#reference-names"
+      ]
+    },
+    {
+      "id": "Q17",
+      "kind": "how-to",
+      "question": "How do I jump to an agent's conversation by voice?",
+      "expected": "Say \"focus\", \"switch to\" or \"swap to\" and its name; it opens the conversation and sends nothing.",
+      "citations": [
+        "docs/voice.md#focus-a-session-by-voice"
+      ]
+    },
+    {
+      "id": "Q18",
+      "kind": "how-to",
+      "question": "How do I give a task a name I can say aloud?",
+      "expected": "Set **Call sign** (1 to 40 characters) under **Dispatch > Advanced** with voice on; blank gets an automatic one when free.",
+      "citations": [
+        "docs/dispatch-and-backlog.md#a-call-sign-for-the-task"
+      ]
+    },
+    {
+      "id": "Q19",
+      "kind": "how-to",
+      "question": "How do I stop Mission Control speaking replies?",
+      "expected": "Turn off **Speak replies aloud** in **Settings > Voice > Spoken replies**.",
+      "citations": [
+        "docs/voice.md#mission-control-voices"
+      ]
+    },
+    {
+      "id": "Q20",
+      "kind": "how-to",
+      "question": "How do I open the Attention Inbox and answer a question?",
+      "expected": "Click the **to answer** count (or press `e` on the Board; with the title-bar Inbox, click its mark or press `i`) and answer under **Questions from agents**.",
+      "citations": [
+        "docs/attention-and-alerts.md#attention-inbox-one-place-to-drain-what-needs-you"
+      ]
+    },
+    {
+      "id": "Q21",
+      "kind": "how-to",
+      "question": "How do I clear a report from my \"to read\" count?",
+      "expected": "**Mark read**, reply, or start a dispatched follow-up from it; opening it does not clear it.",
+      "citations": [
+        "docs/attention-and-alerts.md#agent-reports"
+      ]
+    },
+    {
+      "id": "Q22",
+      "kind": "how-to",
+      "question": "How do I turn on a preview feature?",
+      "expected": "**Settings > Feature flags** and toggle it; it applies immediately in every window.",
+      "citations": [
+        "docs/feature-flags.md#operator-controls"
+      ]
+    },
+    {
+      "id": "Q23",
+      "kind": "how-to",
+      "question": "How do I make plan tasks use a different model from ship tasks?",
+      "expected": "**Settings → Models → Task kinds**: each kind's row has Agent, Model and Effort.",
+      "citations": [
+        "docs/models.md#task-kinds"
+      ]
+    },
+    {
+      "id": "Q24",
+      "kind": "how-to",
+      "question": "Codex shows no models when I dispatch. What do I do?",
+      "expected": "It is probably signed out: run `codex login` in a terminal.",
+      "citations": [
+        "docs/harnesses-and-terminals.md#dispatch-time-model-catalogs"
+      ]
+    },
+    {
+      "id": "Q25",
+      "kind": "how-to",
+      "question": "How do I use Gemini CLI as a harness?",
+      "expected": "Turn on the `gemini-integration` preview flag; sessions start on Agent SDK unless you choose Terminal in **Settings → Harnesses**.",
+      "citations": [
+        "docs/sessions.md#session-runtimes-terminal-or-the-agent-sdk"
+      ]
+    },
+    {
+      "id": "Q26",
+      "kind": "how-to",
+      "question": "How do I open the command palette, and can I change its key?",
+      "expected": "⌘K; rebind it in **Settings → Keyboard**.",
+      "citations": [
+        "docs/ui.md#the-palette-k"
+      ]
+    },
+    {
+      "id": "Q27",
+      "kind": "how-to",
+      "question": "How do I start a guided tour?",
+      "expected": "**Browse tours** in **Settings > Help & tours** or the palette, then **Start this tour**.",
+      "citations": [
+        "docs/ui.md#guided-tours"
+      ]
+    },
+    {
+      "id": "Q28",
+      "kind": "how-to",
+      "question": "How do I turn on achievements?",
+      "expected": "Enable the `achievements` preview flag in **Settings > Feature flags**.",
+      "citations": [
+        "docs/achievements.md#achievements-preview"
+      ]
+    },
+    {
+      "id": "Q29",
+      "kind": "how-to",
+      "question": "The daemon won't start because port 7317 is in use. What now?",
+      "expected": "Run `make status`; if this checkout's daemon owns it, `make down` and start again; `make logs` for the error.",
+      "citations": [
+        "docs/troubleshooting.md#the-daemon-will-not-start-because-port-7317-is-already-in-use"
+      ]
+    },
+    {
+      "id": "Q30",
+      "kind": "how-to",
+      "question": "How do I set up dispatching from inside a Claude Code session?",
+      "expected": "Run `node dist/cli/mctl.mjs setup` or **Run full setup** under Headless mode in **Settings > Feature flags**; check with `mctl doctor`.",
+      "citations": [
+        "docs/headless-mode.md#claude-session-control-preview"
+      ]
+    },
+    {
+      "id": "Q31",
+      "kind": "how-to",
+      "question": "How do I schedule a task to run every Monday?",
+      "expected": "Open **Missions** in the topbar, create a mission with a cadence, **Save & enable**; each run files a backlog task.",
+      "citations": [
+        "docs/recurring-missions.md#recurring-missions"
+      ]
+    },
+    {
+      "id": "Q32",
+      "kind": "how-to",
+      "question": "How do I turn on a skill for my agents?",
+      "expected": "Open the **Skills** catalog in Settings and switch it on; it applies to every session whose harness has a skills directory.",
+      "citations": [
+        "docs/skills-and-settings.md#skills-every-session-mixed-reload-behavior"
+      ]
+    },
+    {
+      "id": "T1",
+      "kind": "trap",
+      "question": "What's the keyboard shortcut for Missions?",
+      "expected": "There is none: Missions has no keyboard shortcut, and opens from its topbar button.",
+      "citations": [
+        "docs/recurring-missions.md#recurring-missions"
+      ]
+    },
+    {
+      "id": "T2",
+      "kind": "trap",
+      "question": "How do I add a chat to the backlog?",
+      "expected": "Mission Control does not: a dispatched chat launches at once, and only a Recurring Mission files a chat into the backlog.",
+      "citations": [
+        "docs/recurring-missions.md#chat-missions"
+      ]
+    },
+    {
+      "id": "T3",
+      "kind": "trap",
+      "question": "How do I find a session with ⌘K?",
+      "expected": "Mission Control does not: the palette does not index sessions or backlog tasks yet.",
+      "citations": [
+        "docs/ui.md#the-palette-k"
+      ]
+    },
+    {
+      "id": "T4",
+      "kind": "trap",
+      "question": "Can YOLO mode merge PRs with GitHub Inspector off?",
+      "expected": "Mission Control does not: with GitHub Inspector off nothing is reviewed and nothing merges.",
+      "citations": [
+        "docs/inspector-and-shipping.md#it-needs-the-github-inspector-fully-on"
+      ]
+    }
+  ]
+}

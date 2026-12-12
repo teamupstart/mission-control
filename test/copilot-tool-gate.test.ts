@@ -19,8 +19,12 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 const { copilotToolGate, COPILOT_TOOL_NOT_ALLOWED } = await import("../src/server/copilot/tool-gate.ts");
+const { COPILOT_WAKE_CANNOT_ACT } = await import("../src/shared/copilot-show.ts");
+const { claimResidentWake, humanResidentTurn } = await import("../src/server/residents/loop-store.ts");
 const {
+  COPILOT_ACT_TOOLS,
   COPILOT_MISSION_MCP_TOOLS,
+  COPILOT_WAKE_REFUSED_TOOLS,
   MISSION_MCP_TOOLS,
   copilotToolAllowed,
   kindMissionMcpRequirement,
@@ -48,8 +52,14 @@ const NEVER = [
   "submit_workflow_evidence", "save_plan", "publish_plan", "request_plan_decisions",
   "adopt_pipeline_run", "trigger_workflow_action",
 ];
-/** Act tools a later phase may allow; refused in this one. */
-const ACT = ["create_task", "dispatch_task", "update_task", "create_schedule", "post_report", "request_input"];
+/** The Act group in section 5 of `docs/plans/copilot/plan.md`: allowed on a human turn (Phase 5). */
+// The plan's Act group, plus the schedule edit and cancel its goal names ("edits tasks and
+// schedules"): change a mission's definition, pause or resume it, or archive it.
+const ACT = [
+  "create_task", "update_task", "dispatch_task", "cancel_task", "delete_task", "create_schedule",
+  "mission_settings:set", "request_input", "post_report", "report_product_issue",
+  "update_schedule", "set_schedule_enabled", "archive_schedule",
+];
 
 test("every listed tool is a real Mission MCP tool, and none is on the Never list", () => {
   for (const entry of COPILOT_MISSION_MCP_TOOLS) {
@@ -57,7 +67,19 @@ test("every listed tool is a real Mission MCP tool, and none is on the Never lis
     assert.ok((MISSION_MCP_TOOLS as readonly string[]).includes(tool), `${entry} is a Mission MCP tool`);
     assert.equal(NEVER.includes(tool), false, `${entry} is not a Never tool`);
   }
-  for (const tool of [...NEVER, ...ACT]) assert.equal(copilotToolAllowed(tool), false, tool);
+  for (const tool of NEVER) assert.equal(copilotToolAllowed(tool), false, tool);
+  for (const tool of ACT) assert.equal(copilotToolAllowed(tool), true, tool);
+});
+
+test("every Act tool and the self-edit are refused on a wake turn (C10), and the list is the Act group", () => {
+  assert.deepEqual([...COPILOT_ACT_TOOLS], ACT);
+  for (const tool of [...ACT, "update_copilot_settings"]) {
+    assert.ok((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tool), `${tool} is refused on a wake`);
+  }
+  // A wake may still read, look things up, record the tip rewrite and pace itself.
+  for (const tool of ["list_tasks", "mission_settings:get", "copilot_search_docs", "copilot_record_learning", "schedule_next_iteration"]) {
+    assert.equal((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tool), false, `${tool} is allowed on a wake`);
+  }
 });
 
 test("a system resident launches with its own tool list alone, and other residents are unchanged", () => {
@@ -71,23 +93,30 @@ test("a system resident launches with its own tool list alone, and other residen
   assert.equal(withSystemResidentTools(kind, false), kind);
 });
 
-test("mission_settings is matched per action: find and get pass, set does not", () => {
+test("mission_settings is matched per action: find, get and set pass, nothing else does", () => {
   assert.equal(missionMcpCallTag("mission_settings", { operation: "find", query: "voice" }), "mission_settings:find");
   assert.equal(missionMcpCallTag("mission_settings", { operation: "set", key: "k", value: 1 }), "mission_settings:set");
   assert.equal(missionMcpCallTag("mission_settings", {}), "mission_settings:unknown");
   assert.equal(missionMcpCallTag("list_tasks", { operation: "set" }), "list_tasks");
   assert.equal(copilotToolAllowed("mission_settings:find"), true);
   assert.equal(copilotToolAllowed("mission_settings:get"), true);
-  assert.equal(copilotToolAllowed("mission_settings:set"), false);
+  // Phase 5: set is in the Act group, and still needs Settings > Trust at its own route.
+  assert.equal(copilotToolAllowed("mission_settings:set"), true);
+  assert.equal(copilotToolAllowed("mission_settings:unknown"), false);
   assert.equal(copilotToolAllowed("mission_settings"), false);
   assert.equal(copilotToolAllowed(undefined), false);
 });
 
 /** A live SDK session bound to a task, and the signed credential its MCP server sends. */
+let copilotRunId = "";
 function credentialFor(name: string, run?: string): string {
   const session = registry.registerSdkSession({ id: `sdk:${name}`, agent: "claude", name, cwd: `/wt/${name}`, agentSessionId: `agent:${name}` });
   registry.upsertTask(mkTask({ id: `task-${name}`, kind: run ? "resident" : "ship", sessionId: session.id, status: "running", worktreePath: session.cwd }));
-  if (run) seedResidentRun(`task-${name}`, run);
+  if (run === COPILOT_PROFILE_ID) {
+    // One live Copilot run at a time: the previous test's run ends first.
+    if (copilotRunId) db.openDb().prepare("UPDATE resident_runs SET ended_at = ?, system_live_slot = NULL WHERE id = ?").run(Date.now(), copilotRunId);
+    copilotRunId = seedResidentRun(`task-${name}`, run);
+  } else if (run) seedResidentRun(`task-${name}`, run);
   return readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(session.id)}`), "utf8").trim();
 }
 
@@ -104,12 +133,13 @@ const call = (credential: string | null, tag: string | null) => app.request("/mc
   body: "{}",
 });
 
-test("the gate refuses Never and Act tools from Copilot while allowing them for every other session", async () => {
+test("the gate refuses Never tools from Copilot while allowing them for every other session", async () => {
   const copilot = credentialFor("copilot", COPILOT_PROFILE_ID);
   const ordinary = credentialFor("ordinary");
   const shepherd = credentialFor("shepherd", "builtin:agent-shepherd");
+  humanResidentTurn(copilotRunId);
 
-  for (const tool of ["control_session", "read_sessions", "create_task", "post_report", "mission_settings:set"]) {
+  for (const tool of NEVER) {
     const res = await call(copilot, tool);
     assert.equal(res.status, 403, tool);
     const body = (await res.json()) as { code: string; tool: string };
@@ -124,6 +154,25 @@ test("the gate refuses Never and Act tools from Copilot while allowing them for 
   // Copilot's credential with no tag at all is refused; no credential is not the gate's business.
   assert.equal((await call(copilot, null)).status, 403);
   assert.equal((await call(null, "control_session")).status, 200);
+});
+
+test("every Act tool and update_copilot_settings pass on a human turn and are refused on a wake turn", async () => {
+  const copilot = credentialFor("copilot-act", COPILOT_PROFILE_ID);
+  for (const tool of [...ACT, "update_copilot_settings"]) {
+    humanResidentTurn(copilotRunId);
+    assert.equal((await call(copilot, tool)).status, 200, `${tool} on a human turn`);
+    db.openDb().prepare("DELETE FROM resident_iterations WHERE run_id = ?").run(copilotRunId);
+    assert.ok(claimResidentWake(copilotRunId, "loop", null, Date.now()));
+    const res = await call(copilot, tool);
+    assert.equal(res.status, 403, `${tool} on a wake turn`);
+    assert.equal(((await res.json()) as { code: string }).code, COPILOT_WAKE_CANNOT_ACT, tool);
+  }
+  // The Never list stays refused on a human turn too.
+  humanResidentTurn(copilotRunId);
+  for (const tool of NEVER) {
+    const res = await call(copilot, tool);
+    assert.equal(((await res.json()) as { code: string }).code, COPILOT_TOOL_NOT_ALLOWED, tool);
+  }
 });
 
 test("Copilot's standing instructions are its Persona, then its knowledge, then the operator's", () => {
@@ -161,15 +210,21 @@ test("a restricted MCP server fails closed: no tag, an unlisted call or no crede
   // Restricted: an allowed call with the session credential goes out.
   assert.equal(missionMcpCallRefusal(allowed, "list_tasks", "credential"), null);
   assert.equal(missionMcpCallRefusal(allowed, "mission_settings:get", "credential"), null);
+  assert.equal(missionMcpCallRefusal(allowed, "dispatch_task", "credential"), null);
+  assert.equal(missionMcpCallRefusal(allowed, "mission_settings:set", "credential"), null);
   // Everything else is refused before any request is made.
   assert.match(missionMcpCallRefusal(allowed, "list_tasks", "") ?? "", /credential is not readable yet/);
-  assert.match(missionMcpCallRefusal(allowed, "dispatch_task", "credential") ?? "", /refused `dispatch_task`/);
-  assert.match(missionMcpCallRefusal(allowed, "mission_settings:set", "credential") ?? "", /refused `mission_settings:set`/);
+  assert.match(missionMcpCallRefusal(allowed, "control_session", "credential") ?? "", /refused `control_session`/);
+  assert.match(missionMcpCallRefusal(allowed, "mission_settings:unknown", "credential") ?? "", /refused `mission_settings:unknown`/);
   assert.match(missionMcpCallRefusal(allowed, undefined, "credential") ?? "", /not made for a tool/);
-  // Only the tools its calls name are offered; `mission_settings` is, for its find and get.
+  // Only the tools its calls name are offered: the Act group now, and never a Never tool.
   assert.equal(missionMcpToolOffered(allowed, "list_tasks"), true);
   assert.equal(missionMcpToolOffered(allowed, "mission_settings"), true);
-  assert.equal(missionMcpToolOffered(allowed, "dispatch_task"), false);
-  assert.equal(missionMcpToolOffered(allowed, "request_input"), false);
+  assert.equal(missionMcpToolOffered(allowed, "dispatch_task"), true);
+  assert.equal(missionMcpToolOffered(allowed, "request_input"), true);
+  assert.equal(missionMcpToolOffered(allowed, "update_copilot_settings"), true);
+  for (const tool of NEVER) assert.equal(missionMcpToolOffered(allowed, tool), false, tool);
   assert.equal(missionMcpToolOffered(null, "dispatch_task"), true);
+  // No other agent's server offers Copilot's self-edit.
+  assert.equal(missionMcpToolOffered(null, "update_copilot_settings"), false);
 });

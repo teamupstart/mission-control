@@ -430,6 +430,22 @@ test("/mission-control-dispatch opens the menu with only Headless mode on, where
   await ui.unmount();
 });
 
+test("/mission-control-dispatch with modv2-launcher off carries the chip through filing", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ ...DISPATCH("bugfix the retry test flakes on CI"), command: "mission-control-dispatch" });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
+  await $.prompt.submit({ text: "the retry test flakes on CI", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI" });
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts/d1/confirm")).toBe(true);
+  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  await ui.unmount();
+});
+
 test("/mission-control-dispatch with Headless mode off is refused by the daemon and draws no launcher", async ($, on) => {
   const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });

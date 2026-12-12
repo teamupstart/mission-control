@@ -260,10 +260,16 @@ test("inbox-only choices and forms require a human and the exact request id", as
     registry.inviteForeman(session.id);
     const supervisor = fakeSupervisor();
     const app = mkApp(registry, supervisor);
-    const send = (requestId?: string, by = "human") => app.request(`/api/sessions/sdk:one/${route}`, {
-      method: "POST", headers: HEADERS, body: JSON.stringify({ ...input, requestId, by }),
+    const send = (requestId?: string, by?: string, actor?: string) => app.request(`/api/sessions/sdk:one/${route}`, {
+      method: "POST",
+      headers: actor ? { ...HEADERS, "x-mission-operation-actor": actor } : HEADERS,
+      body: JSON.stringify({ ...input, requestId, by }),
     });
     assert.equal((await send(request.id, "foreman")).status, 409);
+    for (const actor of ["agent", "foreman"]) {
+      assert.equal((await send(request.id, undefined, actor)).status, 409);
+      assert.equal((await send(request.id, "human", actor)).status, 409);
+    }
     assert.equal((await send()).status, 409);
     assert.equal((await send("stale")).status, 409);
     assert.equal(supervisor.answered.length, 0);

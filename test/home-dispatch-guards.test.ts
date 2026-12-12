@@ -187,10 +187,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // /api/copilot/learner/forget, POST /api/copilot/tips/:ruleId and the MCP routes POST
   // /mcp/copilot/learning, POST /mcp/copilot/learning/read and POST /mcp/copilot/progress, which
   // answer 404 with `copilot` off.
+  // Copilot acting adds POST /mcp/copilot/settings (update_copilot_settings), which answers 404
+  // with `copilot` off, and POST /mcp/schedules/:id/update (update_schedule), which answers 401
+  // without the machine token.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 588);
+  assert.equal(others.length, 590);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0ce458285b07eda5ccb6f8e6812c8169459b385ef740c98d849e4cadc98d083f");
+    "84ec45b4f34d799c147225f3e392c6cc8acab7fc411695febd9a55c2ad5a9420");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -5,6 +5,7 @@ import {
 } from "@shared/settings-mcp.ts";
 import {
   McpArchiveScheduleSchema,
+  McpUpdateScheduleSchema,
   McpCreateScheduleSchema,
   McpSchedulePreviewSchema,
   McpSetScheduleEnabledSchema,
@@ -49,7 +50,7 @@ import {
 import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
-import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TEACHING_LEVEL_CHOICES, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -972,6 +973,18 @@ server.registerTool("set_schedule_enabled", {
 }, async ({ scheduleId, enabled }) =>
   scheduleRequest(scheduleIdPath(scheduleId, "set-enabled"), "POST", { enabled }, "the mission was not changed"));
 
+server.registerTool("update_schedule", {
+  title: "Edit a recurring mission",
+  description: scheduleToolGuidance +
+    "Replace one live recurring mission's definition by scheduleId from list_schedules: its name, cadence, policies " +
+    "and task template, as the Missions page's edit does. Send the whole definition, starting from what list_schedules " +
+    "returned. Preview first with preview_schedule. Saved as a new revision; tasks already filed are unaffected, and " +
+    "whether it is paused is unchanged (set_schedule_enabled). Returns the updated schedule.",
+  inputSchema: McpUpdateScheduleSchema,
+}, async ({ scheduleId, ...definition }) => scheduleRequest(scheduleIdPath(scheduleId, "update"), "POST", {
+  ...definition, template: { ...definition.template, repoRoot: resolve(definition.template.repoRoot) },
+}, "the mission was not changed"));
+
 server.registerTool("archive_schedule", {
   title: "Archive a recurring mission",
   description: "Archive one recurring mission by scheduleId: its clock stops and it leaves list_schedules, but its run history " +
@@ -1877,10 +1890,11 @@ server.registerTool(
       "the person does not want (dismissed), with an optional short evidence note and the feature that shows it landed. " +
       "kind preference: set or clear a stated preference. kind tip: mark a tip's rule learned or dismissed. " +
       "kind pendingTip: rewrite the text of the tip pending for a rule into one personalized suggestion, at most " +
-      "280 characters; it never creates a tip. Never record message text, names or anything secret. On a wake, only " +
-      "pendingTip is accepted.",
+      "280 characters; it never creates a tip. kind connectorGrant: the person agreed, through request_input, to your " +
+      "first use of a connector; name it and the scope they allowed, and do not ask for it again. Never record message " +
+      "text, names or anything secret. On a wake, only pendingTip is accepted.",
     inputSchema: {
-      kind: z.enum(["lesson", "preference", "tip", "pendingTip"]).describe("What to record"),
+      kind: z.enum(["lesson", "preference", "tip", "pendingTip", "connectorGrant"]).describe("What to record"),
       state: z.enum(["taught", "learned", "dismissed"]).optional().describe("lesson: taught, learned or dismissed. tip: learned or dismissed"),
       topic: z.string().max(80).optional().describe("lesson: the topic, a few words"),
       evidence: z.string().max(120).optional().describe("lesson: what showed it, at most 120 characters, never quoted message text"),
@@ -1890,6 +1904,8 @@ server.registerTool(
       value: z.string().max(120).optional().describe("preference: the value to set"),
       ruleId: z.enum(COPILOT_TIP_RULE_IDS).optional().describe("tip and pendingTip: the tip's rule"),
       text: z.string().max(280).optional().describe("pendingTip: the personalized suggestion"),
+      connector: z.string().max(80).optional().describe("connectorGrant: the connector's name as your profile lists it"),
+      scope: z.string().max(120).optional().describe("connectorGrant: what the person allowed, in a few words"),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -1922,6 +1938,53 @@ server.registerTool(
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       return textResult(JSON.stringify(body, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot changing its own settings (docs/copilot.md#changing-its-own-settings): only its daily
+// wake, tips, teaching level and active hours. Copilot only, never on a wake turn. Saving restarts
+// Copilot on its new profile when the current turn ends.
+server.registerTool(
+  "update_copilot_settings",
+  {
+    title: "Change your own settings",
+    description:
+      "Change your own Copilot settings when the person asks: dailyWake (enabled, and time as HH:MM or null), " +
+      "tips (enabled, and perDay 1 or 2), teachingLevel (automatic, beginner, intermediate, advanced or expert) and " +
+      "activeHours (enabled, days 0-6 from Sunday, start and end as HH:MM, timeZone). Name only what changes. " +
+      "You cannot change your model, spend cap, connectors or instructions; tell the person to edit those in your " +
+      "profile on the Residents page. After it saves you restart on the new settings when this turn ends, in a new " +
+      "conversation, so say what you changed before you finish.",
+    inputSchema: {
+      dailyWake: z.object({
+        enabled: z.boolean().optional().describe("Whether the daily wake runs at all"),
+        time: z.string().nullable().optional().describe("HH:MM for the wake, or null for any time in active hours"),
+      }).strict().optional(),
+      tips: z.object({
+        enabled: z.boolean().optional().describe("False for Quiet mode: no tips"),
+        perDay: z.union([z.literal(1), z.literal(2)]).optional().describe("At most this many tips a day"),
+      }).strict().optional(),
+      teachingLevel: z.enum(COPILOT_TEACHING_LEVEL_CHOICES).optional(),
+      activeHours: z.object({
+        enabled: z.boolean().optional(),
+        days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+        start: z.string().optional(),
+        end: z.string().optional(),
+        timeZone: z.string().nullable().optional(),
+      }).strict().optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      const body = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+      const res = await http("/mcp/copilot/settings", "POST", body, true, AbortSignal.timeout(30_000));
+      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) return textResult(`Not changed (${res.status}): ${answer.error ?? "unknown refusal"}`, true);
+      return textResult(answer.message ?? "Saved.");
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

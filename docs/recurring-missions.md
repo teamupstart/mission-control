@@ -61,7 +61,10 @@ The MCP server exposes five tools:
 - `archive_schedule`: archive one mission by `scheduleId`, keeping its history.
 
 Permanent deletion has no MCP tool. It cannot be undone, so it stays an operator action in
-the Missions dashboard, behind its confirmation. Unarchive and edit are dashboard-only too.
+the Missions dashboard, behind its confirmation. Unarchive is dashboard-only too. Editing a
+mission's definition is dashboard-only for every session except [Copilot](copilot.md#acting-for-you),
+whose server also offers `update_schedule`: it sends the whole definition to the same update route
+the editor uses, as a new revision.
 
 For example, preview and then create with this definition:
 

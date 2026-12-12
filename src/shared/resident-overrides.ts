@@ -221,3 +221,72 @@ export function overriddenResidentFields(overrides: ResidentProfileOverrides): R
   }
   return out;
 }
+
+// ---- Copilot's own settings, as Copilot or the console menu changes them (Phase 5) ----
+
+const SelfEditTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "a time of day, HH:MM");
+
+/**
+ * `update_copilot_settings` (`POST /mcp/copilot/settings`): the four groups Copilot may change about
+ * itself (R3.4). Daily wake on/off and its time, tips on/off and how many a day, the teaching level,
+ * and active hours. Any other key, the model, the spend cap, connectors and instructions among
+ * them, is refused by the strict schema.
+ */
+export const CopilotSettingsPatchSchema = z.strictObject({
+  dailyWake: z.strictObject({
+    enabled: z.boolean().optional(),
+    time: SelfEditTimeSchema.nullable().optional(),
+  }).optional(),
+  tips: CopilotSettingsOverrideSchema.shape.tips,
+  teachingLevel: CopilotSettingsOverrideSchema.shape.teachingLevel,
+  activeHours: z.strictObject({
+    enabled: z.boolean().optional(),
+    days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+    start: SelfEditTimeSchema.optional(),
+    end: SelfEditTimeSchema.optional(),
+    timeZone: z.string().min(1).max(64).nullable().optional(),
+  }).optional(),
+}).refine(
+  (patch) => Object.values(patch).some((group) => group !== undefined),
+  "name at least one of dailyWake, tips, teachingLevel or activeHours",
+);
+export type CopilotSettingsPatch = z.infer<typeof CopilotSettingsPatchSchema>;
+
+/** Set or clear one field of an override section: a value equal to the shipped default is not stored. */
+function overrideField(section: Record<string, unknown> | undefined, field: string, value: unknown, shipped: unknown): Record<string, unknown> {
+  const next = { ...section };
+  if (canonicalResidentJson(value ?? null) === canonicalResidentJson(shipped ?? null)) delete next[field];
+  else next[field] = value;
+  return next;
+}
+
+/**
+ * The overrides a Copilot settings patch amounts to, on top of the ones stored: the one merge both
+ * the console menu and `update_copilot_settings` write through. The patch replaces only the fields it
+ * names. The daily wake's on/off is the profile loop's `enabled` and active hours the profile's
+ * `schedule`, so neither has a second source; a field set back to its shipped default stops being
+ * overridden. Every other override is kept as it was.
+ */
+export function copilotSettingsPatchOverrides(
+  current: ResidentProfileOverrides,
+  defaults: Pick<ResidentProfileRevision, "loop" | "schedule">,
+  patch: CopilotSettingsPatch,
+): ResidentProfileOverrides {
+  const settings = copilotSettingsOverride(current);
+  const next: ResidentProfileOverrides = { ...current };
+  if (patch.tips) next.tips = { ...settings.tips, ...patch.tips };
+  if (patch.teachingLevel !== undefined) next.teachingLevel = patch.teachingLevel;
+  if (patch.dailyWake?.time !== undefined) next.dailyWake = { ...settings.dailyWake, time: patch.dailyWake.time };
+  if (patch.dailyWake?.enabled !== undefined) {
+    next.loop = overrideField(current.loop, "enabled", patch.dailyWake.enabled, defaults.loop.enabled) as ResidentProfileOverrides["loop"];
+  }
+  if (patch.activeHours) {
+    let schedule = current.schedule as Record<string, unknown> | undefined;
+    for (const [field, value] of Object.entries(patch.activeHours)) {
+      if (value === undefined) continue;
+      schedule = overrideField(schedule, field, value, (defaults.schedule as Record<string, unknown>)[field]);
+    }
+    next.schedule = schedule as ResidentProfileOverrides["schedule"];
+  }
+  return compactProfileOverrides(next);
+}

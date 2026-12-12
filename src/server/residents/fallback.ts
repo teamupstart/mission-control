@@ -13,6 +13,7 @@ import { RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.t
 import {
   RESIDENT_FALLBACK_PAUSE_REASON,
   RESIDENT_RETURN_PAUSE_REASON,
+  isSystemResident,
   residentFallbackFor,
   residentFallbackRequestId,
   residentLoops,
@@ -127,7 +128,7 @@ export async function residentLaunchExecution(
 
 /** The launch-path surface this module drives. */
 export interface ResidentFallbackLauncher {
-  launch(profileId: string, input: LaunchResident, options?: { execution?: ResidentLaunchExecution }): Promise<ResidentLaunchOutcome>;
+  launch(profileId: string, input: LaunchResident, options?: { execution?: ResidentLaunchExecution; systemLaunch?: boolean }): Promise<ResidentLaunchOutcome>;
   /** Why the launch path would refuse this launch before reserving anything. See `ResidentManager.launchProblem`. */
   launchProblem(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number): string | null;
   /** The launch's answer once it has settled. See `ResidentManager.settledLaunch`. */
@@ -428,6 +429,7 @@ export class ResidentFallback {
     const stored = getResidentRun(runId);
     if (!stored) return { ok: false, refused: "No such resident run." };
     const { run } = stored;
+    const system = isSystemResident(run);
     const task = this.deps.registry.getTask(run.taskId);
     // The new run keeps the replaced run's whole repository set and its run instructions, as
     // Restart on new profile does, so a replay compares equal to the request that reserved it.
@@ -463,11 +465,18 @@ export class ResidentFallback {
       if (unready) return { ok: false, refused: unready };
       // The replaced run stops waking at once, before the launch awaits. It ends only once its
       // replacement has launched; a launch that fails resumes it (`settleMove`).
-      if (!residentRunIdentityByRequest(requestId)) this.deps.pause(run.id, plan.pauseReason);
+      if (!residentRunIdentityByRequest(requestId)) {
+        this.deps.pause(run.id, plan.pauseReason);
+        // A system resident (Copilot) holds one live slot, so its run ends before the replacement
+        // can reserve it, and a move that then does not launch cannot resume it: its supervisor
+        // relaunches instead (`src/server/copilot/supervisor.ts`).
+        if (system) this.deps.residents.endRun(run.id);
+      }
     }
     let outcome: ResidentLaunchOutcome;
     try {
-      outcome = await this.deps.residents.launch(run.profileId, request, { execution });
+      // A system resident launches only through the supervisor's path; a move is that path's.
+      outcome = await this.deps.residents.launch(run.profileId, request, { execution, ...(system ? { systemLaunch: true } : {}) });
     } catch (error) {
       // A launch that threw settles like one that answered: by its reservation, if it made one,
       // so the replaced run never resumes beside a replacement that is launching or launched.
@@ -502,6 +511,17 @@ export class ResidentFallback {
     if (next?.launchState === "pending") return;
     if (next?.launchState !== "launched") {
       const replaced = getResidentRun(run.id)?.run;
+      if (replaced && replaced.endedAt !== null && isSystemResident(replaced)) {
+        // A system resident's run ended before its move launched: close its task, and its
+        // supervisor launches it again.
+        const task = this.deps.registry.getTask(replaced.taskId);
+        if (task && !isTerminalTask(task.status)) {
+          await this.deps.completeTask(task.id, `Could not move to its ${plan.slot}; Mission Control starts it again.`).catch((error: unknown) => {
+            console.error(`[residents] could not complete the replaced task ${task.id}:`, error);
+          });
+        }
+        return;
+      }
       if (!replaced || replaced.endedAt !== null) return;
       plan.restore?.();
       if (replaced.pauseReason !== plan.pauseReason) return;

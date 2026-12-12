@@ -21,12 +21,13 @@ import {
   copilotShowTourKnown,
   type CopilotShowOutcome,
 } from "@shared/copilot-show.ts";
+import { CopilotSettingsPatchSchema, type CopilotSettingsPatch } from "@shared/resident-overrides.ts";
 import { checkToken } from "../auth.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import type { Registry } from "../registry.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
-import { copilotCaller } from "./caller.ts";
+import { copilotCaller, type CopilotCaller } from "./caller.ts";
 import { CopilotDocsIndexUnavailable, readDocSection, searchDocs } from "./docs-index.ts";
 import type { CopilotMemory, CopilotRecordOutcome } from "./memory.ts";
 import { copilotProgress } from "./settings.ts";
@@ -251,5 +252,38 @@ export function registerCopilotMemoryRoutes(app: Hono, registry: Registry, memor
     if (!parsed.ok) return parsed.res;
     memory.noteUses([parsed.data.feature]);
     return c.body(null, 204);
+  });
+}
+
+/** What a self-edit answers: the change was saved and a restart arranged, or why not. */
+export type CopilotSelfEditOutcome = { ok: true; message: string } | { ok: false; status: 400 | 404 | 409 | 503; error: string };
+
+/**
+ * `update_copilot_settings` (Phase 5, `docs/copilot.md#changing-its-own-settings`), behind the
+ * `copilot` preview. Only Copilot's own live run may call it, and only on a human turn: the tool
+ * gate refuses a wake turn first, and this route checks again at call time, so a wake can never
+ * change Copilot's settings or restart it. The body is strict: only the daily wake, tips, the
+ * teaching level and active hours. `selfEdit` writes the overrides through the operator's own
+ * override path and arranges Restart on new profile for the end of this turn.
+ */
+export function registerCopilotSettingsRoutes(
+  app: Hono,
+  registry: Registry,
+  selfEdit: ((caller: CopilotCaller, patch: CopilotSettingsPatch) => Promise<CopilotSelfEditOutcome>) | undefined,
+): void {
+  app.post("/mcp/copilot/settings", requireFeature(COPILOT_FLAG_ID), async (c) => {
+    const refused = refuseCaller(c, registry, "change Copilot's settings");
+    if (refused) return refused;
+    if (copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "Copilot may not change its own settings on a wake turn: a wake only suggests. Only the person's own message can change them.",
+      }, 403);
+    }
+    const parsed = await parseBody(c, CopilotSettingsPatchSchema);
+    if (!parsed.ok) return parsed.res;
+    if (!selfEdit) return c.json({ error: "Copilot's settings cannot be changed right now." }, 503);
+    const outcome = await selfEdit(copilotCaller(c, registry)!, parsed.data);
+    return outcome.ok ? c.json({ ok: true, message: outcome.message }) : c.json({ error: outcome.error }, outcome.status);
   });
 }

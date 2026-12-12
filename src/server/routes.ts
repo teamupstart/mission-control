@@ -29,7 +29,7 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
-import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
@@ -64,7 +64,7 @@ import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
 import type { CopilotMemory } from "./copilot/memory.ts";
-import type { ResidentProfileOverrides } from "@shared/resident-overrides.ts";
+import { copilotSettingsPatchOverrides, type ResidentProfileOverrides } from "@shared/resident-overrides.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
@@ -11036,6 +11036,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const view = residents.profileOverrides(c.req.param("id"));
     return view ? c.json(view) : c.json({ error: "No system resident has this id" }, 404);
   });
+  /** Write a system resident's overrides, and apply them: a new revision restarts it when idle, and its own settings apply live. */
+  const writeSystemResidentOverrides = (
+    id: string,
+    expectedRevision: number,
+    overrides: ResidentProfileOverrides | null,
+    expectedOverridesRevision?: number,
+  ) => {
+    const result = residents!.writeProfileOverrides(id, expectedRevision, overrides, expectedOverridesRevision);
+    if (!result.ok) return result;
+    if (result.changed) deps.copilot?.profileChanged();
+    // Copilot's own settings apply live: the wake time re-arms its wake, and tips are decided again.
+    const live = liveSystemResidentRunId(id);
+    if (live) deps.residentLoop?.rearm(live);
+    deps.copilotMemory?.settingsChanged();
+    return result;
+  };
   const overridesWrite = (
     c: Context,
     expected: { expectedRevision: number; expectedOverridesRevision?: number | undefined },
@@ -11044,15 +11060,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can customize this resident." }, 403);
     const id = c.req.param("id")!;
-    const result = residents.writeProfileOverrides(id, expected.expectedRevision, overrides, expected.expectedOverridesRevision);
+    const result = writeSystemResidentOverrides(id, expected.expectedRevision, overrides, expected.expectedOverridesRevision);
     if (!result.ok) return c.json({ error: result.error, ...(result.profile ? { profile: result.profile } : {}) }, result.status);
-    if (result.changed) deps.copilot?.profileChanged();
-    // Copilot's own settings apply live: the wake time re-arms its wake, and tips are decided again.
-    const live = liveSystemResidentRunId(id);
-    if (live) deps.residentLoop?.rearm(live);
-    deps.copilotMemory?.settingsChanged();
     return c.json(residents.profileOverrides(id));
   };
+  // Copilot changing its own settings (`update_copilot_settings`, Phase 5): the same write as the
+  // operator's, from the stored overrides and the four groups the patch names, then Restart on new
+  // profile at the end of the turn that asked (C6). Model, spend cap, connectors and instructions
+  // are outside the patch schema, so Copilot never changes them.
+  registerCopilotSettingsRoutes(app, registry, residents && deps.copilot ? async (caller, patch) => {
+    const view = residents.profileOverrides(caller.profileId);
+    if (!view) return { ok: false, status: 404, error: "Copilot's profile is unavailable." };
+    const overrides = copilotSettingsPatchOverrides(view.overrides, view.defaults, patch);
+    const result = writeSystemResidentOverrides(caller.profileId, view.revision, overrides, view.overridesRevision);
+    if (!result.ok) return { ok: false, status: result.status, error: result.error };
+    const restart = await deps.copilot!.restartSystemResident(caller.profileId, "self-edit", { runId: caller.runId });
+    if (!restart.ok) return { ok: false, status: 409, error: `Saved, but Copilot could not arrange its restart: ${restart.error}` };
+    return {
+      ok: true,
+      message: "Saved. Copilot restarts on its new settings when this turn ends: a new conversation begins, and this one stays readable.",
+    };
+  } : undefined);
   app.put("/api/residents/profiles/:id/overrides", async (c) => {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, PutResidentProfileOverridesSchema);
@@ -12025,12 +12053,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/schedules", createScheduleDefinition);
   app.post("/mcp/schedules", createScheduleDefinition);
 
-  app.post("/api/schedules/:id/update", async (c) => {
+  const updateScheduleDefinition = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, UpdateScheduleSchema);
     if (!parsed.ok) return parsed.res;
-    const existing = svc.get(c.req.param("id"));
+    const existing = svc.get(c.req.param("id") ?? "");
     if (!existing) return c.json({ error: "no such schedule" }, 404);
     // An archived schedule is present but out of the catalog: it cannot be edited, and that
     // is a 404 (no editable schedule under this id), not a validation 400.
@@ -12046,7 +12074,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       template: d.template,
     });
     return result.ok ? c.json(result.schedule) : scheduleValidationFailure(c, result.error);
-  });
+  };
+  app.post("/api/schedules/:id/update", updateScheduleDefinition);
+  app.post("/mcp/schedules/:id/update", updateScheduleDefinition);
 
   const setScheduleEnabledRoute = async (c: Context) => {
     const svc = scheduleService();

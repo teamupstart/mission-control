@@ -130,6 +130,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/api/schedules/:id/set-enabled", "schedule.enable", "schedules"],
   ["POST", "/api/schedules/:id/run-now", "schedule.run_now", "schedules"],
   ["POST", "/api/schedules/:id/archive", "schedule.archive", "schedules"],
+  ["POST", "/mcp/schedules/:id/update", "schedule.edit", "schedules"],
   ["POST", "/mcp/schedules/:id/set-enabled", "schedule.enable", "schedules"],
   ["POST", "/mcp/schedules/:id/archive", "schedule.archive", "schedules"],
   ["POST", "/api/schedules/:id/unarchive", "schedule.unarchive", "schedules"],

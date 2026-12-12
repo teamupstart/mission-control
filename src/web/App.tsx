@@ -228,7 +228,7 @@ import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
 import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
 import { ResidentsPage } from "./residents/ResidentsPage.tsx";
-import { isBuiltinResidentProfileId, isSystemResident } from "@shared/residents.ts";
+import { SIDEKICK_PROFILE_ID, isBuiltinResidentProfileId, isSystemResident } from "@shared/residents.ts";
 import { CopilotConsole, copilotAskNotRunning } from "./copilot/CopilotConsole.tsx";
 import { CopilotHighlight, showCopilotHighlight } from "./copilot/CopilotHighlight.tsx";
 import { reportCopilotShow, runCopilotShow, useCopilotShowEvents, waitForElement } from "./copilot/show.ts";
@@ -2714,6 +2714,25 @@ export function App(): React.JSX.Element {
     if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
     openSessionOnFleet(sessionId);
   }, [openSessionOnFleet]);
+  // Copilot's footer hands ongoing work to Sidekick (R2.2): open its live session, or launch it
+  // through the dashboard's own Launch, the click that can give it its session-control grant.
+  // Copilot never launches Sidekick itself.
+  const sidekickProfile = residentProfiles.find((profile) => profile.id === SIDEKICK_PROFILE_ID) ?? null;
+  const sidekickSessionId = useMemo(() => {
+    const run = residentRuns.find((candidate) => candidate.profileId === SIDEKICK_PROFILE_ID);
+    return run ? streamSessions.find((session) => session.task?.id === run.taskId)?.id ?? null : null;
+  }, [residentRuns, streamSessions]);
+  const copilotSidekick = useMemo(() => sidekickProfile ? {
+    sessionId: sidekickSessionId,
+    launching: residentLauncher.launches[SIDEKICK_PROFILE_ID]?.busy ?? false,
+    onOpen: (sessionId: string) => openSessionFromDock(sessionId),
+    onLaunch: () => {
+      void residentLauncher.launch(sidekickProfile).then((answer) => {
+        // No default repository: Dispatch > Resident asks for one, and its Launch is the click.
+        if (answer === "needs-repository") openResidentLaunch(SIDEKICK_PROFILE_ID);
+      });
+    },
+  } : null, [sidekickProfile, sidekickSessionId, residentLauncher, openSessionFromDock, openResidentLaunch]);
   const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
     && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
@@ -6621,6 +6640,7 @@ export function App(): React.JSX.Element {
             <CopilotConsole
               session={copilotSession}
               run={copilotRun}
+              sidekick={copilotSidekick}
               onOpenSettings={() => navigate(copilotRun
                 ? { page: "residents", profileId: copilotRun.profileId }
                 : { page: "residents" })}

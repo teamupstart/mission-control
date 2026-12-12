@@ -132,11 +132,23 @@ test("MCP recurring missions use the existing durable scheduler", async (t) => {
     for (const action of ["set-enabled", "archive"]) {
       assert.equal((await app.request(`/mcp/schedules/${saved.id}/${action}`, { method: "POST" })).status, 401);
     }
+    // Copilot's `update_schedule` (a restricted-only tool, so not offered here) edits through the
+    // Missions page's own update route, behind the same token.
+    const authed = { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": ensureToken() };
+    const edit = { ...definition, name: "Weekly audit", expression: "0 9 * * 1", overlapPolicy: "skip-active", missedPolicy: "coalesce-latest",
+      template: { ...definition.template, repoRoot: repo } };
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit) })).status, 401);
+    const edited = await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit), headers: authed });
+    assert.equal(edited.status, 200);
+    assert.equal(((await edited.json()) as MissionSchedule).name, "Weekly audit");
+    assert.equal((await call<MissionSchedule[]>("list_schedules")).find(s => s.id === saved.id)?.name, "Weekly audit");
     const paused = await call<MissionSchedule>("set_schedule_enabled", { scheduleId: saved.id, enabled: false });
     assert.equal(paused.enabled, false);
     assert.equal(paused.nextRunAt, null);
     const archived = await call<MissionSchedule>("archive_schedule", { scheduleId: saved.id });
     assert.notEqual(archived.archivedAt, null);
+    // An archived mission cannot be edited.
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit), headers: authed })).status, 404);
     assert.ok(!(await call<MissionSchedule[]>("list_schedules")).some(s => s.id === saved.id));
     assert.equal((await app.request(`/mcp/schedules/${saved.id}/delete`, {
       method: "POST", body: JSON.stringify({ confirm: true }),

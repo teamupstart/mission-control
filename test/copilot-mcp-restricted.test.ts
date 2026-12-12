@@ -82,7 +82,11 @@ test("only the tools Copilot's calls name are offered", async () => {
   const names = new Set((await client.listTools()).tools.map((tool) => tool.name));
   const offered = new Set(COPILOT_MISSION_MCP_TOOLS.map((entry) => entry.split(":")[0]!));
   assert.deepEqual([...names].sort(), [...offered].sort());
-  for (const name of ["dispatch_task", "create_task", "request_input", "control_session", "report_status"]) {
+  // The Act tools are Copilot's since Phase 5; session control and session reads never are.
+  for (const name of ["dispatch_task", "create_task", "request_input", "update_copilot_settings", "update_schedule", "set_schedule_enabled", "archive_schedule"]) {
+    assert.equal(names.has(name), true, `${name} is offered`);
+  }
+  for (const name of ["control_session", "request_session_control", "read_sessions", "report_status", "publish_plan"]) {
     assert.equal(names.has(name), false, `${name} must not be offered`);
   }
 });
@@ -96,7 +100,7 @@ test("without a readable credential an allowed call sends nothing to the daemon"
   assert.equal(requests.length, 0);
 });
 
-test("with its credential an allowed call is sent tagged and signed, and an unlisted action is not sent", async () => {
+test("with its credential an allowed call is sent tagged and signed, and an unlisted tool is not sent", async () => {
   writeFileSync(credentialPath, "signed-credential\n");
   requests.length = 0;
   await call("list_tasks");
@@ -104,12 +108,28 @@ test("with its credential an allowed call is sent tagged and signed, and an unli
   assert.deepEqual({ tool: requests[0]!.tool, caller: requests[0]!.caller }, { tool: "list_tasks", caller: "signed-credential" });
 
   requests.length = 0;
-  // `mission_settings` reports any failure as its own `unavailable` result; what matters is that
-  // the write never left the server.
-  const set = await call("mission_settings", { operation: "set", key: "voice.enabled", value: true });
-  assert.match(set.text, /"ok":false/);
+  // A tool Copilot's calls do not name is refused before anything leaves the server.
+  const control = await call("control_session", { sessionId: "sdk:other", action: "interrupt" });
+  assert.equal(control.isError, true);
   assert.equal(requests.length, 0);
-  // The same tool's allowed actions still go out.
+  // Each `mission_settings` action goes out tagged with its own call, the write included (Phase 5):
+  // the daemon's gate and Settings > Trust decide whether a set applies.
   await call("mission_settings", { operation: "find", query: "voice" });
-  assert.deepEqual(requests.map((request) => request.tool), ["mission_settings:find"]);
+  await call("mission_settings", { operation: "set", key: "voice.enabled", value: true });
+  assert.deepEqual(requests.map((request) => request.tool), ["mission_settings:find", "mission_settings:set"]);
+});
+
+test("update_schedule sends the whole definition to the Missions page's update route, tagged", async () => {
+  writeFileSync(credentialPath, "signed-credential\n");
+  requests.length = 0;
+  await call("update_schedule", {
+    scheduleId: "sched-1",
+    name: "Weekly README check",
+    expression: "0 9 * * 1",
+    timezone: "UTC",
+    template: { title: "Check the README", intent: "Check the README matches the scripts.", repoRoot: home },
+  });
+  assert.deepEqual(requests.map(({ url, tool }) => ({ url, tool })), [
+    { url: "/mcp/schedules/sched-1/update", tool: "update_schedule" },
+  ]);
 });

@@ -9894,6 +9894,8 @@ export const McpSetScheduleEnabledSchema = z.object({
 /** Archive one live mission: its clock stops and its history is kept. */
 export const McpArchiveScheduleSchema = z.object({ scheduleId: McpScheduleIdField }).strict();
 export const McpCreateScheduleSchema = CreateScheduleSchema.extend(McpScheduleFields);
+/** Replace one live mission's definition, as the Missions page's edit does: a new revision. */
+export const McpUpdateScheduleSchema = UpdateScheduleSchema.extend({ scheduleId: McpScheduleIdField, ...McpScheduleFields });
 export const McpSchedulePreviewSchema = z.object({ ...SchedulePreviewSchema.shape, ...McpScheduleFields });
 
 /** Pause or resume. The service recomputes the cursor from the correct anchor. */

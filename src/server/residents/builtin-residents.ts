@@ -67,6 +67,9 @@ export const COPILOT_WAKE_PROMPT = [
   "4. Reply with one short line saying the suggestion is ready, and end the turn.",
 ].join("\n");
 
+/** Copilot's fallback model: GPT Terra, as the shipped Codex catalog names it (`src/shared/model.ts`). */
+export const COPILOT_FALLBACK_MODEL = "gpt-5.6-terra";
+
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   copilot: {
     // Mission Control's guide (`docs/copilot.md`). Its role is the Copilot Persona, and the
@@ -74,7 +77,21 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     persona: "copilot",
     identity: { referenceName: "Copilot" },
     system: true,
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "medium" },
+    // Sonnet 5.5 at medium effort, falling back to GPT Terra at medium effort when Claude Code is
+    // missing, signed out or out of usage (R1.3). The fallback is read only while the
+    // `resident-model-fallback` preview is on (`docs/residents.md#model-fallback-preview`).
+    execution: {
+      agent: "claude",
+      model: "claude-sonnet-5-5",
+      effort: "medium",
+      fallback: {
+        agent: "codex",
+        model: COPILOT_FALLBACK_MODEL,
+        effort: "medium",
+        triggers: ["harness-unavailable", "provider-exhausted"],
+        returnPolicy: "next-wake",
+      },
+    },
     // No connectors and no other MCP servers by default (R2.11): only Mission Control's own,
     // which a gate narrows to Copilot's tool list.
     mcp: { nativeSources: "pinned", inheritDefaults: false, selected: [] },

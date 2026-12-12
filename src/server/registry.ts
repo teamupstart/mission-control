@@ -8768,9 +8768,26 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)
-        && !isInactiveIntentProposal(this, r)) n++;
+      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && this.reviewStillApplies(r)) n++;
     return n;
+  }
+
+  /**
+   * Whether a review's request still applies: false for a Goal amendment or an intent card that went
+   * inactive (superseded, its flag turned off). The one answer `countPending` and the headless inbox
+   * share, so neither shows a request the dashboard no longer asks for.
+   */
+  reviewStillApplies(review: ReviewItem): boolean {
+    return !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review);
+  }
+
+  /**
+   * The pending reviews a person can still act on, optionally narrowed to one session: `pendingReviews`
+   * without the inactive daemon-filed cards. A question an agent asked while it kept working is kept,
+   * because it is still a real question (`countOpenQuestions` counts it the same way).
+   */
+  actionablePendingReviews(sessionId?: string): ReviewItem[] {
+    return this.pendingReviews(sessionId).filter((review) => this.reviewStillApplies(review));
   }
 
   /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed ones excluded. */

@@ -9,7 +9,7 @@ import {
   type HomeDispatchInboxItem,
   type InboxState,
 } from "@shared/home-dispatch.ts";
-import { inboxStateFor, needsYouOrder, workflowSlug } from "@shared/home-dispatch-inbox.ts";
+import { inboxStateFor, needsYouOrder, runBlockedReason, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
@@ -19,7 +19,7 @@ import { MODV2_KEYS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
-import { workflowRunIsOpen, type WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowRunSummary } from "@shared/workflow.ts";
 import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
@@ -144,24 +144,26 @@ export function visibleResidents(
 }
 
 /**
- * Every pending review of a session that this task could have asked, oldest first. The first is the
+ * Every pending review of a session that this task could have asked and that still applies (an
+ * inactive Goal amendment or intent card is left out, as everywhere else), oldest first. The first is the
  * item's `pending`; each further one is listed as its own item, so none is left out of `needsYou`.
  * One created before the task started belongs to a task that held the session earlier
  * (`reviewBelongsTo`), and is not attributed to this one.
  */
 function pendingOf(deps: Pick<HomeDispatchDeps, "registry">, sessionId: string | null, task: Task): ReviewItem[] {
   if (!sessionId) return [];
-  return deps.registry.pendingReviews(sessionId)
+  return deps.registry.actionablePendingReviews(sessionId)
     .filter((r) => reviewBelongsTo(task, r.createdAt))
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
 /**
- * How much a run matters to the person: one stopped for them first, then one still going, then one
- * that ended. A session has one run per repository it changed, so the task shows the most pressing.
+ * How much a run matters to the person: one a person owes something (`workflowRunWaitsOnOperator`,
+ * the dashboard's rule) first, then one still going, which includes a wait that clears by itself,
+ * then one that ended. A session has one run per repository it changed, so the task shows the most pressing.
  */
 function runPriority(run: WorkflowRunSummary): number {
-  if (run.status === "blocked" || run.status === "waiting_for_action") return 2;
+  if (workflowRunWaitsOnOperator(run)) return 2;
   return run.status === "completed" || run.status === "cancelled" || run.status === "failed" ? 0 : 1;
 }
 
@@ -196,12 +198,6 @@ function runForTask(task: Task, summaries: readonly WorkflowRunSummary[] | undef
   return best;
 }
 
-function blockedReasonOf(run: WorkflowRunSummary): string | null {
-  if (run.status === "blocked") return run.phase || null;
-  if (run.status === "waiting_for_action") return run.actionWait ?? (run.phase || null);
-  return null;
-}
-
 /**
  * The run's stages as the dashboard's stage meter draws them, read only for an open run: a finished
  * run's ladder no longer moves, and each read loads the run's attempts. Absent when the run has no
@@ -224,7 +220,7 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
     step: run.round > 0 ? run.round : null,
     of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
-    blockedReason: blockedReasonOf(run),
+    blockedReason: runBlockedReason(run),
     reviewers: reviewerRowsFor(run.id),
     ...stagesOf(deps, run),
   };
@@ -265,7 +261,7 @@ export function unattributedItems(
   origins: Map<string, TaskOrigin> = taskOrigins(),
 ): HomeDispatchInboxItem[] {
   const out: HomeDispatchInboxItem[] = [];
-  for (const review of deps.registry.pendingReviews()) {
+  for (const review of deps.registry.actionablePendingReviews()) {
     const owner = taskOwningSession(deps, review.sessionId, review.createdAt);
     // A review a task owns is listed with that task. One whose session has no task at all is still a
     // question that needs the person, so it is listed here, from the asking session alone.
@@ -357,7 +353,7 @@ function taskFacts(
     taskStatus: task.status,
     enabled: task.enabled,
     hasPending: pending !== undefined,
-    runStatus: run?.status ?? null,
+    run: run ?? null,
     settledAt: task.completedAt ?? task.updatedAt,
     now,
   });

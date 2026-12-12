@@ -30,8 +30,9 @@ export interface MissionCounts {
   /** Tasks whose agent is working. */
   running: number;
   /**
-   * Tasks waiting on the person's answer (`waiting`): the dashboard's Needs you count. A stuck
-   * workflow run (`blocked`) is not counted here, though the daemon's own `needsYou` list includes it.
+   * Everything the daemon's Needs you list holds: tasks waiting on the person's answer (`waiting`)
+   * and workflow runs only a person can move (`blocked`). The pane's tab count reads that list, so
+   * the two agree.
    */
   needsYou: number;
   /**
@@ -101,7 +102,7 @@ export const INITIAL_STATUS: MissionStatus = initialStatus("");
 export function countsFromInbox(counts: HomeDispatchInbox["counts"]): MissionCounts {
   return {
     running: counts.running,
-    needsYou: counts.waiting,
+    needsYou: counts.waiting + counts.blocked,
     backlog: counts.queued + counts.shelved,
   };
 }

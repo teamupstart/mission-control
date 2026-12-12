@@ -5,7 +5,8 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
-import type { WorkflowRunDetail } from "../src/shared/workflow.ts";
+import type { InboxRunFacts } from "../src/shared/home-dispatch-inbox.ts";
+import type { WorkflowRunDetail, WorkflowRunStatus } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -119,28 +120,35 @@ const QUESTION = { id: "q", question: "Keep or delete?", options: [{ id: "keep",
 test("inboxStateFor maps task facts to the seven states and drops what has aged out", () => {
   const now = 10 * 24 * 3600 * 1000;
   const f = (over: Partial<Parameters<typeof shared.inboxStateFor>[0]>) =>
-    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, runStatus: null, settledAt: now, now, ...over });
+    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, run: null, settledAt: now, now, ...over });
+  const run = (status: WorkflowRunStatus, over: Partial<InboxRunFacts> = {}): InboxRunFacts => ({ status, actionWait: null, ...over });
   assert.equal(f({ hasPending: true }), "waiting");
   assert.equal(f({ taskStatus: "dispatching", hasPending: true }), "waiting");
   assert.equal(f({}), "running");
   assert.equal(f({ taskStatus: "dispatching" }), "running");
-  assert.equal(f({ runStatus: "blocked" }), "blocked");
-  assert.equal(f({ runStatus: "waiting_for_action" }), "blocked");
-  assert.equal(f({ runStatus: "waiting_for_pr" }), "running", "a run in any other open status is still running");
-  assert.equal(f({ hasPending: true, runStatus: "blocked" }), "waiting", "a pending question comes first");
+  assert.equal(f({ run: run("blocked") }), "blocked");
+  assert.equal(f({ run: run("waiting_for_action", { actionWait: "needs_operator" }) }), "blocked", "a session parked on a human question");
+  assert.equal(f({ run: run("waiting_for_action", { actionWait: "pull_request_wrong_branch" }) }), "blocked");
+  assert.equal(f({ run: run("waiting_for_action", { actionWait: "awaiting_pull_request" }) }), "running", "a wait that clears by itself is not a blocker");
+  assert.equal(f({ run: run("waiting_for_action") }), "running", "an action wait with no reason is not a blocker");
+  assert.equal(f({ run: run("waiting_for_session", { resumptionPolicy: "manual" }) }), "blocked", "a round only a manual resubmit restarts");
+  assert.equal(f({ run: run("waiting_for_session", { resumptionPolicy: "auto", deliveryMode: "live" }) }), "running");
+  assert.equal(f({ run: run("waiting_for_pr") }), "running", "a run in any other open status is still running");
+  assert.equal(f({ hasPending: true, run: run("blocked") }), "waiting", "a pending question comes first");
   assert.equal(f({ taskStatus: "backlog" }), "queued");
   assert.equal(f({ taskStatus: "backlog", enabled: false }), "shelved");
   assert.equal(f({ taskStatus: "hibernated" }), "shelved", "a hibernated task is parked until the operator resumes it");
   assert.equal(f({ taskStatus: "hibernated", hasPending: true }), "waiting");
   assert.equal(f({ taskStatus: "done" }), "ready");
   assert.equal(f({ taskStatus: "done", hasPending: true }), "waiting", "a finished task with an open request needs the person");
-  assert.equal(f({ taskStatus: "done", hasPending: true, runStatus: "blocked" }), "waiting");
+  assert.equal(f({ taskStatus: "done", hasPending: true, run: run("blocked") }), "waiting");
   assert.equal(f({ taskStatus: "failed", hasPending: true, settledAt: now - 3600 * 1000 }), "waiting", "an open request on a failed task");
   assert.equal(f({ taskStatus: "cancelled", hasPending: true, settledAt: now - 5 * 24 * 3600 * 1000 }), "waiting", "however long ago it was cancelled");
   assert.equal(f({ taskStatus: "failed", hasPending: false, settledAt: now - 3600 * 1000 }), "failed");
-  assert.equal(f({ taskStatus: "done", runStatus: "running" }), "running", "its after-work run is still going");
-  assert.equal(f({ taskStatus: "done", runStatus: "blocked" }), "blocked");
-  assert.equal(f({ taskStatus: "done", runStatus: "completed" }), "ready");
+  assert.equal(f({ taskStatus: "done", run: run("running") }), "running", "its after-work run is still going");
+  assert.equal(f({ taskStatus: "done", run: run("blocked") }), "blocked");
+  assert.equal(f({ taskStatus: "done", run: run("waiting_for_action", { actionWait: "working" }) }), "running", "a finished task whose workflow awaits its session is still running");
+  assert.equal(f({ taskStatus: "done", run: run("completed") }), "ready");
   assert.equal(f({ taskStatus: "done", settledAt: now - 7 * 24 * 3600 * 1000 - 1 }), null, "ready lasts 7 days");
   assert.equal(f({ taskStatus: "failed", settledAt: now - 3600 * 1000 }), "failed");
   assert.equal(f({ taskStatus: "cancelled", settledAt: now - 24 * 3600 * 1000 - 1 }), null, "failed lasts 24 hours");
@@ -159,12 +167,16 @@ test("needsYouOrder sorts waiting then blocked, each oldest first, by age and ne
 });
 
 test("workflowStages draws the strip from the state and the run", () => {
-  const run = (status: "running" | "blocked" | "completed") => ({ status });
+  const run = (status: "running" | "blocked" | "completed") => ({ status, blockedReason: status === "blocked" ? "round_limit" : null });
   assert.deepEqual(shared.workflowStages({ state: "queued" }), { start: "pending", work: "pending", review: "pending", pr: "pending", merge: "pending" });
   assert.deepEqual(shared.workflowStages({ state: "running" }), { start: "done", work: "running", review: "pending", pr: "pending", merge: "pending" });
   assert.equal(shared.workflowStages({ state: "waiting" }).work, "blocked");
   assert.deepEqual(shared.workflowStages({ state: "running", run: run("running") }), { start: "done", work: "done", review: "running", pr: "pending", merge: "pending" });
   assert.equal(shared.workflowStages({ state: "blocked", run: run("blocked") }).review, "blocked");
+  // A wait that clears by itself carries no blocked reason, so the strip shows the review still going.
+  const selfClearing = { status: "waiting_for_action" as const, blockedReason: null };
+  assert.equal(shared.workflowStages({ state: "running", run: selfClearing }).review, "running");
+  assert.equal(shared.workflowStages({ state: "blocked", run: { ...selfClearing, blockedReason: "needs_operator" } }).review, "blocked");
   const ready = shared.workflowStages({ state: "ready", run: run("completed"), pr: { number: 3, url: "u", checks: "passing" } });
   assert.deepEqual(ready, { start: "done", work: "done", review: "done", pr: "done", merge: "pending" });
   assert.equal(shared.workflowStages({ state: "failed" }).work, "blocked");
@@ -378,6 +390,119 @@ test("a blocked run puts its task in needs-you after the waiting ones, and the r
     { slug: "general-review", version: 4, status: "blocked", phase: "round_limit", step: 3, of: 3, blockedReason: "round_limit" },
   );
   assert.equal(inbox.counts.blocked, 1);
+});
+
+const SELF_CLEARING_WAITS = [
+  "preparing", "awaiting_send", "awaiting_pickup", "working", "awaiting_proof", "capturing",
+  "awaiting_pull_request", "awaiting_pushed_head", "queued_for_conversation",
+] as const;
+const PERSON_ONLY_WAITS = ["needs_operator", "pull_request_wrong_repository", "pull_request_wrong_branch"] as const;
+
+/** A run summary as the daemon lists it, with only what a test varies. */
+const runSummary = (sid: string, over: Record<string, unknown>) => ({
+  id: "run-x", sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1,
+  status: "running", phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, updatedAt: 1, ...over,
+});
+
+test("a session whose workflow is waiting on it to open a pull request is running, not in needs-you", async () => {
+  const h = await homeIn("self-clearing");
+  const sid = liveSession("w-self-clearing");
+  addTask({ id: "t-self", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  fakeRuns = [runSummary(sid, { status: "waiting_for_action", actionWait: "awaiting_pull_request" })];
+  const inbox = await inboxFor(h);
+  const item = inbox.items.find((i) => i.taskId === "t-self")!;
+  assert.equal(item.pending, undefined, "no question is pending");
+  assert.equal(item.state, "running");
+  assert.equal(inbox.needsYou.includes("t-self"), false);
+  assert.equal(item.run?.blockedReason, null, "a wait that clears itself is not described as a blocker");
+});
+
+test("every self-clearing action wait is running and every person-only wait needs you", async () => {
+  const h = await homeIn("wait-reasons");
+  const sid = liveSession("w-wait-reasons");
+  addTask({ id: "t-reasons", status: "done", sessionId: sid, completedAt: Date.now(), updatedAt: 5_000 }, { surface: "home-session", repo: h.repo });
+  const itemFor = async (actionWait: string) => {
+    fakeRuns = [runSummary(sid, { status: "waiting_for_action", actionWait })];
+    const inbox = await inboxFor(h);
+    return { item: inbox.items.find((i) => i.taskId === "t-reasons")!, listed: inbox.needsYou.includes("t-reasons") };
+  };
+  for (const reason of SELF_CLEARING_WAITS) {
+    const { item, listed } = await itemFor(reason);
+    assert.equal(item.state, "running", reason);
+    assert.equal(listed, false, reason);
+    assert.equal(item.run?.blockedReason, null, reason);
+  }
+  for (const reason of PERSON_ONLY_WAITS) {
+    const { item, listed } = await itemFor(reason);
+    assert.equal(item.state, "blocked", reason);
+    assert.equal(listed, true, reason);
+    assert.equal(item.run?.blockedReason, reason);
+  }
+});
+
+test("a repair round that will not resume without a person needs you; one that resumes itself does not", async () => {
+  const h = await homeIn("parked-round");
+  const sid = liveSession("w-parked-round");
+  addTask({ id: "t-parked", status: "done", sessionId: sid, completedAt: Date.now(), updatedAt: 5_000 }, { surface: "home-session", repo: h.repo });
+  const stateOf = async (over: Record<string, unknown>) => {
+    fakeRuns = [runSummary(sid, { status: "waiting_for_session", ...over })];
+    const inbox = await inboxFor(h);
+    return { state: inbox.items.find((i) => i.taskId === "t-parked")!.state, listed: inbox.needsYou.includes("t-parked") };
+  };
+  assert.deepEqual(await stateOf({ resumptionPolicy: "auto", deliveryMode: "live" }), { state: "running", listed: false });
+  assert.deepEqual(await stateOf({}), { state: "running", listed: false }, "an older daemon that does not say reads as self-resuming");
+  assert.deepEqual(await stateOf({ resumptionPolicy: "manual", deliveryMode: "live" }), { state: "blocked", listed: true });
+  assert.deepEqual(await stateOf({ resumptionPolicy: "auto", deliveryMode: "preview" }), { state: "blocked", listed: true });
+});
+
+test("a question still needs you whatever the workflow is doing", async () => {
+  const h = await homeIn("question-wins");
+  const sid = liveSession("w-question-wins");
+  addTask({ id: "t-q", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  reviews.create(sid, "input", "Q", "Q?", [QUESTION]);
+  fakeRuns = [runSummary(sid, { status: "waiting_for_action", actionWait: "awaiting_pull_request" })];
+  const inbox = await inboxFor(h);
+  assert.equal(inbox.items.find((i) => i.taskId === "t-q")!.state, "waiting");
+  assert.equal(inbox.needsYou.includes("t-q"), true);
+});
+
+test("a request that no longer applies is not in needs-you, and a question asked while the agent kept working still is", async () => {
+  const h = await homeIn("inactive-ask");
+  addTask({ id: "t-inactive", status: "running", sessionId: liveSession("w-inactive"), updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  addTask({ id: "t-async", status: "running", sessionId: liveSession("w-async"), updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  const inactive = reviews.create("w-inactive", "input", "Gone", "Gone?", [{ ...QUESTION, id: "q-gone" }]);
+  reviews.create("w-async", "input", "Async", "Async?", [{ ...QUESTION, id: "q-async" }], { waitMode: "message" });
+  const applies = registry.reviewStillApplies.bind(registry);
+  // `reviewStillApplies` is the answer the session counts give for a superseded Goal amendment or intent card.
+  registry.reviewStillApplies = (review) => review.id !== inactive.id && applies(review);
+  try {
+    const inbox = await inboxFor(h);
+    assert.equal(inbox.needsYou.includes("t-inactive"), false, "the inactive request is not owed an answer");
+    assert.equal(inbox.items.find((i) => i.taskId === "t-inactive")!.pending, undefined);
+    assert.equal(inbox.needsYou.includes("t-async"), true, "a question asked while the agent kept working is still a question");
+  } finally {
+    registry.reviewStillApplies = applies;
+  }
+});
+
+test("a self-clearing wait in one repository never hides a blocker in another", async () => {
+  const h = await homeIn("two-repos");
+  const sid = liveSession("w-two-repos");
+  addTask({ id: "t-two", status: "done", sessionId: sid, completedAt: Date.now(), updatedAt: 5_000 }, { surface: "home-session", repo: h.repo });
+  const wait = runSummary(sid, { id: "run-wait", status: "waiting_for_action", actionWait: "awaiting_pull_request", updatedAt: 99 });
+  const wrong = runSummary(sid, { id: "run-wrong", status: "waiting_for_action", actionWait: "pull_request_wrong_branch", updatedAt: 1 });
+  for (const runs of [[wait, wrong], [wrong, wait]]) {
+    fakeRuns = runs;
+    const inbox = await inboxFor(h);
+    const item = inbox.items.find((i) => i.taskId === "t-two")!;
+    assert.equal(item.state, "blocked");
+    assert.equal(item.run?.blockedReason, "pull_request_wrong_branch", "the card names the real blocker, not the later wait");
+    assert.equal(inbox.needsYou.includes("t-two"), true);
+  }
+  fakeRuns = [wait, runSummary(sid, { id: "run-queued", status: "waiting_for_action", actionWait: "queued_for_conversation", updatedAt: 2 })];
+  const clear = await inboxFor(h);
+  assert.equal(clear.items.find((i) => i.taskId === "t-two")!.state, "running");
+  assert.equal(clear.needsYou.includes("t-two"), false);
 });
 
 test("an item names the model its live session runs, and leaves it out until one is known", async () => {

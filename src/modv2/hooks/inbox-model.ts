@@ -92,9 +92,10 @@ export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean
  *
  * - **Needs you** is the daemon's own `needsYou` list, in the daemon's order. It is not re-derived
  *   from `state`: the daemon also counts a blocked run and a resident with a request as needing the
- *   person, and that rule lives in one place (`needsYouOrder` in the daemon). A question on a task
- *   whose session is gone is still owed an answer, so it stays. The banner's count is deliberately
- *   narrower (`waiting` only), so the two numbers can differ.
+ *   person, and that rule lives in one place (`inboxStateFor` and `needsYouOrder`, which ask the
+ *   dashboard's `workflowRunWaitsOnOperator` whether a person owes a run anything). A question on a
+ *   task whose session is gone is still owed an answer, so it stays. The banner's count is `waiting`
+ *   plus `blocked`, the same two states, so it agrees with this list.
  * - **Running** sessions are the remaining non-resident active sessions (`isActiveSession`), most recently
  *   changed first, or oldest launch first while the keyboard shortcuts number them (`launchOrder`).
  *   Backlog, finished, failed and orphaned tasks are left out.

@@ -311,6 +311,14 @@ The plan is [Session-scoped skills](plans/session-scoped-skills/plan.md).
   harness's reload. A launch during the pass also gets the copies. If the catalog can't be read or
   any live folder can't be brought up to date, the links stay, the reconcile reports why, and the
   next pass tries again.
+- **Sessions with no folder of their own.** A session Mission Control started before the flag was
+  on has no folder to copy into, and a running session can't be handed one. The same holds for a
+  launch that went ahead without its folder. So a folder that such a session reads keeps its
+  links while the session runs, and the reconcile reports why. When a session leaves, the daemon
+  reconciles again, so the links go once the last such session ends. A session you started
+  yourself, outside Mission Control, holds nothing back: an SDK session always counts as Mission
+  Control's, and a terminal session counts when discovery saw it beneath a Mission Control launch
+  home.
 - **A runtime that refuses a session's folder.** An embedded Codex session hands its folder to
   its own app-server (`skills/extraRoots/set`). An older app-server that refuses the call would
   leave the session with no skills once the global links are gone. So the first refusal puts that

@@ -37,7 +37,8 @@ process.env.CLAUDE_CONFIG_DIR = join(home, "claude-config");
 const bundle = await import("../src/server/skills/session-bundle.ts");
 const delivery = await import("../src/server/skills/delivery.ts");
 const notice = await import("../src/server/skills/cleanup-notice.ts");
-const { applySkillsConfig, getSkillsConfig, reconcileSkills, setSkillsConfig, installedSkillsDirs } = await import("../src/server/skills/config.ts");
+const skillsConfig = await import("../src/server/skills/config.ts");
+const { applySkillsConfig, getSkillsConfig, reconcileSkills, setSkillsConfig, installedSkillsDirs } = skillsConfig;
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
@@ -268,6 +269,58 @@ test("a Codex app-server that refuses a session's folder after the links were re
   delivery.forgetSessionSkillRefusals();
   reconcileSkills();
   assert.deepEqual(entries(folders.codex), []);
+});
+
+test("a session launched before the preview was on keeps the links it loads, until it ends", () => {
+  // A Claude SDK session Mission Control started while the flag was off: no folder of its own,
+  // so the links in Claude's folder are the only way it has the skills.
+  let running = [{ id: "sdk:pre-flag", agent: "claude" as const, runtime: "sdk" as const, state: "working" as const }];
+  bundle.setSessionBundleSessions(() => running);
+  assert.equal(bundle.sessionBundleFor({ id: "sdk:pre-flag" }), null);
+
+  flag(true);
+  const result = reconcileSkills();
+  assert.deepEqual(entries(folders.claude), ["mission-alpha", "mission-beta"], "the running session still loads them");
+  assert.deepEqual(entries(folders.codex), [], "a folder no such session reads is cleaned up");
+  assert.deepEqual(entries(folders.pi), []);
+  assert.ok(
+    result.problems.some((p) => p.startsWith(`kept Mission Control's skill links in ${folders.claude}: a running session Mission Control started without a session skill folder`)),
+    "the reconcile says why",
+  );
+  assert.equal(skillsConfig.globalSkillRetirementWaitsOnSessions(), true, "the daemon retries when a session leaves");
+
+  // The session ends: the next pass (the daemon's, on `session_remove`) removes the links.
+  running = [];
+  reconcileSkills();
+  assert.deepEqual(entries(folders.claude), []);
+  assert.equal(skillsConfig.globalSkillRetirementWaitsOnSessions(), false);
+});
+
+test("a terminal session Mission Control launched holds the links back, and one the operator started does not", () => {
+  // Both run Claude in a terminal with no folder of their own. Only the one discovery saw beneath
+  // a Mission Control launch home is ours to protect: the operator's own losing the links is the point.
+  bundle.setSessionBundleSessions(() => [
+    { id: "term:mission", agent: "claude", runtime: "terminal", state: "idle" },
+    { id: "term:operator", agent: "claude", runtime: "terminal", state: "idle" },
+  ]);
+  bundle.bindSessionBundleSighting(join(home, "launch-home-pre-flag"), "term:mission");
+  flag(true);
+  reconcileSkills();
+  assert.deepEqual(entries(folders.claude), ["mission-alpha", "mission-beta"], "kept for the session Mission Control started");
+
+  bundle.setSessionBundleSessions(() => [{ id: "term:operator", agent: "claude", runtime: "terminal", state: "idle" }]);
+  reconcileSkills();
+  assert.deepEqual(entries(folders.claude), [], "the operator's own session holds nothing back");
+});
+
+test("a session with its own folder holds nothing back", () => {
+  flag(true);
+  bundle.setSessionBundleSessions(() => [{ id: "sdk:own", agent: "claude", runtime: "sdk", state: "working" }]);
+  embeddedBundle("sdk:own");
+  reconcileSkills();
+  assert.deepEqual(heldBy("sdk:own"), ["alpha", "beta"], "its folder took the skills over");
+  for (const folder of FILLED) assert.deepEqual(entries(folder), []);
+  assert.equal(skillsConfig.globalSkillRetirementWaitsOnSessions(), false);
 });
 
 test("a recent session folder with no readable manifest keeps the links until it is settled", (t) => {

@@ -124,12 +124,17 @@ import { keepAwakePreferenceStore } from "./keep-awake-preference.ts";
 import { getCostConfig, reconcileCostTelemetry, warnIfSessionAttributionDisabled } from "./cost.ts";
 import { refreshManagedMetricsPolicy } from "./environment/claude-managed.ts";
 import { reconcilePiExtension } from "./extensions/config.ts";
-import { reconcileSkills } from "./skills/config.ts";
+import { globalSkillRetirementWaitsOnSessions, reconcileSkills } from "./skills/config.ts";
 import { setGlobalSkillCleanupNoticeSink } from "./skills/cleanup-notice.ts";
 import { setPreviewHarnessGate } from "./skills/reconcile.ts";
 import { pendingPlanWriteWarnings } from "./plans/store.ts";
 import { startSkillsReloader } from "./skills/reload.ts";
-import { releaseSessionBundles, setSessionBundleLiveness, sweepSessionBundles } from "./skills/session-bundle.ts";
+import {
+  releaseSessionBundles,
+  setSessionBundleLiveness,
+  setSessionBundleSessions,
+  sweepSessionBundles,
+} from "./skills/session-bundle.ts";
 import { startTaskSourceSweeper } from "./task-sources/sweeper.ts";
 import {
   makeWritebackEnqueuer,
@@ -977,12 +982,21 @@ const stopSkillsReloader = startSkillsReloader(registry);
 // eviction path. Folders whose owner is gone, from a crash or an earlier daemon, are swept once
 // the first discovery pass has said which sessions exist.
 setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
+// The global skill cleanup keeps a folder's links while a session Mission Control started reads
+// them with no folder of its own; once such a session leaves, the cleanup is tried again.
+setSessionBundleSessions(() => registry.sessionList());
 const stopSessionBundleRelease = registry.subscribe((event) => {
   if (event.type !== "session_remove") return;
   try {
     releaseSessionBundles(event.id);
   } catch (err) {
     console.error("[skills] could not release a session skill folder:", err);
+  }
+  if (!globalSkillRetirementWaitsOnSessions()) return;
+  try {
+    reconcileSkills();
+  } catch (err) {
+    console.error("[skills] could not retry the global skill cleanup after a session left:", err);
   }
 });
 registry.onSessionsObserved(() => {

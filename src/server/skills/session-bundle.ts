@@ -18,7 +18,7 @@ import type { SessionSkillsSpec } from "@shared/harness-capabilities.ts";
 import { stateDir } from "@shared/harness-runtime.mjs";
 import type { SkillsConfig } from "@shared/protocol.ts";
 import { SKILL_DIR_PREFIXES, missionSkillDirName, skillIdFromDirName } from "@shared/skills.ts";
-import type { AgentType } from "@shared/types.ts";
+import type { AgentType, Session } from "@shared/types.ts";
 import { readCatalog, skillSourceDir, type Catalog } from "./catalog.ts";
 import { desiredSkillIds, skillsDirFor } from "./reconcile.ts";
 
@@ -103,6 +103,19 @@ let sessionLive: (sessionId: string) => boolean = () => true;
 
 export function setSessionBundleLiveness(read: (sessionId: string) => boolean): void {
   sessionLive = read;
+}
+
+/** What the global cleanup needs to know about one session the registry holds. */
+export type BundleSessionView = Pick<Session, "id" | "agent" | "runtime" | "state">;
+
+/**
+ * The sessions the registry holds. Registered by the daemon at startup; a process that registers
+ * nothing (a test, a tool) knows of no session, so none holds back the global cleanup.
+ */
+let liveSessions: () => readonly BundleSessionView[] = () => [];
+
+export function setSessionBundleSessions(read: () => readonly BundleSessionView[]): void {
+  liveSessions = read;
 }
 
 function ownerLive(manifest: SessionBundleManifest, now: number): boolean {
@@ -505,6 +518,7 @@ export function sweepSessionBundles(now = Date.now()): string[] {
  */
 export function releaseSessionBundles(sessionId: string, now = Date.now()): void {
   boundSessions.delete(sessionId);
+  missionLaunched.delete(sessionId);
   for (const { key, dir, manifest } of listBundles()) {
     if (manifest?.owner.kind === "session" && manifest.owner.sessionId === sessionId && !sessionLive(sessionId)) {
       removeBundle(key, dir);
@@ -515,6 +529,12 @@ export function releaseSessionBundles(sessionId: string, now = Date.now()): void
 
 // ---- Session lookup ----------------------------------------------------------------------
 
+/**
+ * Terminal sessions seen beneath a Mission Control launch home, with or without a bundle: what
+ * tells a session Mission Control started from one the operator started in a pane of their own.
+ * Filled on every first sighting, so it needs no persistence across a restart.
+ */
+const missionLaunched = new Set<string>();
 /** Terminal sessions seen beneath a bundle's launch home: session id -> bundle key. */
 const boundSessions = new Map<string, string>();
 /** Launch home -> bundle key, for terminal bundles this process made or has read. */
@@ -536,6 +556,7 @@ function forgetKey(key: string): void {
  */
 export function bindSessionBundleSighting(launchHome: string | null | undefined, sessionId: string): void {
   if (!launchHome) return;
+  missionLaunched.add(sessionId);
   let key = launchHomes.get(launchHome);
   if (!key) {
     const found = listBundles().find(({ manifest }) =>
@@ -561,9 +582,31 @@ export function sessionBundleFor(session: { id: string }): SessionBundleManifest
   return null;
 }
 
+/**
+ * Running sessions Mission Control started that load our skills from `folder`'s links alone: no
+ * folder of their own, because they launched before the session-scoped-skills preview was on, or
+ * on a runtime or a trust answer that gave them none. A running session cannot be handed a folder,
+ * so removing those links would take its skills away; the cleanup keeps them until it ends.
+ * Sessions the operator started outside Mission Control are not counted: losing the links is
+ * what the cleanup is for.
+ */
+export function sessionsOnlyOnGlobalLinks(folder: string): string[] {
+  const target = resolve(folder);
+  const out: string[] = [];
+  for (const session of liveSessions()) {
+    if (session.state === "exited") continue;
+    if (session.runtime !== "sdk" && !missionLaunched.has(session.id)) continue;
+    if (!globalSkillFoldersReadBy(session.agent).some((read) => resolve(read) === target)) continue;
+    if (sessionBundleFor(session) === null) out.push(session.id);
+  }
+  return out;
+}
+
 /** For tests: forget every in-memory tie and retiring folder. */
 export function resetSessionBundleState(): void {
   boundSessions.clear();
+  missionLaunched.clear();
+  liveSessions = () => [];
   launchHomes.clear();
   retiring.clear();
   sessionLive = () => true;

@@ -1,13 +1,20 @@
+import { lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { persistConfigPatch } from "../config-patch-storage.ts";
 import { SkillsConfigSchema } from "@shared/protocol.ts";
 import type { SkillsConfig, SkillsConfigPatch } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { skillEnabled } from "@shared/skills.ts";
+import { SKILL_DIR_PREFIXES, skillEnabled } from "@shared/skills.ts";
 import { openDb, setAppConfig } from "../db.ts";
 import { readCatalog, type Catalog } from "./catalog.ts";
 import { heldSkillsDirs, reconcileSkillLinks, retireSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
 import type { ReconcileResult } from "./reconcile.ts";
-import { clearRetiringSkillFolders, markRetiringSkillFolders, updateLiveBundles } from "./session-bundle.ts";
+import {
+  clearRetiringSkillFolders,
+  markRetiringSkillFolders,
+  sessionsOnlyOnGlobalLinks,
+  updateLiveBundles,
+} from "./session-bundle.ts";
 import { refreshSessionSkillOverlays } from "./session-overlays.ts";
 import { globalSkillFolders } from "./global-delivery.ts";
 import { recordGlobalSkillLinkCleanup, type GlobalSkillLinkRemoval } from "./cleanup-notice.ts";
@@ -172,6 +179,35 @@ export function installedSkillsDirs(config: SkillsConfig = getSkillsConfig()): s
 }
 
 /**
+ * Whether the last pass kept a folder's links for a running session that has no folder of its
+ * own. The daemon reconciles again whenever a session leaves while this holds, so the links go
+ * once the last such session ends rather than at the next unrelated toggle.
+ */
+let retirementWaitsOnSessions = false;
+
+export function globalSkillRetirementWaitsOnSessions(): boolean {
+  return retirementWaitsOnSessions;
+}
+
+/** Whether `folder` holds any `mission-`/`fleet-` symbolic link: something a retirement could remove. */
+function holdsOurLinks(folder: string): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return false;
+  }
+  return names.some((name) => {
+    if (!SKILL_DIR_PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
+    try {
+      return lstatSync(join(folder, name)).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * One pass over the machine-wide links and the live session folders, in the order that keeps
  * every running session's skills (the session-scoped-skills cleanup):
  *
@@ -184,6 +220,9 @@ export function installedSkillsDirs(config: SkillsConfig = getSkillsConfig()): s
  *    folder for their skill, so a hand-written skill stays. Only when step 3 brought every live
  *    folder up to date: with the catalog unreadable or a folder left behind, a session that
  *    counted on a link could lose the skill, so the links stay and the next pass tries again.
+ *    A folder a running Mission Control session reads with no folder of its own (launched before
+ *    the preview was on) keeps its links too, until that session ends (`sessionsOnlyOnGlobalLinks`):
+ *    step 3 has nothing of that session's to copy into, and it cannot be handed a folder now.
  * 5. Clear the mark, then note the first removal for the one-time notice.
  *
  * With the preview off every folder is written and nothing is retired, which is the pass this
@@ -196,6 +235,7 @@ function reconcileLinksAndBundles(
 ): { result: ReconcileResult; bundles: boolean } {
   const { write, retire } = globalSkillFolders(cfg);
   const result = reconcileSkillLinks(cfg, catalog, write);
+  retirementWaitsOnSessions = false;
   if (retire.length === 0) return { result, bundles: syncLiveBundles(cfg, catalog, result, now).changed };
   const removals: GlobalSkillLinkRemoval[] = [];
   markRetiringSkillFolders(retire);
@@ -208,7 +248,16 @@ function reconcileLinksAndBundles(
         `kept Mission Control's skill links in ${retire.join(", ")}: the live session skill folders couldn't all be brought up to date first, so removing the links now could take a skill from a running session. The next reconcile tries again.`,
       );
     }
+    let waiting = false;
     for (const folder of synced.complete ? retire : []) {
+      const holding = cfg.enabled && holdsOurLinks(folder) ? sessionsOnlyOnGlobalLinks(folder) : [];
+      if (holding.length > 0) {
+        waiting = true;
+        result.problems.push(
+          `kept Mission Control's skill links in ${folder}: ${holding.length === 1 ? "a running session" : `${holding.length} running sessions`} Mission Control started without a session skill folder (before the session-scoped-skills preview was on) still load${holding.length === 1 ? "s" : ""} the skills from there. They are removed once ${holding.length === 1 ? "it ends" : "those sessions end"}.`,
+        );
+        continue;
+      }
       const removed = retireSkillLinks([folder]);
       if (removed.unlinked.length > 0) {
         removals.push({ folder, skills: removed.unlinked });
@@ -217,6 +266,7 @@ function reconcileLinksAndBundles(
       }
       for (const problem of removed.problems) if (!result.problems.includes(problem)) result.problems.push(problem);
     }
+    retirementWaitsOnSessions = waiting;
   } finally {
     clearRetiringSkillFolders(retire);
   }

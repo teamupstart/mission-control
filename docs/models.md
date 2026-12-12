@@ -36,13 +36,17 @@ Claude, or run the cheap jobs on the account that has quota left.
 
 A third provider, **Gemini**, is offered while the `gemini-integration` [preview flag](feature-flags.md)
 is on. Its app-owned calls have two transports, chosen under **Gemini transport** on this page or with
-[`MISSION_GEMINI_TRANSPORT`](configuration.md): `headless` (the default) runs `gemini -p` with every
-built-in tool, extension and MCP server switched off and bills through the Gemini CLI's own sign-in;
-`sdk` calls `@google/genai` with `GEMINI_API_KEY` or Vertex AI settings from Mission Control's
+[`MISSION_GEMINI_TRANSPORT`](configuration.md): `headless` (the default) runs the prompt through the
+Antigravity CLI (`agy`) on the operator's own Google sign-in, as a one-shot `agy acp --disable-telemetry`
+session in a private, throwaway agy directory, with no MCP server and every tool call agy asks about
+refused (agy's `default` mode reads its empty working directory without asking, and asks before a read
+or listing outside it, measured on agy 1.5.29); `sdk` calls `@google/genai` with `GEMINI_API_KEY` or Vertex AI settings from Mission Control's
 environment, and is the one that validates structured replies against their schema and accepts image
-evidence. A `headless` call refused because the Gemini CLI has no sign-in method (exit 41, "Please set
-an Auth method") or because Google refused a personal account counts as an authentication failure,
-not a retryable one. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
+evidence. `headless` needs agy 1.5.28 or newer and refuses an older one with the `agy update` remedy. A
+`headless` call agy refuses for its sign-in or account counts as an authentication failure, and agy's
+"Individual quota reached" reply counts as exhausted quota; neither is retried as a transient error.
+A job model id agy does not offer (such as a Gemini CLI id like `gemini-2.5-flash`) runs on agy's
+default model for the account. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
 transport can bound a tool grant, so on Gemini the GitHub Inspector reviews the diff it is handed
 without repository tools, and a repository-reading Persona or the Local Inspector asks for Claude Code or
 Codex instead. Turning the flag off keeps every saved Gemini choice: each one is reported on its row and

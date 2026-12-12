@@ -5480,7 +5480,7 @@ export const LlmConfigSchema = z.object({
     .catch("")
     .default(""),
   /**
-   * Gemini's headless transport: the operator's `gemini` CLI or the in-process Gen AI SDK.
+   * Gemini's headless transport: the operator's Antigravity CLI (`agy`) or the in-process Gen AI SDK.
    * Same ladder and read tolerance. Kept while the `gemini-integration` flag is off, so
    * turning the flag back on restores the stored choice.
    */

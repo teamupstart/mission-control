@@ -443,6 +443,7 @@ test("controls that need operator context stay on their settings panels", () => 
     "inspector-enabled",
     "inspector-mode",
     "session-settings-access",
+    "skills-global-install",
     "telemetry-collect",
     "telemetry-product",
     "workflow-checks",

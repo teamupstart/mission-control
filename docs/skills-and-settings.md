@@ -315,7 +315,10 @@ The plan is [Session-scoped skills](plans/session-scoped-skills/plan.md).
   on has no folder to copy into, and a running session can't be handed one. The same holds for a
   launch that went ahead without its folder. So a folder that such a session reads keeps its
   links while the session runs, and the reconcile reports why. When a session leaves, the daemon
-  reconciles again, so the links go once the last such session ends. A session you started
+  reconciles again, so the links go once the last such session ends. A pass that keeps the links
+  for another reason still notes such a session, so its exit triggers the retry too. After a
+  restart, no folder's links are removed until discovery's first pass has said which sessions
+  survived; the daemon then reconciles again. A session you started
   yourself, outside Mission Control, holds nothing back: an SDK session always counts as Mission
   Control's, and a terminal session counts when discovery saw it beneath a Mission Control launch
   home.

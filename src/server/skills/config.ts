@@ -249,8 +249,17 @@ function reconcileLinksAndBundles(
       );
     }
     let waiting = false;
-    for (const folder of synced.complete ? retire : []) {
+    // Asked even when the pass is incomplete, so links a session holds are still waited on: the
+    // daemon then reconciles again when it leaves, rather than at the next unrelated trigger.
+    for (const folder of retire) {
       const holding = cfg.enabled && holdsOurLinks(folder) ? sessionsOnlyOnGlobalLinks(folder) : [];
+      if (holding === null) {
+        waiting = true;
+        result.problems.push(
+          `kept Mission Control's skill links in ${folder}: the running sessions aren't known until discovery's first pass, and one Mission Control started may still load the skills from there. The pass after it decides.`,
+        );
+        continue;
+      }
       if (holding.length > 0) {
         waiting = true;
         result.problems.push(
@@ -258,6 +267,7 @@ function reconcileLinksAndBundles(
         );
         continue;
       }
+      if (!synced.complete) continue;
       const removed = retireSkillLinks([folder]);
       if (removed.unlinked.length > 0) {
         removals.push({ folder, skills: removed.unlinked });

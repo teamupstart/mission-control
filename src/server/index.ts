@@ -246,6 +246,9 @@ sweepUploads();
 // refused to start because of it would be worse than one running without a skill.
 // The reconciler leaves a preview harness's skills directory alone until it is told the flag.
 setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+// Terminal sessions outlive a restart, and none is known until discovery's first pass: until
+// then the global skill cleanup removes no folder's links (see `setSessionBundleSessions` below).
+setSessionBundleSessions(null);
 try {
   reconcileSkills();
 } catch (err) {
@@ -983,8 +986,9 @@ const stopSkillsReloader = startSkillsReloader(registry);
 // the first discovery pass has said which sessions exist.
 setSessionBundleLiveness((id) => registry.getSession(id) !== undefined);
 // The global skill cleanup keeps a folder's links while a session Mission Control started reads
-// them with no folder of its own; once such a session leaves, the cleanup is tried again.
-setSessionBundleSessions(() => registry.sessionList());
+// them with no folder of its own; once such a session leaves, the cleanup is tried again. The
+// session list is handed over only after discovery's first pass (below), so a startup pass can't
+// remove links a surviving session still reads.
 const stopSessionBundleRelease = registry.subscribe((event) => {
   if (event.type !== "session_remove") return;
   try {
@@ -999,11 +1003,21 @@ const stopSessionBundleRelease = registry.subscribe((event) => {
     console.error("[skills] could not retry the global skill cleanup after a session left:", err);
   }
 });
+let sessionBundleSessionsKnown = false;
 registry.onSessionsObserved(() => {
   try {
     sweepSessionBundles();
   } catch (err) {
     console.error("[skills] could not sweep session skill folders:", err);
+  }
+  if (sessionBundleSessionsKnown) return;
+  sessionBundleSessionsKnown = true;
+  setSessionBundleSessions(() => registry.sessionList());
+  if (!globalSkillRetirementWaitsOnSessions()) return;
+  try {
+    reconcileSkills();
+  } catch (err) {
+    console.error("[skills] could not run the global skill cleanup after discovery's first pass:", err);
   }
 });
 // Pulls work INTO the backlog from systems that already hold it. In the daemon because

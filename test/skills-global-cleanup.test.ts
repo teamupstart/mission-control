@@ -296,6 +296,48 @@ test("a session launched before the preview was on keeps the links it loads, unt
   assert.equal(skillsConfig.globalSkillRetirementWaitsOnSessions(), false);
 });
 
+test("before discovery has reported which sessions survived a restart, every folder keeps its links", () => {
+  // The daemon's startup pass: the session list isn't known yet, and a terminal session that
+  // outlived the restart may still load its skills from these links.
+  bundle.setSessionBundleSessions(null);
+  flag(true);
+  const result = reconcileSkills();
+  for (const folder of FILLED) assert.deepEqual(entries(folder), ["mission-alpha", "mission-beta"], `${folder} kept its links`);
+  assert.ok(
+    result.problems.some((p) => p.includes("the running sessions aren't known until discovery's first pass")),
+    "the reconcile says why",
+  );
+  assert.equal(notice.globalSkillCleanupNotice(), null, "nothing was removed, so there is no notice");
+  assert.equal(skillsConfig.globalSkillRetirementWaitsOnSessions(), true, "the daemon reconciles after the first pass");
+
+  // Discovery's first pass found no session of ours without a folder: the next pass cleans up.
+  bundle.setSessionBundleSessions(() => []);
+  reconcileSkills();
+  for (const folder of FILLED) assert.deepEqual(entries(folder), []);
+  assert.equal(skillsConfig.globalSkillRetirementWaitsOnSessions(), false);
+});
+
+test("a pass that can't update every folder still waits on the session holding the links", (t) => {
+  t.mock.method(console, "error", () => {});
+  let running = [{ id: "sdk:pre-flag-incomplete", agent: "claude" as const, runtime: "sdk" as const, state: "working" as const }];
+  bundle.setSessionBundleSessions(() => running);
+  flag(true);
+  // The catalog can't be read, so the pass is incomplete and removes nothing anywhere.
+  chmodSync(catalogDir, 0o000);
+  try {
+    reconcileSkills();
+  } finally {
+    chmodSync(catalogDir, 0o755);
+  }
+  for (const folder of FILLED) assert.deepEqual(entries(folder), ["mission-alpha", "mission-beta"]);
+  assert.equal(skillsConfig.globalSkillRetirementWaitsOnSessions(), true, "the session's exit still triggers a retry");
+
+  // The session ends: the retry the daemon runs on `session_remove` cleans every folder up.
+  running = [];
+  reconcileSkills();
+  for (const folder of FILLED) assert.deepEqual(entries(folder), []);
+});
+
 test("a terminal session Mission Control launched holds the links back, and one the operator started does not", () => {
   // Both run Claude in a terminal with no folder of their own. Only the one discovery saw beneath
   // a Mission Control launch home is ours to protect: the operator's own losing the links is the point.

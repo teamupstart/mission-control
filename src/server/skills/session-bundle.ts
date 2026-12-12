@@ -109,12 +109,14 @@ export function setSessionBundleLiveness(read: (sessionId: string) => boolean): 
 export type BundleSessionView = Pick<Session, "id" | "agent" | "runtime" | "state">;
 
 /**
- * The sessions the registry holds. Registered by the daemon at startup; a process that registers
- * nothing (a test, a tool) knows of no session, so none holds back the global cleanup.
+ * The sessions the registry holds. A process that registers nothing (a test, a tool) knows of no
+ * session, so none holds back the global cleanup. Null while the daemon is starting and discovery
+ * has not yet said which sessions survived the restart: a session it has not seen may still read
+ * the links, so the cleanup holds every folder until the first pass reports.
  */
-let liveSessions: () => readonly BundleSessionView[] = () => [];
+let liveSessions: (() => readonly BundleSessionView[]) | null = () => [];
 
-export function setSessionBundleSessions(read: () => readonly BundleSessionView[]): void {
+export function setSessionBundleSessions(read: (() => readonly BundleSessionView[]) | null): void {
   liveSessions = read;
 }
 
@@ -588,9 +590,10 @@ export function sessionBundleFor(session: { id: string }): SessionBundleManifest
  * on a runtime or a trust answer that gave them none. A running session cannot be handed a folder,
  * so removing those links would take its skills away; the cleanup keeps them until it ends.
  * Sessions the operator started outside Mission Control are not counted: losing the links is
- * what the cleanup is for.
+ * what the cleanup is for. Null when the running sessions are not known yet.
  */
-export function sessionsOnlyOnGlobalLinks(folder: string): string[] {
+export function sessionsOnlyOnGlobalLinks(folder: string): string[] | null {
+  if (liveSessions === null) return null;
   const target = resolve(folder);
   const out: string[] = [];
   for (const session of liveSessions()) {

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -17,13 +18,17 @@ import { expect, test } from "../fixtures/test.ts";
  * 2. Flag on in another window: both appear on the open Models page without a reload.
  * 3. A per-job Gemini provider, the app-wide provider and the transport persist across a load.
  * 4. A background title call really runs on Gemini: the untitled task's card takes the fake
- *    CLI's answer, and the fake recorded the headless one-shot shape with every tool off.
+ *    agy's answer, and the fake recorded the one-shot `agy acp --disable-telemetry` session in a
+ *    private agy directory, with no MCP server, no client file system or terminal, and no
+ *    `gemini -p` anywhere.
  * 5. Flag off again: the transport group goes, the row says why it is inheriting, the daemon
  *    resolves away from Gemini, and the stored choices are all still there.
  *
- * NO MODEL TOKENS. `gemini` is `e2e/fixtures/fake-gemini.mjs`, located through
- * `MISSION_GEMINI_BIN`, and `GEMINI_CLI_HOME` is the fixture's disposable home.
+ * NO MODEL TOKENS. `agy` is `e2e/fixtures/fake-agy.mjs`, located through `MISSION_AGY_BIN`, and
+ * `gemini` is still `e2e/fixtures/fake-gemini.mjs`, so a stray `gemini -p` would be recorded.
  */
+
+test.use({ daemonEnv: { MISSION_AGY_BIN: fileURLToPath(new URL("../fixtures/fake-agy.mjs", import.meta.url)) } });
 
 const EVIDENCE = artifactsDir("settings-models-gemini");
 
@@ -63,23 +68,30 @@ async function llmStatus(daemon: DaemonHandle): Promise<{
   return (await (await fetch(`${daemon.baseURL}/api/llm/status`)).json()) as never;
 }
 
-interface GeminiInvocation {
+interface Invocation {
   argv: string[];
   cwd: string;
-  prompt?: string;
-  systemSettings?: { tools?: { core?: unknown[]; exclude?: string[] } } | null;
   headless?: string | null;
 }
 
-/** Every headless one-shot the fake CLI answered, oldest first. */
-function headlessRuns(daemon: DaemonHandle): GeminiInvocation[] {
-  const dir = join(daemon.recordDir, "gemini");
+function recorded<T>(daemon: DaemonHandle, sub: string, prefix = ""): T[] {
+  const dir = join(daemon.recordDir, sub);
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
-    .filter((name) => name.endsWith(".json"))
+    .filter((name) => name.endsWith(".json") && name.startsWith(prefix))
     .sort()
-    .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as GeminiInvocation)
-    .filter((run) => run.argv.includes("-p"));
+    .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as T);
+}
+
+/** Every one-shot `agy acp` the fake answered, oldest first. */
+function agyAcpRuns(daemon: DaemonHandle): Invocation[] {
+  return recorded<Invocation>(daemon, "agy").filter((run) => run.argv[0] === "acp");
+}
+
+/** The params of every ACP request of `method` the fake agy received. */
+function agyRequests(daemon: DaemonHandle, method: string): Array<Record<string, unknown>> {
+  return recorded<{ params: Record<string, unknown> }>(daemon, "agy-acp", `${method.replace(/\//g, "_")}-`)
+    .map((frame) => frame.params);
 }
 
 test("Gemini is an offline provider in Settings > Models only while its preview flag is on", async ({
@@ -114,8 +126,9 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
   await expect(appWide.getByRole("option", { name: "Gemini" })).toHaveCount(1);
   const transport = page.getByRole("combobox", { name: "Gemini transport" });
   await expect(transport).toBeVisible();
-  await expect(transport.getByRole("option").first()).toHaveText("Default - Gemini CLI (headless)");
-  await expect(page.getByText("Running as: Gemini CLI (headless)")).toBeVisible();
+  await expect(transport.getByRole("option").first()).toHaveText("Default - Antigravity CLI (headless)");
+  await expect(page.getByText("Running as: Antigravity CLI (headless)")).toBeVisible();
+  await expect(page.getByText("The Antigravity CLI uses its own Google sign-in, with telemetry off and every tool call agy asks permission for refused.", { exact: false })).toBeVisible();
   expect(navigations, "Models updated live without navigating").toBe(0);
 
   // 3. Per-job and app-wide selections, and the transport, persist across a fresh load.
@@ -140,8 +153,9 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
   expect(on.jobRunners["task-title"]).toMatchObject({ id: "gemini", unknown: null });
   await shoot(page, "01-gemini-on", "models/gemini-transport");
 
-  // 4. A background title call runs on the fake Gemini CLI, and its answer reaches the card.
-  const before = headlessRuns(daemon).length;
+  // 4. A background title call runs on the fake Antigravity CLI, and its answer reaches the card.
+  const before = agyAcpRuns(daemon).length;
+  const promptsBefore = agyRequests(daemon, "session/prompt").length;
   const seeded = await fetch(`${daemon.baseURL}/api/tasks`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -162,13 +176,27 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
     )
     .toBe("Gemini Named This Task");
 
-  const runs = headlessRuns(daemon).slice(before);
-  const titleRun = runs.find((run) => run.prompt?.includes("You name coding tasks"));
-  expect(titleRun, "the title call reached the gemini CLI").toBeTruthy();
-  expect(titleRun!.argv).toEqual(expect.arrayContaining(["-p", "--output-format", "json", "--extensions", "none"]));
-  expect(titleRun!.headless).toBe("1");
-  expect(basename(titleRun!.cwd)).toBe("mission-control-gemini-headless");
-  expect(titleRun!.systemSettings?.tools?.core, "every built-in tool is off").toEqual([]);
+  const prompts = agyRequests(daemon, "session/prompt").slice(promptsBefore);
+  const titlePrompt = prompts.find((params) => JSON.stringify(params.prompt).includes("You name coding tasks"));
+  expect(titlePrompt, "the title call reached agy as an ACP prompt").toBeTruthy();
+  const runs = agyAcpRuns(daemon).slice(before);
+  expect(runs.length, "one agy process per offline call").toBeGreaterThan(0);
+  for (const run of runs) {
+    expect(run.argv.slice(0, 2)).toEqual(["acp", "--disable-telemetry"]);
+    expect(run.argv).toContain("--gemini-dir");
+    expect(run.argv).not.toContain("--dangerously-skip-permissions");
+    expect(run.headless).toBe("1");
+    expect(basename(run.cwd)).toBe("workspace");
+    expect(existsSync(run.argv[run.argv.indexOf("--gemini-dir") + 1]!), "the private agy directory is deleted").toBe(false);
+  }
+  const opened = agyRequests(daemon, "session/new").at(-1);
+  expect(opened?.mcpServers, "no MCP server is offered to an offline call").toEqual([]);
+  expect(agyRequests(daemon, "initialize").at(-1)?.clientCapabilities).toEqual({
+    fs: { readTextFile: false, writeTextFile: false },
+    terminal: false,
+  });
+  // `gemini -p` is gone: the fake Gemini CLI saw no print-mode invocation.
+  expect(recorded<Invocation>(daemon, "gemini").filter((run) => run.argv.includes("-p"))).toEqual([]);
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByText("Gemini Named This Task").first()).toBeVisible();

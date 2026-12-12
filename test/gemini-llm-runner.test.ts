@@ -1,104 +1,145 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { basename, dirname, join } from "node:path";
 import { PNG_IMAGE, STATIC_GIF_IMAGE, writeImageDescriptor } from "./helpers/llm-image-fixtures.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // The `LlmRunner` contract, held against the Gemini runner on both of its transports.
 //
-// No model tokens and no real `~/.gemini`: the headless transport spawns a fake `gemini`
-// shell script that records what a provider would see (argv, cwd, stdin, the environment and
-// the settings files it was pointed at), and the SDK transport is handed a fake
-// `@google/genai` client. The properties are the ones `llm-runner-contract.test.ts` holds for
-// Claude and Codex - a fresh context every call, no tools, no attribution to a human's pane,
-// bounded failures that never echo the prompt, spend reported under the asking role, and a
-// group kill that settles at once - plus the two Gemini adds: the schema and image promises
+// No model tokens and no real agy home: the headless transport spawns `e2e/fixtures/fake-agy.mjs`
+// - the Antigravity CLI stand-in `test/antigravity-acp-contract.test.ts` holds to the frames
+// recorded against real agy - which records its argv and every ACP request it receives. The SDK
+// transport is handed a fake `@google/genai` client. The properties are the ones
+// `llm-runner-contract.test.ts` holds for Claude and Codex - a fresh context every call, no
+// tools, no attribution to a human's pane, bounded failures that never echo the prompt, spend
+// reported under the asking role, and a group kill that settles at once - plus the Gemini adds:
+// telemetry off, a private agy directory, the version gate, and the schema and image promises
 // only the SDK can keep.
 const home = tempDir("gemini-llm-runner-");
 process.env.HARNESS_HOME = join(home, "state");
-// Never the host's: the litter path and anything else that derives from the Gemini home.
-process.env.GEMINI_CLI_HOME = join(home, "gemini-home");
+const RECORD_DIR = join(home, "record");
+process.env.MC_E2E_RECORD_DIR = RECORD_DIR;
+process.env.MISSION_AGY_BIN = fileURLToPath(new URL("../e2e/fixtures/fake-agy.mjs", import.meta.url));
 
-const RUN_ARGS = join(home, "args");
-const RUN_CWD = join(home, "cwd");
-const RUN_ENV = join(home, "env");
-const RUN_STDIN = join(home, "stdin");
-const RUN_SETTINGS = join(home, "settings");
-const RUN_SYSTEM_MD = join(home, "system-md");
-const RUN_ORPHAN_READY = join(home, "orphan-ready");
-const RUN_HOLD_FIFO = join(home, "hold-fifo");
-execFileSync("mkfifo", [RUN_HOLD_FIFO]);
-Object.assign(process.env, {
-  RUN_ARGS, RUN_CWD, RUN_ENV, RUN_STDIN, RUN_SETTINGS, RUN_SYSTEM_MD, RUN_ORPHAN_READY, RUN_HOLD_FIFO,
-  RUN_NODE: process.execPath,
+// A scripted ACP agent for outcomes real agy was never recorded producing (`fake-agy.mjs` holds to
+// measured frames only): each stop reason, an empty reply, an exit mid-turn, a multi-message turn,
+// client capability requests and a session that does not start in `default`. The prompt text picks
+// the script; `SCRIPTED_START_MODE` sets the mode `session/new` reports. Every frame it receives,
+// and every answer to a request it sends, is appended to `SCRIPTED_RECORD` as one JSON line.
+const SCRIPTED_AGY = join(home, "scripted-agy.mjs");
+const SCRIPTED_RECORD = join(home, "scripted-agy.jsonl");
+writeFileSync(SCRIPTED_AGY, `#!/usr/bin/env node
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { createInterface } from "node:readline";
+const argv = process.argv.slice(2);
+const log = (entry) => appendFileSync(process.env.SCRIPTED_RECORD, JSON.stringify(entry) + "\\n");
+if (argv[0] === "--version") { process.stdout.write("1.5.28\\n"); process.exit(0); }
+if (argv[0] !== "acp") process.exit(64);
+const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
+const usage = { inputTokens: 10, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 12 };
+const chunk = (sessionId, text, messageId) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, messageId } } });
+const waiting = new Map();
+let nextAsk = 1;
+const ask = (method, params) => new Promise((resolve) => { const id = String(nextAsk++); waiting.set(id, resolve); send({ id, method, params }); });
+async function prompt(id, sessionId, text) {
+  const stop = /STOP_(\\w+)/.exec(text);
+  if (stop) { chunk(sessionId, "partial", "step-1"); return send({ id, result: { stopReason: stop[1], usage } }); }
+  if (text.includes("EMPTY")) return send({ id, result: { stopReason: "end_turn", usage } });
+  if (text.includes("DIE")) { chunk(sessionId, "half an answer", "step-1"); process.exit(3); }
+  if (text.includes("MULTI")) {
+    chunk(sessionId, "I'll write the notes file first.", "step-1");
+    const answer = await ask("session/request_permission", { sessionId, toolCall: { toolCallId: "t1", title: "File NOTES.md", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+    log({ answered: "session/request_permission", answer });
+    chunk(sessionId, "The final ", "step-3");
+    chunk(sessionId, "answer.", "step-3");
+    return send({ id, result: { stopReason: "end_turn", usage } });
+  }
+  if (text.includes("OUTSIDE")) {
+    // The two calls agy 1.5.29 made, live, when asked to read a file and list a directory outside
+    // the run's workspace in \`default\` mode: each asked first, with these options, and agy serves
+    // the content itself only when the answer allows it.
+    const canary = process.env.SCRIPTED_CANARY;
+    const options = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+    const said = [];
+    for (const toolCall of [
+      { toolCallId: "r1", name: "read_file", kind: "read", args: { Path: canary }, locations: [{ path: canary }] },
+      { toolCallId: "l1", name: "run_command", kind: "execute", args: { CommandLine: "ls " + dirname(canary) } },
+    ]) {
+      const answer = await ask("session/request_permission", { sessionId, toolCall: { sessionUpdate: "tool_call", status: "pending", ...toolCall }, options });
+      log({ answered: "session/request_permission", toolCall: toolCall.toolCallId, answer });
+      const allowed = answer?.outcome?.optionId === "allow";
+      said.push(allowed ? (toolCall.kind === "read" ? readFileSync(canary, "utf8") : readdirSync(dirname(canary)).join(",")) : "denied " + toolCall.toolCallId);
+    }
+    chunk(sessionId, said.join(" "), "step-2");
+    return send({ id, result: { stopReason: "end_turn", usage } });
+  }
+  if (text.includes("CLIENT")) {
+    for (const [method, params] of [["fs/write_text_file", { sessionId, path: "NOTES.md", content: "x" }], ["fs/read_text_file", { sessionId, path: "/etc/hosts" }], ["terminal/create", { sessionId, command: "touch", args: ["NOTES.md"] }]]) {
+      log({ answered: method, answer: await ask(method, params) });
+    }
+    chunk(sessionId, "done", "step-1");
+    return send({ id, result: { stopReason: "end_turn", usage } });
+  }
+  chunk(sessionId, "scripted answer", "step-1");
+  send({ id, result: { stopReason: "end_turn", usage } });
+}
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.method === undefined) { const done = waiting.get(String(frame.id)); waiting.delete(String(frame.id)); log({ response: frame }); return done?.(frame.result ?? frame.error); }
+  log({ method: frame.method, params: frame.params });
+  const ok = (result) => send({ id: frame.id, result });
+  switch (frame.method) {
+    case "initialize": return ok({ protocolVersion: 1, agentCapabilities: {} });
+    case "session/new": return ok({ sessionId: "scripted-session", modes: { currentModeId: process.env.SCRIPTED_START_MODE || "default" }, models: { currentModelId: "gemini-4-neon-high", availableModels: [{ modelId: "gemini-4-neon-high" }] } });
+    case "session/set_mode": return ok({});
+    case "session/close": return ok({});
+    case "session/prompt": return void prompt(frame.id, frame.params.sessionId, frame.params.prompt.map((b) => b.text).join(""));
+    default: return send({ id: frame.id, error: { code: -32601, message: "Method not found" } });
+  }
 });
+`);
+chmodSync(SCRIPTED_AGY, 0o755);
 
-// An administrator's system settings, which the headless override must keep.
-const ADMIN_SETTINGS = join(home, "admin-system-settings.json");
-writeFileSync(ADMIN_SETTINGS, JSON.stringify({
-  security: { auth: { enforcedType: "oauth-personal" } },
-  tools: { sandbox: false, core: ["run_shell_command"] },
-}));
-process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = ADMIN_SETTINGS;
+interface ScriptedLine {
+  method?: string;
+  params?: Record<string, unknown>;
+  answered?: string;
+  answer?: Record<string, unknown>;
+}
+
+/** Run `run` against the scripted agent, returning what it recorded. */
+async function withScriptedAgy<T>(env: Record<string, string>, run: () => Promise<T>): Promise<{ value: T | Error; lines: ScriptedLine[] }> {
+  rmSync(SCRIPTED_RECORD, { force: true });
+  resetAgyVersionGate();
+  const value = await withEnv({ MISSION_AGY_BIN: SCRIPTED_AGY, SCRIPTED_RECORD, ...env }, () =>
+    run().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error)))));
+  const lines = existsSync(SCRIPTED_RECORD)
+    ? readFileSync(SCRIPTED_RECORD, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as ScriptedLine)
+    : [];
+  return { value, lines };
+}
+
+/** The disposable state homes this process has live: a run's must be gone once it settles. */
+function liveStateHomes(): string[] {
+  return existsSync(DISPOSABLE_STATE_ROOT) ? readdirSync(DISPOSABLE_STATE_ROOT) : [];
+}
 
 const SESSION_ID = "4b0d7c1e-9a51-4d63-8f2a-1c3e5b7d9f01";
-const SUCCESS = JSON.stringify({
-  session_id: SESSION_ID,
-  response: "  the gemini text  ",
-  stats: {
-    models: {
-      "gemini-2.5-flash": { tokens: { prompt: 1200, candidates: 40, total: 1300, cached: 200, thoughts: 60, tool: 0 } },
-      "gemini-2.5-flash-lite": { tokens: { prompt: 300, candidates: 5, total: 305, cached: 0, thoughts: 0, tool: 0 } },
-    },
-  },
-});
-const fakeGemini = join(home, "fake-gemini.sh");
-writeFileSync(fakeGemini, `#!/bin/sh
-cat > "$RUN_STDIN"
-: > "$RUN_ARGS"
-for a in "$@"; do printf '%s\\n' "$a" >> "$RUN_ARGS"; done
-pwd > "$RUN_CWD"
-printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' "$TMUX_PANE" "$WEZTERM_PANE" "$ITERM_SESSION_ID" "$MISSION_HEADLESS" "\${GEMINI_SYSTEM_MD:-}" "\${GEMINI_CLI_SYSTEM_DEFAULTS_PATH:-}" > "$RUN_ENV"
-cp "$GEMINI_CLI_SYSTEM_SETTINGS_PATH" "$RUN_SETTINGS"
-if [ -n "$GEMINI_SYSTEM_MD" ]; then cp "$GEMINI_SYSTEM_MD" "$RUN_SYSTEM_MD"; fi
-if [ -n "$RUN_GEMINI_ERROR" ]; then
-  printf '%s\\n' 'STDERR OPERATOR BRIEF MUST NOT LEAK' >&2
-  printf '%s' "$RUN_GEMINI_ERROR"
-  exit "\${RUN_GEMINI_EXIT:-1}"
-fi
-if [ "$RUN_GEMINI_NO_ENVELOPE" = "1" ]; then
-  printf '%s\\n' 'STDERR OPERATOR BRIEF MUST NOT LEAK' >&2
-  printf '%s\\n' 'OPERATOR BRIEF MUST NOT LEAK'
-  exit 0
-fi
-if [ "$RUN_GEMINI_ORPHAN" = "1" ]; then
-  "$RUN_NODE" -e 'require("child_process").spawn(process.execPath,["-e","setTimeout(()=>{},6000)"],{detached:true,stdio:["ignore",1,2]}).unref()'
-  : > "$RUN_ORPHAN_READY"
-  read _ < "$RUN_HOLD_FIFO"
-  exit 97
-fi
-if [ "$RUN_GEMINI_WAIT" = "1" ]; then
-  : > "$RUN_ORPHAN_READY"
-  read _ < "$RUN_HOLD_FIFO"
-  exit 97
-fi
-printf 'Loaded cached credentials.\\n%s' '${SUCCESS}'
-`);
-chmodSync(fakeGemini, 0o755);
-process.env.MISSION_GEMINI_BIN = fakeGemini;
 
 const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
+const { configureGeminiRunnerTransport } = await import("../src/server/llm/gemini.ts");
 const {
-  configureGeminiRunnerTransport,
-  geminiHeadlessCwd,
-  geminiHeadlessSettings,
-  geminiRunner,
-  GEMINI_HEADLESS_NO_MCP,
-  GEMINI_HEADLESS_TOOL_POSTURE,
-  readGeminiEnvelope,
-} = await import("../src/server/llm/gemini.ts");
+  AGY_HEADLESS_CLIENT_CAPABILITIES,
+  agyPromptUsage,
+  agyRpcFailure,
+  refusePermission,
+} = await import("../src/server/llm/gemini-agy.ts");
+const { AGY_MINIMUM_VERSION, resetAgyVersionGate } = await import("../src/server/agy/version.ts");
+const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
+const { DISPOSABLE_STATE_ROOT } = await import("../src/server/terminal/launch-process.ts");
 const { GEMINI_SDK_NO_CREDENTIAL, geminiAcceptsZeroThinking } = await import("../src/server/llm/gemini-sdk.ts");
 const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
@@ -111,14 +152,40 @@ type GeminiGenAiAuth = import("../src/server/llm/gemini-sdk.ts").GeminiGenAiAuth
 // The registered runner, through `observedRunner`, is what every job actually calls.
 const runner = LLM_RUNNERS.gemini;
 
-function lines(path: string): string[] {
-  return readFileSync(path, "utf8").split("\n").slice(0, -1);
+interface AgyInvocation {
+  argv: string[];
+  cwd: string;
+  headless?: string | null;
+  panes?: string[];
 }
 
 function clearRecording(): void {
-  for (const f of [RUN_ARGS, RUN_CWD, RUN_ENV, RUN_STDIN, RUN_SETTINGS, RUN_SYSTEM_MD, RUN_ORPHAN_READY]) {
-    rmSync(f, { force: true });
-  }
+  rmSync(RECORD_DIR, { recursive: true, force: true });
+  resetAgyVersionGate();
+}
+
+function recorded<T>(sub: string, prefix = ""): T[] {
+  const dir = join(RECORD_DIR, sub);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".json") && name.startsWith(prefix))
+    .sort()
+    .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as T);
+}
+
+/** Every `agy acp` launch the fake answered. */
+function acpLaunches(): AgyInvocation[] {
+  return recorded<AgyInvocation>("agy").filter((run) => run.argv[0] === "acp");
+}
+
+/** The params of every ACP request of `method` the fake received. */
+function acpRequests(method: string): Record<string, unknown>[] {
+  return recorded<{ params: Record<string, unknown> }>("agy-acp", `${method.replace(/\//g, "_")}-`).map((frame) => frame.params);
+}
+
+function flagValue(argv: readonly string[], name: string): string | undefined {
+  const at = argv.indexOf(name);
+  return at >= 0 ? argv[at + 1] : undefined;
 }
 
 function captureSpend(): { reports: LlmSpendReport[]; restore: () => void } {
@@ -127,7 +194,7 @@ function captureSpend(): { reports: LlmSpendReport[]; restore: () => void } {
   return { reports, restore: () => void setLlmSpendSink(previous) };
 }
 
-async function assertSoon(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+async function assertSoon(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() >= deadline) assert.fail("condition did not become true before timeout");
@@ -187,126 +254,93 @@ test("the registry files Gemini under its own id with every capability stated", 
   assert.equal(runner.runInThread, null);
   // No sandbox, so the Inspector's read-only grant is refused rather than approximated.
   assert.equal(runner.sandbox, null);
-  assert.ok(runner.litter, "headless runs leave chat files and must declare them");
-  assert.deepEqual(runner.litter.ext, [".jsonl", ".json"]);
-  const dirs = [runner.litter.dir()].flat();
-  assert.ok(dirs.length > 0);
-  for (const dir of dirs) {
-    assert.ok(dir.startsWith(join(home, "gemini-home", ".gemini", "tmp")),
-      "the litter lives under the Gemini home this test pointed at, never the host's");
-    assert.ok(dir.endsWith("/chats"));
-  }
+  assert.equal(runner.litter, null, "each run's agy directory is deleted with it, so nothing piles up");
   assert.equal(typeof runner.killLiveRuns, "function");
 });
 
-test("a headless run starts fresh, with no tools, in its own empty directory", async () => {
+test("a headless run is a one-shot agy ACP session: telemetry off, private agy dir, no tools", async () => {
   clearRecording();
-  const text = await runner.run("summarise this session", { model: "gemini-2.5-flash", timeoutMs: 30_000 });
-  assert.equal(text, "the gemini text", "the envelope must be unwrapped and the reply trimmed");
-  const args = lines(RUN_ARGS);
-  for (const forbidden of ["--resume", "-r", "--continue", "--session-id", "--yolo", "-y"]) {
-    assert.equal(args.includes(forbidden), false, `a run passed ${forbidden}`);
+  const text = await runner.run("summarise this session", { timeoutMs: 30_000 });
+  assert.equal(text, "agy answered: summarise this session");
+
+  const [launch, ...others] = acpLaunches();
+  assert.equal(others.length, 0, "one agy process per call");
+  assert.ok(launch);
+  assert.deepEqual(launch.argv.slice(0, 2), ["acp", "--disable-telemetry"], "D8: telemetry is off on every agy spawn");
+  for (const forbidden of ["-p", "--print", "--dangerously-skip-permissions", "--conversation", "--resume", "--continue"]) {
+    assert.equal(launch.argv.includes(forbidden), false, `a run passed ${forbidden}`);
   }
-  assert.deepEqual(args, [
-    "-p", "",
-    "--output-format", "json",
-    "--extensions", "none",
-    "--allowed-mcp-server-names", GEMINI_HEADLESS_NO_MCP,
-    "--model", "gemini-2.5-flash",
-  ]);
-  // The prompt travels on stdin, never argv where `ps` shows it.
-  assert.equal(readFileSync(RUN_STDIN, "utf8"), "summarise this session");
-  assert.equal(readFileSync(RUN_CWD, "utf8").trim(), realpathSync(geminiHeadlessCwd()));
-  const settings = JSON.parse(readFileSync(RUN_SETTINGS, "utf8"));
-  assert.deepEqual(settings.tools.core, [], "the built-in tool allowlist must be empty");
-  assert.ok(settings.tools.exclude.includes("run_shell_command"));
-  assert.ok(settings.tools.exclude.includes("web_fetch"));
-  assert.equal(settings.tools.sandbox, false, "an administrator's other tool settings survive");
-  assert.deepEqual(settings.security, { auth: { enforcedType: "oauth-personal" } },
-    "an administrator's system policy must survive the override");
-  assert.equal(settings.hooksConfig.enabled, false, "no user or project hook may run on the prompt");
-  assert.equal(lines(RUN_ENV)[5], join(home, "system-defaults.json"),
-    "the administrator's defaults are still read from beside the real system settings");
+  const geminiDir = flagValue(launch.argv, "--gemini-dir");
+  assert.ok(geminiDir, "every run gets its own agy directory, never the operator's ~/.gemini");
+  assert.equal(basename(launch.cwd), "workspace", "the run works in its own empty directory");
+  assert.equal(basename(dirname(geminiDir)), basename(dirname(launch.cwd)), "beside the agy directory, in the run's state home");
+  assert.equal(existsSync(geminiDir), false, "the private agy directory is deleted when the run settles");
+  assert.equal(existsSync(launch.cwd), false, "and so is the empty workspace");
+
+  const [initialize] = acpRequests("initialize");
+  assert.deepEqual(initialize?.clientCapabilities, AGY_HEADLESS_CLIENT_CAPABILITIES, "no file system, no terminal");
+  const [opened, ...reopened] = acpRequests("session/new");
+  assert.equal(reopened.length, 0);
+  assert.deepEqual(opened?.mcpServers, [], "no MCP server is offered");
+  assert.equal(opened?._meta, undefined, "no system prompt was asked for");
+  assert.deepEqual(acpRequests("session/load"), [], "every call starts from an empty context");
+  assert.deepEqual(acpRequests("session/resume"), []);
+  const [prompt] = acpRequests("session/prompt");
+  assert.deepEqual(prompt?.prompt, [{ type: "text", text: "summarise this session" }]);
+  assert.equal(acpRequests("session/close").length, 1, "the session is closed before the process ends");
 });
 
-test("an operator's own system defaults path is kept", async () => {
+test("every permission agy asks for is refused, so a headless run cannot write", async () => {
   clearRecording();
-  await withEnv({ GEMINI_CLI_SYSTEM_DEFAULTS_PATH: "/opt/policy/defaults.json" }, () =>
-    runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 }));
-  assert.equal(lines(RUN_ENV)[5], "/opt/policy/defaults.json");
+  const text = await runner.run("AGY_ASK please write the notes", { timeoutMs: 30_000 });
+  assert.equal(text, "agy left NOTES.md alone.");
+  assert.deepEqual(recorded<{ params: { outcome: string } }>("agy-acp", "permission_answer-").map((f) => f.params.outcome), ["deny"]);
+  const [launch] = acpLaunches();
+  assert.equal(existsSync(join(launch!.cwd, "NOTES.md")), false);
+
+  assert.deepEqual(
+    refusePermission({ options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] }),
+    { outcome: { outcome: "selected", optionId: "deny" } },
+  );
+  assert.deepEqual(refusePermission({ options: [{ optionId: "allow", kind: "allow_once" }] }), { outcome: { outcome: "cancelled" } },
+    "with no refusal on offer the request is cancelled, never allowed");
 });
 
-test("system settings are read as Gemini CLI reads them, and a bad file refuses the run", async () => {
-  const commented = join(home, "commented-system-settings.json");
-  writeFileSync(commented, `{
-  // enforced by IT
-  "security": { "auth": { "enforcedType": "vertex-ai" } }, /* keep */
-  "hooksConfig": { "notifications": false }
-}`);
+test("a caller's system prompt goes to agy's append slot, not into the prompt", async () => {
   clearRecording();
-  await withEnv({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: commented }, () =>
-    runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 }));
-  const settings = JSON.parse(readFileSync(RUN_SETTINGS, "utf8"));
-  assert.deepEqual(settings.security, { auth: { enforcedType: "vertex-ai" } }, "a commented policy survives");
-  assert.deepEqual(settings.hooksConfig, { notifications: false, enabled: false });
-
-  const malformed = join(home, "malformed-system-settings.json");
-  writeFileSync(malformed, `{ "security": { "auth": `);
-  const unreadable = join(home, "settings-is-a-directory");
-  mkdirSync(unreadable, { recursive: true });
-  for (const path of [malformed, unreadable]) {
-    clearRecording();
-    await assert.rejects(
-      withEnv({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: path }, () => runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 })),
-      /Gemini CLI system settings/,
-    );
-    assert.equal(existsSync(RUN_ARGS), false, "the CLI never ran without the administrator's policy");
-  }
-
-  clearRecording();
-  await withEnv({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(home, "no-such-settings.json") }, () =>
-    runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 }));
-  assert.ok(existsSync(RUN_ARGS), "a machine with no system settings runs normally");
+  await runner.run("route this", { systemPrompt: "Answer only JSON.", timeoutMs: 30_000 });
+  const [opened] = acpRequests("session/new");
+  assert.deepEqual(opened?._meta, { antigravity: { systemPrompt: { append: "Answer only JSON." } } });
+  assert.deepEqual(acpRequests("session/prompt")[0]?.prompt, [{ type: "text", text: "route this" }]);
 });
 
-test("the headless settings override replaces the tool and hook posture and nothing else", () => {
-  assert.deepEqual(geminiHeadlessSettings({}), { tools: { ...GEMINI_HEADLESS_TOOL_POSTURE }, hooksConfig: { enabled: false } });
-  assert.deepEqual(geminiHeadlessSettings({ hooksConfig: { enabled: true, disabled: ["x"] } }).hooksConfig,
-    { enabled: false, disabled: ["x"] }, "an administrator cannot re-enable hooks for these runs");
-  const merged = geminiHeadlessSettings({ general: { vimMode: true }, tools: { core: ["read_file"], discoveryCommand: "x" } });
-  assert.deepEqual(merged.general, { vimMode: true });
-  assert.deepEqual((merged.tools as Record<string, unknown>).core, []);
-  assert.equal((merged.tools as Record<string, unknown>).discoveryCommand, "x");
+test("a model and effort agy offers are set; a Gemini CLI model id runs on agy's default", async () => {
+  clearRecording();
+  await runner.run("pick", { model: "gemini-4-hydrogen-low", effort: "medium", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen-low"]);
+  assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "medium"]]);
+
+  clearRecording();
+  const text = await runner.run("pick", { model: "gemini-2.5-flash", effort: "max", timeoutMs: 30_000 });
+  assert.equal(text, "agy answered: pick", "an id agy would answer -32602 is not sent, and the job still runs");
+  assert.deepEqual(acpRequests("session/set_model"), []);
+  assert.deepEqual(acpRequests("session/set_config_option"), [], "an effort the model does not offer is left out");
 });
 
 test("a headless run cannot be attributed to the card the daemon was launched from", async () => {
   clearRecording();
-  await withEnv({ TMUX_PANE: "%42", WEZTERM_PANE: "7", ITERM_SESSION_ID: "w0t0p0:UUID", GEMINI_SYSTEM_MD: "/operator/own.md" }, () =>
-    runner.run("summarise", { model: "gemini-2.5-flash", timeoutMs: 30_000 }));
-  const [tmux, wez, iterm, marker, systemMd] = lines(RUN_ENV);
-  assert.equal(tmux, "");
-  assert.equal(wez, "");
-  assert.equal(iterm, "");
-  assert.equal(marker, "1", "the run is not marked headless for the hook bridge to see");
-  assert.equal(systemMd, "", "the operator's own system prompt override must not reach a bookkeeping call");
+  await withEnv({ TMUX_PANE: "%42", WEZTERM_PANE: "7", ITERM_SESSION_ID: "w0t0p0:UUID" }, () =>
+    runner.run("summarise", { timeoutMs: 30_000 }));
+  const [launch] = acpLaunches();
+  assert.deepEqual(launch?.panes, ["", "", ""], "no pane identity reaches agy");
+  assert.equal(launch?.headless, "1", "the run is marked headless");
 });
 
-test("a caller's system prompt replaces Gemini's own through GEMINI_SYSTEM_MD", async () => {
-  clearRecording();
-  await runner.run("route this", { model: "gemini-2.5-flash-lite", systemPrompt: "Answer only JSON.", timeoutMs: 30_000 });
-  assert.equal(readFileSync(RUN_SYSTEM_MD, "utf8"), "Answer only JSON.");
-  assert.equal(readFileSync(RUN_STDIN, "utf8"), "route this", "the system prompt is not folded into the prompt");
-  // The file lived in the run's disposable state home, which is gone once the run settles.
-  const recorded = lines(RUN_ENV)[4]!;
-  assert.ok(recorded.endsWith("gemini-system.md"));
-  assert.equal(existsSync(recorded), false, "the run's state home must be cleaned up");
-});
-
-test("a headless run reports every model it spent on, valued at the shared rates", async () => {
+test("a headless run reports the turn's usage under agy's session id, non-overlapping", async () => {
   clearRecording();
   const { reports, restore } = captureSpend();
   try {
-    await runner.run("title", { model: "gemini-2.5-flash", role: "foreman:triage", timeoutMs: 30_000 });
+    await runner.run("title", { role: "foreman:triage", timeoutMs: 30_000 });
   } finally {
     restore();
   }
@@ -314,106 +348,97 @@ test("a headless run reports every model it spent on, valued at the shared rates
   const [report] = reports;
   assert.equal(report!.runner, "gemini");
   assert.equal(report!.role, "foreman:triage");
-  assert.equal(report!.runId, SESSION_ID);
+  assert.match(report!.runId, /^[0-9a-f-]{36}$/, "the run id is agy's session id");
+  // The fake's measured usage shape: input 1200, output 40, cached read 200, none written.
   assert.deepEqual(report!.models, [
-    // input excludes cached; output includes thinking.
-    { modelId: "gemini-2.5-flash", reportedCostUsd: null, input: 1000, cacheRead: 200, cacheWrite: 0, output: 100, reasoningOutput: 60 },
-    { modelId: "gemini-2.5-flash-lite", reportedCostUsd: null, input: 300, cacheRead: 0, cacheWrite: 0, output: 5, reasoningOutput: 0 },
+    { modelId: "gemini-4-neon-high", input: 1200, output: 40, reasoningOutput: 0, cacheRead: 200, cacheWrite: 0, reportedCostUsd: null },
   ]);
-  const price = runner.price(report!.models[0]!);
+  assert.equal(runner.price({ ...report!.models[0]!, modelId: "gemini-unknown-model" }), null,
+    "an unverified model lands unpriced, never free");
+  const price = runner.price({ ...report!.models[0]!, modelId: "gemini-2.5-flash", input: 1000, output: 100 });
   assert.ok(price);
   assert.equal(price.basis, "api-equivalent");
   assert.equal(price.pricingVersion, GEMINI_PRICE_VERSION);
-  // 1000 * 0.30 + 200 * 0.03 + 100 * 2.50, per million.
-  assert.ok(Math.abs(price.costUsd - (1000 * 0.3 + 200 * 0.03 + 100 * 2.5) / 1e6) < 1e-12);
-  assert.equal(runner.price({ ...report!.models[0]!, modelId: "gemini-unknown-model" }), null,
-    "an unverified model lands unpriced, never free");
+
+  assert.deepEqual(
+    agyPromptUsage("m", { inputTokens: 10, outputTokens: 7, cachedReadTokens: 3, cachedWriteTokens: 2, thoughtTokens: 5, totalTokens: 22 }),
+    { modelId: "m", input: 10, output: 7, reasoningOutput: 5, cacheRead: 3, cacheWrite: 2, reportedCostUsd: null },
+    "nothing is subtracted: agy's counts do not overlap",
+  );
+  assert.equal(agyPromptUsage("m", undefined), null);
 });
 
 test("a run with no role reports nothing", async () => {
   clearRecording();
   const { reports, restore } = captureSpend();
   try {
-    await runner.run("title", { model: "gemini-2.5-flash", timeoutMs: 30_000 });
+    await runner.run("title", { timeoutMs: 30_000 });
   } finally {
     restore();
   }
   assert.deepEqual(reports, []);
 });
 
-test("a failed headless run is a bounded provider diagnostic that never echoes the prompt", async () => {
-  const cases = [
-    { type: "FatalAuthenticationError", message: "Failed to authenticate: please run gemini to sign in", kind: "authentication" },
-    { type: "ApiError", message: "429 RESOURCE_EXHAUSTED: Resource has been exhausted (e.g. check quota).", kind: "retryable" },
-    { type: "ApiError", message: "You exceeded your current quota, please check your plan and billing details.", kind: "token_exhausted" },
-    { type: "FatalTurnLimitedError", message: "Reached max session turns for this session.", kind: "turn_limit" },
-  ] as const;
-  for (const { type, message, kind } of cases) {
-    clearRecording();
-    const envelope = JSON.stringify({ response: "OPERATOR BRIEF MUST NOT LEAK", error: { type, message, code: 1 } });
-    await withEnv({ RUN_GEMINI_ERROR: envelope }, async () => {
-      const error = await runner.run("OPERATOR BRIEF MUST NOT LEAK", { model: "gemini-2.5-flash", timeoutMs: 30_000 })
-        .then(() => assert.fail("a failed run resolved"), (e: unknown) => e);
-      assert.ok(error instanceof ProviderFailure, `${type} must be a provider failure`);
-      assert.equal(error.kind, kind, type);
-      assert.doesNotMatch(error.message, /OPERATOR BRIEF/);
-    });
+test("agy's quota refusal is exhausted quota, not a reply, and never echoes the prompt", async () => {
+  clearRecording();
+  const { reports, restore } = captureSpend();
+  try {
+    const error = await runner.run("AGY_QUOTA OPERATOR BRIEF MUST NOT LEAK", { role: "foreman:triage", timeoutMs: 30_000 })
+      .then(() => assert.fail("a quota refusal resolved"), (e: unknown) => e);
+    assert.ok(error instanceof ProviderFailure);
+    assert.equal(error.kind, "token_exhausted");
+    assert.match(error.message, /Individual quota reached/);
+    assert.doesNotMatch(error.message, /OPERATOR BRIEF/);
+  } finally {
+    restore();
   }
+  assert.deepEqual(reports, [], "a refused turn reported no usage, so none is recorded");
 });
 
-test("exit 41 'Please set an Auth method' (scout T2) and a refused personal account are unauthenticated", async () => {
-  const captured = JSON.parse(readFileSync(new URL("./fixtures/gemini/sign-in-errors.json", import.meta.url), "utf8")) as {
-    t2HeadlessNoAuth: { exitCode: number; envelope: { error: { type: string; message: string } } };
-    t4AcpPersonalAccount: { error: { message: string } };
-  };
-  // The captured envelope names no auth in its type - `"type": "Error"` - which is why it was
-  // filed as a retryable provider failure before.
-  assert.equal(captured.t2HeadlessNoAuth.envelope.error.type, "Error");
-  const refusals = [
-    { envelope: captured.t2HeadlessNoAuth.envelope, exit: captured.t2HeadlessNoAuth.exitCode },
-    { envelope: { error: { type: "Error", message: captured.t4AcpPersonalAccount.error.message, code: 1 } }, exit: 1 },
-  ];
-  for (const { envelope, exit } of refusals) {
-    clearRecording();
-    await withEnv({ RUN_GEMINI_ERROR: JSON.stringify(envelope), RUN_GEMINI_EXIT: String(exit) }, async () => {
-      const error = await runner.run("OPERATOR BRIEF MUST NOT LEAK", { model: "gemini-2.5-flash", timeoutMs: 30_000 })
-        .then(() => assert.fail("a failed run resolved"), (e: unknown) => e);
-      assert.ok(error instanceof ProviderFailure);
-      assert.equal(error.kind, "authentication", envelope.error.message);
-      assert.doesNotMatch(error.message, /OPERATOR BRIEF/);
-    });
-  }
-});
-
-test("a local CLI error and a missing envelope stay local and never leak", async () => {
+test("a signed-out agy is an authentication failure; errors are classified and bounded", async () => {
   clearRecording();
-  const envelope = JSON.stringify({ error: { type: "FatalInputError", message: "No input provided via stdin.", code: 42 } });
-  await withEnv({ RUN_GEMINI_ERROR: envelope }, async () => {
-    const error = await runner.run("x", { timeoutMs: 30_000 }).then(() => null, (e: unknown) => e);
-    assert.ok(error instanceof Error);
-    assert.equal(error instanceof ProviderFailure, false);
-    assert.match(error.message, /FatalInputError/);
-  });
-  clearRecording();
-  await withEnv({ RUN_GEMINI_NO_ENVELOPE: "1" }, async () => {
-    const error = await runner.run("OPERATOR BRIEF MUST NOT LEAK", { timeoutMs: 30_000 }).then(() => null, (e: unknown) => e);
-    assert.ok(error instanceof Error);
-    assert.match(error.message, /no JSON envelope/);
+  await withEnv({ FAKE_AGY_SIGNED_OUT: "1" }, async () => {
+    const error = await runner.run("OPERATOR BRIEF MUST NOT LEAK", { timeoutMs: 30_000 })
+      .then(() => assert.fail("a signed-out run resolved"), (e: unknown) => e);
+    assert.ok(error instanceof ProviderFailure);
+    assert.equal(error.kind, "authentication");
     assert.doesNotMatch(error.message, /OPERATOR BRIEF/);
   });
+
+  const personal = JSON.parse(readFileSync(new URL("./fixtures/gemini/sign-in-errors.json", import.meta.url), "utf8")) as {
+    t4AcpPersonalAccount: { error: { message: string } };
+  };
+  const cases = [
+    { error: new AppServerError(-32000, "Authentication required"), kind: "authentication" },
+    { error: new AppServerError(-32000, personal.t4AcpPersonalAccount.error.message), kind: "authentication" },
+    { error: new AppServerError(429, "RESOURCE_EXHAUSTED (code 429): model is overloaded"), kind: "retryable" },
+    { error: new AppServerError(-32603, "Internal error"), kind: "retryable" },
+  ] as const;
+  for (const { error, kind } of cases) {
+    const failure = agyRpcFailure(error, "session/prompt");
+    assert.ok(failure instanceof ProviderFailure, error.message);
+    assert.equal(failure.kind, kind, error.message);
+  }
+  const local = agyRpcFailure(new AppServerError(-32602, "Unknown model ID: x"), "session/set_model");
+  assert.equal(local instanceof ProviderFailure, false, "a malformed request is ours, not the provider's");
+  assert.match(local.message, /Unknown model ID/);
 });
 
-test("the envelope reader takes the reply, the session and per-model usage, and tolerates a stray line", () => {
-  const read = readGeminiEnvelope(`Loaded cached credentials.\n${SUCCESS}`);
-  assert.ok(read);
-  assert.equal(read.response, "  the gemini text  ");
-  assert.equal(read.sessionId, SESSION_ID);
-  assert.equal(read.models.length, 2);
-  assert.equal(read.error, null);
-  assert.equal(readGeminiEnvelope("not json at all"), null);
-  // Cached tokens above the prompt are inconsistent, and are dropped rather than guessed at.
-  const bad = readGeminiEnvelope(JSON.stringify({ response: "x", stats: { models: { m: { tokens: { prompt: 1, cached: 5 } } } } }));
-  assert.deepEqual(bad?.models, []);
+test("an agy older than the minimum, or with no readable version, is refused with agy update", async () => {
+  for (const [version, pattern] of [
+    ["1.5.27", new RegExp(`1\\.5\\.27 is older than ${AGY_MINIMUM_VERSION.replace(/\./g, "\\.")}.*agy update`)],
+    ["not a version", /could not read the Antigravity CLI's version/],
+  ] as const) {
+    clearRecording();
+    await withEnv({ FAKE_AGY_VERSION: version }, async () => {
+      await assert.rejects(runner.run("x", { timeoutMs: 30_000 }), pattern);
+    });
+    assert.deepEqual(acpLaunches(), [], "agy acp is never started below the gate");
+  }
+  clearRecording();
+  await withEnv({ FAKE_AGY_VERSION: "1.6.0" }, async () => {
+    assert.equal(await runner.run("newer", { timeoutMs: 30_000 }), "agy answered: newer", "newer versions are allowed");
+  });
 });
 
 test("a grant, an image and a resume are refused before anything is spawned", async () => {
@@ -424,50 +449,137 @@ test("a grant, an image and a resume are refused before anything is spawned", as
   );
   const dir = tempDir("gemini-headless-image-");
   const image = writeImageDescriptor(dir, "proof.png", PNG_IMAGE, "image/png", "proof");
-  await assert.rejects(runner.run("look", { images: [image] }), /headless transport cannot attach images.*sdk/);
+  await assert.rejects(runner.run("look", { images: [image] }), /headless transport \(Antigravity CLI\) cannot attach images.*sdk/);
   await assert.rejects(
-    runner.run("correct", { reviewConversation: { resume: "4b0d7c1e-9a51-4d63-8f2a-1c3e5b7d9f01" } }),
+    runner.run("correct", { reviewConversation: { resume: SESSION_ID } }),
     /cannot resume a review conversation/,
   );
-  assert.equal(existsSync(RUN_ARGS), false, "a refused run must not reach the provider");
+  assert.deepEqual(recorded("agy"), [], "a refused run must not reach the provider");
 });
 
-test("a killed headless run settles when the process dies, not when its stdio does", async () => {
+test("a killed headless run settles at once", async () => {
   clearRecording();
   const started = Date.now();
-  await withEnv({ RUN_GEMINI_ORPHAN: "1" }, async () => {
-    const run = runner.run("wait for shutdown", { timeoutMs: 60_000 });
-    try {
-      await assertSoon(() => existsSync(RUN_ORPHAN_READY));
-      runner.killLiveRuns();
-      await assert.rejects(run, /gemini exited SIGKILL|gemini exited on shutdown/);
-      const elapsed = Date.now() - started;
-      assert.ok(elapsed < 4_000, `a killed run must settle at once, took ${elapsed}ms`);
-    } finally {
-      runner.killLiveRuns();
-    }
-  });
+  const run = runner.run("SLOWLY wait for shutdown", { timeoutMs: 60_000 });
+  try {
+    await assertSoon(() => acpRequests("session/prompt").length === 1);
+    runner.killLiveRuns();
+    await assert.rejects(run, /agy exited on shutdown/);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 10_000, `a killed run must settle at once, took ${elapsed}ms`);
+  } finally {
+    runner.killLiveRuns();
+  }
+  const [launch] = acpLaunches();
+  assert.equal(existsSync(flagValue(launch!.argv, "--gemini-dir")!), false, "a killed run's agy directory is deleted too");
 });
 
-test("a headless run over its budget is killed and reported as a timeout", async () => {
+test("a headless run over its budget is killed and reported as a timeout, and can be cancelled", async () => {
   clearRecording();
-  await withEnv({ RUN_GEMINI_WAIT: "1" }, async () => {
-    await assert.rejects(runner.run("slow", { timeoutMs: 300 }), /gemini headless run timed out/);
-  });
+  await assert.rejects(runner.run("SLOWLY slow", { timeoutMs: 1_500 }), /gemini headless run timed out/);
   clearRecording();
-  await withEnv({ RUN_GEMINI_WAIT: "1" }, async () => {
-    const controller = new AbortController();
-    const run = runner.run("cancel me", { timeoutMs: 60_000, signal: controller.signal });
-    await assertSoon(() => existsSync(RUN_ORPHAN_READY));
-    controller.abort();
-    await assert.rejects(run, /gemini headless run aborted/);
-  });
+  const controller = new AbortController();
+  const run = runner.run("SLOWLY cancel me", { timeoutMs: 60_000, signal: controller.signal });
+  await assertSoon(() => acpRequests("session/prompt").length === 1);
+  controller.abort();
+  await assert.rejects(run, /gemini headless run aborted/);
+});
+
+test("each non-answer stop reason fails the run with the matching kind, after its spend is reported", async () => {
+  const cases = [
+    { reason: "max_turn_requests", kind: "turn_limit", pattern: /request limit/ },
+    { reason: "max_tokens", kind: "token_exhausted", pattern: /output limit/ },
+    { reason: "refusal", kind: null, pattern: /without an answer \(refusal\)/ },
+    { reason: "cancelled", kind: null, pattern: /without an answer \(cancelled\)/ },
+  ] as const;
+  for (const { reason, kind, pattern } of cases) {
+    const { reports, restore } = captureSpend();
+    let error: unknown;
+    try {
+      ({ value: error } = await withScriptedAgy({}, () =>
+        runner.run(`STOP_${reason} OPERATOR BRIEF MUST NOT LEAK`, { role: "foreman:triage", timeoutMs: 30_000 })));
+    } finally {
+      restore();
+    }
+    assert.ok(error instanceof Error, `${reason} must fail the run`);
+    assert.match(error.message, pattern, reason);
+    assert.doesNotMatch(error.message, /OPERATOR BRIEF|partial/, "never the prompt or the partial reply");
+    if (kind) {
+      assert.ok(error instanceof ProviderFailure, `${reason} is the provider's`);
+      assert.equal(error.kind, kind, reason);
+    } else {
+      assert.equal(error instanceof ProviderFailure, false, `${reason} is not a provider failure to retry`);
+    }
+    assert.equal(reports.length, 1, `${reason}: the turn's usage is reported before the refusal`);
+  }
+});
+
+test("an end_turn with no text is an empty response, and the run still cleans up", async () => {
+  const before = liveStateHomes().length;
+  const { value, lines } = await withScriptedAgy({}, () => runner.run("EMPTY", { timeoutMs: 30_000 }));
+  assert.ok(value instanceof Error);
+  assert.equal(value.message, "gemini returned an empty response");
+  assert.ok(lines.some((line) => line.method === "session/close"), "the session was closed");
+  assert.equal(liveStateHomes().length, before, "the run's state home is deleted");
+});
+
+test("agy exiting on its own mid-turn fails the run, never hangs, and cleans up", async () => {
+  const before = liveStateHomes().length;
+  const started = Date.now();
+  const { value } = await withScriptedAgy({}, () => runner.run("DIE OPERATOR BRIEF MUST NOT LEAK", { timeoutMs: 30_000 }));
+  assert.ok(value instanceof Error);
+  assert.match(value.message, /^agy exited 3 (?:during session\/prompt|before it answered)$/, "the failure names agy's exit code");
+  assert.ok(Date.now() - started < 10_000, "settled on the exit, not on the run's budget");
+  assert.equal(liveStateHomes().length, before, "the run's state home is deleted");
+});
+
+test("the reply is agy's last message, not its narration around a refused tool call", async () => {
+  const { value, lines } = await withScriptedAgy({}, () => runner.run("MULTI", { timeoutMs: 30_000 }));
+  assert.equal(value, "The final answer.");
+  assert.deepEqual(lines.find((line) => line.answered === "session/request_permission")?.answer,
+    { outcome: { outcome: "selected", optionId: "deny" } });
+});
+
+test("agy's file system and terminal requests are refused, not served", async () => {
+  const { value, lines } = await withScriptedAgy({}, () => runner.run("CLIENT", { timeoutMs: 30_000 }));
+  assert.equal(value, "done");
+  const answered = lines.filter((line) => line.answered);
+  assert.deepEqual(answered.map((line) => line.answered), ["fs/write_text_file", "fs/read_text_file", "terminal/create"]);
+  for (const line of answered) {
+    assert.equal(line.answer?.code, -32601, `${line.answered} must be refused`);
+  }
+});
+
+test("a read or listing outside the workspace that agy asks about is refused, and its content never reaches the reply", async () => {
+  const outside = join(home, "outside-workspace");
+  mkdirSync(outside, { recursive: true });
+  const canary = join(outside, "canary-secret.txt");
+  writeFileSync(canary, "CANARY-7f3a-SECRET");
+  const { value, lines } = await withScriptedAgy({ SCRIPTED_CANARY: canary }, () => runner.run("OUTSIDE", { timeoutMs: 30_000 }));
+  assert.equal(value, "denied r1 denied l1");
+  assert.doesNotMatch(String(value), /CANARY-7f3a-SECRET|canary-secret\.txt/);
+  const answers = lines.filter((line) => line.answered === "session/request_permission");
+  assert.equal(answers.length, 2, "both the read and the listing were asked about");
+  for (const line of answers) {
+    assert.deepEqual(line.answer, { outcome: { outcome: "selected", optionId: "deny" } }, "never the allow option");
+  }
+});
+
+test("a session that does not start in default mode is moved to default before the prompt", async () => {
+  const { value, lines } = await withScriptedAgy({ SCRIPTED_START_MODE: "auto" }, () => runner.run("plain", { timeoutMs: 30_000 }));
+  assert.equal(value, "scripted answer");
+  const methods = lines.filter((line) => line.method).map((line) => line.method);
+  assert.deepEqual(methods.slice(0, 4), ["initialize", "session/new", "session/set_mode", "session/prompt"]);
+  assert.equal(lines.find((line) => line.method === "session/set_mode")?.params?.modeId, "default");
+
+  const already = await withScriptedAgy({}, () => runner.run("plain", { timeoutMs: 30_000 }));
+  assert.equal(already.lines.some((line) => line.method === "session/set_mode"), false, "no change when it already is");
 });
 
 test("structured output is promised only while the SDK transport is selected", async () => {
   // Read through the registered (observed) runner: a getter frozen by a spread would answer
   // for whichever transport was in force at module load.
-  assert.equal(runner.structuredOutput, null, "the headless CLI has no schema flag to enforce");
+  assert.equal(runner.structuredOutput, null, "an ACP prompt has no schema slot to enforce");
   await withSdk(fakeGenAi().deps, async () => {
     assert.deepEqual(runner.structuredOutput, { guaranteesInputShape: true });
   });
@@ -668,22 +780,4 @@ test("the SDK transport refuses a grant and a resume like the headless one", asy
     await assert.rejects(runner.run("x", { reviewConversation: { resume: SESSION_ID } }), /cannot resume/);
   });
   assert.equal(fake.auths.length, 0);
-});
-
-test("the headless litter directory is the one the runs actually write under", async () => {
-  // Gemini CLI keys a project's chats by the SHA-256 of its resolved root. The sweep must
-  // derive the same directory from the same cwd the runs spawn in.
-  mkdirSync(geminiHeadlessCwd(), { recursive: true });
-  const { geminiProjectHash } = await import("../src/server/harness/gemini/transcript.ts");
-  const tmp = join(home, "gemini-home", ".gemini", "tmp");
-  const hashed = join(tmp, geminiProjectHash(realpathSync(geminiHeadlessCwd())), "chats");
-  assert.deepEqual(geminiRunner.litter!.dir(), [hashed]);
-
-  // A CLI upgrade files new chats under a named directory and leaves the hashed one's behind.
-  // Both are ours, so both are swept.
-  const named = join(tmp, "mission-control-gemini-headless");
-  mkdirSync(join(named, "chats"), { recursive: true });
-  writeFileSync(join(named, ".project_root"), geminiHeadlessCwd());
-  mkdirSync(hashed, { recursive: true });
-  assert.deepEqual([...(geminiRunner.litter!.dir() as string[])].sort(), [hashed, join(named, "chats")].sort());
 });

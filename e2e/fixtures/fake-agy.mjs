@@ -10,7 +10,8 @@
  * between `init` and `result`), the fake answers only with what was measured.
  *
  * Accepts:
- *   - `--version`, `login --status`, `usage --json` and `models`, for Setup, quota and the model
+ *   - `--version` (`FAKE_AGY_VERSION` overrides what it prints), `login --status`,
+ *     `usage --json` and `models`, for Setup, quota and the model
  *     catalog. `FAKE_AGY_SIGNED_OUT=1` makes `login --status` and `usage --json` fail as a
  *     signed-out agy does.
  *   - `-p <prompt>` / `--print=<prompt>` with `--output-format json`: the print-mode JSON
@@ -27,6 +28,8 @@
  *     root, and reports one long-context request (400k input).
  *   - `AGY_QUOTA`: the measured quota refusal, a warning streamed as the reply with
  *     `stopReason: end_turn` and no usage.
+ *   - a background job's prompt (the task titler's, for one): that job's canned JSON answer, so
+ *     the offline `headless` runner's one-shot ACP session gets the reply a real model would give.
  *   - anything else: `agy answered: <prompt>`.
  * Each turn is appended to the session's transcript under
  * `<gemini dir>/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl`, in
@@ -81,10 +84,14 @@ function printEnvelope(response, usage = TOKENS) {
   return { conversation_id: randomUUID(), status: "SUCCESS", response, duration_seconds: 0.5, num_turns: 1, usage };
 }
 
-/** A canned reply per background job, recognised by the job's own prompt wording. */
-function replyFor(prompt) {
+/** A canned reply per background job, recognised by the job's own prompt wording, or null. */
+function jobReplyFor(prompt) {
   if (prompt.includes("You name coding tasks")) return JSON.stringify({ title: "Gemini Named This Task" });
-  return "{}";
+  return null;
+}
+
+function replyFor(prompt) {
+  return jobReplyFor(prompt) ?? "{}";
 }
 
 function readStdin() {
@@ -100,7 +107,7 @@ const write = (text) => new Promise((resolve) => process.stdout.write(text, reso
 
 if (argv.length === 1 && argv[0] === "--version") {
   record({});
-  await write(`${VERSION}\n`);
+  await write(`${process.env.FAKE_AGY_VERSION || VERSION}\n`);
 } else if (argv[0] === "login" && argv.includes("--status")) {
   record({});
   if (signedOut) {
@@ -121,7 +128,12 @@ if (argv.length === 1 && argv[0] === "--version") {
   record({});
   await write(`Fetching available models...\n${MODELS.map((m) => `${m.modelId}\t${m.name}`).join("\n")}\n`);
 } else if (argv[0] === "acp") {
-  record({});
+  // Whether the launch was a headless one-shot, and which human pane (if any) it could be
+  // attributed to: the offline runner must strip every pane identity it inherited.
+  record({
+    headless: process.env.MISSION_HEADLESS ?? null,
+    panes: [process.env.TMUX_PANE ?? "", process.env.WEZTERM_PANE ?? "", process.env.ITERM_SESSION_ID ?? ""],
+  });
   serveAcp();
 } else if (flagValue("--input-format") === "stream-json") {
   const lines = (await readStdin()).split("\n").filter((l) => l.trim());
@@ -432,7 +444,7 @@ function serveAcp() {
       reply(sessionId, session, allowed ? `agy wrote NOTES.md after ${outcome}.` : "agy left NOTES.md alone.");
       return { stopReason: "end_turn", usage: usage() };
     }
-    reply(sessionId, session, `agy answered: ${text}`);
+    reply(sessionId, session, jobReplyFor(text) ?? `agy answered: ${text}`);
     return { stopReason: "end_turn", usage: usage() };
   }
 

@@ -6,7 +6,7 @@ import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
 import { randomUUID } from "node:crypto";
 import { capabilitiesFor, harnessOffersRuntime, harnessUnavailableWhy } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type {
@@ -46,6 +46,9 @@ import {
   type SessionGrantScope,
   residentRunControlRecorded,
   residentRepoSetProblem,
+  residentFallbackFor,
+  residentFallbackSettings,
+  type ResidentExecutionSlot,
   residentRunSummary,
   type ResidentRunControl,
   type ResidentRunSummary,
@@ -76,6 +79,12 @@ import {
   type ResidentProfileOverrides,
   type ResidentProfileOverridesView,
 } from "@shared/resident-overrides.ts";
+import {
+  defaultResidentHarnessAvailability,
+  residentLaunchExecution,
+  type ResidentHarnessAvailability,
+  type ResidentLaunchExecution,
+} from "./fallback.ts";
 import {
   ResidentNameConflictError,
   ResidentProfileLimitError,
@@ -225,6 +234,11 @@ export interface ResidentManagerDeps {
    * reads the operator's harness configuration by accident.
    */
   mcpCatalog?: ResidentMcpCatalogCache;
+  /**
+   * Whether a harness can run a resident now, for the model fallback's launch-time trigger. The
+   * daemon passes the real probes (the default); a test passes its own.
+   */
+  availability?: ResidentHarnessAvailability;
 }
 
 /** How the launch route vouches for its caller. */
@@ -239,6 +253,12 @@ export interface ResidentLaunchOptions {
    * resident launches only this way: Dispatch, the dock and Restart on new profile are refused.
    */
   systemLaunch?: boolean;
+  /**
+   * Daemon-internal: the execution to launch on and the revision to pin, for a model fallback's
+   * move between executions (`src/server/residents/fallback.ts`). Absent: the current revision,
+   * on its fallback only when the preview is on and the primary harness is unavailable.
+   */
+  execution?: ResidentLaunchExecution;
 }
 
 /** Why a system resident cannot be launched or restarted from Dispatch, the dock or a card. */
@@ -334,7 +354,10 @@ export class ResidentManager {
    */
   private readonly decidedGrants = new Set<string>();
 
+  private readonly availability: ResidentHarnessAvailability;
+
   constructor(private readonly deps: ResidentManagerDeps) {
+    this.availability = deps.availability ?? defaultResidentHarnessAvailability;
     this.now = deps.now ?? Date.now;
     this.authorizeLaunch = deps.authorizeLaunch ?? residentLaunchAuthorization();
     this.resolveRepoRoot = deps.resolveRepoRoot ?? resolveTaskRepoRoot;
@@ -388,8 +411,15 @@ export class ResidentManager {
 
   // ---- profiles ----
 
-  /** Why these settings cannot be saved or launched, or null. */
-  settingsProblem(settings: ResidentProfileRevision): string | null {
+  /**
+   * Why these settings cannot be saved or launched, or null.
+   *
+   * `slot` is the execution a launch takes; a fallback launch passes the settings as its fallback
+   * runs them (`residentFallbackSettings`). A fallback whose model cannot be priced does not
+   * refuse it: the editor warns that the spend cap is unavailable while the resident runs there,
+   * and refusing would leave it with no harness at all.
+   */
+  settingsProblem(settings: ResidentProfileRevision, slot: ResidentExecutionSlot = "primary"): string | null {
     const role = residentRoleProblem(settings);
     if (role) return role;
     if (settings.persona.personaId !== "") {
@@ -397,6 +427,22 @@ export class ResidentManager {
       if (!persona) return "the selected Persona no longer exists";
       if (persona.archivedAt !== null) return `the Persona ${persona.name} is archived`;
     }
+    const execution = this.executionProblem(settings);
+    if (execution) return execution;
+    if (slot === "fallback") return null;
+    const fallback = settings.execution.fallback && this.executionProblem(this.fallbackSettings(settings));
+    if (fallback) return `the fallback: ${fallback}`;
+    return residentSpendProblem(settings);
+  }
+
+  /** These settings as a run on their fallback reads them, with only the custom MCP servers that apply. */
+  fallbackSettings(settings: ResidentProfileRevision): ResidentProfileRevision {
+    const custom = settings.mcp.selected.some((ref) => ref.source === "custom") ? listResidentMcpServers() : [];
+    return residentFallbackSettings(settings, (id, agent) => custom.some((server) => server.id === id && server.harnesses.includes(agent)));
+  }
+
+  /** Why the harness these settings name cannot run them, or null. */
+  private executionProblem(settings: ResidentProfileRevision): string | null {
     if (!isResidentAgent(settings.execution.agent)) {
       return `${settings.execution.agent} cannot run a resident`;
     }
@@ -414,7 +460,7 @@ export class ResidentManager {
     if (settings.workspace.additionalRepoRoots.length > 0 && !capabilitiesFor(settings.execution.agent).multiRepoDispatch) {
       return `${AGENT_IDENTITY[settings.execution.agent].label} cannot be given write access to more than one repo`;
     }
-    return residentSpendProblem(settings) ?? this.mcpProblem(settings);
+    return this.mcpProblem(settings);
   }
 
   /**
@@ -653,6 +699,11 @@ export class ResidentManager {
     const resolved = spelling
       ? await this.resolveRepoSet(spelling, extraSpellings)
       : { ok: true as const, repoRoot: null, extraRepoRoots: [] };
+    // Which execution to take is probed here, before the replay check: nothing may await
+    // between that check and the reservation, or a racing request with the same id would read
+    // neither the run nor a reason to wait for it.
+    const probe = options.execution ?? this.launchExecution(profileId);
+    const planned = probe instanceof Promise ? await probe : probe;
     if (this.resettingState.has(profileId)) return { ok: false, status: 409, code: "conflict", error: "State reset is in progress; retry launch." };
     // A replay first, from the run row alone, read AFTER the await: a racing request with the
     // same id may have reserved while this one resolved its repository, and its run - not this
@@ -668,27 +719,20 @@ export class ResidentManager {
     if (known) return this.replay(known, profileId, request, input.answerWhen);
     if (!resolved.ok) return { ok: false, status: 400, code: "invalid", error: resolved.error };
 
-    const profile = getAvailableResidentProfile(profileId);
-    if (!profile) return { ok: false, status: 404, code: "not_found", error: "no such resident profile" };
-    if (profile.archivedAt !== null) {
-      return { ok: false, status: 409, code: "conflict", error: "this resident profile is archived" };
-    }
-    const system = isSystemResident(profile);
-    if (system && !options.systemLaunch) {
+    // A system resident launches only through its supervisor, refused before anything else is
+    // read about it: Dispatch, the dock, Restart on new profile and a model-fallback move alike.
+    const current = getAvailableResidentProfile(profileId);
+    if (current && isSystemResident(current) && !options.systemLaunch) {
       return { ok: false, status: 409, code: "conflict", error: SYSTEM_RESIDENT_LAUNCH_REFUSAL };
     }
-    const problem = this.settingsProblem(profile.settings);
-    if (problem) return { ok: false, status: 400, code: "invalid", error: problem };
-    // Refused here, with the harness named, rather than by the dispatcher after a task exists:
-    // a resident that started with fewer repositories than it was sent with would quietly do
-    // less than the operator asked for.
-    if (request.additionalRepoRoots.length > 0 && !capabilitiesFor(profile.settings.execution.agent).multiRepoDispatch) {
-      const label = AGENT_IDENTITY[profile.settings.execution.agent].label;
-      return { ok: false, status: 400, code: "invalid", error: `${label} cannot be given write access to more than one repo` };
-    }
-    const persona = profile.settings.persona.personaId === ""
+    const execution = planned;
+    const target = this.launchTarget(profileId, execution, request.additionalRepoRoots.length);
+    if (!target.ok) return target;
+    const { profile, revision, settings } = target;
+    const system = isSystemResident(profile);
+    const persona = settings.persona.personaId === ""
       ? null
-      : this.deps.persona(profile.settings.persona.personaId)!;
+      : this.deps.persona(settings.persona.personaId)!;
     const snapshot: ResidentPersonaSnapshot | null = persona && {
       personaId: persona.id,
       name: persona.name,
@@ -700,7 +744,10 @@ export class ResidentManager {
     const reservation = reserveResidentRun({
       id: runId,
       profileId: profile.id,
-      profileRevision: profile.revision,
+      profileRevision: revision,
+      executionSlot: execution.slot,
+      fallbackReason: execution.reason,
+      usageExhaustedAt: execution.exhaustedAt ?? null,
       taskId,
       launchRequestId: input.requestId,
       launchInput: request,
@@ -750,6 +797,60 @@ export class ResidentManager {
     if (input.answerWhen === "accepted") await this.awaitBriefly(acceptance, this.acceptanceWaitMs);
     else await this.awaitBriefly(settlement);
     return this.answer(runId);
+  }
+
+  /**
+   * Why a launch of this profile on this execution would be refused before it reserves anything,
+   * or null. The launch path's own checks, so a model-fallback move can ask before it ends the
+   * run it replaces.
+   */
+  launchProblem(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number): string | null {
+    const target = this.launchTarget(profileId, execution, additionalRepoCount);
+    return target.ok ? null : target.error;
+  }
+
+  /** The profile, pinned revision and settings a launch on `execution` runs, or why it cannot. */
+  private launchTarget(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number):
+    | { ok: true; profile: ResidentProfile; revision: number; settings: ResidentProfileRevision }
+    | Extract<ResidentLaunchOutcome, { code: string }> {
+    const profile = getAvailableResidentProfile(profileId);
+    if (!profile) return { ok: false, status: 404, code: "not_found", error: "no such resident profile" };
+    if (profile.archivedAt !== null) {
+      return { ok: false, status: 409, code: "conflict", error: "this resident profile is archived" };
+    }
+    // A move between executions pins the revision the replaced run pinned, and a launch-time
+    // fallback the revision its probe read.
+    const revision = execution.revision ?? profile.revision;
+    const pinned = revision === profile.revision ? profile.settings : residentProfileRevision(profile.id, revision);
+    if (!pinned) return { ok: false, status: 409, code: "conflict", error: `revision ${revision} of this profile cannot be read` };
+    if (execution.slot === "fallback" && !pinned.execution.fallback) {
+      return { ok: false, status: 400, code: "invalid", error: "this resident's profile names no fallback" };
+    }
+    const settings = execution.slot === "fallback" ? this.fallbackSettings(pinned) : pinned;
+    const problem = this.settingsProblem(settings, execution.slot);
+    if (problem) return { ok: false, status: 400, code: "invalid", error: problem };
+    // Refused here, with the harness named, rather than by the dispatcher after a task exists:
+    // a resident that started with fewer repositories than it was sent with would quietly do
+    // less than the operator asked for.
+    if (additionalRepoCount > 0 && !capabilitiesFor(settings.execution.agent).multiRepoDispatch) {
+      const label = AGENT_IDENTITY[settings.execution.agent].label;
+      return { ok: false, status: 400, code: "invalid", error: `${label} cannot be given write access to more than one repo` };
+    }
+    return { ok: true, profile, revision, settings };
+  }
+
+  /**
+   * The execution an ordinary launch of this profile's current revision takes. Answered without
+   * awaiting unless the harness probe has to run: the preview is on and the profile's fallback
+   * answers `harness-unavailable`.
+   */
+  private launchExecution(profileId: string): ResidentLaunchExecution | Promise<ResidentLaunchExecution> {
+    const profile = getAvailableResidentProfile(profileId);
+    const primary: ResidentLaunchExecution = { slot: "primary", reason: null };
+    if (!profile || profile.archivedAt !== null) return primary;
+    if (!featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID) || !residentFallbackFor(profile.settings.execution, "harness-unavailable")) return primary;
+    return residentLaunchExecution(profile.settings, this.availability, true)
+      .then((execution) => execution.slot === "fallback" ? { ...execution, revision: profile.revision } : execution);
   }
 
   /** Resolve a launch's primary repository and its attached ones, as one answer. */
@@ -1029,6 +1130,16 @@ export class ResidentManager {
       if (settling) await this.awaitBriefly(settling);
     }
     return this.answer(identity.id);
+  }
+
+  /**
+   * A launch's answer once its settlement has finished: launched or failed, or still pending when
+   * no settlement is running in this daemon (one a restart interrupted). For a model-fallback move,
+   * which ends the run it replaces only once the replacement has launched.
+   */
+  async settledLaunch(runId: string): Promise<ResidentLaunchOutcome> {
+    await this.settling.get(runId)?.catch(() => {});
+    return this.answer(runId);
   }
 
   /** Read the run back and answer by its launch state. */

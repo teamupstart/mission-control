@@ -33,7 +33,7 @@ function run(controlOtherSessions: boolean): ResidentRunSummary {
     launchState: "launched",
     personaName: "Fleet Triage",
     compaction: { betweenIterations: true, nativeBackstop: false },
-    loopState: "waiting", iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
+    loopState: "waiting", iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallback: null,
     settings: { identity: settings.identity, board: settings.board, authority: settings.authority, loop: settings.loop, schedule: settings.schedule },
     createdAt: 1,
   };
@@ -65,7 +65,7 @@ test("Control other sessions is off by default, and a revision from before it re
 
 test("a launched run says whether its grant applied, only when its pinned revision asks", () => {
   const base = {
-    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
+    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallbackReason: null, usageExhaustedAt: null,
     id: "r", profileId: "p", profileRevision: 1, taskId: "t", launchRequestId: "q", workspaceDir: null,
     launchState: "launched" as const,
     launchError: null, persona: { personaId: "x", name: "X", guidanceMarkdown: "" }, runInstructions: "",
@@ -85,7 +85,7 @@ test("a launched run says whether its grant applied, only when its pinned revisi
 
 test("a launch surface reports a pending grant always, and an ungranted run unless it said so before launch", () => {
   const base = {
-    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
+    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallbackReason: null, usageExhaustedAt: null,
     id: "r", profileId: "p", profileRevision: 1, taskId: "t", launchRequestId: "q", workspaceDir: null,
     launchState: "launched" as const, launchError: null, persona: { personaId: "x", name: "X", guidanceMarkdown: "" },
     runInstructions: "", createdAt: 1, endedAt: null,

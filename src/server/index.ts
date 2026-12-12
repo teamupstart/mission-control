@@ -36,6 +36,7 @@ import { VOICE_FLAG } from "@shared/voice.ts";
 import { onUiSkinChanged, onVoiceIndicatorsChanged, seedInboxCategories, storedSkin, syncWindowBackground } from "./ui-config.ts";
 import { renderDashboardDocument } from "./dashboard-document.ts";
 import { ResidentLoop } from "./residents/loop.ts";
+import { ResidentFallback } from "./residents/fallback.ts";
 import { SessionTransferCoordinator } from "./session-transfers/coordinator.ts";
 import { maintainScoutSessionCredentials } from "./scouts/session-credentials.ts";
 import { getRequestListener, serve } from "@hono/node-server";
@@ -756,6 +757,7 @@ const residentLoop = new ResidentLoop({
     const time = readCopilotMemorySettings(run.profileId).settings.dailyWake.time;
     return time ? copilotDailyWakeAt(time, run.settings.schedule.timeZone, dueAt, now) : undefined;
   },
+  returnToPrimary: (run, stillIdle): Promise<boolean> => residentFallback.returnAtWake(run, stillIdle),
 });
 // Keeps Copilot, the one system resident, running while its preview flag is on. It writes rows,
 // so it starts after the port is won and the resident loop has started, below.
@@ -776,6 +778,16 @@ const copilotMemory = new CopilotMemory({
   enabled: () => featureEnabled(COPILOT_FLAG_ID),
   read: () => readCopilotMemorySettings(),
   flagEnabled: (id) => featureEnabled(id),
+});
+// A resident's model fallback: it moves a run to its fallback when its provider runs out of
+// usage, and back at a later wake. Every move goes through `residents.launch`.
+const residentFallback: ResidentFallback = new ResidentFallback({
+  registry,
+  residents,
+  pause: (runId, reason) => residentLoop.pause(runId, reason),
+  resume: (runId) => residentLoop.resume(runId),
+  submit: (sessionId: string, text: string) => pendingTurns.submit(sessionId, text),
+  completeTask: (taskId: string, outcome: string): Promise<unknown> => tasks.complete(taskId, outcome),
 });
 tasks.registerResidentLaunch(
   (task, repository, runtime) => residents.composeLaunch(task, repository, runtime),
@@ -1271,6 +1283,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     () => {
       // Every native session must be restored before claim reconciliation reads its transcript.
       residentLoop.start();
+      residentFallback.start();
       if (!shutdownStarted) {
         copilot.start();
         copilotMemory.start();
@@ -1533,6 +1546,7 @@ async function shutdown(): Promise<void> {
   // between a harness closing its session file cleanly and it being killed mid-turn.
   copilotMemory.stop();
   const stoppingCopilot = copilot.stop();
+  const stoppingResidentFallback = residentFallback.stop();
   const stoppingResidentLoop = residentLoop.stop();
   await sessionTransfers.stop();
   afterWorkSkills.stop();
@@ -1576,6 +1590,7 @@ async function shutdown(): Promise<void> {
   stopSnoozeClock();
   await stoppingResidentLoop;
   await stoppingCopilot;
+  await stoppingResidentFallback;
   await residents.stop();
   // Closes the library watcher and cancels the cadence. A pass already in flight is left to
   // finish or be abandoned with the process: every write it makes is an idempotent replace of

@@ -1,8 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { normalizePersonaName } from "@shared/workflow.ts";
 import {
+  RESIDENT_EXECUTION_SLOTS,
   RESIDENT_LAUNCH_STATES,
   RESIDENT_LIMITS,
+  residentFallbackSettings,
   ResidentPersonaSnapshotSchema,
   residentProfileFlagFor,
   isSystemResident,
@@ -10,6 +12,8 @@ import {
   ResidentProfileRevisionSchema,
   canonicalResidentJson,
   isBuiltinResidentProfileId,
+  type ResidentAgent,
+  type ResidentExecutionSlot,
   type ResidentLaunchInput,
   type ResidentLaunchState,
   type ResidentPersonaSnapshot,
@@ -27,6 +31,7 @@ import {
 } from "@shared/resident-overrides.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { openDb } from "../db.ts";
+import { listResidentMcpServers } from "./mcp-store.ts";
 
 /**
  * Durable storage for resident profiles and runs.
@@ -75,6 +80,9 @@ interface RunRow {
   pause_reason: string | null;
   wake_reason: string | null;
   run_requested_at: number | null;
+  execution_slot: string;
+  fallback_reason: string | null;
+  usage_exhausted_at: number | null;
 }
 
 /** The same normalization Personas use, so two spellings of one name are one identity. */
@@ -652,10 +660,21 @@ const RUN_SELECT = `
          u.launch_state, u.launch_error, u.persona_snapshot, u.run_instructions, u.created_at,
          u.ended_at, u.workspace_dir, u.loop_state, u.iteration, u.last_seq, u.next_wake_at,
          u.consumed_generation, u.pause_reason, u.wake_reason, u.run_requested_at, u.control_authorized_at,
-         u.control_conversation_id, u.control_cwd, u.control_episode_id, r.settings_json
+         u.control_conversation_id, u.control_cwd, u.control_episode_id, u.execution_slot,
+         u.fallback_reason, u.usage_exhausted_at, r.settings_json
     FROM resident_runs u
     LEFT JOIN resident_profile_revisions r
       ON r.profile_id = u.profile_id AND r.revision = u.profile_revision`;
+
+/** Whether a custom MCP server still exists and applies to this harness; for a fallback run's MCP set. */
+function customMcpApplies(serverId: string, agent: ResidentAgent): boolean {
+  return listResidentMcpServers().some((server) => server.id === serverId && server.harnesses.includes(agent));
+}
+
+/** A slot this build knows, or null: a run a newer build launched on a slot it added is unreadable. */
+function readExecutionSlot(raw: string): ResidentExecutionSlot | null {
+  return (RESIDENT_EXECUTION_SLOTS as readonly string[]).includes(raw) ? (raw as ResidentExecutionSlot) : null;
+}
 
 function readLaunchState(raw: string): ResidentLaunchState | null {
   return (RESIDENT_LAUNCH_STATES as readonly string[]).includes(raw)
@@ -683,8 +702,14 @@ export interface StoredResidentRun {
 function rowToRun(row: RunRow): StoredResidentRun | null {
   const launchState = readLaunchState(row.launch_state);
   const persona = parsePersona(row.persona_snapshot);
-  const settings = row.settings_json ? parseSettings(row.settings_json) : null;
-  if (!launchState || persona === undefined || !settings) return null;
+  const pinned = row.settings_json ? parseSettings(row.settings_json) : null;
+  const executionSlot = readExecutionSlot(row.execution_slot);
+  if (!launchState || persona === undefined || !pinned || !executionSlot) return null;
+  // A fallback run reads its pinned revision as its fallback runs it, so every reader of
+  // `settings.execution` - the launch, its MCP set, compaction, the summary - sees one harness.
+  // A fallback run whose revision no longer names a fallback cannot be read as one.
+  if (executionSlot === "fallback" && !pinned.execution.fallback) return null;
+  const settings = executionSlot === "fallback" ? residentFallbackSettings(pinned, customMcpApplies) : pinned;
   let launchInput: unknown = null;
   try {
     launchInput = JSON.parse(row.launch_input);
@@ -710,6 +735,9 @@ function rowToRun(row: RunRow): StoredResidentRun | null {
         cwd: row.control_cwd,
         episodeId: row.control_episode_id,
       },
+      executionSlot,
+      fallbackReason: row.fallback_reason,
+      usageExhaustedAt: row.usage_exhausted_at,
       createdAt: row.created_at,
       endedAt: row.ended_at,
       loopState: row.loop_state, iteration: row.iteration, lastSeq: row.last_seq,
@@ -833,6 +861,12 @@ export interface ReserveResidentRunInput {
   extraRepoSpellings?: readonly string[];
   persona: ResidentPersonaSnapshot | null;
   runInstructions: string;
+  /** Which of the revision's executions it launches on; `primary` unless the fallback took over. */
+  executionSlot?: ResidentExecutionSlot;
+  /** Why it launches on its fallback; null on its primary. */
+  fallbackReason?: string | null;
+  /** When its primary reported its usage limit, for a fallback launched because of it. */
+  usageExhaustedAt?: number | null;
   at: number;
   /**
    * A system resident's profile id, written to `system_live_slot` in the same insert, so SQLite
@@ -856,8 +890,9 @@ export function reserveResidentRun(input: ReserveResidentRunInput): { reserved: 
       `INSERT INTO resident_runs (
          id, profile_id, profile_revision, task_id, launch_request_id, launch_input,
          launch_repo_spelling, launch_extra_repo_spellings, launch_state, launch_error,
-         persona_snapshot, run_instructions, created_at, ended_at, workspace_dir, system_live_slot
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?)
+         persona_snapshot, run_instructions, created_at, ended_at, workspace_dir, execution_slot, fallback_reason,
+         usage_exhausted_at, system_live_slot
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
        ON CONFLICT(launch_request_id) DO NOTHING`,
     )
     .run(
@@ -873,6 +908,9 @@ export function reserveResidentRun(input: ReserveResidentRunInput): { reserved: 
       input.runInstructions,
       input.at,
       input.workspaceDir ?? null,
+      input.executionSlot ?? "primary",
+      input.executionSlot === "fallback" ? input.fallbackReason ?? null : null,
+      input.executionSlot === "fallback" ? input.usageExhaustedAt ?? null : null,
       input.systemLiveSlot ?? null,
     );
   } catch (error) {

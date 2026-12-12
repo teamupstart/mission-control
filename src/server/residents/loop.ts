@@ -33,6 +33,12 @@ interface LoopDeps {
    * wake time (`copilotDailyWakeAt`). Absent, or undefined for a run, the wake fires when due.
    */
   wakeAt?: (run: ResidentRun, dueAt: number, now: number) => number | undefined;
+  /**
+   * At a scheduled wake of a run on its model fallback, move it back to its primary instead of
+   * waking it, when the primary is available again (`ResidentFallback.returnAtWake`). True when
+   * it moved: the new run takes the wake. `stillIdle` re-checks the idle moment after any await.
+   */
+  returnToPrimary?: (run: ResidentRun, stillIdle: () => boolean) => Promise<boolean>;
 }
 
 /** The daemon's only resident-turn owner. All decisions re-read the durable pinned run. */
@@ -321,6 +327,19 @@ export class ResidentLoop {
     this.deps.refreshSession(session);
     session = this.session(run);
     if (!session || this.held(run, session, trigger)) return;
+    // A run on its fallback returns to its primary at a scheduled wake, at this idle moment, when
+    // the primary can take it back; the new run's opening turn is the wake. Never on Run now.
+    if (trigger === "loop" && run.executionSlot === "fallback" && this.deps.returnToPrimary) {
+      // The caps first, as for any wake: a return's opening turn is this wake, and a capped chain
+      // pauses here rather than launching it.
+      const capped = residentGuardrail(run, this.now());
+      if (capped) { this.pause(id, capped); return; }
+      const current = session;
+      if (await this.deps.returnToPrimary(run, () => this.blocker(run, current) === null)) return;
+      run = liveRun(id);
+      session = this.session(run);
+      if (!session || this.held(run, session, trigger)) return;
+    }
     // This delivery is the queued Run now. Spend it before anything that awaits, so a failed
     // compaction's backoff is not overtaken by the same request on the next observation.
     // A human turn that takes over during an await below gets priority, not the request: it

@@ -20,7 +20,7 @@ export const LAUNCHER_TOOL = "start_dispatch";
 export const LAUNCHER_TOOL_DESCRIPTION = [
   "Propose a Mission Control task to the person, and file it once they confirm. It takes two calls.",
   "Call it only when the person asks, in any words, to run, start, send, ship, scout, dispatch or delegate something in Mission Control, or to save or queue it to Mission Control's backlog. Never offer it unprompted.",
-  "First call: pass the person's words about the task unchanged as `brief`, and what they point to in the conversation (what \"this\" means, files, errors, decisions so far) as `context`. Never put secrets in `context`.",
+  "First call: pass what the task should do as `brief`. It becomes the task's description, so it must be the work itself. When the person describes the work, use their own words unchanged. When their words are only a go-ahead (\"go ahead\", \"yes, run it\"), write a summary of what was agreed in the conversation instead, so the task reads as the spec and not as the approval. Put supporting detail (what \"this\" means, files, errors, decisions so far) in `context`. Never put secrets in `context`.",
   "Give a short `title` of at most eight words.",
   "Set `kind` to the kind that fits best: ship (deliver a change as a pull request), bugfix (fix a bug), plan (a reviewed plan), scout (investigate and report, no code change) or document (update documentation).",
   "Set `intent` to `backlog` only when the person asked to save or queue it; otherwise `now`. Pass `repo` only when the person named one, as a folder name or a path. Pass `afterWork` only when the person chose one.",
@@ -33,8 +33,8 @@ export const LAUNCHER_TOOL_DESCRIPTION = [
 export const LAUNCHER_TOOL_SCHEMA = {
   type: "object",
   properties: {
-    brief: { type: "string", description: "First call: the person's words about the task, exactly as they typed them." },
-    context: { type: "string", description: "First call: what the person's words point to in the conversation." },
+    brief: { type: "string", description: "First call: what the task should do. The person's own words when they describe the work; a summary of what was agreed in the conversation when their words are only a go-ahead (\"go ahead\", \"yes, run it\")." },
+    context: { type: "string", description: "First call: supporting detail the brief points to in the conversation (files, errors, decisions so far)." },
     title: { type: "string", description: "First call: a short title, at most eight words." },
     kind: { type: "string", enum: [...HOME_DISPATCH_OFFERED_KINDS] },
     intent: { type: "string", enum: ["now", "backlog"] },
@@ -44,7 +44,7 @@ export const LAUNCHER_TOOL_SCHEMA = {
   },
 } as const;
 
-export const NEEDS_BRIEF = "start_dispatch needs a brief: the person's words about the task.";
+export const NEEDS_BRIEF = "start_dispatch needs a brief: what the task should do.";
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value.trim() : undefined);
 
